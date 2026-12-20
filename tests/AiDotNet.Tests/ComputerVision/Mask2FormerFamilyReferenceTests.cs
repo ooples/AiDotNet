@@ -425,6 +425,137 @@ public class Mask2FormerFamilyReferenceTests
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
     }
 
+    // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
+    private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+            inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
+        options: new U2SegOptions
+        {
+            NumClasses = Classes,
+            Seed = 13,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinyResNet(),
+                FpnDim = 256,
+                SemanticDim = 8,
+                Groups = 4,
+                SemanticClasses = Classes,
+                InstanceClasses = 2,
+            },
+        });
+
+    private static Tensor<float> FloatImage(int seed)
+    {
+        var random = new Random(seed);
+        var x = new Tensor<float>(new[] { 1, 3, Size, Size });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(random.NextDouble() * 2 - 1);
+        return x;
+    }
+
+    /// <summary>
+    /// A panoptic target <c>[1, Classes + 2, H, W]</c>: two touching objects (instance ids 1 and 2, cluster classes 0
+    /// and 1) on semantic class 0 ("things"), stuff classes 1 (top) and 2 (bottom) elsewhere.
+    /// </summary>
+    private static Tensor<float> PanopticTarget()
+    {
+        var y = new Tensor<float>(new[] { 1, Classes + 2, Size, Size });
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                int id = r >= 8 && r < 24 && c >= 4 && c < 28 ? (c < 16 ? 1 : 2) : 0;
+                y[0, id > 0 ? 0 : r < Size / 2 ? 1 : 2, r, c] = 1;
+                y[0, Classes, r, c] = id;
+                y[0, Classes + 1, r, c] = id == 2 ? 1 : 0;
+            }
+        }
+
+        return y;
+    }
+
+    [Fact]
+    public void U2Seg_CascadeParameters_ChangeThePanopticPrediction()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var image = FloatImage(5);
+        var before = model.SegmentPanoptic(image);
+        // Sharpen every cascade weight: the stage classifiers become confident, so detections pass the 0.5 combine score.
+        var parameters = head.GetParameters();
+        var scaled = new float[parameters.Length];
+        for (int i = 0; i < scaled.Length; i++) scaled[i] = parameters[i] * 40f;
+        head.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<float>(scaled));
+        var after = model.SegmentPanoptic(image);
+        Assert.NotEqual(before.PanopticMap.ToArray(), after.PanopticMap.ToArray());
+        Assert.Contains(after.Segments, segment => segment.IsThing);
+    }
+
+    [Fact]
+    public void U2Seg_PanopticTrainingStep_UpdatesTheCascadeHead()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(
+            new Tensor<float>(PanopticTarget().ToArray().Skip(Classes * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            new Tensor<float>(PanopticTarget().ToArray().Skip((Classes + 1) * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new double[] { 4, 8, 16, 24 }, targets.Boxes[0]);
+        Assert.Equal(new double[] { 16, 8, 28, 24 }, targets.Boxes[1]);
+
+        var before = head.GetParameters().ToArray();
+        var semanticBefore = model.Predict(FloatImage(3)).ToArray();
+        model.Train(FloatImage(3), PanopticTarget());
+        var after = head.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        int moved = before.Zip(after, (a, b) => a != b ? 1 : 0).Sum();
+        Assert.True(moved > before.Length / 10, $"The panoptic step moved {moved} of {before.Length} cascade parameters.");
+        Assert.NotEqual(semanticBefore, model.Predict(FloatImage(3)).ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_SemanticOnlyTarget_LeavesTheCascadeHeadAlone()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var before = head.GetParameters().ToArray();
+        var semantic = new Tensor<float>(PanopticTarget().ToArray().Take(Classes * Size * Size).ToArray(), new[] { 1, Classes, Size, Size });
+        model.Train(FloatImage(3), semantic);
+        Assert.Equal(before, head.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_Combine_SeparatesTouchingSameClassObjectsThroughTheInstanceBranch()
+    {
+        using var model = TinyPanopticU2Seg();
+        int hw = Size * Size;
+        // The semantic head calls the whole 16x24 block "things" (class 0): connected components see one blob.
+        var logits = new Tensor<float>(new[] { 1, Classes, Size, Size });
+        var masks = new int[2 * hw];
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                bool inBlock = r >= 8 && r < 24 && c >= 4 && c < 28;
+                logits[0, inBlock ? 0 : 1, r, c] = 5f;
+                if (inBlock) masks[(c < 16 ? 0 : 1) * hw + r * Size + c] = 1;
+            }
+        }
+
+        var result = model.CombinePanoptic(logits, new Tensor<int>(masks, new[] { 2, hw }), new[] { 7, 7 },
+            new Tensor<float>(new[] { 0.9f, 0.8f }, new[] { 2 }));
+        var things = result.Segments.Where(segment => segment.IsThing).ToList();
+        Assert.Equal(2, things.Count);
+        Assert.All(things, segment => Assert.Equal(7, segment.ClassId));
+        var instance = result.InstanceMap.ToArray();
+        float left = instance[10 * Size + 15], right = instance[10 * Size + 16];
+        Assert.NotEqual(0f, left);
+        Assert.NotEqual(0f, right);
+        Assert.NotEqual(left, right);
+        // A 32x32 image has no stuff region of 4096 pixels: detectron2 leaves it void.
+        Assert.DoesNotContain(result.Segments, segment => !segment.IsThing);
+    }
+
     [Fact]
     public void XDecoder_PaperConfiguration_ParameterCount()
     {
@@ -623,5 +754,158 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(before.Length, after.Length);
         Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The builder left DEVA's parameters unchanged.");
+    }
+
+    // ---- DiNAT (tools/reference-data/dinat_reference.py) ----
+
+    private static readonly Lazy<System.Text.Json.JsonElement> DiNATData = new(() =>
+    {
+        const string name = "dinat_reference.json";
+        string relative = System.IO.Path.Combine("ComputerVision", "ReferenceData", name);
+        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+        string path = System.IO.Path.Combine(dir?.FullName ?? throw new System.IO.FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        return System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path)).RootElement;
+    });
+
+    // The generator's tiny DiNAT: embed 8, depths 2-2-1-1, heads 1-2-2-4, kernel 3, per-block dilations, MLP ratio 2.
+    private static MultiScaleBackboneConfiguration TinyDiNAT(double? layerScale) => new()
+    {
+        Kind = MultiScaleBackboneKind.DiNAT,
+        Depths = new[] { 2, 2, 1, 1 },
+        Widths = new[] { 8, 16, 32, 64 },
+        Heads = new[] { 1, 2, 2, 4 },
+        KernelSize = 3,
+        Dilations = new[] { new[] { 1, 2 }, new[] { 2, 1 }, new[] { 1 }, new[] { 1 } },
+        MlpRatio = 2,
+        DropPathRate = 0.0,
+        LayerScale = layerScale,
+    };
+
+    [Fact]
+    public void DiNATLarge_MatchesTheOfficialParameterCount()
+    {
+        // SHI-Labs/OneFormer oneformer/modeling/backbone/dinat.py (D2DiNAT) with configs/ade20k/dinat/
+        // oneformer_dinat_large_bs16_160k.yaml (embed 192, depths 3-4-18-5, heads 6-12-24-48, kernel 11, MLP ratio 2),
+        // NATTEN's NeighborhoodAttention2D parameters (qkv, rpb [heads, 21, 21], proj): torch counts 199,609,938
+        // (tools/reference-data/dinat_reference.py, built on the meta device with torch 2.15).
+        var c = OneFormer<double>.PaperConfiguration(150, 250, 640, 640, modelSize: OneFormerModelSize.DiNATLarge);
+        Assert.Equal(MultiScaleBackboneKind.DiNAT, c.Backbone.Kind);
+        Assert.Equal(199_609_938, c.Backbone.ParameterCount());
+        Assert.Equal(DiNATData.Value.GetProperty("paper_parameter_count").GetInt64(), c.Backbone.ParameterCount());
+
+        // OneFormer's head is the same for both backbones: the totals differ by the backbones alone (Swin-L 195,201,204).
+        var swin = OneFormer<double>.PaperConfiguration(150, 250, 640, 640);
+        Assert.Equal(195_201_204, swin.Backbone.ParameterCount());
+        long total = OneFormerNetwork<double>.ParameterCount(c);
+        Assert.Equal(199_609_938 - 195_201_204, total - OneFormerNetwork<double>.ParameterCount(swin));
+        // Jain et al. 2023, Table 2 (ADE20K): OneFormer DiNAT-L 223M (250 queries, 150 classes).
+        Assert.InRange(total / 1e6, 222.5, 223.5);
+    }
+
+    [Theory]
+    [InlineData("Plain", false)]
+    [InlineData("LayerScale", true)]
+    public void DiNAT_MatchesTheNattenReference(string name, bool layerScale)
+    {
+        var expected = DiNATData.Value.GetProperty("cases").GetProperty(name);
+        int[] inputShape = DiNATData.Value.GetProperty("input_shape").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        int stride = DiNATData.Value.GetProperty("sample_stride").GetInt32();
+        var configuration = TinyDiNAT(layerScale ? 0.5 : null);
+        var layers = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
+        var backbone = new DiNATMultiScaleBackbone<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, layers, configuration, new Random(1));
+        backbone.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(DiNATWeights));
+        foreach (var layer in layers) layer.SetTrainingMode(false);
+        long count = layers.Sum(l => (long)l.ParameterCount);
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), count);
+        Assert.Equal(configuration.ParameterCount(), count);
+
+        int total = inputShape.Aggregate(1, (a, b) => a * b);
+        var input = new Tensor<double>(Enumerable.Range(0, total).Select(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3)).ToArray(), inputShape);
+        var outputs = backbone.Forward(input);
+        var references = expected.GetProperty("outputs").EnumerateArray().ToArray();
+        Assert.Equal(references.Length, outputs.Count);
+        for (int s = 0; s < outputs.Count; s++)
+        {
+            var reference = references[s];
+            Assert.Equal(reference.GetProperty("shape").EnumerateArray().Select(v => v.GetInt32()).ToArray(), outputs[s].Shape.ToArray());
+            double[] values = outputs[s].Contiguous().ToArray();
+            double[] samples = reference.GetProperty("samples").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+            for (int k = 0; k < samples.Length; k++)
+                Assert.True(Math.Abs(samples[k] - values[k * stride]) <= 1e-9,
+                    $"{name} res{s + 2}[{k * stride}]: reference {samples[k]:R}, AiDotNet {values[k * stride]:R}.");
+            double sum = reference.GetProperty("sum").GetDouble(), absSum = reference.GetProperty("abs_sum").GetDouble();
+            Assert.True(Math.Abs(sum - values.Sum()) <= 1e-9 * Math.Max(1.0, absSum), $"{name} res{s + 2} sum: reference {sum:R}, AiDotNet {values.Sum():R}.");
+        }
+    }
+
+    [Fact]
+    public void NeighborhoodAttention_WindowsClampAtTheBorders()
+    {
+        // 7 wide, k = 3: the first and last queries see the window shifted inside the map (NATTEN), not a padded one;
+        // with dilation 2 a query only meets its own residue class.
+        var (keys, biases, padded) = NeighborhoodAttention2D<double>.Neighborhoods(1, 7, 3, 1);
+        Assert.True(padded); // 1 row < k: the module pads the bottom
+        Assert.Equal(new[] { 0, 1, 2 }, keys.Skip(0 * 9).Take(3).ToArray());
+        Assert.Equal(new[] { 4, 5, 6 }, keys.Skip(6 * 9).Take(3).ToArray());
+        Assert.Equal(new[] { 7, 7, 7 }, keys.Skip(6 * 9 + 3).Take(3).ToArray()); // the padded rows
+        Assert.Equal(new[] { 2 * 5 + 2, 2 * 5 + 3, 2 * 5 + 4 }, biases.Skip(0).Take(3).ToArray());
+        var (dilated, _, dilatedPadded) = NeighborhoodAttention2D<double>.Neighborhoods(7, 7, 3, 2);
+        Assert.False(dilatedPadded);
+        Assert.Equal(new[] { 15, 17, 19 }, Enumerable.Range(0, 3).Select(kj => dilated[1 * 9 + 3 + kj]).ToArray()); // query (0, 1), ki = 1: row 2, columns 1, 3, 5
+        Assert.Equal(new[] { 0, 2, 4 }, Enumerable.Range(0, 3).Select(kj => dilated[0 * 9 + kj]).ToArray());
+    }
+
+    [Fact]
+    public void OneFormer_DiNATLarge_BuildsDiNAT_CountAndTrainingStep()
+    {
+        var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions
+        {
+            ModelSize = OneFormerModelSize.DiNATLarge,
+            NumClasses = Classes,
+            NumQueries = 4,
+            DropRate = 0.1,
+            ChannelDimensions = new[] { 8, 16, 32, 64 },
+            StageDepths = new[] { 2, 2, 1, 1 },  // the paper dilations 1, 20 and 1, 5: padded and clamped windows
+            AttentionHeads = new[] { 1, 2, 4, 8 },
+            DecoderDimension = 16,
+            Seed = 5,
+        });
+        var network = model.Network ?? throw new InvalidOperationException("The native network was not built.");
+        var backbone = Assert.IsType<DiNATMultiScaleBackbone<double>>(network.Image.Backbone);
+        Assert.Equal(new[] { 1, 20 }, backbone.Stages[0].Select(b => b.Attention.Dilation).ToArray());
+        Assert.All(backbone.Stages.SelectMany(stage => stage), b => Assert.Equal(11, b.Attention.KernelSize));
+        Assert.Equal(OneFormerNetwork<double>.ParameterCount(network.Image.Configuration), model.GetParameterCount());
+        Assert.Equal("DiNATLarge", model.GetModelMetadata().AdditionalInfo["ModelSize"]);
+
+        var output = model.Predict(Image(2));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    // The generator's value(): 1-D weights (norm scales) near 1, biases small, other tensors uniform with variance
+    // 1 / fan_in, from a murmur3-style 32-bit mix of (flat index, sum((i + 1) * ord(c)) mod 9973 of the name).
+    private static double[] DiNATWeights(string name, int[] shape)
+    {
+        int count = shape.Aggregate(1, (a, b) => a * b);
+        int fanIn = shape.Length > 1 ? shape.Skip(1).Aggregate(1, (a, b) => a * b) : 1;
+        long h = 0;
+        for (int i = 0; i < name.Length; i++) h += (i + 1) * (long)name[i];
+        uint hash = (uint)(h % 9973);
+        bool scale = name.EndsWith(".weight", StringComparison.Ordinal) && shape.Length == 1;
+        bool small = name.EndsWith(".bias", StringComparison.Ordinal);
+        var values = new double[count];
+        for (int j = 0; j < count; j++)
+        {
+            uint x = unchecked((uint)j * 0x9E3779B1u + hash * 0x85EBCA77u);
+            x ^= x >> 16;
+            x = unchecked(x * 0x85EBCA6Bu);
+            x ^= x >> 13;
+            x = unchecked(x * 0xC2B2AE35u);
+            x ^= x >> 16;
+            double u = x / 2147483648.0 - 1.0;
+            values[j] = scale ? 1.0 + 0.2 * u : small ? 0.1 * u : Math.Sqrt(3.0 / fanIn) * u;
+        }
+        return values;
     }
 }
