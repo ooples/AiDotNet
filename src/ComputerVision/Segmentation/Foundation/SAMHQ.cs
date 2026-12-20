@@ -215,8 +215,9 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
         _imageSet = true;
     }
 
-    /// <summary>The three ambiguity-aware masks for points <c>[k, 2]</c> (x, y in the image) with labels <c>[k]</c>
-    /// (1 foreground, 0 background), as SamPredictor gives them with multimask output.</summary>
+    /// <summary>One mask for points <c>[k, 2]</c> (x, y in the image) with labels <c>[k]</c> (1 foreground, 0
+    /// background): SAM's highest-IoU multimask candidate fused with the HQ-Output token's mask, and its IoU score, as
+    /// sam-hq's predictor returns with hq_token_only False.</summary>
     public override PromptedSegmentationResult<T> SegmentFromPoints(Tensor<T> points, Tensor<T> labels)
     {
         RequireNativePrompting();

@@ -799,6 +799,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::UseGroupNormalization", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },

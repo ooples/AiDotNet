@@ -344,7 +344,7 @@ internal sealed class ODISENetwork<T>
         }
         _signalScale = Math.Sqrt(alphaBar);
         _noiseScale = Math.Sqrt(1 - alphaBar);
-        UnconditionalContext = new Tensor<T>(new[] { 1, c.ContextTokens, c.ContextDim });
+        _unconditionalContext = new Tensor<T>(new[] { 1, c.ContextTokens, c.ContextDim });
     }
 
     private sealed class Backbone : IMultiScaleBackbone<T>
@@ -420,9 +420,26 @@ internal sealed class ODISENetwork<T>
 
     /// <summary>
     /// SD's CLIP text encoding of the empty prompt <c>[1, ContextTokens, ContextDim]</c> (<c>uncond_inputs</c>), a
-    /// constant of the released text encoder held as model state; zeros until set.
+    /// constant of the released text encoder held as model state (saved and restored with the model). It is zeros
+    /// until set, an explicit approximation: the library's text encoders give one pooled embedding per text, not SD's
+    /// per-token hidden states, so the encoding is loaded with the released weights rather than computed here.
     /// </summary>
-    public Tensor<T> UnconditionalContext { get; set; }
+    public Tensor<T> UnconditionalContext
+    {
+        get => _unconditionalContext;
+        set
+        {
+            if (value is null) throw new ArgumentNullException(nameof(value));
+            var c = Configuration;
+            if (value.Rank != 3 || value.Shape[0] != 1 || value.Shape[1] != c.ContextTokens || value.Shape[2] != c.ContextDim)
+                throw new ArgumentException(
+                    $"The unconditional context must be [1, {c.ContextTokens}, {c.ContextDim}]; got [{string.Join(", ", value.Shape.ToArray())}].",
+                    nameof(value));
+            _unconditionalContext = value;
+        }
+    }
+
+    private Tensor<T> _unconditionalContext;
 
     /// <summary>Zero-initializes the captioner gates and sets the logit scale to <c>log(1 / temperature)</c>.</summary>
     public void Initialize()

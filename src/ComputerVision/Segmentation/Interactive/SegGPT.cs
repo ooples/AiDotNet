@@ -208,6 +208,10 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     #endregion
 
     #region Private Methods
+    // The ImageNet mean and deviation the official SegGPT processor normalizes images and masks with.
+    private static readonly double[] ImageNetMean = { 0.485, 0.456, 0.406 };
+    private static readonly double[] ImageNetStd = { 0.229, 0.224, 0.225 };
+
     /// <summary>The canvas the network runs at: the architecture's size, the height rounded up to two halves of whole
     /// patches and the width to whole patches.</summary>
     private (int Height, int Width) CanvasSize()
@@ -416,9 +420,13 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     {
         if (points is null) throw new ArgumentNullException(nameof(points));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (points.Rank != 2 || points.Shape[1] != 2)
+            throw new ArgumentException($"Points must have shape [N, 2]; got [{string.Join(", ", points.Shape.ToArray())}].", nameof(points));
+        int count = points.Shape[0];
+        if (labels.Rank != 1 || labels.Shape[0] != count)
+            throw new ArgumentException($"Labels must have shape [{count}]; got [{string.Join(", ", labels.Shape.ToArray())}].", nameof(labels));
         var image = RequireImageEmbedding();
-        int h = image.Shape[2], w = image.Shape[3], count = points.Length / 2;
-        if (labels.Length != count) throw new ArgumentException($"{count} points need {count} labels, got {labels.Length}.", nameof(labels));
+        int h = image.Shape[2], w = image.Shape[3];
         double[] xy = points.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
         double[] label = labels.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
         var mask = new double[h * w];
@@ -441,7 +449,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         if (box is null) throw new ArgumentNullException(nameof(box));
-        if (box.Length < 4) throw new ArgumentException("A box has four coordinates (x1, y1, x2, y2).", nameof(box));
+        if (box.Rank != 1 || box.Shape[0] != 4)
+            throw new ArgumentException($"A box must have shape [4] (x1, y1, x2, y2); got [{string.Join(", ", box.Shape.ToArray())}].", nameof(box));
         var image = RequireImageEmbedding();
         int h = image.Shape[2], w = image.Shape[3];
         int x1 = (int)NumOps.ToDouble(box[0]), y1 = (int)NumOps.ToDouble(box[1]);
@@ -452,8 +461,10 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// SegGPT's in-context prompt with the set image as its own example: the prompt pair is the image and the binary mask
-    /// (positive values are 1, the rest 0, repeated to three channels; resized to the image), and the image is the query.
-    /// The result holds one mask, the channel mean of the predicted mask thresholded at 0.5 (<c>LowResLogits</c> is that
+    /// (positive values are 1, the rest 0, repeated to three channels, ImageNet-normalized into the network's input space
+    /// like the image; resized to the image), and the image is the query. The prediction is mapped back out of that space
+    /// (times the deviation, plus the mean, per channel) before it is read. The result holds one mask, the channel mean of
+    /// the de-normalized prediction thresholded at 0.5 (<c>LowResLogits</c> is that
     /// mean <c>[1, h, w]</c>); its score is the mean value over the mask (0 when empty) and its stability the ratio of the
     /// areas at 0.55 and 0.45. For a separate example image use <see cref="SegmentInContext"/>.
     /// </remarks>
@@ -465,8 +476,14 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         var image = RequireImageEmbedding();
         int h = image.Shape[2], w = image.Shape[3];
         var binary = Engine.TensorGreaterThan(mask, NumOps.Zero);
-        var prompt = Engine.Reshape(binary, new[] { 1, 1, mask.Shape[0], mask.Shape[1] });
-        if (mask.Shape[0] != h || mask.Shape[1] != w) prompt = SpatialResampling.Resize(Engine, prompt, h, w);
+        var single = Engine.Reshape(binary, new[] { 1, 1, mask.Shape[0], mask.Shape[1] });
+        if (mask.Shape[0] != h || mask.Shape[1] != w) single = SpatialResampling.Resize(Engine, single, h, w);
+        // Into the network's input space: each of the three channels normalized with its ImageNet mean and deviation.
+        var channelsIn = new Tensor<T>[3];
+        for (int ch = 0; ch < 3; ch++)
+            channelsIn[ch] = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(single, NumOps.FromDouble(-ImageNetMean[ch])),
+                NumOps.FromDouble(1.0 / ImageNetStd[ch]));
+        var prompt = Engine.TensorConcatenate(channelsIn, 1);
         var predicted = SegmentInContext(image, image, prompt);                                                 // [3, h, w]
         double[] values = predicted.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
         int hw = h * w, channels = predicted.Shape[0];
@@ -476,7 +493,8 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         for (int i = 0; i < hw; i++)
         {
             double v = 0;
-            for (int ch = 0; ch < channels; ch++) v += values[ch * hw + i];
+            // Out of the input space: times the channel's deviation plus its mean.
+            for (int ch = 0; ch < channels; ch++) v += values[ch * hw + i] * ImageNetStd[ch % 3] + ImageNetMean[ch % 3];
             v /= channels;
             score[i] = v;
             if (v >= 0.5) { maskValues[i] = 1.0; area++; sum += v; }

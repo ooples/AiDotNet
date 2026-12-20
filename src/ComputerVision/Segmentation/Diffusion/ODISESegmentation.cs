@@ -384,6 +384,18 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
                     throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {network.ClassEmbeddings.Length}.");
                 network.ClassEmbeddings = new Tensor<double>(value.ToArray(), network.ClassEmbeddings.Shape.ToArray()).Cast<T>();
             });
+        // SD's empty-prompt encoding is a constant of the released text encoder, not derivable from the layers.
+        state.DeclareDoubleVector("ODISENetwork.UnconditionalContext",
+            () => _network is null ? null : new Vector<double>(_network.UnconditionalContext.Cast<double>().ToArray()),
+            value =>
+            {
+                if (value is null) return;
+                using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+                var network = _network ?? throw new InvalidOperationException("The saved model has a native ODISE network but this instance has none.");
+                if (value.Length != network.UnconditionalContext.Length)
+                    throw new InvalidOperationException($"The saved unconditional context holds {value.Length} values; this network needs {network.UnconditionalContext.Length}.");
+                network.UnconditionalContext = new Tensor<double>(value.ToArray(), network.UnconditionalContext.Shape.ToArray()).Cast<T>();
+            });
     }
 
     /// <inheritdoc />

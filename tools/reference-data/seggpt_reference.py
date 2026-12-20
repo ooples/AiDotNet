@@ -97,7 +97,12 @@ def main():
             labels = sample([batch, 3, 32, 32], lambda i: 0.5 + 0.5 * torch.cos(0.07 * i))
             images, masks = canvas[:, :3], canvas[:, 3:]
             prompt, query, prompt_masks = images[:, :, :32], images[:, :, 32:], masks[:, :, :32]
-            output = model(pixel_values=query, prompt_pixel_values=prompt, prompt_masks=prompt_masks, labels=labels)
+            # The default mask (bottom half of the patches) once per sample: transformers' default is [1, P], which
+            # SegGptLoss broadcasts over the batch while dividing by mask.sum(), so a batch of B would record B times the mean.
+            num_patches = model.model.embeddings.patch_embeddings.num_patches
+            masked = torch.cat([torch.zeros(num_patches // 2, dtype=torch.bool), torch.ones(num_patches - num_patches // 2, dtype=torch.bool)])
+            output = model(pixel_values=query, prompt_pixel_values=prompt, prompt_masks=prompt_masks, labels=labels,
+                           bool_masked_pos=masked.unsqueeze(0).repeat(batch, 1))
         data["cases"][name] = {"input_shape": [batch, 6, 64, 32], "parameter_count": sum(p.numel() for p in model.parameters()),
                                "output": record(output.pred_masks), "loss": float(output.loss)}
         print(name, list(output.pred_masks.shape), float(output.pred_masks.abs().sum()), float(output.loss))
