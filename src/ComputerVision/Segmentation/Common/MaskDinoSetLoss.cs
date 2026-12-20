@@ -73,20 +73,23 @@ internal static class MaskDinoSetLoss
     /// The training loss of <paramref name="network"/> on <paramref name="image"/>: the denoising groups (when the
     /// network has a denoising budget) and the sampled mask points are drawn from
     /// <see cref="MaskDinoNetwork{T}.TrainingRandom"/>, and the decoder runs with the encoder output and the denoising
-    /// queries.
+    /// queries. UNINEXT's network retrieves by <paramref name="prompts"/> <c>[B, L, Dl]</c> (one per class), fused with
+    /// the image first.
     /// </summary>
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
-        MaskDinoLossWeights weights)
+        MaskDinoLossWeights weights, Tensor<T>? prompts = null)
     {
-        var (maskFeatures, levels) = network.Encode(image);
+        var (maskFeatures, levels, fused) = network.Encode(image, prompts);
         var random = network.TrainingRandom;
-        var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskFeatures.Shape[2], maskFeatures.Shape[3], ignoreIndex, weights);
+        var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
+        var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
         var c = network.Configuration;
         var denoising = c.DenoisingQueries > 0
             ? MaskDinoDenoising.Create(truth.Segments.Select(s => s.Classes).ToArray(), truth.Boxes, c.Classes, c.DenoisingQueries,
                 MaskDinoDenoising.DefaultNoiseScale, random.NextDouble, random.Next)
             : null;
-        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising), truth, weights, denoising, random.NextDouble);
+        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3]), truth, weights,
+            denoising, random.NextDouble);
     }
 
     /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>; the
@@ -159,15 +162,20 @@ internal static class MaskDinoSetLoss
         var ops = MathHelper.GetNumericOperations<T>();
         var segments = truth.Segments;
         int b = prediction.ClassLogits.Shape[0], n = prediction.ClassLogits.Shape[1], k = prediction.ClassLogits.Shape[2];
-        int hw = prediction.MaskLogits.Shape[2];
-        var points = w.Points;
+        // UNINEXT's encoder output has no masks (its criterion skips them there) and one object score per token.
+        bool hasMasks = prediction.HasMasks;
+        int hw = hasMasks ? prediction.MaskLogits.Shape[2] : 0;
+        var points = hasMasks ? w.Points : null;
         Tensor<T>? classLoss = null, maskLoss = null, diceLoss = null, l1Loss = null, giouLoss = null;
         var sampledRows = new List<Tensor<T>>();
         var sampledTruth = new List<double>();
         for (int i = 0; i < b; i++)
         {
             var cls = engine.Reshape(engine.TensorSlice(prediction.ClassLogits, new[] { i, 0, 0 }, new[] { 1, n, k }), new[] { n, k });
-            var masks = engine.Reshape(engine.TensorSlice(prediction.MaskLogits, new[] { i, 0, 0 }, new[] { 1, n, hw }), new[] { n, hw });
+            var masks = hasMasks
+                ? engine.Reshape(engine.TensorSlice(prediction.MaskLogits, new[] { i, 0, 0 }, new[] { 1, n, hw }), new[] { n, hw })
+                : null;
+            var classes = prediction.ClassAgnostic ? new int[segments[i].Classes.Length] : segments[i].Classes;
             var box = engine.Reshape(engine.TensorSlice(prediction.Boxes, new[] { i, 0, 0 }, new[] { 1, n, 4 }), new[] { n, 4 });
             int m = segments[i].Classes.Length;
             int[] segment = Array.Empty<int>(), matched = Array.Empty<int>();
@@ -184,8 +192,8 @@ internal static class MaskDinoSetLoss
                     Tensor<T> cost;
                     using (new NoGradScope<T>())
                     {
-                        cost = MatchingCost(engine, cls, MatchingMasks(masks, prediction.Height, prediction.Width, shared, points),
-                            MatchingTruth(truth, i, shared, points), box, segments[i], truth.Boxes[i], w);
+                        cost = MatchingCost(engine, cls, masks is null ? null : MatchingMasks(masks, prediction.Height, prediction.Width, shared, points),
+                            masks is null ? null : MatchingTruth(truth, i, shared, points), box, classes, truth.Boxes[i], w);
                     }
 
                     (segment, matched) = MaskSetPredictionLoss.Match(cost);
@@ -198,24 +206,24 @@ internal static class MaskDinoSetLoss
 
             // Sigmoid focal class loss over every query and class; matched queries target their segment's class.
             var oneHot = new double[n * k];
-            for (int p = 0; p < segment.Length; p++) oneHot[matched[p] * k + segments[i].Classes[segment[p]]] = 1;
+            for (int p = 0; p < segment.Length; p++) oneHot[matched[p] * k + classes[segment[p]]] = 1;
             classLoss = Add(engine, classLoss, engine.ReduceSum(SigmoidFocal(engine, cls, new Tensor<double>(oneHot, new[] { n, k }).Cast<T>()), null));
             if (segment.Length == 0) continue;
 
             int pairs = segment.Length;
             var querySelect = engine.TensorOneHot<T>(new Tensor<int>(matched, new[] { pairs }), n);
-            var x = engine.TensorMatMul(querySelect, masks);                                              // [P, HW]
-            if (points is not null)
+            if (masks is not null && points is not null)
             {
-                sampledRows.Add(x);
+                sampledRows.Add(engine.TensorMatMul(querySelect, masks));                                // [P, HW]
                 int plane = truth.Height * truth.Width;
                 foreach (int s in segment)
                     for (int j = 0; j < plane; j++) sampledTruth.Add(truth.Hosts[i][s * plane + j]);
             }
-            else
+            else if (masks is not null)
             {
                 var segmentSelect = engine.TensorOneHot<T>(new Tensor<int>(segment, new[] { pairs }), m);
-                var (mask, dice) = MaskTerms(engine, x, engine.TensorMatMul(segmentSelect, segments[i].Masks), hw, w.FocalMaskLoss);
+                var (mask, dice) = MaskTerms(engine, engine.TensorMatMul(querySelect, masks), engine.TensorMatMul(segmentSelect, segments[i].Masks),
+                    hw, w.FocalMaskLoss);
                 maskLoss = Add(engine, maskLoss, mask);
                 diceLoss = Add(engine, diceLoss, dice);
             }
@@ -243,10 +251,14 @@ internal static class MaskDinoSetLoss
 
         var total = engine.TensorMultiplyScalar(classLoss ?? throw new ArgumentException("The prediction has no image.", nameof(prediction)),
             ops.FromDouble(w.ClassWeight / count));
-        if (maskLoss is not null && diceLoss is not null && l1Loss is not null && giouLoss is not null)
+        if (maskLoss is not null && diceLoss is not null)
         {
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(maskLoss, ops.FromDouble(w.MaskWeight / count)));
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(diceLoss, ops.FromDouble(w.DiceWeight / count)));
+        }
+
+        if (l1Loss is not null && giouLoss is not null)
+        {
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(l1Loss, ops.FromDouble(w.BoxWeight / count)));
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(giouLoss, ops.FromDouble(w.GIoUWeight / count)));
         }
@@ -330,16 +342,16 @@ internal static class MaskDinoSetLoss
     /// distance, the negative GIoU, the mean mask BCE and the Dice cost.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host Hungarian-matching cost of one image; no gradient flows through it.")]
-    private static Tensor<T> MatchingCost<T>(IEngine engine, Tensor<T> classLogits, Tensor<double> maskLogits, Tensor<double> truthMasks,
-        Tensor<T> boxes, MaskSetPredictionLoss.Segments<T> segments, double[] targetBoxes, MaskDinoLossWeights w)
+    private static Tensor<T> MatchingCost<T>(IEngine engine, Tensor<T> classLogits, Tensor<double>? maskLogits, Tensor<double>? truthMasks,
+        Tensor<T> boxes, int[] classes, double[] targetBoxes, MaskDinoLossWeights w)
     {
-        int n = classLogits.Shape[0], k = classLogits.Shape[1], m = segments.Classes.Length, hw = maskLogits.Shape[1];
+        int n = classLogits.Shape[0], k = classLogits.Shape[1], m = classes.Length;
         var logits = classLogits.Cast<double>().ToArray();
         var box = boxes.Cast<double>().ToArray();
         var cost = new double[m * n];
         for (int s = 0; s < m; s++)
         {
-            int c = segments.Classes[s];
+            int c = classes[s];
             for (int q = 0; q < n; q++)
             {
                 double p = 1 / (1 + Math.Exp(-logits[q * k + c]));
@@ -352,8 +364,9 @@ internal static class MaskDinoSetLoss
             }
         }
 
-        if (w.CostMask != 0 || w.CostDice != 0)
+        if ((w.CostMask != 0 || w.CostDice != 0) && maskLogits is not null && truthMasks is not null)
         {
+            int hw = maskLogits.Shape[1];
             var x = maskLogits;
             var y = truthMasks;
             var softplusSum = engine.ReduceSum(engine.Softplus(x), new[] { 1 }, false).ToArray();          // [N]

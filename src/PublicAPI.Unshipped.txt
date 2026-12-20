@@ -29979,3 +29979,8 @@ AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.set -> void
 AiDotNet.Enums.DEVATrainingStage
 AiDotNet.Enums.DEVATrainingStage.ImageSegmentation = 0 -> AiDotNet.Enums.DEVATrainingStage
 AiDotNet.Enums.DEVATrainingStage.TemporalPropagation = 1 -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.UNINEXT(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
