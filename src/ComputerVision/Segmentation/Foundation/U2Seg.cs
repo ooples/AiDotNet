@@ -200,7 +200,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("u2seg-cascade-mask-rcnn", new DelegatingCvParameterModule<T>(InstanceParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> InstanceParameterSources()
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> InstanceParameterSources()
     {
         if (_network?.InstanceHead is { } head) yield return head;
     }
@@ -273,6 +273,10 @@ internal sealed record U2SegConfiguration
             for (int k = 0; k < Math.Max(1, i); k++) total += 9 * (k == 0 ? f : c) * c + 2 * c; // conv + GroupNorm
         return total + c * SemanticClasses + SemanticClasses;
     }
+
+    /// <summary>The BatchNorm running statistics of the backbone and the FPN's eight BatchNorms (in the library layers'
+    /// parameter vector; buffers in PyTorch).</summary>
+    public long BatchNormStatistics() => Backbone.BatchNormStatistics() + 2L * 8 * FpnDim;
 
     /// <summary>
     /// The Cascade Mask R-CNN branch: the RPN (3x3 conv, 2-way objectness and 4 deltas for 3 anchors), three cascade
