@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -78,7 +78,12 @@ internal sealed record ODISEConfiguration
     public int[] DecoderTaps { get; init; } = { 2, 5 };
 
     /// <summary>Mask2Former's pixel decoder and transformer decoder (detectron2 defaults; no linear class head).</summary>
-    public Mask2FormerNetworkConfiguration Decoder { get; init; } = new() { Queries = 100, LinearClassHead = false };
+    public Mask2FormerNetworkConfiguration Decoder { get; init; } = new()
+    {
+        Queries = 100,
+        LinearClassHead = false,
+        Backbone = new MultiScaleBackboneConfiguration { Kind = MultiScaleBackboneKind.ConvNeXt, Widths = new[] { 512, 512, 512, 512 } },
+    };
 
     /// <summary>The CLIP text width of the class embeddings (ViT-L/14: 768).</summary>
     public int TextDim { get; init; } = 768;
@@ -189,6 +194,8 @@ internal sealed class ODISENetwork<T>
         _engine = engine;
         Configuration = configuration;
         var c = configuration;
+        if (c.Decoder.Backbone.Channels.Any(ch => ch != c.ProjectionDim))
+            throw new ArgumentException("The pixel decoder must read the four ProjectionDim-wide feature maps.", nameof(configuration));
         _taps = c.Taps();
         TLayer Frozen<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -238,7 +245,7 @@ internal sealed class ODISENetwork<T>
         // last tap.
         int t = c.TimeDim, ulevels = c.UNetMultipliers.Length, latent = c.LatentSize;
         UNetIn = Frozen(Conv(c.LatentChannels, c.UNetBase, 3));
-        TimeMlp1 = Frozen(new DenseLayer<T>(t, new SiLUActivation<T>()));
+        TimeMlp1 = Frozen(new DenseLayer<T>(t, (IActivationFunction<T>)new SiLUActivation<T>()));
         TimeMlp2 = Frozen(new DenseLayer<T>(t, identity));
         UNetTransformer2DLayer<T>? Transformer(int level, int ch) => level < c.AttentionLevels
             ? Frozen(new UNetTransformer2DLayer<T>(ch, c.ContextDim, c.UNetHeads)) : null;
@@ -315,7 +322,7 @@ internal sealed class ODISENetwork<T>
                 channels != p ? Gn(p) : null));
 
         // Mask2Former on the four 512-wide strides, then ODISE's heads.
-        Mask2Former = new Mask2FormerNetwork<T>(engine, layers, c.Decoder, new Backbone(this, Enumerable.Repeat(p, 4).ToArray()));
+        Mask2Former = new Mask2FormerNetwork<T>(engine, layers, c.Decoder, new Backbone(this, c.Decoder.Backbone.Channels.ToArray()));
         int d = c.Decoder.Dim;
         PoolNorm = Own(new LayerNormalizationLayer<T>(d));
         PoolProjection = Own(new DenseLayer<T>(d, identity));
@@ -420,8 +427,8 @@ internal sealed class ODISENetwork<T>
     /// <summary>Zero-initializes the captioner gates and sets the logit scale to <c>log(1 / temperature)</c>.</summary>
     public void Initialize()
     {
-        CaptionAlpha.SetParameters(new Vector<T>(CaptionAlpha.ParameterCount));
-        TimeAlpha.SetParameters(new Vector<T>(TimeAlpha.ParameterCount));
+        CaptionAlpha.SetParameters(new Vector<T>((int)CaptionAlpha.ParameterCount));
+        TimeAlpha.SetParameters(new Vector<T>((int)TimeAlpha.ParameterCount));
         LogitScale.SetParameters(new Vector<T>(new[] { NumOps.FromDouble(Math.Log(1.0 / Configuration.Temperature)) }));
     }
 

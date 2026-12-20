@@ -163,6 +163,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         ODISESegmentationOptions? options = null)
@@ -173,6 +174,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         _options = options; Options = _options;
         InitializeLayers();
     }
+#pragma warning restore RS0027
 
     /// <summary>The network configuration the options describe; the paper's with the default options.</summary>
     /// <param name="o">The options.</param>
@@ -202,6 +204,13 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             ProjectionDim = o.ProjectionDimension,
             Decoder = new Common.Mask2FormerNetworkConfiguration
             {
+                // The pixel decoder reads the four ProjectionDimension-wide feature maps of the diffusion backbone (only
+                // their widths are read from this; the backbone is ODISE's own).
+                Backbone = new Common.MultiScaleBackboneConfiguration
+                {
+                    Kind = Common.MultiScaleBackboneKind.ConvNeXt,
+                    Widths = Enumerable.Repeat(o.ProjectionDimension, 4).ToArray(),
+                },
                 Dim = o.HiddenDimension,
                 Queries = o.NumQueries,
                 DecoderLayers = o.DecoderLayers,
@@ -296,6 +305,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
@@ -335,9 +345,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("odise-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
     }
 
-    private IEnumerable<AiDotNet.Models.Parameters.IParameterSource<T>?> EncoderParameterSources()
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
         => _network is null
-            ? Enumerable.Empty<AiDotNet.Models.Parameters.IParameterSource<T>?>()
+            ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>()
             : _network.Mask2Former.PixelDecoder.EncoderLayers;
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
@@ -358,10 +368,12 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         base.RegisterState(state);
         state.DeclareDoubleVector("ODISENetwork.ClassEmbeddings",
-            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.ToArray().Select(v => NumOps.ToDouble(v)).ToArray()),
+            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.Cast<double>().ToArray()),
             value =>
             {
                 if (value is null) return;
+                // Fitted state: owned storage, never arena scratch.
+                using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
                 var network = _network ?? throw new InvalidOperationException("The saved model has a native ODISE network but this instance has none.");
                 if (value.Length != network.ClassEmbeddings.Length)
                     throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {network.ClassEmbeddings.Length}.");

@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.Enums;
@@ -194,7 +194,7 @@ internal sealed class OMGLLaVANetwork<T>
             var positions = _engine.TensorBroadcastTo(_engine.Reshape(Seg.Image.QueryPositions(), new[] { 1, q, d }), new[] { b, q, d });
             queryFeatures = _engine.TensorConcatenate(new[] { final.Queries, positions }, 2);              // [B, Q, 2D]
             prior = _engine.TensorMatMul(_engine.TensorPermute(mixing, new[] { 0, 2, 1 }), queryFeatures);   // [B, n, 2D]
-            var values = grid.ToArray();
+            var values = grid.Cast<double>().ToArray();
             for (int i = 0; i < b; i++)
                 for (int p = 0; p < n; p++)
                 {
@@ -202,7 +202,7 @@ internal sealed class OMGLLaVANetwork<T>
                     double top = double.NegativeInfinity;
                     for (int j = 0; j < q; j++)
                     {
-                        double v = NumOps.ToDouble(values[(i * q + j) * n + p]);
+                        double v = values[(i * q + j) * n + p];
                         if (v > top) { top = v; best = j; }
                     }
                     valid[i, best] = true;
@@ -238,19 +238,19 @@ internal sealed class OMGLLaVANetwork<T>
         int length = sequence.Shape[1], objectStart = before.Length + n + 1;
         // Invalid object tokens are left out: masked as keys and skipped by the positions, as dropping them does.
         var mask = new bool[b, length];
-        var positions = new int[b, length];
+        var positionIds = new int[b, length];
         for (int i = 0; i < b; i++)
         {
-            int position = 0;
+            int next = 0;
             for (int j = 0; j < length; j++)
             {
                 bool keep = j < objectStart || j >= objectStart + q || perception.ValidQueries[i, j - objectStart];
                 mask[i, j] = keep;
-                positions[i, j] = position;
-                if (keep) position++;
+                positionIds[i, j] = next;
+                if (keep) next++;
             }
         }
-        var (hidden, _) = Llm.Forward(sequence, mask, positions);
+        var (hidden, _) = Llm.Forward(sequence, mask, positionIds);
         var seg = _engine.TensorSlice(hidden, new[] { 0, length - 1, 0 }, new[] { b, 1, h });              // [B, 1, H]
         var query = Rows(TextToVision2, Rows(TextToVision1, seg));                                       // [B, 1, 2D]
         int d = c.Seg.Dim;
