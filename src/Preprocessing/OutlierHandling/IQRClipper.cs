@@ -418,19 +418,25 @@ public class IQRClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double LinearQuantileDouble(double[] sorted, int count, double q)
     {
+        // Same form as the reference TensorNanQuantile (Linear): (1 - w) * x[floor] + w * x[ceil]. The weighted
+        // endpoints cannot overflow for finite inputs (the difference form overflows for opposite-sign extremes)
+        // and an integral position reads a single element (no 0 * Infinity from a neighbour).
         double pos = q * (count - 1);
-        int lo = (int)pos;
-        int hi = lo + 1 < count ? lo + 1 : lo;
-        return sorted[lo] + (pos - lo) * (sorted[hi] - sorted[lo]);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (1 - w) * sorted[lo] + w * sorted[hi];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float LinearQuantileFloat(float[] sorted, int count, double q)
     {
+        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does.
         double pos = q * (count - 1);
-        int lo = (int)pos;
-        int hi = lo + 1 < count ? lo + 1 : lo;
-        return (float)(sorted[lo] + (pos - lo) * (sorted[hi] - sorted[lo]));
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (float)((1 - w) * (double)sorted[lo] + w * (double)sorted[hi]);
     }
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> lowVec, Vector<T> highVec)

@@ -221,7 +221,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -260,7 +260,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -299,7 +299,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -333,7 +333,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -368,7 +368,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int cols = data.Columns;
         var below = new int[cols];
         var above = new int[cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -404,7 +404,7 @@ public class ThresholdClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int cols = data.Columns;
         var below = new int[cols];
         var above = new int[cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

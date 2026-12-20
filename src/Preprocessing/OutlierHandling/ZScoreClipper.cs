@@ -365,7 +365,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 int n = counts[c];
                 if (n == 0)
                 {
-                    Unsafe.Add(ref sDst, c) = double.NaN;
+                    Unsafe.Add(ref sDst, c) = 0.0; // NanColumnMoments: no observation -> std 0 (bounds stay inactive)
                     continue;
                 }
                 double mean = Unsafe.Add(ref mDst, c);
@@ -476,7 +476,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 int n = counts[c];
                 if (n == 0)
                 {
-                    Unsafe.Add(ref sDst, c) = float.NaN;
+                    Unsafe.Add(ref sDst, c) = 0f; // NanColumnMoments: no observation -> std 0 (bounds stay inactive)
                     continue;
                 }
                 double mean = means[c];
@@ -514,7 +514,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -558,7 +558,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -676,7 +676,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -712,7 +712,7 @@ public class ZScoreClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

@@ -141,6 +141,8 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _median = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
@@ -367,26 +369,31 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static double LinearQuantileDouble(double[] sorted, int count, double q)
     {
+        // Same form as the reference TensorNanQuantile (Linear): (1 - w) * x[floor] + w * x[ceil]. The weighted
+        // endpoints cannot overflow for finite inputs (the difference form overflows for opposite-sign extremes)
+        // and an integral position reads a single element (no 0 * Infinity from a neighbour).
         double pos = q * (count - 1);
-        int lo = (int)pos;
-        int hi = lo + 1 < count ? lo + 1 : lo;
-        double frac = pos - lo;
-        return sorted[lo] + frac * (sorted[hi] - sorted[lo]);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (1 - w) * sorted[lo] + w * sorted[hi];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float LinearQuantileFloat(float[] sorted, int count, double q)
     {
+        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does.
         double pos = q * (count - 1);
-        int lo = (int)pos;
-        int hi = lo + 1 < count ? lo + 1 : lo;
-        double frac = pos - lo;
-        return (float)(sorted[lo] + frac * (sorted[hi] - sorted[lo]));
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (float)((1 - w) * (double)sorted[lo] + w * (double)sorted[hi]);
     }
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> medVec, Vector<T> iqrVec, bool withCentering, bool withScaling, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, medVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(iqrVec, data.Columns, nameof(iqrVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
@@ -423,6 +430,7 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> medVec, Vector<T> iqrVec, bool withCentering, bool withScaling, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, medVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(iqrVec, data.Columns, nameof(iqrVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);

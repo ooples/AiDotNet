@@ -74,6 +74,8 @@ public class GlobalContrastScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _mean = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
@@ -253,7 +255,7 @@ public class GlobalContrastScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 int n = counts[c];
                 if (n == 0)
                 {
-                    Unsafe.Add(ref sDst, c) = double.NaN;
+                    Unsafe.Add(ref sDst, c) = 0.0; // as NanColumnMoments + HandleZerosInScale: no observation -> scale 0
                     continue;
                 }
                 double mean = Unsafe.Add(ref mDst, c);
@@ -348,7 +350,7 @@ public class GlobalContrastScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 int n = counts[c];
                 if (n == 0)
                 {
-                    Unsafe.Add(ref sDst, c) = float.NaN;
+                    Unsafe.Add(ref sDst, c) = 0f; // as NanColumnMoments + HandleZerosInScale: no observation -> scale 0
                     continue;
                 }
                 double mean = means[c];
@@ -374,12 +376,13 @@ public class GlobalContrastScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, int[] selectedCols, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(stdVec, data.Columns, nameof(stdVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         if (rows == 0 || cols == 0) return result;
 
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -422,12 +425,13 @@ public class GlobalContrastScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> meanVec, Vector<T> stdVec, int[] selectedCols, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, meanVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(stdVec, data.Columns, nameof(stdVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         if (rows == 0 || cols == 0) return result;
 
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

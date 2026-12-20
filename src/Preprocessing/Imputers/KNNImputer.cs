@@ -175,15 +175,21 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         bool missingIsNaN = double.IsNaN(_missingValue);
         double missingVal = _missingValue;
-        int kMax = _nNeighbors;
+        // Never more donors than fitted rows: nNeighbors may be int.MaxValue.
+        int kMax = Math.Min(_nNeighbors, nFit);
         bool distanceWeighted = _weights == KNNWeights.Distance;
 
-        double[] colMeans = ArrayPool<double>.Shared.Rent(numCols);
-        double[] dists = nFit > 0 ? ArrayPool<double>.Shared.Rent(nFit) : Array.Empty<double>();
-        double[] topDists = ArrayPool<double>.Shared.Rent(kMax);
-        double[] topVals = ArrayPool<double>.Shared.Rent(kMax);
+        // Donor scratch is rented only once a query row actually needs imputation (and nFit > 0); every
+        // successful rent is published to its local before the next one so the finally block returns it.
+        double[]? colMeans = null;
+        double[]? dists = null;
+        double[]? topDists = null;
+        double[]? topVals = null;
+        int[]? donorOrder = null;
+        DonorDistanceComparer? donorComparer = null;
         try
         {
+            colMeans = ArrayPool<double>.Shared.Rent(numCols);
             for (int c = 0; c < numCols; c++)
             {
                 double sum = 0.0;
@@ -224,6 +230,21 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     continue;
                 }
 
+                if (dists is null)
+                {
+                    dists = ArrayPool<double>.Shared.Rent(nFit);
+                    topDists = ArrayPool<double>.Shared.Rent(kMax);
+                    topVals = ArrayPool<double>.Shared.Rent(kMax);
+                    if (kMax > DonorInsertionLimit)
+                    {
+                        donorOrder = ArrayPool<int>.Shared.Rent(nFit);
+                        donorComparer = new DonorDistanceComparer(dists);
+                    }
+                }
+
+                double[] topD = topDists!;
+                double[] topV = topVals!;
+
                 // Compute nan_euclidean distances from query row r to all training rows
                 for (int f = 0; f < nFit; f++)
                 {
@@ -250,37 +271,61 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
 
                     int found = 0;
-                    for (int f = 0; f < nFit; f++)
+                    if (donorOrder is null)
                     {
-                        double d = dists[f];
-                        if (double.IsNaN(d)) continue;
-                        double fv = Unsafe.Add(ref fit, f * numCols + c);
-                        if (IsMissingDouble(fv, missingIsNaN, missingVal)) continue;
+                        // Small k: insertion into a sorted top-k (strict < keeps the lower row first on ties).
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            double d = dists[f];
+                            if (double.IsNaN(d)) continue;
+                            double fv = Unsafe.Add(ref fit, f * numCols + c);
+                            if (IsMissingDouble(fv, missingIsNaN, missingVal)) continue;
 
-                        if (found < kMax)
-                        {
-                            int pos = found;
-                            while (pos > 0 && d < topDists[pos - 1])
+                            if (found < kMax)
                             {
-                                topDists[pos] = topDists[pos - 1];
-                                topVals[pos] = topVals[pos - 1];
-                                pos--;
+                                int pos = found;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                                found++;
                             }
-                            topDists[pos] = d;
-                            topVals[pos] = fv;
-                            found++;
+                            else if (d < topD[kMax - 1])
+                            {
+                                int pos = kMax - 1;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                            }
                         }
-                        else if (d < topDists[kMax - 1])
+                    }
+                    else
+                    {
+                        // Large k: sort the usable donors by (distance, training row) - O(N log N) instead of
+                        // the O(N*k) insertion, with the same lower-row tie order as the reference StableOrder.
+                        int nCand = 0;
+                        for (int f = 0; f < nFit; f++)
                         {
-                            int pos = kMax - 1;
-                            while (pos > 0 && d < topDists[pos - 1])
-                            {
-                                topDists[pos] = topDists[pos - 1];
-                                topVals[pos] = topVals[pos - 1];
-                                pos--;
-                            }
-                            topDists[pos] = d;
-                            topVals[pos] = fv;
+                            if (double.IsNaN(dists[f])) continue;
+                            if (IsMissingDouble(Unsafe.Add(ref fit, f * numCols + c), missingIsNaN, missingVal)) continue;
+                            donorOrder[nCand++] = f;
+                        }
+                        Array.Sort(donorOrder, 0, nCand, donorComparer);
+                        found = Math.Min(nCand, kMax);
+                        for (int i = 0; i < found; i++)
+                        {
+                            int f = donorOrder[i];
+                            topD[i] = dists[f];
+                            topV[i] = Unsafe.Add(ref fit, f * numCols + c);
                         }
                     }
 
@@ -291,18 +336,18 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     else if (!distanceWeighted)
                     {
                         double sum = 0.0;
-                        for (int i = 0; i < found; i++) sum += topVals[i];
+                        for (int i = 0; i < found; i++) sum += topV[i];
                         Unsafe.Add(ref dst, rowOff + c) = sum / found;
                     }
                     else
                     {
-                        if (topDists[0] == 0.0)
+                        if (topD[0] == 0.0)
                         {
                             double sum = 0.0;
                             int zCnt = 0;
-                            for (int i = 0; i < found && topDists[i] == 0.0; i++)
+                            for (int i = 0; i < found && topD[i] == 0.0; i++)
                             {
-                                sum += topVals[i];
+                                sum += topV[i];
                                 zCnt++;
                             }
                             Unsafe.Add(ref dst, rowOff + c) = sum / zCnt;
@@ -313,8 +358,8 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                             double den = 0.0;
                             for (int i = 0; i < found; i++)
                             {
-                                double w = 1.0 / topDists[i];
-                                num += w * topVals[i];
+                                double w = 1.0 / topD[i];
+                                num += w * topV[i];
                                 den += w;
                             }
                             Unsafe.Add(ref dst, rowOff + c) = num / den;
@@ -325,10 +370,11 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(colMeans);
-            if (nFit > 0) ArrayPool<double>.Shared.Return(dists);
-            ArrayPool<double>.Shared.Return(topDists);
-            ArrayPool<double>.Shared.Return(topVals);
+            if (colMeans is not null) ArrayPool<double>.Shared.Return(colMeans);
+            if (dists is not null) ArrayPool<double>.Shared.Return(dists);
+            if (topDists is not null) ArrayPool<double>.Shared.Return(topDists);
+            if (topVals is not null) ArrayPool<double>.Shared.Return(topVals);
+            if (donorOrder is not null) ArrayPool<int>.Shared.Return(donorOrder);
         }
 
         return result;
@@ -352,15 +398,21 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         bool missingIsNaN = double.IsNaN(_missingValue);
         float missingVal = (float)_missingValue;
-        int kMax = _nNeighbors;
+        // Never more donors than fitted rows: nNeighbors may be int.MaxValue.
+        int kMax = Math.Min(_nNeighbors, nFit);
         bool distanceWeighted = _weights == KNNWeights.Distance;
 
-        double[] colMeans = ArrayPool<double>.Shared.Rent(numCols);
-        double[] dists = nFit > 0 ? ArrayPool<double>.Shared.Rent(nFit) : Array.Empty<double>();
-        double[] topDists = ArrayPool<double>.Shared.Rent(kMax);
-        double[] topVals = ArrayPool<double>.Shared.Rent(kMax);
+        // Donor scratch is rented only once a query row actually needs imputation (and nFit > 0); every
+        // successful rent is published to its local before the next one so the finally block returns it.
+        double[]? colMeans = null;
+        double[]? dists = null;
+        double[]? topDists = null;
+        double[]? topVals = null;
+        int[]? donorOrder = null;
+        DonorDistanceComparer? donorComparer = null;
         try
         {
+            colMeans = ArrayPool<double>.Shared.Rent(numCols);
             for (int c = 0; c < numCols; c++)
             {
                 double sum = 0.0;
@@ -401,6 +453,21 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     continue;
                 }
 
+                if (dists is null)
+                {
+                    dists = ArrayPool<double>.Shared.Rent(nFit);
+                    topDists = ArrayPool<double>.Shared.Rent(kMax);
+                    topVals = ArrayPool<double>.Shared.Rent(kMax);
+                    if (kMax > DonorInsertionLimit)
+                    {
+                        donorOrder = ArrayPool<int>.Shared.Rent(nFit);
+                        donorComparer = new DonorDistanceComparer(dists);
+                    }
+                }
+
+                double[] topD = topDists!;
+                double[] topV = topVals!;
+
                 for (int f = 0; f < nFit; f++)
                 {
                     int fOff = f * numCols;
@@ -426,37 +493,61 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
 
                     int found = 0;
-                    for (int f = 0; f < nFit; f++)
+                    if (donorOrder is null)
                     {
-                        double d = dists[f];
-                        if (double.IsNaN(d)) continue;
-                        float fv = Unsafe.Add(ref fit, f * numCols + c);
-                        if (IsMissingFloat(fv, missingIsNaN, missingVal)) continue;
+                        // Small k: insertion into a sorted top-k (strict < keeps the lower row first on ties).
+                        for (int f = 0; f < nFit; f++)
+                        {
+                            double d = dists[f];
+                            if (double.IsNaN(d)) continue;
+                            float fv = Unsafe.Add(ref fit, f * numCols + c);
+                            if (IsMissingFloat(fv, missingIsNaN, missingVal)) continue;
 
-                        if (found < kMax)
-                        {
-                            int pos = found;
-                            while (pos > 0 && d < topDists[pos - 1])
+                            if (found < kMax)
                             {
-                                topDists[pos] = topDists[pos - 1];
-                                topVals[pos] = topVals[pos - 1];
-                                pos--;
+                                int pos = found;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                                found++;
                             }
-                            topDists[pos] = d;
-                            topVals[pos] = fv;
-                            found++;
+                            else if (d < topD[kMax - 1])
+                            {
+                                int pos = kMax - 1;
+                                while (pos > 0 && d < topD[pos - 1])
+                                {
+                                    topD[pos] = topD[pos - 1];
+                                    topV[pos] = topV[pos - 1];
+                                    pos--;
+                                }
+                                topD[pos] = d;
+                                topV[pos] = fv;
+                            }
                         }
-                        else if (d < topDists[kMax - 1])
+                    }
+                    else
+                    {
+                        // Large k: sort the usable donors by (distance, training row) - O(N log N) instead of
+                        // the O(N*k) insertion, with the same lower-row tie order as the reference StableOrder.
+                        int nCand = 0;
+                        for (int f = 0; f < nFit; f++)
                         {
-                            int pos = kMax - 1;
-                            while (pos > 0 && d < topDists[pos - 1])
-                            {
-                                topDists[pos] = topDists[pos - 1];
-                                topVals[pos] = topVals[pos - 1];
-                                pos--;
-                            }
-                            topDists[pos] = d;
-                            topVals[pos] = fv;
+                            if (double.IsNaN(dists[f])) continue;
+                            if (IsMissingFloat(Unsafe.Add(ref fit, f * numCols + c), missingIsNaN, missingVal)) continue;
+                            donorOrder[nCand++] = f;
+                        }
+                        Array.Sort(donorOrder, 0, nCand, donorComparer);
+                        found = Math.Min(nCand, kMax);
+                        for (int i = 0; i < found; i++)
+                        {
+                            int f = donorOrder[i];
+                            topD[i] = dists[f];
+                            topV[i] = Unsafe.Add(ref fit, f * numCols + c);
                         }
                     }
 
@@ -467,18 +558,18 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     else if (!distanceWeighted)
                     {
                         double sum = 0.0;
-                        for (int i = 0; i < found; i++) sum += topVals[i];
+                        for (int i = 0; i < found; i++) sum += topV[i];
                         Unsafe.Add(ref dst, rowOff + c) = (float)(sum / found);
                     }
                     else
                     {
-                        if (topDists[0] == 0.0)
+                        if (topD[0] == 0.0)
                         {
                             double sum = 0.0;
                             int zCnt = 0;
-                            for (int i = 0; i < found && topDists[i] == 0.0; i++)
+                            for (int i = 0; i < found && topD[i] == 0.0; i++)
                             {
-                                sum += topVals[i];
+                                sum += topV[i];
                                 zCnt++;
                             }
                             Unsafe.Add(ref dst, rowOff + c) = (float)(sum / zCnt);
@@ -489,8 +580,8 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                             double den = 0.0;
                             for (int i = 0; i < found; i++)
                             {
-                                double w = 1.0 / topDists[i];
-                                num += w * topVals[i];
+                                double w = 1.0 / topD[i];
+                                num += w * topV[i];
                                 den += w;
                             }
                             Unsafe.Add(ref dst, rowOff + c) = (float)(num / den);
@@ -501,13 +592,34 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
         finally
         {
-            ArrayPool<double>.Shared.Return(colMeans);
-            if (nFit > 0) ArrayPool<double>.Shared.Return(dists);
-            ArrayPool<double>.Shared.Return(topDists);
-            ArrayPool<double>.Shared.Return(topVals);
+            if (colMeans is not null) ArrayPool<double>.Shared.Return(colMeans);
+            if (dists is not null) ArrayPool<double>.Shared.Return(dists);
+            if (topDists is not null) ArrayPool<double>.Shared.Return(topDists);
+            if (topVals is not null) ArrayPool<double>.Shared.Return(topVals);
+            if (donorOrder is not null) ArrayPool<int>.Shared.Return(donorOrder);
         }
 
         return result;
+    }
+
+    /// <summary>Largest k for which the direct path keeps the O(N*k) insertion top-k; above it donors are sorted.</summary>
+    private const int DonorInsertionLimit = 32;
+
+    /// <summary>Orders training-row indices by (distance, row index): the reference StableOrder tie rule.</summary>
+    private sealed class DonorDistanceComparer : IComparer<int>
+    {
+        private readonly double[] _distances;
+
+        public DonorDistanceComparer(double[] distances) => _distances = distances;
+
+        public int Compare(int x, int y)
+        {
+            double dx = _distances[x];
+            double dy = _distances[y];
+            if (dx < dy) return -1;
+            if (dx > dy) return 1;
+            return x.CompareTo(y);
+        }
     }
 
     private static bool IsMissingDouble(double value, bool missingIsNaN, double missingVal) =>
@@ -572,13 +684,28 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x0 = Engine.TensorWhere(missing, new Tensor<double>(x.Shape.ToArray()), x);
         var f0 = Engine.TensorWhere(fitMissing, new Tensor<double>(fit.Shape.ToArray()), fit);
 
-        // sum present(a)present(b)(a - b)^2 = (a0^2) . present(b) + present(a) . (b0^2) - 2 a0 . b0
-        var sumSq = Engine.TensorAdd(
-            Engine.TensorMatMul(Engine.TensorSquare(x0), Engine.TensorTranspose(fitPresent)),
-            Engine.TensorMatMul(present, Engine.TensorTranspose(Engine.TensorSquare(f0))));
-        sumSq = Engine.TensorSubtract(
-            sumSq, Engine.TensorMultiplyScalar(Engine.TensorMatMul(x0, Engine.TensorTranspose(f0)), 2.0));
-        sumSq = Engine.TensorMax(sumSq, zero);
+        // sum over coordinates present in both of (a - b)^2, accumulated from per-coordinate differences in
+        // coordinate order. The a^2 + b^2 - 2ab expansion cancels catastrophically when large shared
+        // coordinates dominate (e.g. 2^30 offsets), which picked different donors than the direct CPU path.
+        int queries = x.Shape[0];
+        int trainRows = fit.Shape[0];
+        int p = x.Shape[1];
+        var pairShape = new[] { queries, trainRows };
+        var zeros = new Tensor<double>(pairShape);
+        var sumSq = new Tensor<double>(pairShape);
+        for (int c = 0; c < p; c++)
+        {
+            var a = Engine.TensorBroadcastTo(Engine.TensorSlice(x0, new[] { 0, c }, new[] { queries, 1 }), pairShape);
+            var b = Engine.TensorBroadcastTo(
+                Engine.Reshape(Engine.TensorSlice(f0, new[] { 0, c }, new[] { trainRows, 1 }), new[] { 1, trainRows }), pairShape);
+            var bothPresent = Engine.TensorMultiply(
+                Engine.TensorBroadcastTo(Engine.TensorSlice(present, new[] { 0, c }, new[] { queries, 1 }), pairShape),
+                Engine.TensorBroadcastTo(
+                    Engine.Reshape(Engine.TensorSlice(fitPresent, new[] { 0, c }, new[] { trainRows, 1 }), new[] { 1, trainRows }),
+                    pairShape));
+            var diff = Engine.TensorSubtract(a, b);
+            sumSq = Engine.TensorAdd(sumSq, Engine.TensorWhere(bothPresent, Engine.TensorMultiply(diff, diff), zeros));
+        }
 
         var count = Engine.TensorMatMul(present, Engine.TensorTranspose(fitPresent));
         var noOverlap = Engine.TensorEquals(count, zero);

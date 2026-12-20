@@ -70,6 +70,8 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _shift = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
@@ -232,8 +234,10 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int col = selectedCols[i];
                 selected[col] = true;
-                mins[col] = double.MaxValue;
-                maxs[col] = double.MinValue;
+                // NaN = no observation yet, so the first non-NaN value (even an infinity) seeds the extrema,
+                // as NanColumnMin / NanColumnMax do; the finite sentinels apply only to an all-NaN column.
+                mins[col] = double.NaN;
+                maxs[col] = double.NaN;
             }
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
@@ -246,8 +250,8 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double v = Unsafe.Add(ref src, rowOff + c);
                     if (!double.IsNaN(v))
                     {
-                        if (v < mins[c]) mins[c] = v;
-                        if (v > maxs[c]) maxs[c] = v;
+                        if (v < mins[c] || double.IsNaN(mins[c])) mins[c] = v;
+                        if (v > maxs[c] || double.IsNaN(maxs[c])) maxs[c] = v;
                     }
                 }
             }
@@ -255,8 +259,8 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             for (int c = 0; c < cols; c++)
             {
                 if (!selected[c]) continue;
-                double min = mins[c];
-                double max = maxs[c];
+                double min = double.IsNaN(mins[c]) ? double.MaxValue : mins[c];
+                double max = double.IsNaN(maxs[c]) ? double.MinValue : maxs[c];
                 double sh = min > 0.0 ? 0.0 : -min + 1.0;
                 double lm = Math.Log(min + sh);
                 double lr = Math.Log(max + sh) - lm;
@@ -305,8 +309,10 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int col = selectedCols[i];
                 selected[col] = true;
-                mins[col] = float.MaxValue;
-                maxs[col] = float.MinValue;
+                // NaN = no observation yet, so the first non-NaN value (even an infinity) seeds the extrema,
+                // as NanColumnMin / NanColumnMax do; the finite sentinels apply only to an all-NaN column.
+                mins[col] = float.NaN;
+                maxs[col] = float.NaN;
             }
 
             ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
@@ -319,8 +325,8 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float v = Unsafe.Add(ref src, rowOff + c);
                     if (!float.IsNaN(v))
                     {
-                        if (v < mins[c]) mins[c] = v;
-                        if (v > maxs[c]) maxs[c] = v;
+                        if (v < mins[c] || float.IsNaN(mins[c])) mins[c] = v;
+                        if (v > maxs[c] || float.IsNaN(maxs[c])) maxs[c] = v;
                     }
                 }
             }
@@ -328,8 +334,8 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             for (int c = 0; c < cols; c++)
             {
                 if (!selected[c]) continue;
-                float min = mins[c];
-                float max = maxs[c];
+                float min = float.IsNaN(mins[c]) ? float.MaxValue : mins[c];
+                float max = float.IsNaN(maxs[c]) ? float.MinValue : maxs[c];
                 float sh = min > 0f ? 0f : -min + 1f;
                 float lm = (float)Math.Log(min + sh);
                 float lr = (float)Math.Log(max + sh) - lm;
@@ -353,10 +359,12 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(logMinVec, data.Columns, nameof(logMinVec));
+        PreprocessingFastPath.EnsureParameterWidth(logRangeVec, data.Columns, nameof(logRangeVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -404,10 +412,12 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(logMinVec, data.Columns, nameof(logMinVec));
+        PreprocessingFastPath.EnsureParameterWidth(logRangeVec, data.Columns, nameof(logRangeVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -455,10 +465,12 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(logMinVec, data.Columns, nameof(logMinVec));
+        PreprocessingFastPath.EnsureParameterWidth(logRangeVec, data.Columns, nameof(logRangeVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -498,10 +510,12 @@ public class LogScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> logMinVec, Vector<T> logRangeVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(logMinVec, data.Columns, nameof(logMinVec));
+        PreprocessingFastPath.EnsureParameterWidth(logRangeVec, data.Columns, nameof(logRangeVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

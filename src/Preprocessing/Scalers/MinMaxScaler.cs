@@ -112,6 +112,8 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _dataMin = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
@@ -242,8 +244,10 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int col = selectedCols[i];
                 selected[col] = true;
-                Unsafe.Add(ref minDst, col) = double.MaxValue;
-                Unsafe.Add(ref maxDst, col) = double.MinValue;
+                // NaN = no observation yet, so the first non-NaN value (even an infinity) seeds the extrema,
+                // as NanColumnMin / NanColumnMax do; the finite sentinels apply only to an all-NaN column.
+                Unsafe.Add(ref minDst, col) = double.NaN;
+                Unsafe.Add(ref maxDst, col) = double.NaN;
             }
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
@@ -256,10 +260,19 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double v = Unsafe.Add(ref src, rowOff + c);
                     if (!double.IsNaN(v))
                     {
-                        if (v < Unsafe.Add(ref minDst, c)) Unsafe.Add(ref minDst, c) = v;
-                        if (v > Unsafe.Add(ref maxDst, c)) Unsafe.Add(ref maxDst, c) = v;
+                        ref double mn = ref Unsafe.Add(ref minDst, c);
+                        ref double mx = ref Unsafe.Add(ref maxDst, c);
+                        if (v < mn || double.IsNaN(mn)) mn = v;
+                        if (v > mx || double.IsNaN(mx)) mx = v;
                     }
                 }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                if (double.IsNaN(Unsafe.Add(ref minDst, c))) Unsafe.Add(ref minDst, c) = double.MaxValue;
+                if (double.IsNaN(Unsafe.Add(ref maxDst, c))) Unsafe.Add(ref maxDst, c) = double.MinValue;
             }
         }
         finally
@@ -293,8 +306,10 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int col = selectedCols[i];
                 selected[col] = true;
-                Unsafe.Add(ref minDst, col) = float.MaxValue;
-                Unsafe.Add(ref maxDst, col) = float.MinValue;
+                // NaN = no observation yet, so the first non-NaN value (even an infinity) seeds the extrema,
+                // as NanColumnMin / NanColumnMax do; the finite sentinels apply only to an all-NaN column.
+                Unsafe.Add(ref minDst, col) = float.NaN;
+                Unsafe.Add(ref maxDst, col) = float.NaN;
             }
 
             ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
@@ -307,10 +322,19 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float v = Unsafe.Add(ref src, rowOff + c);
                     if (!float.IsNaN(v))
                     {
-                        if (v < Unsafe.Add(ref minDst, c)) Unsafe.Add(ref minDst, c) = v;
-                        if (v > Unsafe.Add(ref maxDst, c)) Unsafe.Add(ref maxDst, c) = v;
+                        ref float mn = ref Unsafe.Add(ref minDst, c);
+                        ref float mx = ref Unsafe.Add(ref maxDst, c);
+                        if (v < mn || float.IsNaN(mn)) mn = v;
+                        if (v > mx || float.IsNaN(mx)) mx = v;
                     }
                 }
+            }
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c]) continue;
+                if (float.IsNaN(Unsafe.Add(ref minDst, c))) Unsafe.Add(ref minDst, c) = float.MaxValue;
+                if (float.IsNaN(Unsafe.Add(ref maxDst, c))) Unsafe.Add(ref maxDst, c) = float.MinValue;
             }
         }
         finally
@@ -325,6 +349,7 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> dataMin, Vector<T> dataMax, int[] selectedCols, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, dataMin.Length);
+        PreprocessingFastPath.EnsureParameterWidth(dataMax, data.Columns, nameof(dataMax));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
@@ -387,6 +412,7 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> dataMin, Vector<T> dataMax, int[] selectedCols, bool inverse)
     {
         ScalerTensorOps.EnsureColumnCount(data, dataMin.Length);
+        PreprocessingFastPath.EnsureParameterWidth(dataMax, data.Columns, nameof(dataMax));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);

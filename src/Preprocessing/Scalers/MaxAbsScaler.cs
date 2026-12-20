@@ -68,6 +68,8 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _maxAbs = ScalerTensorOps.FilledVector(numColumns, NumOps.One);

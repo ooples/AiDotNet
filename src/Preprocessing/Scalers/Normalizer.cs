@@ -105,6 +105,8 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (numRows == 0 || numColumns == 0)
         {
             return new Matrix<T>(numRows, numColumns);
@@ -174,7 +176,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
 
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
@@ -258,7 +260,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
 
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try

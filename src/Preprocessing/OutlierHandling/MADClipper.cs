@@ -456,14 +456,16 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private static double LinearMedianDouble(double[] sorted, int count)
     {
         int mid = count >> 1;
-        return (count & 1) == 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+        // Weighted endpoints as in the reference TensorNanQuantile: the sum form overflows for two MaxValue entries.
+        return (count & 1) == 1 ? sorted[mid] : 0.5 * sorted[mid - 1] + 0.5 * sorted[mid];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float LinearMedianFloat(float[] sorted, int count)
     {
         int mid = count >> 1;
-        return (count & 1) == 1 ? sorted[mid] : 0.5f * (sorted[mid - 1] + sorted[mid]);
+        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does (no float overflow).
+        return (count & 1) == 1 ? sorted[mid] : (float)(0.5 * sorted[mid - 1] + 0.5 * (double)sorted[mid]);
     }
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> lowVec, Vector<T> highVec, int[] selectedCols)
@@ -471,7 +473,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -515,7 +517,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -579,7 +581,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     Unsafe.Add(ref dst, rowOff + c) = active[c]
-                        ? ModifiedZScoreConstant * (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref dRef, c)
+                        ? (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref dRef, c) * ModifiedZScoreConstant
                         : 0.0;
                 }
             }
@@ -617,7 +619,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     Unsafe.Add(ref dst, rowOff + c) = active[c]
-                        ? k * (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref dRef, c)
+                        ? (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref dRef, c) * k
                         : 0f;
                 }
             }
@@ -634,7 +636,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -670,7 +672,7 @@ public class MADClipper<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new bool[rows, cols];
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

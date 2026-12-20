@@ -85,6 +85,8 @@ public class LogMeanVarianceScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _shift = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
@@ -475,10 +477,12 @@ public class LogMeanVarianceScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> lmVec, Vector<T> lsVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(lmVec, data.Columns, nameof(lmVec));
+        PreprocessingFastPath.EnsureParameterWidth(lsVec, data.Columns, nameof(lsVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -527,10 +531,12 @@ public class LogMeanVarianceScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> lmVec, Vector<T> lsVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(lmVec, data.Columns, nameof(lmVec));
+        PreprocessingFastPath.EnsureParameterWidth(lsVec, data.Columns, nameof(lsVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -579,10 +585,12 @@ public class LogMeanVarianceScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, Vector<T> shiftVec, Vector<T> lmVec, Vector<T> lsVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(lmVec, data.Columns, nameof(lmVec));
+        PreprocessingFastPath.EnsureParameterWidth(lsVec, data.Columns, nameof(lsVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -622,10 +630,12 @@ public class LogMeanVarianceScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, Vector<T> shiftVec, Vector<T> lmVec, Vector<T> lsVec, int[] selectedCols)
     {
+        PreprocessingFastPath.EnsureParameterWidth(lmVec, data.Columns, nameof(lmVec));
+        PreprocessingFastPath.EnsureParameterWidth(lsVec, data.Columns, nameof(lsVec));
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

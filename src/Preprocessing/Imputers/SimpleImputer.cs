@@ -312,8 +312,8 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     {
                         double pos = 0.5 * (count - 1);
                         int lo = (int)pos;
-                        int hi = lo + 1 < count ? lo + 1 : lo;
-                        Unsafe.Add(ref dst, col) = buf[lo] + (pos - lo) * (buf[hi] - buf[lo]);
+                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form: (1 - w) * x[floor] + w * x[ceil]
+                        Unsafe.Add(ref dst, col) = (1 - (pos - lo)) * buf[lo] + (pos - lo) * buf[hi];
                     }
                     else
                     {
@@ -439,8 +439,8 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     {
                         double pos = 0.5 * (count - 1);
                         int lo = (int)pos;
-                        int hi = lo + 1 < count ? lo + 1 : lo;
-                        Unsafe.Add(ref dst, col) = (float)(buf[lo] + (pos - lo) * (buf[hi] - buf[lo]));
+                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form, evaluated in double
+                        Unsafe.Add(ref dst, col) = (float)((1 - (pos - lo)) * (double)buf[lo] + (pos - lo) * (double)buf[hi]);
                     }
                     else
                     {
@@ -489,7 +489,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {
@@ -528,7 +528,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = selectedCols.Length == cols;
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
         bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
         try
         {

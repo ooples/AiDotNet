@@ -131,15 +131,28 @@ public class MissingIndicator<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numOutputCols);
         }
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            if (typeof(T) == typeof(double))
+            // The typed gathers index rows unchecked, so they run on a private copy of the (publicly mutable)
+            // fitted indices whose every entry was validated against this input's width. Any out-of-range
+            // index takes the reference path, which raises its managed exception as before.
+            int[] features = (int[])_featuresWithMissing.Clone();
+            bool inRange = true;
+            for (int j = 0; j < features.Length; j++)
             {
-                return TransformCoreDouble(data, _featuresWithMissing, _missingValue);
+                if ((uint)features[j] >= (uint)data.Columns)
+                {
+                    inRange = false;
+                    break;
+                }
             }
-            if (typeof(T) == typeof(float))
+
+            if (inRange)
             {
-                return TransformCoreFloat(data, _featuresWithMissing, (float)_missingValue);
+                return typeof(T) == typeof(double)
+                    ? TransformCoreDouble(data, features, _missingValue)
+                    : TransformCoreFloat(data, features, (float)_missingValue);
             }
         }
 

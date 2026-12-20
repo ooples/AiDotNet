@@ -237,6 +237,8 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (numRows == 0 || numColumns == 0)
         {
             return new Matrix<T>(numRows, numColumns);
@@ -331,20 +333,25 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (numRows == 0 || numColumns == 0)
         {
             return new Matrix<T>(numRows, numColumns);
         }
 
-        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
-            if (typeof(T) == typeof(double))
+            int[] selectedCols = GetColumnsToProcess(numColumns);
+            // The typed inverses read edges[lo] unchecked with lo clamped only to nBins - 1. Fitted edges always
+            // have nBins + 1 entries, but BinEdges is a public mutable list: a shortened non-empty array takes
+            // the reference path, which reports the bad index through its managed checks.
+            if (EdgesCoverBins(_binEdges, selectedCols, _nBins))
             {
-                return InverseTransformCoreDouble(data, _binEdges, GetColumnsToProcess(numColumns), _nBins, _encode);
-            }
-            if (typeof(T) == typeof(float))
-            {
-                return InverseTransformCoreFloat(data, _binEdges, GetColumnsToProcess(numColumns), _nBins, _encode);
+                return typeof(T) == typeof(double)
+                    ? InverseTransformCoreDouble(data, _binEdges, selectedCols, _nBins, _encode)
+                    : InverseTransformCoreFloat(data, _binEdges, selectedCols, _nBins, _encode);
             }
         }
 
@@ -551,6 +558,30 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return result;
     }
 
+    /// <summary>
+    /// True when every selected column's edge array is empty (pass-through) or long enough for every bin code the
+    /// typed inverse can produce (0..nBins - 1).
+    /// </summary>
+    private static bool EdgesCoverBins(List<T[]> binEdges, int[] selectedCols, int nBins)
+    {
+        for (int i = 0; i < selectedCols.Length; i++)
+        {
+            int col = selectedCols[i];
+            if ((uint)col >= (uint)binEdges.Count)
+            {
+                return false;
+            }
+
+            var edges = binEdges[col];
+            if (edges is null || (edges.Length > 0 && edges.Length < nBins))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)
     {
         int rows = data.Rows;
@@ -591,9 +622,9 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     int idx = r * cols + c;
                     double v = Unsafe.Add(ref src, idx);
                     double bVal = encode == EncodeMode.Ordinal ? Math.Truncate(v) : Math.Round(v * maxBin);
-                    int lo = double.IsNaN(bVal) ? 0 : (int)bVal;
-                    if (lo < 0) lo = 0;
-                    else if (lo > maxBin) lo = maxBin;
+                    // Clamp in double before the cast, as the reference TensorClamp does: an out-of-range code
+                    // (e.g. +Infinity) converts to int.MinValue before .NET 9 and would select bin 0.
+                    int lo = double.IsNaN(bVal) || bVal <= 0.0 ? 0 : bVal >= maxBin ? maxBin : (int)bVal;
                     int hi = lo + 1 <= maxEdge ? lo + 1 : maxEdge;
                     Unsafe.Add(ref dst, idx) = 0.5 * (Unsafe.Add(ref edges, lo) + Unsafe.Add(ref edges, hi));
                 }
@@ -646,9 +677,9 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     int idx = r * cols + c;
                     float v = Unsafe.Add(ref src, idx);
                     double bVal = encode == EncodeMode.Ordinal ? Math.Truncate(v) : Math.Round(v * maxBin);
-                    int lo = double.IsNaN(bVal) ? 0 : (int)bVal;
-                    if (lo < 0) lo = 0;
-                    else if (lo > maxBin) lo = maxBin;
+                    // Clamp in double before the cast, as the reference TensorClamp does: an out-of-range code
+                    // (e.g. +Infinity) converts to int.MinValue before .NET 9 and would select bin 0.
+                    int lo = double.IsNaN(bVal) || bVal <= 0.0 ? 0 : bVal >= maxBin ? maxBin : (int)bVal;
                     int hi = lo + 1 <= maxEdge ? lo + 1 : maxEdge;
                     Unsafe.Add(ref dst, idx) = 0.5f * (Unsafe.Add(ref edges, lo) + Unsafe.Add(ref edges, hi));
                 }

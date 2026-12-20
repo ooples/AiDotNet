@@ -64,6 +64,8 @@ public class DecimalScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
         if (data.Rows == 0 || numColumns == 0)
         {
             _scale = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
@@ -199,12 +201,12 @@ public class DecimalScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     Unsafe.Add(ref dst, c) = 1.0;
                     continue;
                 }
-                double exp = Math.Floor(Math.Log10(m)) + 1.0;
-                if (exp < 0.0) exp = 0.0;
+                // Smallest power of ten (>= 10^0) strictly above m. Start from floor(log10 m) and step up: when
+                // Math.Log10 rounds up just below 1e308, floor + 1 would overflow Math.Pow to +Infinity although
+                // 1e308 is the answer. Stepping stops at +Infinity only when the power is not representable.
+                double exp = Math.Max(0.0, Math.Floor(Math.Log10(m)));
                 double scale = Math.Pow(10.0, exp);
-                if (m >= scale) scale *= 10.0;
-                double lower = scale / 10.0;
-                if (m < lower && lower >= 1.0) scale = lower;
+                while (m >= scale && !double.IsPositiveInfinity(scale)) scale *= 10.0;
                 Unsafe.Add(ref dst, c) = scale;
             }
         }
