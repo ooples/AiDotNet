@@ -237,7 +237,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
         }
         var logits = perImage.Count == 1 ? perImage[0] : Engine.TensorConcatenate(perImage.ToArray(), 0);
         // A recorded reshape, so an unbatched output stays on the autodiff tape.
-        return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.Skip(1).ToArray());
+        return hasBatch ? logits : Engine.Reshape(logits, logits.Shape.ToArray().Skip(1).ToArray());
     }
 
     /// <inheritdoc />
