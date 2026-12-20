@@ -74,7 +74,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ResearchPaper("Universal Instance Perception as Object Discovery and Retrieval", "https://arxiv.org/abs/2303.06674", Year = 2023, Authors = "Yan et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, WeightDecay = 0.05,
                 Source = "Yan et al. 2023: AdamW with a weight decay of 0.05. No learning rate is declared because the paper states none in its training description.")]
-public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>
+public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UNINEXTOptions _options;
 
@@ -89,6 +89,10 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>
     private readonly Common.MaskDinoNetworkConfiguration _configuration;
     private Common.MaskDinoNetwork<T>? _network;
     private bool _lazyShapesResolved;
+    // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
+    // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
+    private readonly ILossFunction<T>? _lossFunction;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
 
     #endregion
 
@@ -151,6 +155,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>
         _numQueries = options.NumQueries;
         _modelSize = options.ModelSize;
 
+        _lossFunction = lossFunction;
         _configuration = CreateConfiguration(options, _height, _width, _channels);
         InitializeLayers();
     }
@@ -276,6 +281,43 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>
         if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureLayerRandomSeedsWired();
         return Forward(input);
+    }
+
+    /// <summary>
+    /// Trains with UNINEXT's Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
+    /// output, the initial queries and every decoder layer) when no loss function was given.
+    /// </summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.MaskDinoSetLoss.Loss(network.Forward(batched, encoderOutput: true), target, _options.NumClasses, _options.IgnoreIndex,
+            Common.MaskDinoLossWeights.Uninext);
+    }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective a training step minimizes: the set-prediction loss, or the configured loss when one was given.</summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return SetPredictionLoss(input, target).ToArray()[0];
     }
 
     /// <summary>

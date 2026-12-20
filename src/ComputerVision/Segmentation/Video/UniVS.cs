@@ -74,7 +74,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.9, 0.95],
                 Source = "UniVS (Li et al. 2024) builds its segmentation network and solver on Mask2Former (Cheng et al. 2022, Sec. 4): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, the rate decayed by a factor of 10 at 0.9 and 0.95 fractions of the total training steps.")]
-public partial class UniVS<T> : Common.VideoSegmentationBase<T>
+public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UniVSOptions _options;
 
@@ -87,7 +87,10 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     private readonly Common.Mask2FormerNetworkConfiguration _configuration;
     private Common.Mask2FormerNetwork<T>? _network;
     // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
+    // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
+    private readonly ILossFunction<T>? _lossFunction;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     private bool _lazyShapesWarmed;
     #endregion
 
@@ -122,7 +125,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     {
         _options = options; Options = _options;
         _modelSize = _options.ModelSize;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
         // Materialize every lazy conv/BN layer up front (one real eval-mode forward). DeepCopy /
@@ -270,6 +273,23 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
+    }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The objective a training step minimizes: the set-prediction loss (Hungarian-matched class cross-entropy, mask
+    /// BCE and Dice over every decoder layer), or the configured loss when one was given.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new NoGradScope<T>();
+        return SetPredictionLoss(input, target).ToArray()[0];
     }
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
