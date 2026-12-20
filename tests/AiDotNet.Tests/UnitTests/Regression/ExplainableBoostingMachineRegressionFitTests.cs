@@ -239,5 +239,54 @@ public class ExplainableBoostingMachineRegressionFitTests
 
         foreach (double p in Predict(model, x)) Assert.Equal(0.0, p, 12);
     }
-}
 
+    /// <summary>
+    /// The bag intercepts are averaged without first summing them: fourteen bags whose intercept is near the largest
+    /// double sum to infinity, and every prediction became infinite.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void BagIntercepts_near_the_largest_double_average_to_a_finite_value()
+    {
+        var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+        {
+            Seed = 1,
+            OuterBags = 14,
+            CyclicTraining = false,
+            NumberOfOuterIterations = 5,
+            DetectInteractions = false
+        });
+        model.Train(new Matrix<double>(new double[,] { { 0 } }), new Vector<double>(new[] { 1e308 }));
+
+        double prediction = Predict(model, new Matrix<double>(new double[,] { { 0 } }))[0];
+        Assert.False(double.IsInfinity(prediction) || double.IsNaN(prediction), $"prediction {prediction}");
+        Assert.Equal(1.0, prediction / 1e308, 9);
+    }
+
+    /// <summary>
+    /// With no validation split, a cyclic feature order and no row subsampling, every outer bag is the same fit, so the
+    /// model fits it once: the predictions equal those of a single bag.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Identical_outer_bags_give_the_single_bag_fit()
+    {
+        var (x, y) = Smooth(new ReferenceLcg(17), 200);
+        ExplainableBoostingMachineRegression<double> Fit(int bags)
+        {
+            var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+            {
+                Seed = 3,
+                OuterBags = bags,
+                EarlyStoppingRounds = null,
+                CyclicTraining = true,
+                SubsampleRatio = 1.0,
+                NumberOfOuterIterations = 50
+            });
+            model.Train(x, new Vector<double>(y));
+            return model;
+        }
+
+        Assert.Equal(Predict(Fit(1), x), Predict(Fit(14), x));
+    }
+}

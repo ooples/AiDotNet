@@ -173,7 +173,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <see cref="ExplainableBoostingMachineOptions.OuterBags"/> boosting runs (14 by default). With
     /// <see cref="ExplainableBoostingMachineOptions.EarlyStoppingRounds"/> set (100 by default), each run holds out its
     /// own random <see cref="ExplainableBoostingMachineOptions.ValidationFraction"/> share of the rows (0.15), stops once
-    /// that many rounds bring no improvement of the held-out mean squared error, and keeps its best model.
+    /// that many rounds bring no improvement of the held-out mean squared error, and keeps its best model. When nothing
+    /// random separates the bags (no validation split, cyclic feature order and no row subsampling), a single run is
+    /// fitted, since every bag would repeat it.
     /// </para>
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
@@ -182,6 +184,13 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         int n = x.Rows;
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         int bags = Math.Max(1, _options.OuterBags);
+
+        // The bags differ only through their validation splits, shuffled feature orders and row subsamples. Without
+        // any of those every bag repeats the same fit from the same rows, so one run gives the same average.
+        if (ValidationCount(n) == 0 && _options.CyclicTraining && _options.SubsampleRatio >= 1.0)
+        {
+            bags = 1;
+        }
 
         // The bin edges come from every row, as in InterpretML, which bins once before it draws the outer bags'
         // validation splits (each bag holds out different rows, so no one split may shape the shared bins).
@@ -222,7 +231,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
         }
 
-        double intercept = bagIntercepts.Average();
+        // Each intercept is divided before the sum, so bag intercepts near the largest double do not overflow it.
+        double intercept = bagIntercepts.Sum(bagIntercept => bagIntercept / bags);
 
         // ---- pairwise interactions ----------------------------------------------------------------------------------
         var pairs = new List<(int F1, int F2)>();
@@ -642,11 +652,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     private (int[] Train, int[] Validation) SplitRows(int n, Random random)
     {
         var all = Enumerable.Range(0, n).ToArray();
-        int rounds = _options.EarlyStoppingRounds ?? 0;
-        double fraction = _options.ValidationFraction;
-        int validationCount = rounds > 0 && fraction > 0 && fraction < 1 && n >= 2
-            ? Math.Min(n - 1, Math.Max(1, (int)Math.Floor(n * fraction)))
-            : 0;
+        int validationCount = ValidationCount(n);
         if (validationCount == 0)
         {
             return (all, Array.Empty<int>());
@@ -656,6 +662,16 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         var validation = all.Take(validationCount).OrderBy(i => i).ToArray();
         var train = all.Skip(validationCount).OrderBy(i => i).ToArray();
         return (train, validation);
+    }
+
+    /// <summary>The number of rows each outer bag holds out for early stopping: none when early stopping is off.</summary>
+    private int ValidationCount(int n)
+    {
+        int rounds = _options.EarlyStoppingRounds ?? 0;
+        double fraction = _options.ValidationFraction;
+        return rounds > 0 && fraction > 0 && fraction < 1 && n >= 2
+            ? Math.Min(n - 1, Math.Max(1, (int)Math.Floor(n * fraction)))
+            : 0;
     }
 
     /// <summary>
