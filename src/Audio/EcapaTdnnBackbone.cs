@@ -130,6 +130,24 @@ internal sealed class EcapaTdnnBackbone<T>
     /// <summary>The encoder's layers, in a fixed order, for the owning model to publish.</summary>
     public IReadOnlyList<ILayer<T>> Layers => _layers;
 
+    /// <summary>
+    /// The fewest frames a SpeechBrain-layout encoder with these kernels and dilations accepts: each "same"
+    /// convolution reflects <c>dilation * (kernel - 1) / 2</c> frames, which needs more frames than that.
+    /// Shape probes use at least this many frames.
+    /// </summary>
+    internal static int MinimumFrames(int[] kernelSizes, int[] dilations)
+    {
+        if (kernelSizes is null) throw new ArgumentNullException(nameof(kernelSizes));
+        if (dilations is null) throw new ArgumentNullException(nameof(dilations));
+        int pad = 0;
+        for (int i = 0; i < Math.Min(kernelSizes.Length, dilations.Length); i++)
+            pad = Math.Max(pad, dilations[i] * (kernelSizes[i] - 1) / 2);
+        return pad + 1;
+    }
+
+    // The frame count of the shape probes: eight, or more where a dilated convolution's reflection needs it.
+    private int ProbeFrames => _sparkLayout ? 8 : Math.Max(8, MinimumFrames(_kernelSizes, _dilations));
+
     /// <summary>Loads the frame encoder under Spark-TTS's original ECAPA names.</summary>
     internal void LoadSparkFrameWeights(Func<string, int[], double[]> read, int featureDimension) =>
         LoadSparkFrameWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), featureDimension);
@@ -163,7 +181,7 @@ internal sealed class EcapaTdnnBackbone<T>
         if (_sparkLayout) throw new InvalidOperationException("SpeechBrain weights require the SpeechBrain ECAPA layout.");
         foreach (var norm in _layers.OfType<BatchNormalizationLayer<T>>()) norm.SetTrainingMode(false);
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            Forward(new Tensor<T>(new[] { 1, featureDimension, 8 }));
+            Forward(new Tensor<T>(new[] { 1, featureDimension, ProbeFrames }));
         _frameBlock.Load(read, "blocks.0.conv.conv", "blocks.0.norm.norm", featureDimension, _channels[0], _kernelSizes[0]);
         int previous = _channels[0];
         for (int i = 0; i < _blocks.Count; i++)
@@ -427,7 +445,8 @@ internal sealed class EcapaTdnnBackbone<T>
                 {
                     expected.TryGetValue(key, out var want);
                     found.TryGetValue(key, out var got);
-                    if (!string.Equals(want, got, StringComparison.Ordinal))
+                    if (!string.Equals(want, got, StringComparison.Ordinal)
+                        && !(key == "Padding" && IsLegacyZeroSamePadding(expected, want, got)))
                     {
                         throw new InvalidOperationException(
                             $"The layer graph does not match the ECAPA-TDNN layout at position {index}: the " +
@@ -443,6 +462,19 @@ internal sealed class EcapaTdnnBackbone<T>
         return layer;
     }
 
+    // Graphs saved before the SpeechBrain layout reflected its "same" padding let each convolution zero-pad
+    // itself by dilation * (kernel - 1) / 2. Such a convolution still binds; its block then keeps zero
+    // padding (see AddTdnn), so a saved model runs exactly as it did when it was saved.
+    private static bool IsLegacyZeroSamePadding(Dictionary<string, string> expected, string? want, string? got)
+    {
+        if (want != "0" || got is null) return false;
+        if (!expected.TryGetValue("KernelSize", out var k) || !expected.TryGetValue("Dilation", out var d)) return false;
+        if (!int.TryParse(k, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int kernel)
+            || !int.TryParse(d, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int dilation))
+            return false;
+        return string.Equals(got, (dilation * (kernel - 1) / 2).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
     // The convolution settings a bound layer must share with the one the layout builds.
     private static readonly string[] ConvolutionContractKeys =
         { "OutputChannels", "KernelSize", "Dilation", "Stride", "Padding", "Groups" };
@@ -452,11 +484,16 @@ internal sealed class EcapaTdnnBackbone<T>
         // SpeechBrain's Conv1d pads "same" by reflection (padding_mode="reflect"); Spark-TTS's encoder
         // (nn.Conv1d) pads with zeros, which the convolution layer does itself.
         int reflect = _sparkLayout ? 0 : dilation * (kernelSize - 1) / 2;
-        return new(
-            Add(new Conv1DLayer<T>(outputChannels, kernelSize, dilation: dilation, padding: _sparkLayout ? null : 0,
-                activation: useRelu ? new ReLUActivation<T>() : new IdentityActivation<T>())),
-            normalize ? Add(new BatchNormalizationLayer<T>(outputChannels)) : null,
-            reflect);
+        var conv = Add(new Conv1DLayer<T>(outputChannels, kernelSize, dilation: dilation, padding: _sparkLayout ? null : 0,
+            activation: useRelu ? new ReLUActivation<T>() : new IdentityActivation<T>()));
+        // A bound legacy convolution that pads itself keeps its zero padding instead of gaining reflection too.
+        if (reflect > 0 && _bindSource is not null
+            && conv.GetMetadata().TryGetValue("Padding", out var own) && own != "0")
+        {
+            reflect = 0;
+        }
+
+        return new(conv, normalize ? Add(new BatchNormalizationLayer<T>(outputChannels)) : null, reflect);
     }
 
     private SeRes2Block AddSeRes2Block(int inputWidth, int width, int kernelSize, int dilation, int seChannels)

@@ -1,5 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using AiDotNet.Audio;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ModelLoading;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -79,5 +84,49 @@ public class EcapaTdnnSpeechBrainReferenceTests
         double worst = 0;
         for (int i = 0; i < Expected.Length; i++) worst = Math.Max(worst, Math.Abs(embedding[i] - Expected[i]));
         Assert.True(worst < 1e-9, $"embedding differs from speechbrain's by {worst:G3}");
+    }
+
+    [Fact]
+    public void LoadSpeechBrainWeights_ProbesWithEnoughFramesForAWideDilation()
+    {
+        // A dilation of 8 with kernel 3 reflects 8 frames, which needs at least 9; the shape probe used a fixed 8.
+        var backbone = new EcapaTdnnBackbone<double>(
+            channels: new[] { 16, 16, 16, 16, 48 }, kernelSizes: new[] { 5, 3, 3, 3, 1 }, dilations: new[] { 1, 2, 3, 8, 1 },
+            res2NetScale: 4, seChannels: 8, attentionChannels: 8, embeddingDimension: 12);
+        Assert.Equal(9, EcapaTdnnBackbone<double>.MinimumFrames(new[] { 5, 3, 3, 3, 1 }, new[] { 1, 2, 3, 8, 1 }));
+        backbone.LoadSpeechBrainWeights(TorchTensorSource.From((name, shape) => Weight(name, shape)), Mels);
+        Assert.Equal(12, backbone.Forward(new Tensor<double>(new[] { 1, Mels, Frames })).Length);
+    }
+
+    [Fact]
+    public void BindTo_AcceptsAGraphSavedWithZeroSamePadding()
+    {
+        // Graphs saved before the SpeechBrain layout reflected its padding hold convolutions that zero-pad themselves
+        // by dilation * (kernel - 1) / 2. They still bind, and keep that padding rather than gaining reflection too
+        // (which would lengthen the time axis and break the residual additions).
+        var backbone = new EcapaTdnnBackbone<double>(
+            channels: new[] { 16, 16, 16, 16, 48 }, kernelSizes: new[] { 5, 3, 3, 3, 1 }, dilations: new[] { 1, 2, 3, 4, 1 },
+            res2NetScale: 4, seChannels: 8, attentionChannels: 8, embeddingDimension: 12);
+        var legacy = new List<ILayer<double>>();
+        foreach (var layer in backbone.Layers)
+        {
+            if (layer is Conv1DLayer<double> conv && conv.GetMetadata()["Padding"] == "0")
+            {
+                var meta = conv.GetMetadata();
+                int kernel = int.Parse(meta["KernelSize"], CultureInfo.InvariantCulture);
+                int dilation = int.Parse(meta["Dilation"], CultureInfo.InvariantCulture);
+                legacy.Add(new Conv1DLayer<double>(int.Parse(meta["OutputChannels"], CultureInfo.InvariantCulture), kernel, dilation: dilation));
+            }
+            else
+            {
+                legacy.Add(layer);
+            }
+        }
+
+        Assert.Contains(legacy, l => l is Conv1DLayer<double> c && c.GetMetadata()["Padding"] != "0");
+        backbone.BindTo(legacy);
+        var embedding = backbone.Forward(new Tensor<double>(new[] { 1, Mels, Frames })).ToArray();
+        Assert.Equal(12, embedding.Length);
+        Assert.All(embedding, v => Assert.True(double.IsFinite(v)));
     }
 }
