@@ -413,7 +413,7 @@ internal sealed class OMGSegNetwork<T>
                 double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
                 v[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
             }
-            for (int j = 0; j < Math.Min(k, dim); j++)
+            for (int j = 0; j < (k < dim ? k : 0); j++) // orthonormal while the space has room
             {
                 double dot = 0;
                 for (int i = 0; i < dim; i++) dot += v[i] * rows[j][i];
