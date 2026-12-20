@@ -68,8 +68,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Mask DINO: Towards A Unified Transformer-based Framework for Object Detection and Segmentation", "https://arxiv.org/abs/2206.02777", Year = 2023, Authors = "Feng Li, Hao Zhang, Huaizhe Xu, Shilong Liu, Lei Zhang, Lionel M. Ni, Heung-Yeung Shum")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05,
-                Source = "Li et al. 2023, Sec. 4 (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml SOLVER): AdamW with an initial learning rate of 0.0001 and weight decay 0.05.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
+                Source = "Li et al. 2023, Sec. 4 (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml SOLVER): AdamW with an initial learning rate of 0.0001 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01.")]
 public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly MaskDINOOptions _options;
@@ -278,6 +278,19 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         if (input is null) throw new ArgumentNullException(nameof(input));
         EnsureLayerRandomSeedsWired();
         return Forward(input);
+    }
+
+    /// <summary>
+    /// Mask DINO's detectron2 solver (configs/coco/instance-segmentation/Base-COCO-InstanceSegmentation.yaml and
+    /// maskdino/config.py): AdamW at 1e-4 with weight decay 0.05, the backbone at 0.1x, no decay on normalization and embedding
+    /// parameters, and full-model gradient clipping at 0.01.
+    /// </summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    {
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
+            _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }
 
     /// <summary>
