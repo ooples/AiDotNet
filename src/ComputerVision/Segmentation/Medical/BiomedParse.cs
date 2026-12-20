@@ -237,9 +237,12 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
         => SeemConfiguration.ForOptions(FocalNetConfiguration.Large(), _height, _width, _channels, _numClasses,
             _options.ChannelDimensions, _options.StageDepths, _options.FocalLevels, _options.DecoderDimension, _options.NumQueries,
             _options.DecoderLayers, _options.PixelDecoderLayers, _options.AttentionHeads, _options.FeedForwardDimension,
-            _textEncoder?.TextEmbeddingDimension);
+            _textEncoder?.TextEmbeddingDimension) with { GroundingUsesObjectQueries = true };   // seem_demo's ATTENTION_ARCH
 
     private SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("BiomedParse loaded from ONNX has no native network.");
+
+    /// <summary>Loads the reference's state dict (<see cref="SeemNetwork{T}.LoadTorchWeights"/>) into the native network.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
     {
@@ -326,9 +329,9 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
     // Supports3D is overridden to false alongside the other properties above.
 
     /// <summary>
-    /// Segments the target a text prompt names in one image <c>[C, H, W]</c>: the prompt's embedding in the joint space is
-    /// scored against every query's class embedding and the best query's mask is returned, as BiomedParse's grounding
-    /// inference picks it.
+    /// Segments the target a text prompt names in one image <c>[C, H, W]</c>, as BiomedParse's grounding inference does:
+    /// the prompt's embedding in the joint space enters the decoder as a grounding token that self-attends with the object
+    /// queries, and the query whose class embedding best matches the prompt gives the mask.
     /// </summary>
     /// <param name="image">The image <c>[C, H, W]</c> or <c>[1, C, H, W]</c>.</param>
     /// <param name="text">The prompt (for example "tumor in liver CT"). Without a text encoder it must be one of the
@@ -357,8 +360,8 @@ public partial class BiomedParse<T> : Common.MedicalSegmentationBase<T>
                     throw new ArgumentException($"Without a text encoder a text prompt names a class ({string.Join(", ", names)}).", nameof(text));
                 projected = Network.ClassEmbedding(k);
             }
-            var prediction = Network.Run(x);
-            probabilities = Engine.Sigmoid(Network.BestQueryMask(prediction, Network.TextLogits(prediction, projected), h, w));
+            var grounding = Network.DecodeGrounding(Network.Encode(Network.Resized(x)), projected);
+            probabilities = Engine.Sigmoid(Network.BestQueryMask(grounding, Network.GroundingSimilarity(grounding, projected), h, w));
         }
         var values = probabilities.Contiguous().Cast<double>().ToArray();
         var labels = new double[values.Length];
