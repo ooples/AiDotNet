@@ -1,5 +1,6 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -10,7 +11,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <summary>The backbone families the Mask2Former-style segmenters are built on.</summary>
 internal enum MultiScaleBackboneKind
 {
-    /// <summary>A torchvision/detectron2 bottleneck ResNet (<see cref="ResNetTrunk{T}"/>).</summary>
+    /// <summary>A torchvision ResNet (the library's <c>ResNet</c> detection backbone).</summary>
     ResNet,
 
     /// <summary>A Swin Transformer with a LayerNorm on every stage output (Mask2Former's <c>D2SwinTransformer</c>).</summary>
@@ -58,15 +59,32 @@ internal sealed record MultiScaleBackboneConfiguration
     public double DropPathRate { get; init; } = 0.3;
 
     /// <summary>Channels of res2..res5.</summary>
-    public int[] Channels => Kind == MultiScaleBackboneKind.ResNet ? Widths.Select(w => w * 4).ToArray() : Widths.ToArray();
+    public int[] Channels => Kind == MultiScaleBackboneKind.ResNet ? Widths.Select(w => w * Expansion).ToArray() : Widths.ToArray();
 
-    /// <summary>A bottleneck ResNet (R50: blocks 3, 4, 6, 3; R101: 3, 4, 23, 3).</summary>
-    public static MultiScaleBackboneConfiguration ResNet(int[] blocks, int inputChannels = 3) => new()
+    /// <summary>ResNet: bottleneck blocks (R50 and deeper) rather than basic blocks (R18, R34).</summary>
+    public bool Bottleneck { get; init; } = true;
+
+    private int Expansion => Bottleneck ? 4 : 1;
+
+    /// <summary>The torchvision variant of a ResNet configuration.</summary>
+    public ResNetVariant ResNetVariant => (Bottleneck, Depths.Sum()) switch
+    {
+        (false, 8) => ResNetVariant.ResNet18,
+        (false, 16) => ResNetVariant.ResNet34,
+        (true, 16) => ResNetVariant.ResNet50,
+        (true, 33) => ResNetVariant.ResNet101,
+        (true, 50) => ResNetVariant.ResNet152,
+        _ => throw new NotSupportedException("The ResNet backbone supports torchvision's R18, R34, R50, R101 and R152."),
+    };
+
+    /// <summary>A torchvision ResNet (R50: bottleneck blocks 3, 4, 6, 3; R101: 3, 4, 23, 3; R18: basic 2, 2, 2, 2).</summary>
+    public static MultiScaleBackboneConfiguration ResNet(int[] blocks, int inputChannels = 3, bool bottleneck = true) => new()
     {
         Kind = MultiScaleBackboneKind.ResNet,
         InputChannels = inputChannels,
         Depths = blocks,
         Widths = new[] { 64, 128, 256, 512 },
+        Bottleneck = bottleneck,
     };
 
     /// <summary>A Swin Transformer (Swin-T: 96, depths 2-2-6-2, heads 3-6-12-24, window 7).</summary>
@@ -94,6 +112,27 @@ internal sealed record MultiScaleBackboneConfiguration
         DropPathRate = 0.0,
     };
 
+    /// <summary>
+    /// The BatchNorm running statistics (mean and variance per channel) of a ResNet backbone: buffers in PyTorch, so not
+    /// in <see cref="ParameterCount"/>, but part of the library layers' parameter vector.
+    /// </summary>
+    public long BatchNormStatistics()
+    {
+        if (Kind != MultiScaleBackboneKind.ResNet) return 0;
+        long channels = StemWidth, inputs = StemWidth;
+        for (int s = 0; s < 4; s++)
+        {
+            long w = Widths[s], o = Expansion * w;
+            for (int b = 0; b < Depths[s]; b++)
+            {
+                channels += Bottleneck ? 2 * w + o : w + o;
+                if (b == 0 && (s > 0 || inputs != o)) channels += o;
+                inputs = o;
+            }
+        }
+        return 2 * channels;
+    }
+
     /// <summary>The backbone's parameter count, mirroring the construction (no classifier head).</summary>
     public long ParameterCount()
     {
@@ -116,11 +155,13 @@ internal sealed record MultiScaleBackboneConfiguration
             long inputs = StemWidth;
             for (int s = 0; s < 4; s++)
             {
-                long w = Widths[s], o = 4 * w;
+                long w = Widths[s], o = Expansion * w;
                 for (int b = 0; b < Depths[s]; b++)
                 {
-                    total += inputs * w + 2 * w + 9 * w * w + 2 * w + w * o + 2 * o;
-                    if (b == 0) total += inputs * o + 2 * o;
+                    total += Bottleneck
+                        ? inputs * w + 2 * w + 9 * w * w + 2 * w + w * o + 2 * o
+                        : 9 * inputs * w + 2 * w + 9 * w * o + 2 * o;
+                    if (b == 0 && (s > 0 || inputs != o)) total += inputs * o + 2 * o;
                     inputs = o;
                 }
             }
@@ -160,22 +201,29 @@ internal static class MultiScaleBackbones
         };
 }
 
-/// <summary>The bottleneck ResNet trunk (res2..res5), initialized as torchvision initializes it.</summary>
+/// <summary>
+/// The library's torchvision ResNet backbone (res2..res5, initialized as torchvision initializes it). Its layers join
+/// the owning model's layer list, so the model trains, counts and serializes them.
+/// </summary>
 internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 {
     public ResNetMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
     {
-        Trunk = new ResNetTrunk<T>(engine, layers,
-            new ResNetTrunkConfiguration(c.Depths, Bottleneck: true, c.InputChannels, new[] { c.StemWidth }.Concat(c.Widths).ToArray()));
-        Trunk.InitializeLikeReference(random);
+        _ = engine;
+        _ = random;
+        if (c.StemWidth != 64 || !c.Widths.SequenceEqual(new[] { 64, 128, 256, 512 }))
+            throw new ArgumentException("The ResNet backbone has torchvision's widths.", nameof(c));
+        Network = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ResNetVariant, InChannels = c.InputChannels });
+        layers.AddRange(Network.Layers.Cast<LayerBase<T>>());
         Channels = c.Channels;
     }
 
-    public ResNetTrunk<T> Trunk { get; }
+    public AiDotNet.ComputerVision.Detection.Backbones.ResNet<T> Network { get; }
 
     public IReadOnlyList<int> Channels { get; }
 
-    public List<Tensor<T>> Forward(Tensor<T> image) => Trunk.Forward(image);
+    public List<Tensor<T>> Forward(Tensor<T> image) => Network.ExtractFeatures(image);
 }
 
 /// <summary>
@@ -302,9 +350,8 @@ internal sealed class ConvNeXtMultiScaleBackbone<T> : IMultiScaleBackbone<T>
         foreach (var block in _stages.SelectMany(stage => stage))
         {
             block.Scale.Forward(new Tensor<T>(new[] { 1, 1 }));
-            var parameters = block.Scale.GetParameters();
-            for (int i = 0; i < parameters.Length; i++) parameters[i] = ops.FromDouble(value);
-            block.Scale.SetParameters(parameters);
+            var scale = ops.FromDouble(value);
+            block.Scale.SetParameters(new Vector<T>(Enumerable.Repeat(scale, block.Scale.GetParameters().Length).ToArray()));
         }
     }
 
@@ -415,6 +462,10 @@ internal sealed record Mask2FormerNetworkConfiguration
         total += 9 * d * d + 2 * d;                                             // output conv (bias-free) + GroupNorm
         return total;
     }
+
+    /// <summary>Running statistics the library's BatchNorm layers keep in the parameter vector (see
+    /// <see cref="MultiScaleBackboneConfiguration.BatchNormStatistics"/>).</summary>
+    public long BatchNormStatistics() => Backbone.BatchNormStatistics();
 
     /// <summary>The whole network's parameter count: backbone, pixel decoder and transformer decoder.</summary>
     public long ParameterCount() => Backbone.ParameterCount() + PixelDecoderParameterCount() + DecoderSpec.ParameterCount();
@@ -654,7 +705,7 @@ internal sealed class Mask2FormerNetwork<T>
         {
             sourceHeight = target.Shape[2];
             sourceWidth = target.Shape[3];
-            var data = target.ToArray().Select(v => ops.ToDouble(v)).ToArray();
+            var data = target.Cast<double>().ToArray();
             int plane = sourceHeight * sourceWidth;
             label = (b, y, x) =>
             {
@@ -673,7 +724,7 @@ internal sealed class Mask2FormerNetwork<T>
         {
             sourceHeight = target.Shape[1];
             sourceWidth = target.Shape[2];
-            var data = target.ToArray().Select(v => ops.ToDouble(v)).ToArray();
+            var data = target.Cast<double>().ToArray();
             label = (b, y, x) => (int)Math.Round(data[(b * sourceHeight + y) * sourceWidth + x]);
         }
         else
@@ -699,10 +750,11 @@ internal sealed class Mask2FormerNetwork<T>
                 }
             }
             var present = labels.Where(c => c >= 0).Distinct().OrderBy(c => c).ToArray();
-            var masks = new Tensor<T>(new[] { present.Length, hw });
+            var maskValues = new double[present.Length * hw];
             for (int m = 0; m < present.Length; m++)
                 for (int p = 0; p < hw; p++)
-                    if (labels[p] == present[m]) masks[m, p] = ops.One;
+                    if (labels[p] == present[m]) maskValues[m * hw + p] = 1.0;
+            var masks = new Tensor<double>(new[] { present.Length, hw }, new Vector<double>(maskValues)).Cast<T>();
             result[b] = new MaskSetPredictionLoss.Segments<T>(masks, present);
         }
         return result;
