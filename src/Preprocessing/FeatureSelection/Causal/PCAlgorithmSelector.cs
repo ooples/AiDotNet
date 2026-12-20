@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -76,6 +82,15 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Convert to arrays (include target as last column)
         var X = new double[n, p + 1];
@@ -374,7 +389,397 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (_selectedIndices is null)
             throw new InvalidOperationException("PCAlgorithmSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int totalVars = p + 1;
+        int targetIdx = p;
+        var adj = new bool[totalVars, totalVars];
+        for (int i = 0; i < totalVars; i++)
+            for (int j = 0; j < totalVars; j++)
+                adj[i, j] = (i != j);
+
+        bool isDouble = typeof(T) == typeof(double);
+        // Column-major flat array [totalVars, n] + precomputed column sums & Gram matrix G[a, b] = sum_k X[a, k] * X[b, k]
+        double[] cols = ArrayPool<double>.Shared.Rent(Math.Max(1, totalVars * n));
+        double[] colSums = ArrayPool<double>.Shared.Rent(totalVars);
+        double[] gram = ArrayPool<double>.Shared.Rent(totalVars * totalVars);
+        double[] corrMat = ArrayPool<double>.Shared.Rent(totalVars * totalVars);
+        int[] nbrBuf = ArrayPool<int>.Shared.Rent(totalVars);
+        int maxM = _maxConditioningSetSize + 1;
+        int[] combPos = ArrayPool<int>.Shared.Rent(Math.Max(1, _maxConditioningSetSize));
+        int[] condSet = ArrayPool<int>.Shared.Rent(Math.Max(1, _maxConditioningSetSize));
+        double[] aug = ArrayPool<double>.Shared.Rent(maxM * (maxM + 1));
+        double[] betaI = ArrayPool<double>.Shared.Rent(maxM);
+        double[] betaJ = ArrayPool<double>.Shared.Rent(maxM);
+        double[] residI = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        double[] residJ = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        int[] order = ArrayPool<int>.Shared.Rent(Math.Max(1, p));
+        try
+        {
+            if (isDouble)
+            {
+                ReadOnlySpan<double> xSpan = Unsafe.As<Matrix<double>>(data).AsSpan();
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                ref double xRef = ref MemoryMarshal.GetReference(xSpan);
+                for (int j = 0; j < p; j++)
+                {
+                    int off = j * n;
+                    double s = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        cols[off + i] = v;
+                        s += v;
+                    }
+                    colSums[j] = s;
+                }
+                int yOff = p * n;
+                double ys = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = ySpan[i];
+                    cols[yOff + i] = v;
+                    ys += v;
+                }
+                colSums[p] = ys;
+            }
+            else
+            {
+                ReadOnlySpan<float> xSpan = Unsafe.As<Matrix<float>>(data).AsSpan();
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                ref float xRef = ref MemoryMarshal.GetReference(xSpan);
+                for (int j = 0; j < p; j++)
+                {
+                    int off = j * n;
+                    double s = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref xRef, i * p + j);
+                        cols[off + i] = v;
+                        s += v;
+                    }
+                    colSums[j] = s;
+                }
+                int yOff = p * n;
+                double ys = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = ySpan[i];
+                    cols[yOff + i] = v;
+                    ys += v;
+                }
+                colSums[p] = ys;
+            }
+
+            // Precompute Gram matrix G[a, b] and pairwise correlations corrMat[a, b]
+            double invN = n > 0 ? 1.0 / n : 0.0;
+            for (int a = 0; a < totalVars; a++)
+            {
+                int offA = a * n;
+                for (int b = a; b < totalVars; b++)
+                {
+                    int offB = b * n;
+                    double dot = 0.0;
+                    for (int k = 0; k < n; k++)
+                        dot += cols[offA + k] * cols[offB + k];
+                    gram[a * totalVars + b] = dot;
+                    gram[b * totalVars + a] = dot;
+                }
+            }
+
+            for (int a = 0; a < totalVars; a++)
+            {
+                double meanA = colSums[a] * invN;
+                double varA = gram[a * totalVars + a] - colSums[a] * meanA;
+                if (varA < 0.0) varA = 0.0;
+                corrMat[a * totalVars + a] = 1.0;
+                for (int b = a + 1; b < totalVars; b++)
+                {
+                    double meanB = colSums[b] * invN;
+                    double varB = gram[b * totalVars + b] - colSums[b] * meanB;
+                    if (varB < 0.0) varB = 0.0;
+                    double cov = gram[a * totalVars + b] - colSums[a] * meanB;
+                    double r = cov / (Math.Sqrt(varA * varB) + 1e-10);
+                    corrMat[a * totalVars + b] = r;
+                    corrMat[b * totalVars + a] = r;
+                }
+            }
+
+            // PC algorithm: test conditional independence
+            for (int condSize = 0; condSize <= _maxConditioningSetSize; condSize++)
+            {
+                int dof = n - condSize - 3;
+                if (dof <= 0) break;
+                double sqrtDofHalf = Math.Sqrt(dof) * 0.5;
+
+                for (int i = 0; i < totalVars; i++)
+                {
+                    for (int j = i + 1; j < totalVars; j++)
+                    {
+                        if (!adj[i, j]) continue;
+
+                        if (condSize == 0)
+                        {
+                            double r = corrMat[i * totalVars + j];
+                            double clamped = r < -0.999999 ? -0.999999 : (r > 0.999999 ? 0.999999 : r);
+                            double z = sqrtDofHalf * Math.Log((1.0 + clamped) / (1.0 - clamped));
+                            double pVal = 2.0 * (1.0 - NormalCDF(Math.Abs(z)));
+                            if (pVal > _alpha)
+                            {
+                                adj[i, j] = false;
+                                adj[j, i] = false;
+                            }
+                            continue;
+                        }
+
+                        int nbrCount = 0;
+                        for (int k = 0; k < totalVars; k++)
+                        {
+                            if (k != i && k != j && (adj[i, k] || adj[j, k]))
+                                nbrBuf[nbrCount++] = k;
+                        }
+                        if (nbrCount < condSize) continue;
+
+                        for (int c = 0; c < condSize; c++) combPos[c] = c;
+                        while (true)
+                        {
+                            for (int c = 0; c < condSize; c++) condSet[c] = nbrBuf[combPos[c]];
+
+                            double pCorr = ComputePartialCorrelationFast(
+                                cols, colSums, gram, totalVars, n, i, j, condSet, condSize,
+                                aug, betaI, betaJ, residI, residJ);
+                            double clamped = pCorr < -0.999999 ? -0.999999 : (pCorr > 0.999999 ? 0.999999 : pCorr);
+                            double z = sqrtDofHalf * Math.Log((1.0 + clamped) / (1.0 - clamped));
+                            double pVal = 2.0 * (1.0 - NormalCDF(Math.Abs(z)));
+                            if (pVal > _alpha)
+                            {
+                                adj[i, j] = false;
+                                adj[j, i] = false;
+                                break;
+                            }
+
+                            // Advance combination lexicographically
+                            int pos = condSize - 1;
+                            while (pos >= 0 && combPos[pos] == nbrCount - condSize + pos)
+                                pos--;
+                            if (pos < 0) break;
+                            combPos[pos]++;
+                            for (int c = pos + 1; c < condSize; c++)
+                                combPos[c] = combPos[c - 1] + 1;
+                        }
+                    }
+                }
+            }
+
+            var strengths = new double[p];
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                double r = corrMat[j * totalVars + targetIdx];
+                strengths[j] = adj[j, targetIdx] ? r : 0.1 * r;
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = Math.Abs(strengths[i2]).CompareTo(Math.Abs(strengths[i1]));
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_maxFeatures, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _adjacencyMatrix = adj;
+            _connectionStrengths = strengths;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(cols);
+            ArrayPool<double>.Shared.Return(colSums);
+            ArrayPool<double>.Shared.Return(gram);
+            ArrayPool<double>.Shared.Return(corrMat);
+            ArrayPool<int>.Shared.Return(nbrBuf);
+            ArrayPool<int>.Shared.Return(combPos);
+            ArrayPool<int>.Shared.Return(condSet);
+            ArrayPool<double>.Shared.Return(aug);
+            ArrayPool<double>.Shared.Return(betaI);
+            ArrayPool<double>.Shared.Return(betaJ);
+            ArrayPool<double>.Shared.Return(residI);
+            ArrayPool<double>.Shared.Return(residJ);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static double ComputePartialCorrelationFast(
+        double[] cols, double[] colSums, double[] gram, int totalVars, int n,
+        int varI, int varJ, int[] condSet, int condSize,
+        double[] aug, double[] betaI, double[] betaJ, double[] residI, double[] residJ)
+    {
+        int m = condSize + 1;
+        int stride = m + 1;
+
+        SolveOlsFromGram(colSums, gram, totalVars, n, varI, condSet, condSize, aug, stride, betaI);
+        SolveOlsFromGram(colSums, gram, totalVars, n, varJ, condSet, condSize, aug, stride, betaJ);
+
+        int offI = varI * n;
+        int offJ = varJ * n;
+        double sumI = 0.0;
+        double sumJ = 0.0;
+        for (int k = 0; k < n; k++)
+        {
+            double predI = betaI[0];
+            double predJ = betaJ[0];
+            for (int c = 0; c < condSize; c++)
+            {
+                double xck = cols[condSet[c] * n + k];
+                predI += betaI[c + 1] * xck;
+                predJ += betaJ[c + 1] * xck;
+            }
+            double ri = cols[offI + k] - predI;
+            double rj = cols[offJ + k] - predJ;
+            residI[k] = ri;
+            residJ[k] = rj;
+            sumI += ri;
+            sumJ += rj;
+        }
+
+        double invN = 1.0 / n;
+        double meanI = sumI * invN;
+        double meanJ = sumJ * invN;
+        double cov = 0.0, sqI = 0.0, sqJ = 0.0;
+        for (int k = 0; k < n; k++)
+        {
+            double di = residI[k] - meanI;
+            double dj = residJ[k] - meanJ;
+            cov += di * dj;
+            sqI += di * di;
+            sqJ += dj * dj;
+        }
+
+        return cov / (Math.Sqrt(sqI * sqJ) + 1e-10);
+    }
+
+    private static void SolveOlsFromGram(
+        double[] colSums, double[] gram, int totalVars, int n, int targetVar,
+        int[] condSet, int condSize, double[] aug, int stride, double[] beta)
+    {
+        int m = condSize + 1;
+        aug[0] = n;
+        for (int c = 0; c < condSize; c++)
+        {
+            double s = colSums[condSet[c]];
+            aug[c + 1] = s;
+            aug[(c + 1) * stride] = s;
+        }
+        aug[m] = colSums[targetVar];
+
+        for (int r = 0; r < condSize; r++)
+        {
+            int vr = condSet[r];
+            int rowOff = (r + 1) * stride;
+            for (int c = 0; c < condSize; c++)
+                aug[rowOff + c + 1] = gram[vr * totalVars + condSet[c]];
+            aug[rowOff + m] = gram[vr * totalVars + targetVar];
+        }
+
+        for (int k = 0; k < m; k++)
+        {
+            int maxRow = k;
+            double maxAbs = Math.Abs(aug[k * stride + k]);
+            for (int r = k + 1; r < m; r++)
+            {
+                double a = Math.Abs(aug[r * stride + k]);
+                if (a > maxAbs) { maxAbs = a; maxRow = r; }
+            }
+            if (maxRow != k)
+            {
+                int kOff = k * stride;
+                int mOff = maxRow * stride;
+                for (int j = 0; j <= m; j++)
+                {
+                    double tmp = aug[kOff + j];
+                    aug[kOff + j] = aug[mOff + j];
+                    aug[mOff + j] = tmp;
+                }
+            }
+
+            double pivot = aug[k * stride + k];
+            if (Math.Abs(pivot) < 1e-10) continue;
+
+            int kRow = k * stride;
+            for (int r = k + 1; r < m; r++)
+            {
+                int rRow = r * stride;
+                double factor = aug[rRow + k] / pivot;
+                for (int j = k; j <= m; j++)
+                    aug[rRow + j] -= factor * aug[kRow + j];
+            }
+        }
+
+        for (int r = m - 1; r >= 0; r--)
+        {
+            int rRow = r * stride;
+            double val = aug[rRow + m];
+            for (int j = r + 1; j < m; j++)
+                val -= aug[rRow + j] * beta[j];
+            double diag = aug[rRow + r];
+            beta[r] = Math.Abs(diag) > 1e-10 ? val / diag : val;
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
