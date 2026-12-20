@@ -279,6 +279,10 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
     // Layers per denoising block (see LayerHelper.CreateDefaultFastDVDNetLayers): InputCvBlock 4, two DownBlocks
     // 6 each, two UpBlocks 6 each, OutputCvBlock 3. The first block's layers come first, then the second block's.
     private const int DenBlockLayerCount = 31;
+
+    // True when InitializeLayers built the FastDVDnet graph; a caller-supplied layer list runs as a plain chain
+    // whatever its length.
+    private bool _defaultCascade;
     private const int CascadeFrames = 5;
 
     /// <inheritdoc />
@@ -295,7 +299,7 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
 
     private Tensor<T> RunCascade(Tensor<T> input)
     {
-        if (Layers.Count != 2 * DenBlockLayerCount)
+        if (!_defaultCascade || Layers.Count != 2 * DenBlockLayerCount)
         {
             // A caller-supplied layer list is not the FastDVDnet graph; run it as the chain it was given.
             var result = input;
@@ -513,12 +517,14 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
 
     protected override void InitializeLayers()
     {
+        _defaultCascade = false;
         if (!_useNativeMode) { ClearLayers(); return; }
 
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
             Layers.AddRange(Architecture.Layers);
         else
         {
+            _defaultCascade = true;
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             Layers.AddRange(LayerHelper<T>.CreateDefaultFastDVDNetLayers(ch, _imageHeight, _imageWidth, _numFeatures, _numInputFrames));
         }

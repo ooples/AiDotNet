@@ -184,9 +184,6 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
         finally { NumIterations = saved; }
-
-        // ConvNeXt layer scale starts at 1e-6, as published.
-        foreach (var block in _refine) block.InitializeLayerScale();
     }
 
     /// <inheritdoc/>
@@ -202,12 +199,18 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
         return modelOutput;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Any height and width: the frames are padded to multiples of 8 (the reference InputPadder) and the flow is
+    /// cropped back to the input's size.</remarks>
+    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+        => EstimatePaddedFlow(frame0, frame1, 8, EstimateDivisibleFlow);
+
     /// <summary>
     /// Estimates the flow from <paramref name="frame0"/> to <paramref name="frame1"/> ([C, H, W] or [B, C, H, W],
     /// H and W multiples of 8): the context network regresses an initial flow from the stacked pair, then
     /// <c>NumIterations</c> refinements read the correlation pyramid; the last flow is convex-upsampled by 8.
     /// </summary>
-    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+    private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
         bool unbatched = frame0.Rank == 3;
         if (unbatched)
@@ -317,10 +320,17 @@ internal sealed class ConvNextRefineBlock<T>
         }
     }
 
-    internal void InitializeLayerScale()
+    // ConvNeXt layer scale starts at 1e-6, as published. The depthwise 1x1 convolution allocates its weights on its
+    // first forward, so the scale is set right then, once: weights it already holds (trained, restored or loaded) stay.
+    private Tensor<T> ScaleLayer(Tensor<T> x)
     {
+        bool allocating = !_layerScale.IsInitialized;
+        var scaled = _layerScale.Forward(x);
+        if (!allocating || !_layerScale.IsInitialized) return scaled;
+
         _layerScale.SetParameters(Vector<T>.CreateDefault((int)_layerScale.ParameterCount,
             MathHelper.GetNumericOperations<T>().FromDouble(1e-6)));
+        return _layerScale.Forward(x);
     }
 
     internal Tensor<T> Forward(Tensor<T> input)
@@ -330,6 +340,6 @@ internal sealed class ConvNextRefineBlock<T>
         x = Engine.TensorPermute(Engine.Reshape(x, [b, c, h * w]), [0, 2, 1]).Contiguous();
         x = _pw2.Forward(FlowMatching<T>.Gelu(_pw1.Forward(_norm.Forward(x))));
         x = Engine.Reshape(Engine.TensorPermute(x, [0, 2, 1]).Contiguous(), [b, c, h, w]);
-        return _final.Forward(Engine.TensorAdd(input, _layerScale.Forward(x)));
+        return _final.Forward(Engine.TensorAdd(input, ScaleLayer(x)));
     }
 }

@@ -168,12 +168,18 @@ public partial class UniMatch<T> : OpticalFlowBase<T>
         return modelOutput;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Any height and width: the frames are padded to multiples of 8 (the reference InputPadder) and the flow is
+    /// cropped back to the input's size.</remarks>
+    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+        => EstimatePaddedFlow(frame0, frame1, 8, EstimateDivisibleFlow);
+
     /// <summary>
     /// Estimates the flow from <paramref name="frame0"/> to <paramref name="frame1"/> ([C, H, W] or [B, C, H, W],
     /// H and W multiples of 8): shared encoder, position embedding, feature transformer, global matching, flow
     /// propagation, then convex upsampling by 8.
     /// </summary>
-    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+    private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
         bool unbatched = frame0.Rank == 3;
         if (unbatched)

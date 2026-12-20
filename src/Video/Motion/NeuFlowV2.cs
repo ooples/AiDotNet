@@ -217,12 +217,18 @@ public partial class NeuFlowV2<T> : OpticalFlowBase<T>
         return modelOutput;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Any height and width: the frames are padded to multiples of 16 (the reference InputPadder) and the flow is
+    /// cropped back to the input's size.</remarks>
+    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+        => EstimatePaddedFlow(frame0, frame1, 16, EstimateDivisibleFlow);
+
     /// <summary>
     /// Estimates the flow from <paramref name="frame0"/> to <paramref name="frame1"/> ([C, H, W] or [B, C, H, W],
     /// H and W multiples of 16): global matching at 1/16 refined once, then <c>NumIterations</c> refinements at 1/8
     /// over merged features, convex-upsampled by 8 with full-resolution guidance.
     /// </summary>
-    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+    private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
         bool unbatched = frame0.Rank == 3;
         if (unbatched)

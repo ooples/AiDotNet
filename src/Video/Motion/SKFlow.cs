@@ -70,7 +70,6 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
     private readonly SKFlowOptions _options;
 
     private readonly int _numFeatures;
-    private readonly int _numLayers;
     private readonly int _frameChannels;
     private readonly List<ConvolutionalLayer<T>> _featureEncoder = [];
     private readonly List<ConvolutionalLayer<T>> _contextEncoder = [];
@@ -113,7 +112,6 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
         Options = _options;
 
         _numFeatures = _options.NumFeatures;
-        _numLayers = _options.NumLayers;
         NumIterations = _options.NumIterations;
         int depth = architecture.InputDepth > 0 ? architecture.InputDepth : 6;
         _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
@@ -206,11 +204,17 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
         return modelOutput;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Any height and width: the frames are padded to multiples of 8 (the reference InputPadder) and the flow is
+    /// cropped back to the input's size.</remarks>
+    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+        => EstimatePaddedFlow(frame0, frame1, 8, EstimateDivisibleFlow);
+
     /// <summary>
     /// Estimates the flow from <paramref name="frame0"/> to <paramref name="frame1"/> ([C, H, W] or [B, C, H, W],
     /// H and W multiples of 8) and returns the last refinement, convex-upsampled to full resolution.
     /// </summary>
-    public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+    private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
         bool unbatched = frame0.Rank == 3;
         if (unbatched)
@@ -294,7 +298,6 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
             {
                 { "ModelName", "SKFlow" },
                 { "NumFeatures", _numFeatures },
-                { "NumLayers", _numLayers },
                 { "NumIterations", NumIterations }
             },
             ModelDataProvider = () => SerializeForMetadata()
