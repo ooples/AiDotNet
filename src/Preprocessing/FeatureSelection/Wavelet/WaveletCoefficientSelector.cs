@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -68,6 +74,13 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         // Decompose every feature and the target (last column) together with the Haar DWT; an odd-length signal is
         // extended by repeating its last sample (pywt's default "symmetric" mode), and the final approximation
         // counts as one more level. The score is the mean |Pearson r| between feature and target coefficients.
@@ -111,6 +124,177 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        int paddedN = (n % 2 == 1) ? n + 1 : n;
+        int width = p + 1;
+        double invSqrt2 = 1.0 / Math.Sqrt(2.0);
+
+        // Column-major buffers: col j (0..p-1) = features, col p = target
+        var curBuf = ArrayPool<double>.Shared.Rent(width * paddedN);
+        var detBuf = ArrayPool<double>.Shared.Rent(width * (paddedN / 2 + 1));
+        var totalScore = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(totalScore, 0, p);
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            if (isDouble)
+            {
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * paddedN;
+                    for (int i = 0; i < n; i++)
+                        curBuf[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+                int yOff = p * paddedN;
+                for (int i = 0; i < n; i++)
+                    curBuf[yOff + i] = Unsafe.Add(ref ySpan, i);
+            }
+            else
+            {
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * paddedN;
+                    for (int i = 0; i < n; i++)
+                        curBuf[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+                int yOff = p * paddedN;
+                for (int i = 0; i < n; i++)
+                    curBuf[yOff + i] = Unsafe.Add(ref ySpan, i);
+            }
+
+            int len = n;
+            int levels = 0;
+            int detStride = paddedN / 2 + 1;
+
+            for (int level = 0; level < _decompositionLevel && len >= 2; level++)
+            {
+                if ((len & 1) == 1)
+                {
+                    for (int col = 0; col < width; col++)
+                    {
+                        int off = col * paddedN;
+                        curBuf[off + len] = curBuf[off + len - 1];
+                    }
+                    len++;
+                }
+
+                int half = len >> 1;
+                for (int col = 0; col < width; col++)
+                {
+                    int cOff = col * paddedN;
+                    int dOff = col * detStride;
+                    for (int i = 0; i < half; i++)
+                    {
+                        double a = curBuf[cOff + 2 * i];
+                        double b = curBuf[cOff + 2 * i + 1];
+                        detBuf[dOff + i] = (a - b) * invSqrt2;
+                        curBuf[cOff + i] = (a + b) * invSqrt2;
+                    }
+                }
+
+                AccumulateAbsTargetCorrelations(detBuf, detStride, half, p, eps, totalScore);
+                levels++;
+                len = half;
+            }
+
+            AccumulateAbsTargetCorrelations(curBuf, paddedN, len, p, eps, totalScore);
+            levels++;
+
+            double invLevels = 1.0 / levels;
+            for (int j = 0; j < p; j++)
+                totalScore[j] *= invLevels;
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = totalScore[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)totalScore[j];
+            }
+            _waveletScores = scoreVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = totalScore[b].CompareTo(totalScore[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(curBuf);
+            ArrayPool<double>.Shared.Return(detBuf);
+            ArrayPool<double>.Shared.Return(totalScore);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
+    private static void AccumulateAbsTargetCorrelations(
+        double[] cols, int stride, int m, int p, double eps, double[] totalScore)
+    {
+        if (m < 2)
+            return;
+
+        double invM = 1.0 / m;
+        int yOff = p * stride;
+        double yMean = 0.0;
+        for (int i = 0; i < m; i++)
+            yMean += cols[yOff + i];
+        yMean *= invM;
+
+        double syy = 0.0;
+        for (int i = 0; i < m; i++)
+        {
+            double dy = cols[yOff + i] - yMean;
+            syy += dy * dy;
+        }
+        if (syy <= eps)
+            return;
+
+        for (int j = 0; j < p; j++)
+        {
+            int xOff = j * stride;
+            double xMean = 0.0;
+            for (int i = 0; i < m; i++)
+                xMean += cols[xOff + i];
+            xMean *= invM;
+
+            double sxx = 0.0, sxy = 0.0;
+            for (int i = 0; i < m; i++)
+            {
+                double dx = cols[xOff + i] - xMean;
+                double dy = cols[yOff + i] - yMean;
+                sxx += dx * dx;
+                sxy += dx * dy;
+            }
+            if (sxx > eps)
+            {
+                totalScore[j] += Math.Abs(sxy / Math.Sqrt(sxx * syy));
+            }
+        }
+    }
+
     /// <summary>
     /// |Pearson r| of the first <paramref name="p"/> columns of <paramref name="coefficients"/> ([m, p + 1]) with
     /// its last column, 0 when a column is constant or there are fewer than two coefficients, as [p].
@@ -138,6 +322,25 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("WaveletCoefficientSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
