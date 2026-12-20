@@ -536,4 +536,92 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(new[] { 2, Size, Size }, result.Masks.Shape.ToArray());
         Assert.All(result.Masks.ToArray(), v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v)) && v >= 0 && v <= 1));
     }
+
+    private static DEVA<double> TinyDeva(DEVATrainingStage stage) => new(Architecture(), options: new DEVAOptions
+    {
+        NumClasses = Classes,
+        Seed = 19,
+        TrainingStage = stage,
+        ArchitectureOverride = new DEVAConfiguration
+        {
+            Image = Tiny(TinyResNet()),
+            Propagation = new DEVAPropagationConfiguration
+            { KeyEncoder = ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8 },
+        },
+    });
+
+    // Frame pair [2, 3, S, S] and two objects' masks in both frames [2, 2, S, S].
+    private static (Tensor<double> Frames, Tensor<double> Masks) FramePair()
+    {
+        var frames = new Tensor<double>(new[] { 2, 3, Size, Size });
+        var first = Image(9).ToArray();
+        var second = Image(10).ToArray();
+        for (int i = 0; i < first.Length; i++) { frames[i] = first[i]; frames[first.Length + i] = second[i]; }
+        var masks = new Tensor<double>(new[] { 2, 2, Size, Size });
+        for (int f = 0; f < 2; f++)
+            for (int r = 0; r < Size; r++)
+                for (int c = 0; c < Size; c++)
+                    masks[f, c < Size / 2 + f ? 0 : 1, r, c] = r < Size / 2 ? 1 : 0;
+        return (frames, masks);
+    }
+
+    private static Tensor<double> Batched(Tensor<double> pair)
+        => new(new[] { 1 }.Concat(pair.Shape.ToArray()).ToArray(), new Vector<double>(pair.ToArray()));
+
+    // DEVATrainingStage.TemporalPropagation routes Train to the propagation model: the same step as the internal
+    // frame-pair entry, for one pair [2, C, H, W] and for a batch of pairs [N, 2, C, H, W]; the declared objective is
+    // the propagation loss.
+    [Fact]
+    public void DEVA_TemporalPropagationStage_TrainsThePropagationModel()
+    {
+        var (frames, masks) = FramePair();
+        var reference = TinyDeva(DEVATrainingStage.ImageSegmentation);
+        reference.TrainPropagation(frames, masks);
+        var expected = reference.GetParameters().ToArray();
+
+        foreach (bool batched in new[] { false, true })
+        {
+            var model = TinyDeva(DEVATrainingStage.TemporalPropagation);
+            var before = model.GetParameters().ToArray();
+            double objective = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(
+                batched ? Batched(frames) : frames, batched ? Batched(masks) : masks);
+            Assert.True(!double.IsNaN(objective) && !double.IsInfinity(objective) && objective > 0, $"objective {objective}");
+            model.Train(batched ? Batched(frames) : frames, batched ? Batched(masks) : masks);
+            var after = model.GetParameters().ToArray();
+            Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The propagation step left the parameters unchanged.");
+            Assert.Equal(expected.Length, after.Length);
+            for (int i = 0; i < after.Length; i++) Assert.Equal(expected[i], after[i], 10);
+        }
+
+        var wrong = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        Assert.Throws<ArgumentException>(() => wrong.Train(Image(3), masks));
+    }
+
+    // Through the facade: the builder trains DEVA's propagation model on batched frame pairs [N, 2, C, H, W].
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task DEVA_TemporalPropagationStage_TrainsThroughTheBuilder()
+    {
+        var (frames, masks) = FramePair();
+        var x = new Tensor<double>(new[] { 2, 2, 3, Size, Size });
+        var y = new Tensor<double>(new[] { 2, 2, 2, Size, Size });
+        var f = frames.ToArray();
+        var m = masks.ToArray();
+        for (int n = 0; n < 2; n++)
+        {
+            for (int i = 0; i < f.Length; i++) x[n * f.Length + i] = f[i];
+            for (int i = 0; i < m.Length; i++) y[n * m.Length + i] = m[i];
+        }
+        var model = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        var before = model.GetParameters().ToArray();
+        var result = await new AiDotNet.AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(new AiDotNet.Data.Loaders.InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+            .BuildAsync();
+        Assert.NotNull(result);
+        var trained = (result.Model as NeuralNetworkBase<double>) ?? model;
+        var after = trained.GetParameters().ToArray();
+        Assert.Equal(before.Length, after.Length);
+        Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The builder left DEVA's parameters unchanged.");
+    }
 }
