@@ -29629,3 +29629,20 @@ override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<T>.ResolveLazyLayerShapes() -> void
