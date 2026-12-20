@@ -244,7 +244,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
         var configuration = options.ArchitectureOverride
             ?? Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries, decoderLayers: 6, perLayerBoxHeads: true,
-                denoisingQueries: 0, lookForwardTwice: false);
+                denoisingQueries: 0, lookForwardTwice: false, maskBoxInitialization: false);
         return configuration with { Classes = options.NumClasses };
     }
 

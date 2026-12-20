@@ -85,7 +85,7 @@ public class MaskQueryTransformerArchitectureTests
     private static MaskDinoNetworkConfiguration TinyMaskDino(MultiScaleBackboneConfiguration backbone, int selected, int learnable, bool perLayerBoxHeads)
         => new(TinyPixel(backbone, 1), DecoderLayers: 2, DecoderFeedForward: 32, DecoderHeads: 4, DecoderPoints: 2,
             SelectedQueries: selected, LearnableQueries: learnable, Classes: Classes, PerLayerBoxHeads: perLayerBoxHeads,
-            DenoisingQueries: perLayerBoxHeads ? 0 : 4, LookForwardTwice: !perLayerBoxHeads);
+            DenoisingQueries: perLayerBoxHeads ? 0 : 4, LookForwardTwice: !perLayerBoxHeads, MaskBoxInitialization: !perLayerBoxHeads);
 
     private static Tensor<double> Image(int seed)
     {
@@ -273,6 +273,23 @@ public class MaskQueryTransformerArchitectureTests
                 Assert.Equal(expected, embedding[0, 0, p * 4 + i], 12);
             }
         }
+    }
+
+    [Fact]
+    public void MaskDinoDecoder_MaskToBoxInitialization_MatchesMasksToBoxes()
+    {
+        // box_ops.masks_to_boxes on logits > 0, then box_xyxy_to_cxcywh / (w, h, w, h) and inverse_sigmoid (eps 1e-5).
+        int h = 4, w = 5;
+        var logits = Enumerable.Repeat(-1.0, 2 * h * w).ToArray();
+        logits[1 * w + 1] = 2;   // (x 1, y 1)
+        logits[2 * w + 3] = 0.5; // (x 3, y 2)
+        logits[3 * w + 2] = 0;   // not foreground (logit 0)
+        var boxes = MaskDinoNetwork<double>.MaskBoxes(logits, 2, h, w);
+        double Logit(double p) => Math.Log(Math.Max(p, 1e-5) / Math.Max(1 - p, 1e-5));
+        double[] expected = { Logit(2.0 / w), Logit(1.5 / h), Logit(2.0 / w), Logit(1.0 / h) };
+        for (int j = 0; j < 4; j++) Assert.Equal(expected[j], boxes[j], 12);
+        // An empty mask: x1 = y1 = 1e8 and x2 = y2 = 0, so cx, cy clamp to 1 and w, h to 0.
+        Assert.Equal(new[] { Logit(1), Logit(1), Logit(0), Logit(0) }, boxes.Skip(4).ToArray());
     }
 
     // ---- Mask DINO criterion, point sampling and denoising (tools/reference-data/maskdino_loss_reference.py) ----
