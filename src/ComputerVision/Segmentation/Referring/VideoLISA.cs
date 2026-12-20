@@ -110,6 +110,11 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     // SupportsTraining, NumClasses and MaxTextLength are inherited.
     internal bool UseNativeMode => _useNativeMode;
 
+    /// <inheritdoc />
+    /// <remarks>In native mode the network's own <c>text_hidden_fcs</c> projects the segmentation token, so only the
+    /// ONNX path, which scores the graph's pixel embeddings, uses the shared projection.</remarks>
+    protected override bool UsesSharedSegProjection => !_useNativeMode;
+
     /// <summary>CLIP, Phi-3, SAM and <c>text_hidden_fcs</c>.</summary>
     internal LisaNetwork<T> Network => _network ?? throw new InvalidOperationException("VideoLISA has no native network in ONNX mode.");
 

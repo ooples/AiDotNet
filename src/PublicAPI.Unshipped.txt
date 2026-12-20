@@ -30049,6 +30049,10 @@ override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.MaskAdapter<T>.Reso
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SAN<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+virtual AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.UsesSharedSegProjection.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.UsesSharedSegProjection.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.UsesSharedSegProjection.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.UsesSharedSegProjection.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!

@@ -105,6 +105,11 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     // are all inherited and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
 
+    /// <inheritdoc />
+    /// <remarks>In native mode the network's own <c>text_hidden_fcs</c> projects the segmentation token, so only the
+    /// ONNX path, which scores the graph's pixel embeddings, uses the shared projection.</remarks>
+    protected override bool UsesSharedSegProjection => !_useNativeMode;
+
     /// <summary>CLIP, the LLM, SAM and <c>text_hidden_fcs</c>.</summary>
     internal LisaNetwork<T> Network => _network ?? throw new InvalidOperationException("LISA has no native network in ONNX mode.");
 
