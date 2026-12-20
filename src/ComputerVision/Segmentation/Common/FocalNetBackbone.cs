@@ -1,6 +1,7 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -169,6 +170,55 @@ internal sealed class FocalNetBackbone<T>
     internal List<PatchEmbedding> Downsamples { get; } = new();
 
     internal List<LayerNormalizationLayer<T>> OutputNorms { get; } = new();
+
+    /// <summary>
+    /// Loads X-Decoder's <c>D2FocalNet</c> state dict (<c>focal.py</c> / <c>focal_dw.py</c> names under
+    /// <paramref name="prefix"/>, e.g. <c>backbone.</c>): <c>patch_embed</c>, <c>layers.{s}.blocks.{i}</c>,
+    /// <c>layers.{s}.downsample</c> and <c>norm{s}</c>.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        void Conv(ConvolutionalLayer<T> conv, string name, int outputs, int inputsPerGroup, int kernel, bool bias)
+            => TorchParameters.Conv2d(conv, source, name + ".weight", new[] { outputs, inputsPerGroup, kernel, kernel }, bias ? name + ".bias" : null);
+        void Norm(LayerNormalizationLayer<T> norm, string name)
+            => TorchParameters.LayerNorm(_engine, norm, source, name + ".weight", name + ".bias");
+        void Linear(DenseLayer<T> layer, string name, int inputs, int outputs)
+            => TorchParameters.Linear(_engine, layer, inputs, outputs, source, name + ".weight", name + ".bias");
+
+        int e = c.StageChannels(0);
+        Conv(Stem.Conv, prefix + "patch_embed.proj", e, c.InputChannels, 7, bias: true);
+        Norm(Stem.Norm, prefix + "patch_embed.norm");
+        for (int s = 0; s < 4; s++)
+        {
+            int d = c.StageChannels(s), hidden = (int)(d * c.MlpRatio);
+            for (int i = 0; i < Stages[s].Count; i++)
+            {
+                var block = Stages[s][i];
+                string p = $"{prefix}layers.{s}.blocks.{i}.";
+                if (block.Dw1 is not null) Conv(block.Dw1, p + "dw1", d, 1, 3, bias: true);
+                if (block.Dw2 is not null) Conv(block.Dw2, p + "dw2", d, 1, 3, bias: true);
+                Norm(block.Norm1, p + "norm1");
+                Norm(block.Norm2, p + "norm2");
+                Linear(block.F, p + "modulation.f", d, 2 * d + c.FocalLevel + 1);
+                for (int k = 0; k < c.FocalLevel; k++)
+                    Conv(block.FocalLayers[k], $"{p}modulation.focal_layers.{k}.0", d, 1, c.Kernel(k), bias: false);
+                Conv(block.H, p + "modulation.h", d, d, 1, bias: true);
+                Linear(block.Proj, p + "modulation.proj", d, d);
+                Linear(block.Fc1, p + "mlp.fc1", d, hidden);
+                Linear(block.Fc2, p + "mlp.fc2", hidden, d);
+                TorchParameters.Linear(block.Gamma1, 1, d, source, p + "gamma_1", new[] { d });
+                TorchParameters.Linear(block.Gamma2, 1, d, source, p + "gamma_2", new[] { d });
+            }
+            Norm(OutputNorms[s], $"{prefix}norm{s}");
+            if (s < 3)
+            {
+                Conv(Downsamples[s].Conv, $"{prefix}layers.{s}.downsample.proj", c.StageChannels(s + 1), d, 3, bias: true);
+                Norm(Downsamples[s].Norm, $"{prefix}layers.{s}.downsample.norm");
+            }
+        }
+    }
 
     internal static double TruncatedNormal(Random random, double std)
     {

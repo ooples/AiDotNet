@@ -283,9 +283,6 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     [Scratch]
     private Common.SeemNetwork<T>.Features? _imageFeatures;
 
-    [Scratch]
-    private Common.SeemNetwork<T>.Prediction? _imagePrediction;
-
     /// <inheritdoc/>
     /// <remarks>A text prompt is embedded by the supplied text encoder; without one it names a class
     /// (<see cref="SEEMOptions.ClassNames"/>, or "class i").</remarks>
@@ -316,7 +313,6 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         {
             _imageFeatures = Network.Encode(resized);
             var predictions = Network.Decode(_imageFeatures);
-            _imagePrediction = predictions[predictions.Count - 1];
             return RemoveBatchDimension(Network.SemanticLogScores(predictions[predictions.Count - 1], _height, _width));
         }
     }
@@ -331,6 +327,10 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     }
 
     private Common.SeemNetwork<T> Network => _network ?? throw new InvalidOperationException("SEEM loaded from ONNX has no native network to prompt.");
+
+    /// <summary>Loads the reference's state dict (<see cref="Common.SeemNetwork{T}.LoadTorchWeights"/>) into the native
+    /// network.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source) => Network.LoadTorchWeights(source);
 
     private Common.SeemNetwork<T>.Features PromptFeatures()
     {
@@ -351,17 +351,18 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         return Common.SegmentationPostProcessing.PromptMasksFromScores(Engine.Reshape(logits, new[] { _height, _width }), _height, _width);
     }
 
-    /// <summary>Pixel coordinates normalized as <c>point_sample</c> reads them (align corners).</summary>
+    /// <summary>A pixel normalized as the reference normalizes a prompt mask's pixels: <c>(y / H, x / W)</c>.</summary>
     private (double Y, double X) Normalized(double x, double y)
-        => (Math.Min(Math.Max(y / Math.Max(_height - 1, 1), 0), 1), Math.Min(Math.Max(x / Math.Max(_width - 1, 1), 0), 1));
+        => (Math.Min(Math.Max(y / _height, 0), 1), Math.Min(Math.Max(x / _width, 0), 1));
 
-    /// <summary>The cells of a <paramref name="h"/>×<paramref name="w"/> grid a predicate selects, as normalized points.</summary>
-    private static List<(double Y, double X)> Cells(int h, int w, Func<int, int, bool> selected)
+    /// <summary>The image pixels a predicate selects, as normalized points (the reference's prompt-mask pixels divided by
+    /// the image size).</summary>
+    private List<(double Y, double X)> Pixels(Func<int, int, bool> selected)
     {
         var points = new List<(double, double)>();
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                if (selected(y, x)) points.Add((h > 1 ? (double)y / (h - 1) : 0, w > 1 ? (double)x / (w - 1) : 0));
+        for (int y = 0; y < _height; y++)
+            for (int x = 0; x < _width; x++)
+                if (selected(y, x)) points.Add(((double)y / _height, (double)x / _width));
         return points;
     }
 
@@ -383,45 +384,43 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>SEEM turns a box into a mask prompt: every mask-feature cell inside the box is a positive point.</remarks>
+    /// <remarks>SEEM turns a box into a mask prompt: every image pixel inside the box is a positive point.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromBox(Tensor<T> box)
     {
         if (box is null) throw new ArgumentNullException(nameof(box));
         if (box.Length != 4) throw new ArgumentException("A box is four values: x0, y0, x1, y1.", nameof(box));
-        var features = PromptFeatures();
-        int h = features.MaskFeatures.Shape[2], w = features.MaskFeatures.Shape[3];
-        double sx = (double)w / _width, sy = (double)h / _height;
-        double x0 = NumOps.ToDouble(box[0]) * sx, y0 = NumOps.ToDouble(box[1]) * sy, x1 = NumOps.ToDouble(box[2]) * sx, y1 = NumOps.ToDouble(box[3]) * sy;
-        var positive = Cells(h, w, (y, x) => x + 0.5 >= x0 && x + 0.5 <= x1 && y + 0.5 >= y0 && y + 0.5 <= y1);
+        PromptFeatures();
+        double x0 = NumOps.ToDouble(box[0]), y0 = NumOps.ToDouble(box[1]), x1 = NumOps.ToDouble(box[2]), y1 = NumOps.ToDouble(box[3]);
+        var positive = Pixels((y, x) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
         if (positive.Count == 0) positive.Add(Normalized((NumOps.ToDouble(box[0]) + NumOps.ToDouble(box[2])) / 2, (NumOps.ToDouble(box[1]) + NumOps.ToDouble(box[3])) / 2));
         return DecodePrompt(positive, new List<(double Y, double X)>());
     }
 
     /// <inheritdoc/>
-    /// <remarks>The mask <c>[H, W]</c> (any size) is resized to the mask features; every cell it marks positive
-    /// (value &gt; 0) is a positive point.</remarks>
+    /// <remarks>The mask <c>[H, W]</c> (any size) is resized to the image (nearest); every pixel it marks positive
+    /// (value &gt; 0) is a positive point, as the reference reads a mask prompt.</remarks>
     public override PromptedSegmentationResult<T> SegmentFromMask(Tensor<T> mask)
     {
         if (mask is null) throw new ArgumentNullException(nameof(mask));
-        var features = PromptFeatures();
-        int h = features.MaskFeatures.Shape[2], w = features.MaskFeatures.Shape[3];
+        PromptFeatures();
         int mh = mask.Shape[^2], mw = mask.Shape[^1];
-        var resized = Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { h, w }, InterpolateMode.Nearest, false);
+        var resized = mh == _height && mw == _width ? mask
+            : Engine.Interpolate(Engine.Reshape(mask, new[] { 1, 1, mh, mw }), new[] { _height, _width }, InterpolateMode.Nearest, false);
         var values = resized.Contiguous().Cast<double>().ToArray();
-        return DecodePrompt(Cells(h, w, (y, x) => values[y * w + x] > 0), new List<(double Y, double X)>());
+        return DecodePrompt(Pixels((y, x) => values[y * _width + x] > 0), new List<(double Y, double X)>());
     }
 
     /// <summary>
-    /// Segments the region a text prompt refers to in the image given to <see cref="PromptableSegmentationBase{T}.SetImage"/>:
-    /// the prompt's embedding in the joint space is scored against every query's class embedding and the best query's
-    /// mask is returned, as SEEM's grounding inference picks it.
+    /// Segments the region a text prompt refers to in the image given to <see cref="PromptableSegmentationBase{T}.SetImage"/>,
+    /// as SEEM's grounding inference does: the prompt's embedding in the joint space enters the decoder as a grounding
+    /// token beside a copy of the object queries, and the grounding query whose class embedding best matches the prompt
+    /// gives the mask.
     /// </summary>
     /// <param name="text">The prompt. Without a text encoder it must be one of the class names.</param>
     public PromptedSegmentationResult<T> SegmentFromText(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("A text prompt is required.", nameof(text));
-        PromptFeatures();
-        var prediction = _imagePrediction ?? throw new InvalidOperationException("Call SetImage before prompting.");
+        var features = PromptFeatures();
         Tensor<T> mask;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
@@ -438,7 +437,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
                     throw new ArgumentException($"Without a text encoder a text prompt names a class ({string.Join(", ", names)}).", nameof(text));
                 projected = Network.ClassEmbedding(k);
             }
-            mask = Network.BestQueryMask(prediction, Network.TextLogits(prediction, projected), _height, _width);
+            var grounding = Network.DecodeGrounding(features, projected);
+            mask = Network.BestQueryMask(grounding, Network.GroundingSimilarity(grounding, projected), _height, _width);
         }
         return Common.SegmentationPostProcessing.PromptMasksFromScores(mask, _height, _width);
     }

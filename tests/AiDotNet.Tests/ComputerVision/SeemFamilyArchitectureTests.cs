@@ -206,6 +206,154 @@ public class SeemFamilyArchitectureTests
         Assert.True(tiny.DepthwiseResidual);
     }
 
+    // ------------------------------------------------------------------ SEEM / BiomedParse against the official code
+
+    // tools/reference-data/seem_reference.py runs the official modules (SEEM: UX-Decoder/Segment-Everything-Everywhere-
+    // All-At-Once focal_dw.py, transformer_encoder_fpn.py, seem_v1.py; BiomedParse: microsoft/BiomedParse focal.py,
+    // transformer_encoder_fpn.py, seem_demo.py) with detectron2 shimmed, on small configurations with every state-dict
+    // tensor filled from the shared formula. The language encoder is not run: logit_scale, lang_proj (SEEM) and the
+    // class-name embeddings (a table for BiomedParse) stand in for it, and text prompts enter as token embeddings.
+    private const double ReferenceTolerance = 1e-8;
+
+    private static readonly Lazy<SegmentationReferenceData> SeemReference = new(() => SegmentationReferenceData.Load("seem_reference.json"));
+
+    private const int ReferenceHeight = 64, ReferenceWidth = 96, ReferenceClasses = 3, ReferenceTextDim = 16;
+
+    private static SeemConfiguration ReferenceConfiguration(bool biomedParse)
+        => SeemConfiguration.ForOptions(biomedParse ? FocalNetConfiguration.Large() : FocalNetConfiguration.SeemTiny(), ReferenceHeight,
+            ReferenceWidth, 3, ReferenceClasses, new[] { 8, 16, 32, 64 }, new[] { 1, 1, 2, 1 }, biomedParse ? 4 : 3, 32, 6, 3, 2, 4, 64,
+            biomedParse ? (int?)null : ReferenceTextDim) with { GroundingUsesObjectQueries = biomedParse };
+
+    private static Tensor<double> FormulaTensor(string name, int[] shape) => new(SegmentationReferenceData.Weights(name, shape), shape);
+
+    // 255 * sample_input([1, 3, 64, 96]): raw pixel values, which the network normalizes by the pixel mean and std.
+    private static Tensor<double> ReferenceImage()
+    {
+        var shape = new[] { 1, 3, ReferenceHeight, ReferenceWidth };
+        return new Tensor<double>(SegmentationReferenceData.Input(shape).Contiguous().ToArray().Select(v => 255.0 * v).ToArray(), shape);
+    }
+
+    private static Tensor<double> Slice(Tensor<double> x, int row)
+        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSlice(x, new[] { row, 0 }, new[] { 1, x.Shape[1] });
+
+    [Theory]
+    [InlineData("seem")]
+    [InlineData("biomedparse")]
+    public void SeemFamily_MatchesOfficialImplementation(string name)
+    {
+        var data = SeemReference.Value;
+        var expected = data.Case(name);
+        bool biomedParse = name == "biomedparse";
+        var configuration = ReferenceConfiguration(biomedParse);
+        Assert.Equal(expected.GetProperty("focal_levels").GetInt32(), configuration.Backbone.FocalLevel);
+        Assert.Equal(expected.GetProperty("backbone_parameters").GetInt64(), configuration.Backbone.ParameterCount());
+        Assert.Equal(expected.GetProperty("pixel_decoder_parameters").GetInt64(), configuration.PixelDecoderParameterCount());
+        Assert.Equal(expected.GetProperty("decoder_parameters").GetInt64(), configuration.DecoderParameterCount());
+
+        var layers = new System.Collections.Generic.List<LayerBase<double>>();
+        var network = new SeemNetwork<double>(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, layers, configuration, new Random(0));
+        network.LoadTorchWeights(SegmentationReferenceData.Source());
+        foreach (var layer in layers) layer.SetTrainingMode(false);
+        // The reference's parameters are the backbone, pixel decoder, decoder, logit_scale and (SEEM) lang_proj; without a
+        // text encoder AiDotNet also trains the class-name table the reference computes from the class names.
+        long table = biomedParse ? (ReferenceClasses + 1L) * 32 : 0;
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64() + table, layers.Sum(l => l.TrainableParameterCount));
+        Assert.Equal(configuration.ParameterCount(), layers.Sum(l => l.TrainableParameterCount));
+        if (!biomedParse) network.SetVocabulary(FormulaTensor("class_text_embeddings", new[] { ReferenceClasses + 1, ReferenceTextDim }));
+
+        var image = ReferenceImage();
+        var stages = network.Backbone.Forward(network.Normalize(image));
+        for (int s = 0; s < 4; s++) data.AssertMatches($"res{s + 2}", expected.GetProperty($"backbone_res{s + 2}"), stages[s], ReferenceTolerance);
+        var features = network.Encode(image);
+        data.AssertMatches("mask_features", expected.GetProperty("mask_features"), features.MaskFeatures, ReferenceTolerance);
+
+        var predictions = network.Decode(features);
+        var last = predictions[predictions.Count - 1];
+        data.AssertMatches("object_logits_layer0", expected.GetProperty("object_logits_layer0"), predictions[0].ClassLogits, ReferenceTolerance);
+        data.AssertMatches("object_logits", expected.GetProperty("object_logits"), last.ClassLogits, ReferenceTolerance);
+        data.AssertMatches("object_masks", expected.GetProperty("object_masks"), last.MaskLogits, ReferenceTolerance);
+        data.AssertMatches("semantic_log_scores", expected.GetProperty("semantic_log_scores"),
+            network.SemanticLogScores(last, ReferenceHeight, ReferenceWidth), ReferenceTolerance);
+
+        // A text prompt's tokens (the last one is its class embedding), through lang_proj for SEEM.
+        int tokenCount = data.Root.GetProperty("tokens").GetInt32();
+        var tokens = biomedParse
+            ? FormulaTensor("grounding.tokens", new[] { tokenCount, 32 })
+            : network.ProjectText(FormulaTensor("grounding.tokens", new[] { tokenCount, ReferenceTextDim }));
+        var classEmbedding = Slice(tokens, tokenCount - 1);
+        var grounding = network.DecodeGrounding(features, tokens);
+        data.AssertMatches("grounding_masks", expected.GetProperty("grounding_masks"), grounding.MaskLogits, ReferenceTolerance);
+        var similarity = network.GroundingSimilarity(grounding, classEmbedding);
+        data.AssertMatches("grounding_similarity", expected.GetProperty("grounding_similarity"), similarity, ReferenceTolerance);
+        var scores = similarity.Contiguous().ToArray();
+        Assert.Equal(expected.GetProperty("grounding_matched").GetInt32(), Array.IndexOf(scores, scores.Max()));
+        data.AssertMatches("grounding_mask", expected.GetProperty("grounding_mask"),
+            network.BestQueryMask(grounding, similarity, ReferenceHeight, ReferenceWidth).Reshape(new[] { 1, 1, ReferenceHeight, ReferenceWidth }),
+            ReferenceTolerance);
+
+        if (!biomedParse)
+        {
+            // A visual prompt: the reference reads the prompt masks' pixels divided by the image size.
+            static (double Y, double X)[] Points(System.Text.Json.JsonElement pixels) => pixels.EnumerateArray()
+                .Select(p => (p[0].GetInt32() / (double)ReferenceHeight, p[1].GetInt32() / (double)ReferenceWidth)).ToArray();
+            var spatial = network.DecodeSpatial(features, Points(expected.GetProperty("positive_pixels")), Points(expected.GetProperty("negative_pixels")));
+            data.AssertMatches("spatial_mask", expected.GetProperty("spatial_mask"), spatial, ReferenceTolerance);
+        }
+    }
+
+    [Fact]
+    public void Seem_PublicModel_MatchesOfficialImplementation()
+    {
+        var data = SeemReference.Value;
+        var expected = data.Case("seem");
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            NetworkComplexity.Deep, inputSize: 0, inputHeight: ReferenceHeight, inputWidth: ReferenceWidth, inputDepth: 3, outputSize: ReferenceClasses);
+        var model = new SEEM<double>(architecture, new DeterministicTextEncoder<double>(ReferenceTextDim), null, null, new SEEMOptions
+        {
+            NumClasses = ReferenceClasses, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 2, 1 }, FocalLevels = 3,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 3, PixelDecoderLayers = 2, AttentionHeads = 4, FeedForwardDimension = 64,
+        });
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), model.GetParameterCount());
+        model.LoadTorchWeights(SegmentationReferenceData.Source());
+        var network = model.NativeNetwork ?? throw new InvalidOperationException("SEEM was built without its native network.");
+        network.SetVocabulary(FormulaTensor("class_text_embeddings", new[] { ReferenceClasses + 1, ReferenceTextDim }));
+
+        var image = ReferenceImage();
+        data.AssertMatches("Predict", expected.GetProperty("semantic_log_scores"), model.Predict(image), ReferenceTolerance);
+
+        model.SetImage(image.Reshape(new[] { 3, ReferenceHeight, ReferenceWidth }));
+        var pixels = expected.GetProperty("positive_pixels").EnumerateArray().Select(p => (Label: 1.0, Y: p[0].GetInt32(), X: p[1].GetInt32()))
+            .Concat(expected.GetProperty("negative_pixels").EnumerateArray().Select(p => (Label: 0.0, Y: p[0].GetInt32(), X: p[1].GetInt32()))).ToArray();
+        var points = new Tensor<double>(pixels.SelectMany(p => new[] { (double)p.X, p.Y }).ToArray(), new[] { pixels.Length, 2 });
+        var labels = new Tensor<double>(pixels.Select(p => p.Label).ToArray(), new[] { pixels.Length });
+        var result = model.SegmentFromPoints(points, labels);
+        data.AssertMatches("SegmentFromPoints", expected.GetProperty("spatial_mask_every_fourth"),
+            result.LowResLogits.Reshape(new[] { 1, 1, ReferenceHeight / 4, ReferenceWidth / 4 }), ReferenceTolerance);
+    }
+
+    [Fact]
+    public void BiomedParse_PublicModel_MatchesOfficialImplementation()
+    {
+        var data = SeemReference.Value;
+        var expected = data.Case("biomedparse");
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            NetworkComplexity.Deep, inputSize: 0, inputHeight: ReferenceHeight, inputWidth: ReferenceWidth, inputDepth: 3, outputSize: ReferenceClasses);
+        var model = new BiomedParse<double>(architecture, options: new BiomedParseOptions
+        {
+            NumClasses = ReferenceClasses, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 2, 1 }, FocalLevels = 4,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 3, PixelDecoderLayers = 2, AttentionHeads = 4, FeedForwardDimension = 64,
+        });
+        Assert.True(model.BuildConfiguration().GroundingUsesObjectQueries);
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64() + (ReferenceClasses + 1) * 32, model.GetParameterCount());
+        model.LoadTorchWeights(SegmentationReferenceData.Source());
+
+        var image = ReferenceImage();
+        data.AssertMatches("Predict", expected.GetProperty("class_weighted_masks"), model.Predict(image), ReferenceTolerance);
+        var result = model.SegmentWithText(image.Reshape(new[] { 3, ReferenceHeight, ReferenceWidth }), "class 1");
+        data.AssertMatches("SegmentWithText", expected.GetProperty("class_prompt_probabilities"),
+            result.Probabilities.Reshape(new[] { 1, 1, ReferenceHeight, ReferenceWidth }), ReferenceTolerance);
+    }
+
     // ------------------------------------------------------------------ Open-Vocabulary SAM
 
     private static SamConfiguration OvSamPaperConfiguration() => new()

@@ -64,6 +64,11 @@ internal sealed record SeemConfiguration
     /// projected into the joint space by the language encoder's <c>lang_proj</c> <c>[text width, DIM_PROJ]</c>.</summary>
     public int? TextDim { get; init; }
 
+    /// <summary>Whether a text prompt's tokens self-attend with the object queries themselves (BiomedParse's
+    /// <c>seem_demo</c> decoder and <c>ATTENTION_ARCH</c>), rather than with a copy of them, the grounding queries (SEEM's
+    /// <c>seem_v1</c>).</summary>
+    public bool GroundingUsesObjectQueries { get; init; }
+
     /// <summary>The pixel mean (<c>INPUT.PIXEL_MEAN</c>).</summary>
     public double[] PixelMean { get; init; } = { 123.675, 116.28, 103.53 };
 
@@ -168,12 +173,17 @@ internal sealed record SeemConfiguration
 /// <c>exp(logit_scale)</c>, are the class logits. Visual prompts add SEEM's spatial queries: copies of three object
 /// queries that self-attend to point tokens sampled from each scale (projected by that scale's
 /// <c>mask_sptial_embed</c>, plus a learned positive/negative indicator); the spatial query whose mask embedding best
-/// matches the prompt's mean mask feature gives the mask.</para>
+/// matches the prompt's mean mask feature gives the mask. Text prompts enter as grounding tokens in the joint space that
+/// self-attend (and are refined layer by layer) with a copy of the object queries (SEEM) or with the object queries
+/// themselves (BiomedParse); the query whose class embedding best matches the prompt's class embedding gives the
+/// mask.</para>
 /// <para><b>Not built.</b> The language encoder (SEEM's UniCL transformer, BiomedParse's PubMedBERT) and its tokenizer: the
 /// class names' embeddings, which the reference computes once per vocabulary and caches, are a learned table
-/// <c>[classes + 1, DIM_PROJ]</c> (the last row is the background), so text and grounding prompts are not supported.
-/// Prompt points are subsampled evenly (the reference samples them at random), and the spatial queries copy the
-/// object queries at evenly spaced indices (the reference picks them at random).</para>
+/// <c>[classes + 1, DIM_PROJ]</c> (the last row is the background) or a supplied text encoder's embeddings projected by
+/// <c>lang_proj</c>. A supplied encoder gives one pooled embedding per text, so a text prompt is one grounding token (the
+/// reference feeds every token of the prompt). Prompt points are subsampled evenly (the reference samples them at
+/// random), and the spatial queries copy the object queries at evenly spaced indices (the reference picks them at
+/// random).</para>
 /// </remarks>
 internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
 {
@@ -328,6 +338,101 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     private Tensor<T>? _vocabulary;
 
     /// <summary>
+    /// Loads a SEEM / BiomedParse state dict as the reference names it: <c>backbone.*</c> (FocalNet),
+    /// <c>sem_seg_head.pixel_decoder.*</c> and <c>sem_seg_head.predictor.*</c> (the SEEM decoder, with the language
+    /// encoder's <c>logit_scale</c> and, with a text encoder, <c>lang_proj</c>). Without a text encoder the class-name
+    /// table is read from <c>sem_seg_head.predictor.lang_encoder.default_text_embeddings</c> <c>[classes + 1, DIM_PROJ]</c>
+    /// when the source has it (the reference computes and caches it from the class names).
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        var c = Configuration;
+        Backbone.LoadTorchWeights(source, "backbone.");
+        void Conv(ConvolutionalLayer<T> conv, string name, int outputs, int inputs, int kernel, bool bias)
+            => TorchParameters.Conv2d(conv, source, name + ".weight", new[] { outputs, inputs, kernel, kernel }, bias ? name + ".bias" : null);
+        void Norm(LayerNormalizationLayer<T> norm, string name)
+            => TorchParameters.LayerNorm(_engine, norm, source, name + ".weight", name + ".bias");
+        void Linear(DenseLayer<T> layer, string name, int inputs, int outputs)
+            => TorchParameters.Linear(_engine, layer, inputs, outputs, source, name + ".weight", name + ".bias");
+        void ConvGn(ConvNorm unit, string name, int inputs, int kernel)
+        {
+            Conv(unit.Conv, name, c.ConvDim, inputs, kernel, bias: false);
+            unit.Norm.LoadAffine(source, name + ".norm.weight", name + ".norm.bias");
+        }
+        void Attention(AttentionUnit unit, string name, int dim)
+        {
+            // nn.MultiheadAttention stacks the Q, K and V projections in in_proj_weight [3D, D].
+            var weight = source.Read(name + ".in_proj_weight", new[] { 3 * dim, dim });
+            var bias = source.Read(name + ".in_proj_bias", new[] { 3 * dim });
+            var projections = new[] { unit.Query, unit.Key, unit.Value };
+            for (int j = 0; j < 3; j++)
+                TorchParameters.Linear(_engine, projections[j], dim, dim, weight.Skip(j * dim * dim).Take(dim * dim).ToArray(),
+                    bias.Skip(j * dim).Take(dim).ToArray());
+            Linear(unit.Output, name + ".out_proj", dim, dim);
+        }
+        void Ffn(FeedForwardUnit unit, string name, int dim)
+        {
+            Linear(unit.Fc1, name + ".linear1", dim, c.FeedForwardDim);
+            Linear(unit.Fc2, name + ".linear2", c.FeedForwardDim, dim);
+        }
+        void Table(BiasFreeLinearLayer<T> holder, string name, int rows, int columns)
+            => TorchParameters.Linear(holder, 1, rows * columns, source, name, new[] { rows, columns });
+
+        const string pixel = "sem_seg_head.pixel_decoder.";
+        int cd = c.ConvDim;
+        for (int s = 0; s < 3; s++)
+        {
+            ConvGn(Laterals[s], $"{pixel}adapter_{s + 1}", c.Backbone.StageChannels(s), 1);
+            ConvGn(Outputs[s], $"{pixel}layer_{s + 1}", cd, 3);
+        }
+        Conv(InputProjection, pixel + "input_proj", cd, c.Backbone.StageChannels(3), 1, bias: true);
+        for (int i = 0; i < EncoderLayers.Count; i++)
+        {
+            string p = $"{pixel}transformer.encoder.layers.{i}.";
+            Attention(EncoderLayers[i].Self, p + "self_attn", cd);
+            Norm(EncoderLayers[i].Self.Norm, p + "norm1");
+            Ffn(EncoderLayers[i].FeedForward, p.TrimEnd('.'), cd);
+            Norm(EncoderLayers[i].FeedForward.Norm, p + "norm2");
+        }
+        ConvGn(TopOutput, pixel + "layer_4", cd, 3);
+        Conv(MaskFeatures, pixel + "mask_features", c.MaskDim, cd, 3, bias: true);
+
+        const string head = "sem_seg_head.predictor.";
+        int d = c.HiddenDim;
+        for (int i = 0; i < DecoderLayers.Count; i++)
+        {
+            string cross = $"{head}transformer_cross_attention_layers.{i}", self = $"{head}transformer_self_attention_layers.{i}";
+            string ffn = $"{head}transformer_ffn_layers.{i}";
+            Attention(DecoderLayers[i].Cross, cross + ".multihead_attn", d);
+            Norm(DecoderLayers[i].Cross.Norm, cross + ".norm");
+            Attention(DecoderLayers[i].Self, self + ".self_attn", d);
+            Norm(DecoderLayers[i].Self.Norm, self + ".norm");
+            Ffn(DecoderLayers[i].FeedForward, ffn, d);
+            Norm(DecoderLayers[i].FeedForward.Norm, ffn + ".norm");
+        }
+        Norm(DecoderNorm, head + "decoder_norm");
+        Table(QueryFeatures, head + "query_feat.weight", c.Queries, d);
+        Table(QueryEmbeddings, head + "query_embed.weight", c.Queries, d);
+        Table(LevelEmbeddings, head + "level_embed.weight", 3, d);
+        for (int l = 0; l < InputProjections.Count; l++) Conv(InputProjections[l], $"{head}input_proj.{l}", d, cd, 1, bias: true);
+        Linear(MaskEmbed[0], head + "mask_embed.layers.0", d, d);
+        Linear(MaskEmbed[1], head + "mask_embed.layers.1", d, d);
+        Linear(MaskEmbed[2], head + "mask_embed.layers.2", d, c.MaskDim);
+        // class_embed, mask_sptial_embed and lang_proj multiply from the right (x @ W): stored [in, out], as the layers hold them.
+        TorchParameters.Parameters(ClassEmbed, source, head + "class_embed", new[] { d, c.ProjectionDim });
+        for (int l = 0; l < 3; l++) TorchParameters.Parameters(MaskSpatialEmbed[l], source, $"{head}mask_sptial_embed.{l}", new[] { d, d });
+        Table(SpatialEmbed, head + "spatial_embed.weight", c.SpatialMemories, d);
+        Table(SpatialFeatured, head + "spatial_featured.weight", c.SpatialMemories, d);
+        Table(PositiveNegative, head + "pn_indicator.weight", 2, d);
+        TorchParameters.Linear(LogitScale, 1, 1, source, head + "lang_encoder.logit_scale", Array.Empty<int>());
+        if (LanguageProjection is not null && c.TextDim is int textDim)
+            TorchParameters.Parameters(LanguageProjection, source, head + "lang_encoder.lang_proj", new[] { textDim, c.ProjectionDim });
+        const string classText = head + "lang_encoder.default_text_embeddings";
+        if (ClassText is not null && source.Contains(classText)) Table(ClassText, classText, c.Classes + 1, c.ProjectionDim);
+    }
+
+    /// <summary>
     /// Sets the class names' text embeddings <c>[classes + 1, text width]</c> (the background last) a supplied text encoder
     /// produced; the network projects them by <see cref="LanguageProjection"/> on every forward.
     /// </summary>
@@ -392,18 +497,28 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>
-    /// Text grounding as BiomedParse and SEEM's grounding head score it: each query's class embedding against the projected
-    /// prompt embeddings <c>[T, DIM_PROJ]</c>, cosine times <c>exp(logit_scale)</c>: <c>[B, N, T]</c>.
+    /// The grounding score of one image's queries (<see cref="DecodeGrounding"/>) against a prompt's class embedding
+    /// <c>[1, DIM_PROJ]</c>, as the reference's grounding inference computes it (<c>vl_similarity</c> of the queries'
+    /// class embeddings and the prompt's, each divided by its norm plus 1e-7, times <c>exp(logit_scale)</c>): <c>[N, 1]</c>.
     /// </summary>
-    internal Tensor<T> TextLogits(Prediction prediction, Tensor<T> projectedText)
+    internal Tensor<T> GroundingSimilarity(Prediction grounding, Tensor<T> classEmbedding)
     {
-        int b = prediction.QueryEmbeddings.Shape[0], n = prediction.QueryEmbeddings.Shape[1], p = prediction.QueryEmbeddings.Shape[2];
-        int t = projectedText.Shape[0];
-        var similarity = _engine.Reshape(_engine.TensorMatMul(
-            _engine.Reshape(MaskClassificationOps.NormalizeAxis(prediction.QueryEmbeddings, 2), new[] { b * n, p }),
-            _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(projectedText, 1))), new[] { b, n, t });
+        int n = grounding.QueryEmbeddings.Shape[1], p = grounding.QueryEmbeddings.Shape[2];
+        if (grounding.QueryEmbeddings.Shape[0] != 1) throw new ArgumentException("A prompt is grounded in one image.", nameof(grounding));
+        var queries = NormalizeRows(_engine.Reshape(grounding.QueryEmbeddings, new[] { n, p }));
+        var prompt = NormalizeRows(_engine.Reshape(classEmbedding, new[] { 1, p }));
+        var similarity = _engine.TensorMatMul(queries, _engine.TensorTranspose(prompt));                         // [N, 1]
         var scale = _engine.TensorExp(Value(LogitScale));
-        return _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1, 1 }), similarity.Shape.ToArray()));
+        return _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1 }), similarity.Shape.ToArray()));
+    }
+
+    /// <summary>The rows of <c>[R, C]</c> (or the last axis of any tensor) divided by their norm plus 1e-7, as the reference's
+    /// <c>compute_similarity</c> and grounding inference normalize the visual embeddings.</summary>
+    private Tensor<T> NormalizeRows(Tensor<T> x)
+    {
+        int axis = x.Rank - 1;
+        var norm = _engine.TensorAddScalar(_engine.TensorSqrt(_engine.ReduceSum(_engine.TensorSquare(x), new[] { axis }, true)), NumOps.FromDouble(1e-7));
+        return _engine.TensorDivide(x, _engine.TensorBroadcastTo(norm, x.Shape.ToArray()));
     }
 
     /// <summary>The language encoder's <c>logit_scale</c> (initially 1; the logits are scaled by its exponential).</summary>
@@ -583,19 +698,8 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
             }
         var selfBlocked = new Tensor<double>(blocked, new[] { 1, total, total }).Cast<T>();
 
-        var prediction = Heads(queries, maskFeatures);
-        for (int i = 0; i < c.DecoderLayers; i++)
-        {
-            int level = i % 3;
-            queries = CrossAttend(DecoderLayers[i].Cross, queries, positions, features, level, prediction.MaskLogits);
-            var all = _engine.TensorConcatenate(new[] { queries, tokens[level] }, 1);
-            var allPositions = _engine.TensorConcatenate(new[] { positions, _engine.StopGradient(tokens[level]) }, 1);
-            var positioned = _engine.TensorAdd(all, allPositions);
-            all = Rows(DecoderLayers[i].Self.Norm, _engine.TensorAdd(all, Attend(DecoderLayers[i].Self, positioned, positioned, all, selfBlocked)));
-            all = FeedForward(DecoderLayers[i].FeedForward, all);
-            queries = _engine.TensorSlice(all, new[] { 0, 0, 0 }, new[] { 1, n + sq, d });
-            prediction = Heads(queries, maskFeatures);
-        }
+        // The tokens are sampled afresh for each layer's scale (the reference sets tokens_spatial in every layer).
+        var prediction = DecodeWithTokens(features, queries, positions, level => tokens[level], carryTokens: false, selfBlocked);
 
         // The spatial query whose mask embedding best matches the prompt's mean mask feature.
         var spatialEmbeddings = _engine.Reshape(_engine.TensorSlice(prediction.MaskEmbeddings, new[] { 0, n, 0 }, new[] { 1, sq, m }), new[] { sq, m });
@@ -606,14 +710,96 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         return _engine.TensorSlice(masks, new[] { 0, n + best, 0, 0 }, new[] { 1, 1, masks.Shape[2], masks.Shape[3] });
     }
 
+    /// <summary>
+    /// The text-grounding path for one image (<c>task='grounding_eval'</c>): a prompt's token embeddings in the joint space
+    /// <c>[T, DIM_PROJ]</c> (the language encoder's tokens after <c>lang_proj</c>) self-attend with the grounding queries in
+    /// every layer and are refined with them; they take no part in cross-attention. SEEM's grounding queries are a copy of
+    /// the object queries, which keep their own group (<c>seem_v1</c>); BiomedParse's are the object queries themselves
+    /// (<c>seem_demo</c>, see <see cref="SeemConfiguration.GroundingUsesObjectQueries"/>). Returns the grounding queries'
+    /// final prediction; <see cref="GroundingSimilarity"/> scores them against the prompt.
+    /// </summary>
+    internal Prediction DecodeGrounding(Features features, Tensor<T> tokens)
+    {
+        var c = Configuration;
+        if (features.MaskFeatures.Shape[0] != 1) throw new ArgumentException("A text prompt is grounded in one image.", nameof(features));
+        if (c.ProjectionDim != c.HiddenDim) throw new InvalidOperationException("Grounding tokens need DIM_PROJ equal to the decoder width.");
+        int n = c.Queries, d = c.HiddenDim;
+        if (tokens.Rank != 2 || tokens.Shape[1] != d || tokens.Shape[0] < 1)
+            throw new ArgumentException($"Expected grounding tokens [T, {d}].", nameof(tokens));
+        int t = tokens.Shape[0];
+        var objectFeatures = _engine.Reshape(Value(QueryFeatures), new[] { 1, n, d });
+        var objectPositions = _engine.Reshape(Value(QueryEmbeddings), new[] { 1, n, d });
+        var sequence = _engine.Reshape(tokens, new[] { 1, t, d });
+        if (c.GroundingUsesObjectQueries)
+            return DecodeWithTokens(features, objectFeatures, objectPositions, _ => sequence, carryTokens: true, selfBlocked: null);
+
+        // Self-attention groups: object ↔ object; grounding queries and tokens ↔ grounding queries and tokens.
+        int total = 2 * n + t;
+        var blocked = new double[total * total];
+        for (int r = 0; r < total; r++)
+            for (int col = 0; col < total; col++)
+                blocked[r * total + col] = (r < n) == (col < n) ? 0.0 : 1.0;
+        var selfBlocked = new Tensor<double>(blocked, new[] { 1, total, total }).Cast<T>();
+        var queries = _engine.TensorConcatenate(new[] { objectFeatures, objectFeatures }, 1);
+        var positions = _engine.TensorConcatenate(new[] { objectPositions, objectPositions }, 1);
+        var prediction = DecodeWithTokens(features, queries, positions, _ => sequence, carryTokens: true, selfBlocked);
+        Tensor<T> Grounding(Tensor<T> x)
+        {
+            var shape = x.Shape.ToArray();
+            var start = new int[shape.Length];
+            start[1] = n;
+            shape[1] = n;
+            return _engine.TensorSlice(x, start, shape);
+        }
+        return new Prediction(Grounding(prediction.ClassLogits), Grounding(prediction.MaskLogits), Grounding(prediction.MaskEmbeddings),
+            Grounding(prediction.QueryEmbeddings));
+    }
+
+    /// <summary>
+    /// The decoder with prompt tokens <c>[1, T, D]</c> appended to the queries in every layer's self-attention (not in
+    /// cross-attention); a token's position embedding is its own initial value, detached. With
+    /// <paramref name="carryTokens"/> the refined tokens pass to the next layer (grounding); otherwise each layer takes
+    /// <paramref name="levelTokens"/> of its scale afresh (spatial). Returns the queries' final prediction.
+    /// </summary>
+    private Prediction DecodeWithTokens(Features features, Tensor<T> queries, Tensor<T> positions, Func<int, Tensor<T>> levelTokens,
+        bool carryTokens, Tensor<T>? selfBlocked)
+    {
+        var c = Configuration;
+        int nq = queries.Shape[1], d = c.HiddenDim;
+        var prediction = Heads(queries, features.MaskFeatures);
+        Tensor<T>? carried = null;
+        for (int i = 0; i < c.DecoderLayers; i++)
+        {
+            int level = i % 3;
+            queries = CrossAttend(DecoderLayers[i].Cross, queries, positions, features, level, prediction.MaskLogits);
+            var initial = levelTokens(level);
+            var tokens = carried ?? initial;
+            int t = tokens.Shape[1];
+            var all = _engine.TensorConcatenate(new[] { queries, tokens }, 1);
+            var allPositions = _engine.TensorConcatenate(new[] { positions, _engine.StopGradient(initial) }, 1);
+            var positioned = _engine.TensorAdd(all, allPositions);
+            all = Rows(DecoderLayers[i].Self.Norm, _engine.TensorAdd(all, Attend(DecoderLayers[i].Self, positioned, positioned, all, selfBlocked)));
+            all = FeedForward(DecoderLayers[i].FeedForward, all);
+            queries = _engine.TensorSlice(all, new[] { 0, 0, 0 }, new[] { 1, nq, d });
+            if (carryTokens) carried = _engine.TensorSlice(all, new[] { 0, nq, 0 }, new[] { 1, t, d });
+            prediction = Heads(queries, features.MaskFeatures);
+        }
+        return prediction;
+    }
+
+    /// <summary>Images resized bilinearly to the configured size when they are not that size.</summary>
+    internal Tensor<T> Resized(Tensor<T> images)
+    {
+        var c = Configuration;
+        return images.Shape[2] == c.ImageHeight && images.Shape[3] == c.ImageWidth
+            ? images : _engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
+    }
+
     /// <summary>The object queries' final prediction for raw images of any size: an image that is not the configured size
     /// is resized to it bilinearly.</summary>
     internal Prediction Run(Tensor<T> images)
     {
-        var c = Configuration;
-        if (images.Shape[2] != c.ImageHeight || images.Shape[3] != c.ImageWidth)
-            images = _engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
-        var predictions = Decode(Encode(images));
+        var predictions = Decode(Encode(Resized(images)));
         return predictions[predictions.Count - 1];
     }
 
@@ -632,9 +818,10 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>
-    /// One mask's logits per class <c>[B, K, h, w]</c>, as BiomedParse grounds a text prompt in the query whose class
-    /// embedding best matches it: each class takes the queries' masks weighted by the softmax over queries of their
-    /// logits for that class (the reference's argmax, made differentiable; the weights sharpen as the logit scale grows).
+    /// One mask's logits per class <c>[B, K, h, w]</c> from the prompt-free object queries, for batched prediction and
+    /// training: each class takes the queries' masks weighted by the softmax over queries of their logits for that class
+    /// (the reference's argmax, made differentiable; the weights sharpen as the logit scale grows). It does not run the
+    /// grounding decoder of <see cref="DecodeGrounding"/>, where the class name's tokens self-attend with the queries.
     /// </summary>
     internal Tensor<T> GroundedMaskLogits(Prediction prediction, int h, int w)
     {
@@ -706,8 +893,9 @@ internal sealed class SeemNetwork<T> : ILayerAliasOwner<T>
         var normed = Rows(DecoderNorm, queries);
         var classEmbeddings = Rows(ClassEmbed, normed);                                                            // [B, N, P]
         var text = ClassEmbeddings();
+        // compute_similarity: the visual side divided by its norm plus 1e-7; the cached class-name embeddings normalized.
         var similarity = _engine.Reshape(_engine.TensorMatMul(
-            _engine.Reshape(MaskClassificationOps.NormalizeAxis(classEmbeddings, 2), new[] { b * n, c.ProjectionDim }),
+            _engine.Reshape(NormalizeRows(classEmbeddings), new[] { b * n, c.ProjectionDim }),
             _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(text, 1))), new[] { b, n, c.Classes + 1 });  // [B, N, K + 1]
         var scale = _engine.TensorExp(Value(LogitScale));
         var classLogits = _engine.TensorMultiply(similarity, _engine.TensorBroadcastTo(_engine.Reshape(scale, new[] { 1, 1, 1 }), similarity.Shape.ToArray()));
