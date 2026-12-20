@@ -4872,7 +4872,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Motion.NeuFlowV2`1::NumClasses", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.NeuFlowV2`1::NumFrames", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.NeuFlowV2`1::NumHeads", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Motion.NeuFlowV2`1::NumIterations", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.NeuFlowV2`1::ScaleFactor", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.RAFT`1::EmbedDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Motion.RAFT`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },

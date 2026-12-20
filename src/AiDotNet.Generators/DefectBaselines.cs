@@ -1490,7 +1490,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Video.Motion.FlowFormerPlusPlus<T>",
             "global::AiDotNet.Video.Motion.GMFlow<T>",
             "global::AiDotNet.Video.Motion.MemFlow<T>",
-            "global::AiDotNet.Video.Motion.NeuFlowV2<T>",
             "global::AiDotNet.Video.Motion.RAFT<T>",
             "global::AiDotNet.Video.Motion.RAPIDFlow<T>",
             "global::AiDotNet.Video.Motion.RPKNet<T>",
