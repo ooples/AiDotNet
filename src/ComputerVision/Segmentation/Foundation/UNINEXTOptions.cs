@@ -18,7 +18,7 @@ public class UNINEXTOptions : PanopticSegmentationOptions
     public UNINEXTOptions()
     {
         NumClasses = 80;   // COCO
-        NumQueries = 300;
+        NumQueries = 900;   // Yan et al. 2023, Sec. 4.1
         DropRate = 0.1;
         ModelSize = UNINEXTModelSize.R50;
     }
@@ -38,6 +38,7 @@ public class UNINEXTOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -56,4 +57,10 @@ public class UNINEXTOptions : PanopticSegmentationOptions
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
+
+    /// <summary>
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 }

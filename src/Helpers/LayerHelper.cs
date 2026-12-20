@@ -26954,33 +26954,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region MaskDINO Layers
-
-    /// <summary>
-    /// Creates the backbone encoder layers for Mask DINO.
-    /// </summary>
-    // MaskDINO (Li et al. 2023) uses a ResNet-50 / Swin backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateMaskDINOEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates the mask decoder layers for Mask DINO.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMaskDINODecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
 
     #region OMGSeg Layers
 
@@ -27073,33 +27046,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region MixedQueryTransformer Layers
-
-    /// <summary>
-    /// Creates the backbone encoder layers for MixedQueryTransformer.
-    /// </summary>
-    // MixedQueryTransformer uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateMixedQueryTransformerEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates the query-meld decoder layers for MixedQueryTransformer.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateMixedQueryTransformerDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
 
     #region U2Seg Layers
 
@@ -27150,34 +27096,6 @@ public static partial class LayerHelper<T>
 
     #endregion
 
-    #region UNINEXT Layers
-
-    /// <summary>
-    /// Creates the backbone encoder layers for UNINEXT.
-    /// </summary>
-    // UNINEXT (Yan et al. 2023) uses a ResNet-50 / Swin backbone — build the paper-faithful ResNet
-    // bottleneck backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
-    public static IEnumerable<ILayer<T>> CreateUNINEXTEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates the query-based decoder layers for UNINEXT.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUNINEXTDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
 
     #region XDecoder Layers
 
@@ -27229,33 +27147,6 @@ public static partial class LayerHelper<T>
     #endregion
 
 
-    #region KMaXDeepLab Layers
-
-    /// <summary>
-    /// Creates encoder layers for the KMaXDeepLab model.
-    /// </summary>
-    // kMaX-DeepLab (Yu et al. 2022) uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateKMaXDeepLabEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the KMaXDeepLab model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateKMaXDeepLabDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
     #region ODISE Layers
 
     /// <summary>
@@ -27463,33 +27354,6 @@ public static partial class LayerHelper<T>
     }
 
     #endregion
-    #region SegGPT Layers
-
-    /// <summary>
-    /// Creates encoder layers for the SegGPT model.
-    /// </summary>
-    // SegGPT (Wang et al. 2023) backbone — paper-faithful ResNet bottleneck (ViT variants build elsewhere).
-    public static IEnumerable<ILayer<T>> CreateSegGPTEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the SegGPT model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateSegGPTDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
-
-    #endregion
     #region SEEM Layers
 
     /// <summary>
@@ -27649,30 +27513,6 @@ public static partial class LayerHelper<T>
             for (int b = 0; b < depths[stage]; b++)
                 yield return new BottleneckBlock<T>(baseChannels: baseChannels, stride: b == 0 ? stageStride : 1);
         }
-    }
-
-    /// <summary>
-    /// Creates encoder layers for the UniVS model (Li et al. 2024) — a paper-faithful ResNet-50
-    /// backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUniVSEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates decoder layers for the UniVS model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateUniVSDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
     }
 
     #endregion
@@ -35280,27 +35120,4 @@ public static partial class LayerHelper<T>
     // could not report it because LayerHelper<T> was an error type until the integration merge,
     // and Roslyn suppresses member lookup on error types. Taken back from integration/1789.
 
-    /// <summary>
-    /// Creates the backbone encoder layers for QueryMeldNet.
-    /// </summary>
-    // QueryMeldNet uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
-    public static IEnumerable<ILayer<T>> CreateQueryMeldNetEncoderLayers(
-        int inputChannels, int inputHeight, int inputWidth,
-        int[] channelDims, int[] depths, double dropRate)
-        => CreateResNetBottleneckEncoderLayers(inputChannels, inputHeight, inputWidth, channelDims, depths);
-
-    /// <summary>
-    /// Creates the query-meld decoder layers for QueryMeldNet.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateQueryMeldNetDecoderLayers(
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight = 16, int featureWidth = 16)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 }

@@ -86,9 +86,12 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     private readonly KMaXDeepLabModelSize _modelSize;
     private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    // The backbone (deeplab2's R50 or ConvNeXt-L) and the pixel decoder's stage depths and widths.
+    private readonly Common.MultiScaleBackboneConfiguration _backboneConfiguration;
+    private readonly KMaXPixelDecoderShape _pixelDecoderShape;
+    private Common.IMultiScaleBackbone<T>? _backbone;
+    private KMaXPixelDecoder<T>? _pixelDecoder;
+    private int _pixelDecoderEnd;
     // Mask-classification head (Yu et al. 2022): N cluster centers compared with a D-wide pixel embedding,
     // refined by NumKMeansIterations k-means cross-attention updates.
     private readonly int _numClusters;
@@ -146,10 +149,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // KMaXDeepLab's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;
         if (architecture.InputWidth <= 0) _width = 640;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
+        _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         _lossFunction = lossFunction;
         _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
@@ -185,10 +188,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // KMaXDeepLab's own fallback input geometry is 640x640, not the base's 512.
         if (architecture.InputHeight <= 0) _height = 640;
         if (architecture.InputWidth <= 0) _width = 640;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
+        _modelSize = _options.ModelSize;
         (_numClusters, _pixelDim, _kMeansIterations) = ValidateHead(_options);
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         InitializeLayers();
     }
     #endregion
@@ -316,6 +319,11 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         return total;
     }
 
+    /// <summary>The pixel decoder's layers, in model order.</summary>
+    /// <remarks>A method, not a property, for the reason <see cref="GetDecoderLayers"/> gives.</remarks>
+    internal IReadOnlyList<ILayer<T>> GetPixelDecoderLayers()
+        => _useNativeMode ? Layers.Skip(_encoderLayerEnd).Take(_pixelDecoderEnd - _encoderLayerEnd).ToList() : new List<ILayer<T>>();
+
     /// <summary>The decoder's layers (the initial centers, every stage and the final heads), in model order.</summary>
     /// <remarks>A method, not a property: the layers already live in <c>Layers</c>, and a layer-collection property
     /// would be surfaced a second time by the parameter generator.</remarks>
@@ -331,7 +339,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private const int PyramidLevels = 4;
 
     /// <summary>Index of the auxiliary semantic decoder's first layer, after the backbone and the pixel decoder.</summary>
-    private int SemanticDecoderStart => _encoderLayerEnd + 2 * PyramidLevels;
+    private int SemanticDecoderStart => _pixelDecoderEnd;
 
     /// <summary>Index of the kMaX decoder's first layer (the initial cluster centers).</summary>
     private int DecoderStart => SemanticDecoderStart + Common.PanopticDeepLabSemanticDecoder.LayerCount(_semanticShape);
@@ -385,7 +393,8 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         // The shape validates the semantic decoder widths, rates and dropout.
         var semantic = new Common.SemanticDecoderShape(options.SemanticAsppDimension, options.SemanticAtrousRates,
             options.SemanticDecoderDimension, options.SemanticLowLevelProjections, options.SemanticHeadDimension,
-            options.NumClasses, options.SemanticAsppDropRate);
+            // deeplab2's auxiliary semantic head predicts the classes plus void (num_classes + 1); void is never a target.
+            options.NumClasses + 1, options.SemanticAsppDropRate);
 
         var loss = new Common.KMaXLossSettings
         {
@@ -476,26 +485,14 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         }
 
         int b = batched.Shape[0], height = batched.Shape[2], width = batched.Shape[3];
-        var (_, taps) = Common.FeaturePyramidOps.RunAndTapStages(Layers, 0, _encoderLayerEnd, batched);
-        int levelCount = Math.Min(PyramidLevels, taps.Count);
-        if (levelCount == 0)
-            throw new InvalidOperationException("kMaX-DeepLab's backbone produced no [B, C, H, W] feature map.");
-        var stages = taps.Skip(taps.Count - levelCount).ToList();
-        var lateral = new List<Func<Tensor<T>, Tensor<T>>>(levelCount);
-        var output = new List<Func<Tensor<T>, Tensor<T>>>(levelCount);
-        for (int i = 0; i < levelCount; i++)
-        {
-            lateral.Add(Layers[_encoderLayerEnd + PyramidLevels - levelCount + i].Forward);
-            output.Add(Layers[_encoderLayerEnd + 2 * PyramidLevels - levelCount + i].Forward);
-        }
-
-        var levels = Common.FeaturePyramidOps.TopDown(stages, lateral, output);                      // finest first
-        var flat = levels.Select(level => (
-            Features: Engine.Reshape(level, new[] { b, _pixelDim, level.Shape[2] * level.Shape[3] }),
+        var stages = BackboneStages(batched);                                                         // finest first
+        var pixelDecoder = _pixelDecoder ?? throw new InvalidOperationException("The pixel decoder is not initialized.");
+        var flat = pixelDecoder.Forward(stages).Select(level => (                                     // coarsest first
+            Features: Engine.Reshape(level, new[] { b, level.Shape[1], level.Shape[2] * level.Shape[3] }),
             Height: level.Shape[2], Width: level.Shape[3])).ToList();
-        // The decoder stages read the coarser levels, coarsest first; the final predictor reads the finest level.
-        var decoderScales = levelCount == 1 ? flat : Enumerable.Reverse(flat.Skip(1)).ToList();
-        var finest = flat[0];
+        // The decoder stages read the stride-32, 16 and 8 outputs, coarsest first; the final predictor the stride-4 output.
+        var decoderScales = flat.Count == 1 ? flat : flat.Take(Math.Min(3, flat.Count - 1)).ToList();
+        var finest = flat[flat.Count - 1];
         var predictions = Common.KMaXTransformerDecoder.Run(
             Layers, DecoderStart, _decoderShape, decoderScales, _kMeansIterations,
             finest.Features, finest.Height, finest.Width, _numClusters);
@@ -503,6 +500,16 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
             ? RunSemanticDecoder(stages) // [B, K, h4, w4]
             : null;
         return new DecodedImage(predictions, semanticLogits, height, width);
+    }
+
+    /// <summary>The backbone's stride-4 to stride-32 stages (finest first); a supplied backbone's last four stages.</summary>
+    private List<Tensor<T>> BackboneStages(Tensor<T> batched)
+    {
+        if (_backbone is not null) return _backbone.Forward(batched);
+        var (_, taps) = Common.FeaturePyramidOps.RunAndTapStages(Layers, 0, _encoderLayerEnd, batched);
+        if (taps.Count == 0)
+            throw new InvalidOperationException("kMaX-DeepLab's backbone produced no [B, C, H, W] feature map.");
+        return taps.Skip(Math.Max(0, taps.Count - PyramidLevels)).ToList();
     }
 
     /// <summary>Bilinearly upsamples <c>[B, C, h * w]</c> to <c>[B, C, H * W]</c> (unchanged when the sizes match).</summary>
@@ -563,12 +570,40 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private Tensor<T> SoftmaxOverClusters(Tensor<T> maskLogits)
         => Engine.TensorPermute(Engine.TensorSoftmax(Engine.TensorPermute(maskLogits, new[] { 0, 2, 1 }), 2), new[] { 0, 2, 1 });
 
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(KMaXDeepLabModelSize modelSize) => modelSize switch
+    /// <summary>
+    /// The analytic parameter count of the paper network for <paramref name="options"/>, by component: the backbone, the
+    /// pixel decoder, the transformer decoder with its heads (stages reading the stride-32, 16 and 8 pixel-decoder
+    /// outputs, the final predictor the stride-4 output) and the auxiliary semantic decoder (ASPP on res5, fusions of
+    /// res3 and res2), which only training uses.
+    /// </summary>
+    internal static (long Backbone, long PixelDecoder, long TransformerDecoder, long AuxiliarySemantic) ParameterCountBreakdown(
+        KMaXDeepLabOptions options, int inputChannels = 3)
     {
-        KMaXDeepLabModelSize.R50 => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256),
-        KMaXDeepLabModelSize.ConvNeXtLarge => ([192, 384, 768, 1536], [3, 3, 27, 3], 256),
-        _ => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256)
-    };
+        var (backbone, channels, pixelDecoder) = ArchitectureSettings(options, inputChannels);
+        var (_, pixelDim, stages) = ValidateHead(options);
+        var (decoder, semantic, _, _) = DecoderSettings(options, pixelDim);
+        var scales = Enumerable.Range(0, 3).Select(pixelDecoder.OutputChannels).ToArray();
+        var stageInputs = Enumerable.Range(0, stages).Select(t => scales[t * scales.Length / stages]).ToArray();
+        return (backbone.ParameterCount(),
+            pixelDecoder.ParameterCount(channels),
+            Common.KMaXTransformerDecoder.ParameterCount(decoder, options.NumClusterCenters, stageInputs,
+                pixelDecoder.OutputChannels(KMaXPixelDecoderShape.Stages - 1)),
+            semantic.ParameterCount(channels[3], new[] { channels[1], channels[0] }.Take(options.SemanticLowLevelProjections.Length).ToArray()));
+    }
+
+    private static (Common.MultiScaleBackboneConfiguration Backbone, int[] Channels, KMaXPixelDecoderShape PixelDecoder)
+        ArchitectureSettings(KMaXDeepLabOptions options, int inputChannels)
+    {
+        // deeplab2's kMaX-DeepLab backbones: torchvision-style ResNet-50 and ConvNeXt-L (192 wide, 3-3-27-3).
+        var backbone = options.ModelSize == KMaXDeepLabModelSize.ConvNeXtLarge
+            ? Common.MultiScaleBackboneConfiguration.ConvNeXt(192, new[] { 3, 3, 27, 3 }, inputChannels)
+            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, inputChannels);
+        var pixelDecoder = new KMaXPixelDecoderShape(
+            (int[])(options.PixelDecoderLayers ?? throw new ArgumentException("PixelDecoderLayers must be set.", nameof(options))).Clone(),
+            (int[])(options.PixelDecoderChannels ?? throw new ArgumentException("PixelDecoderChannels must be set.", nameof(options))).Clone());
+        pixelDecoder.Validate();
+        return (backbone, backbone.Channels, pixelDecoder);
+    }
 
     /// <summary>
     /// Forward pass: backbone, multi-scale pixel decoder, kMaX decoder and MaskFormer semantic inference.
@@ -618,22 +653,53 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) { ClearLayers(); return; }
+        IReadOnlyList<int> stageChannels;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count; }
+        {
+            Layers.AddRange(Architecture.Layers);
+            _encoderLayerEnd = Architecture.Layers.Count;
+            stageChannels = ProbeSuppliedBackbone();
+        }
         else
         {
-            var encoderLayers = LayerHelper<T>.CreateKMaXDeepLabEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
+            // deeplab2's kMaX-DeepLab backbone (ResNet-50 or ConvNeXt-L), tapped at strides 4, 8, 16 and 32 (the
+            // Mask2Former family's MultiScaleBackbones).
+            var backboneLayers = new List<LayerBase<T>>();
+            _backbone = Common.MultiScaleBackbones.Create(Engine, backboneLayers, _backboneConfiguration,
+                AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            Layers.AddRange(backboneLayers);
+            _encoderLayerEnd = backboneLayers.Count;
+            stageChannels = _backbone.Channels;
         }
 
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        for (int i = 0; i < PyramidLevels; i++) Layers.Add(new ConvolutionalLayer<T>(_decoderDim, 1, 1, 0, identity));
-        for (int i = 0; i < PyramidLevels; i++) Layers.Add(new ConvolutionalLayer<T>(_pixelDim, 3, 1, 1, identity));
+        var pixelDecoderLayers = new List<ILayer<T>>();
+        _pixelDecoder = new KMaXPixelDecoder<T>(pixelDecoderLayers, _pixelDecoderShape, stageChannels);
+        Layers.AddRange(pixelDecoderLayers);
+        _pixelDecoderEnd = Layers.Count;
         Layers.AddRange(Common.PanopticDeepLabSemanticDecoder.CreateLayers<T>(_semanticShape));
-        Layers.AddRange(Common.KMaXTransformerDecoder.CreateLayers<T>(_decoderShape, _kMeansIterations));
+        // The final predictor reads the stride-4 stage output (four times the last stage's base width).
+        Layers.AddRange(Common.KMaXTransformerDecoder.CreateLayers<T>(_decoderShape, _kMeansIterations,
+            _pixelDecoderShape.OutputChannels(KMaXPixelDecoderShape.Stages - 1)));
     }
 
     private bool _lazyShapesResolved;
+
+    /// <summary>
+    /// The stage widths of a backbone supplied through <c>Architecture.Layers</c> (finest first, at most four): one
+    /// probe forward at the input size, which the pixel decoder's width-dependent projections need at construction.
+    /// </summary>
+    private IReadOnlyList<int> ProbeSuppliedBackbone()
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using (InferenceMode.Enter())
+        {
+            var (_, taps) = Common.FeaturePyramidOps.RunAndTapStages(Layers, 0, _encoderLayerEnd,
+                new Tensor<T>(new[] { 1, _channels, _height, _width }));
+            if (taps.Count == 0)
+                throw new InvalidOperationException("kMaX-DeepLab's backbone produced no [B, C, H, W] feature map.");
+            return taps.Skip(Math.Max(0, taps.Count - PyramidLevels)).Select(t => t.Shape[1]).ToList();
+        }
+    }
 
     /// <summary>
     /// Resolves the lazy layers through the real multi-scale forward: the pixel decoder reads backbone stages, not
@@ -726,4 +792,352 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         return flags;
     }
     #endregion
+}
+
+/// <summary>
+/// The widths and depths of kMaX-DeepLab's pixel decoder (deeplab2 <c>model/pixel_decoder/kmax.py</c>; the PyTorch
+/// port's <c>kMaXPixelDecoder</c>): four stages from stride 32 to stride 4, axial-attention block groups at strides 32
+/// and 16 and bottleneck block groups at strides 8 and 4.
+/// </summary>
+/// <param name="Layers">Blocks per stage (<c>DEC_LAYERS</c>, [1, 5, 1, 1]).</param>
+/// <param name="Channels">Base filters per stage (<c>DEC_CHANNELS</c>, [512, 256, 128, 64]); a stage outputs four times
+/// its base filters.</param>
+internal sealed record KMaXPixelDecoderShape(int[] Layers, int[] Channels)
+{
+    /// <summary>The decoder's stages (strides 32, 16, 8 and 4).</summary>
+    internal const int Stages = 4;
+
+    /// <summary>The leading stages built from axial-attention blocks (<c>LAYER_TYPES</c> [axial, axial, bottleneck, bottleneck]).</summary>
+    internal const int AxialStages = 2;
+
+    /// <summary>Attention heads of every axial attention (8).</summary>
+    internal const int Heads = 8;
+
+    /// <summary>The longest axis an axial attention's relative positions cover (<c>MAX_SPAN</c>, 255).</summary>
+    internal const int MaxSpan = 255;
+
+    /// <summary>Rows of a relative-position table (<c>2 * MAX_SPAN - 1</c>).</summary>
+    internal const int RelativePositions = 2 * MaxSpan - 1;
+
+    internal void Validate()
+    {
+        if (Layers is null || Channels is null || Layers.Length != Stages || Channels.Length != Stages)
+            throw new ArgumentException($"The kMaX pixel decoder takes {Stages} stage depths and {Stages} stage widths.");
+        for (int s = 0; s < Stages; s++)
+        {
+            if (Layers[s] < 1 || Channels[s] < 1)
+                throw new ArgumentException("Every kMaX pixel-decoder stage needs at least one block and one channel.");
+            if (IsAxial(s) && Channels[s] % Heads != 0)
+                throw new ArgumentException($"The axial stages' widths must be multiples of {Heads} (the attention heads).");
+        }
+    }
+
+    internal bool IsAxial(int stage) => stage < AxialStages;
+
+    /// <summary>Output channels of a stage (its block group's last filter, four times the base).</summary>
+    internal int OutputChannels(int stage) => 4 * Channels[stage];
+
+    /// <summary>
+    /// The decoder's parameters over backbone features of <paramref name="inputChannels"/> (finest first): per stage a
+    /// channels-first LayerNorm, the ResizedFuse projections, then the blocks (shortcut, conv1, the axial attentions or
+    /// the 3x3 convolution, and conv3, each bias-free with BN; an axial attention adds its Q/K/V projection with BN, the
+    /// three 509-row relative-position tables, and the similarity and output BNs).
+    /// </summary>
+    internal long ParameterCount(IReadOnlyList<int> inputChannels)
+    {
+        int n = Math.Min(Stages, inputChannels.Count), first = Stages - n;
+        long total = 0;
+        for (int k = 0; k < n; k++)
+        {
+            int s = first + k;
+            long inC = inputChannels[inputChannels.Count - 1 - k], c = Channels[s], o = OutputChannels(s);
+            total += 2 * inC;
+            if (k > 0)
+            {
+                long low = OutputChannels(s - 1);
+                if (low != c) total += low * c + 2 * c;
+                if (inC != c) total += inC * c + 2 * c;
+            }
+
+            for (int j = 0; j < Layers[s]; j++)
+            {
+                long inplanes = j > 0 ? o : k == 0 ? inC : c;
+                if (inplanes != o) total += inplanes * o + 2 * o;
+                long f0 = IsAxial(s) ? 2 * c : c;
+                total += inplanes * f0 + 2 * f0;
+                long middle;
+                if (IsAxial(s))
+                {
+                    long key = c, value = 2 * c;
+                    foreach (var axisIn in new[] { f0, value })
+                        total += axisIn * (2 * key + value) + 2 * (2 * key + value)
+                                 + (long)RelativePositions * (2 * key / Heads + value / Heads) + 2 * 3 * Heads + 2 * 2 * value;
+                    middle = value;
+                }
+                else
+                {
+                    total += f0 * c * 9 + 2 * c;
+                    middle = c;
+                }
+
+                total += middle * o + 2 * o;
+            }
+        }
+
+        return total;
+    }
+}
+
+/// <summary>
+/// kMaX-DeepLab's pixel decoder (Yu et al. 2022, Sec. 3.3; deeplab2 <c>kmax.py</c>), built from standard layers held in
+/// the model's layer list.
+/// </summary>
+/// <remarks>
+/// <para>
+/// From the coarsest backbone stage (res5) down, each stage LayerNorms its backbone features (channels first), fuses
+/// them with the upsampled previous stage (<c>ResizedFuse</c>: GELU, 1x1 conv + BN on each side whose width differs,
+/// bilinear upsampling with <c>align_corners</c> when the coarse width is odd) and runs its block group. A block is
+/// <c>x = GELU(x)</c>, a 1x1 conv + BN shortcut when the width changes, conv1 (1x1 + BN + GELU), then either the 2D
+/// axial attention (height axis, then width axis) and GELU, or a 3x3 conv + BN + GELU, then conv3 (1x1 + BN, zero
+/// scale) added to the shortcut.
+/// </para>
+/// <para>
+/// An axial attention projects Q/K/V (bias-free 1x1 + BN; K keys, 2K values, 8 heads), adds query- and key-side relative
+/// position terms to the content similarity (each from a 509-row table indexed by <c>key - query + 254</c>; the three
+/// similarities are batch-normed separately and summed), takes the softmax, and sums the retrieved content and the
+/// retrieved value-position term, each batch-normed.
+/// </para>
+/// <para>
+/// The stage outputs at strides 32, 16 and 8 feed the transformer decoder's stages; the stride-4 output feeds its final
+/// predictor. A backbone with fewer than four stages runs the decoder's last stages.
+/// </para>
+/// </remarks>
+internal sealed class KMaXPixelDecoder<T>
+{
+    private sealed class AxialAttention
+    {
+        internal AxialAttention(DenseLayer<T> qkv, BatchNormalizationLayer<T> qkvNorm, DenseLayer<T> queryRpe, DenseLayer<T> keyRpe,
+            DenseLayer<T> valueRpe, BatchNormalizationLayer<T> similarityNorm, BatchNormalizationLayer<T> outputNorm, int keyDepth, int valueDepth)
+        {
+            Qkv = qkv; QkvNorm = qkvNorm; QueryRpe = queryRpe; KeyRpe = keyRpe; ValueRpe = valueRpe;
+            SimilarityNorm = similarityNorm; OutputNorm = outputNorm; KeyDepth = keyDepth; ValueDepth = valueDepth;
+        }
+
+        internal DenseLayer<T> Qkv { get; }
+        internal BatchNormalizationLayer<T> QkvNorm { get; }
+        internal DenseLayer<T> QueryRpe { get; }
+        internal DenseLayer<T> KeyRpe { get; }
+        internal DenseLayer<T> ValueRpe { get; }
+        internal BatchNormalizationLayer<T> SimilarityNorm { get; }
+        internal BatchNormalizationLayer<T> OutputNorm { get; }
+        internal int KeyDepth { get; }
+        internal int ValueDepth { get; }
+    }
+
+    private sealed class Block
+    {
+        internal (ILayer<T> Conv, ILayer<T> Norm)? Shortcut { get; set; }
+        internal (ILayer<T> Conv, ILayer<T> Norm) Conv1 { get; set; }
+        internal AxialAttention? Height { get; set; }
+        internal AxialAttention? Width { get; set; }
+        internal (ILayer<T> Conv, ILayer<T> Norm)? Conv2 { get; set; }
+        internal (ILayer<T> Conv, ILayer<T> Norm) Conv3 { get; set; }
+    }
+
+    private sealed class Stage
+    {
+        internal Stage(LayerNormalizationLayer<T> inputNorm) => InputNorm = inputNorm;
+
+        internal LayerNormalizationLayer<T> InputNorm { get; }
+        internal (ILayer<T> Conv, ILayer<T> Norm)? Low { get; set; }
+        internal (ILayer<T> Conv, ILayer<T> Norm)? High { get; set; }
+        internal List<Block> Blocks { get; } = new();
+    }
+
+    private readonly List<Stage> _stages = new();
+
+    /// <summary>Creates the decoder over backbone features of <paramref name="inputChannels"/> (finest first), adding
+    /// its layers to <paramref name="layers"/> in forward order.</summary>
+    public KMaXPixelDecoder(List<ILayer<T>> layers, KMaXPixelDecoderShape shape, IReadOnlyList<int> inputChannels)
+    {
+        shape.Validate();
+        int n = Math.Min(KMaXPixelDecoderShape.Stages, inputChannels.Count), first = KMaXPixelDecoderShape.Stages - n;
+        if (n == 0) throw new ArgumentException("The kMaX pixel decoder needs at least one backbone stage.", nameof(inputChannels));
+        TLayer Add<TLayer>(TLayer layer) where TLayer : ILayer<T> { layers.Add(layer); return layer; }
+        (ILayer<T>, ILayer<T>) ConvBn(int input, int output, int kernel, bool zeroScale = false)
+        {
+            var conv = Add(ConvolutionalLayer<T>.WithInputDepth(input, output, kernel, 1, kernel / 2,
+                new IdentityActivation<T>(), biasMode: BiasMode.Never));
+            var norm = Add(new BatchNormalizationLayer<T>(output));
+            if (zeroScale) norm.ZeroInitGamma();
+            return (conv, norm);
+        }
+
+        AxialAttention Axial(int input, int key, int value)
+        {
+            const int h = KMaXPixelDecoderShape.Heads;
+            return new AxialAttention(
+                Add(new DenseLayer<T>(2 * key + value, biasMode: BiasMode.Never)), Add(new BatchNormalizationLayer<T>(2 * key + value)),
+                Add(new DenseLayer<T>(key / h, biasMode: BiasMode.Never)), Add(new DenseLayer<T>(key / h, biasMode: BiasMode.Never)),
+                Add(new DenseLayer<T>(value / h, biasMode: BiasMode.Never)),
+                Add(new BatchNormalizationLayer<T>(3 * h)), Add(new BatchNormalizationLayer<T>(2 * value)), key, value);
+        }
+
+        for (int k = 0; k < n; k++)
+        {
+            int s = first + k, inC = inputChannels[inputChannels.Count - 1 - k], c = shape.Channels[s], o = shape.OutputChannels(s);
+            var stage = new Stage(Add(new LayerNormalizationLayer<T>(inC, 1e-6)));
+            if (k > 0)
+            {
+                int low = shape.OutputChannels(s - 1);
+                if (low != c) stage.Low = ConvBn(low, c, 1);
+                if (inC != c) stage.High = ConvBn(inC, c, 1);
+            }
+
+            for (int j = 0; j < shape.Layers[s]; j++)
+            {
+                int inplanes = j > 0 ? o : k == 0 ? inC : c;
+                var block = new Block();
+                if (inplanes != o) block.Shortcut = ConvBn(inplanes, o, 1);
+                int f0 = shape.IsAxial(s) ? 2 * c : c;
+                block.Conv1 = ConvBn(inplanes, f0, 1);
+                int middle;
+                if (shape.IsAxial(s))
+                {
+                    block.Height = Axial(f0, c, 2 * c);
+                    block.Width = Axial(2 * c, c, 2 * c);
+                    middle = 2 * c;
+                }
+                else
+                {
+                    block.Conv2 = ConvBn(f0, c, 3);
+                    middle = c;
+                }
+
+                block.Conv3 = ConvBn(middle, o, 1, zeroScale: true);
+                stage.Blocks.Add(block);
+            }
+
+            _stages.Add(stage);
+        }
+    }
+
+    /// <summary>Runs the decoder on backbone features (finest first); returns the stage outputs, coarsest first.</summary>
+    public List<Tensor<T>> Forward(IReadOnlyList<Tensor<T>> features)
+    {
+        var engine = AiDotNetEngine.Current;
+        if (features.Count < _stages.Count)
+            throw new InvalidOperationException($"The kMaX pixel decoder was built for {_stages.Count} backbone stages; got {features.Count}.");
+        var outputs = new List<Tensor<T>>(_stages.Count);
+        Tensor<T>? x = null;
+        for (int k = 0; k < _stages.Count; k++)
+        {
+            var stage = _stages[k];
+            var high = ChannelLayerNorm(stage.InputNorm, features[_stages.Count - 1 - k]);
+            if (x is null)
+            {
+                x = high;
+            }
+            else
+            {
+                // ResizedFuse.
+                bool alignCorners = x.Shape[3] % 2 == 1;
+                var low = stage.Low is { } lowConv ? Apply(lowConv, engine.TensorGELU(x)) : x;
+                low = engine.Interpolate(low, new[] { high.Shape[2], high.Shape[3] }, InterpolateMode.Bilinear, alignCorners);
+                if (stage.High is { } highConv) high = Apply(highConv, engine.TensorGELU(high));
+                x = engine.TensorAdd(low, high);
+            }
+
+            foreach (var block in stage.Blocks) x = RunBlock(block, x);
+            outputs.Add(x);
+        }
+
+        return outputs;
+    }
+
+    private static Tensor<T> Apply((ILayer<T> Conv, ILayer<T> Norm) convBn, Tensor<T> x) => convBn.Norm.Forward(convBn.Conv.Forward(x));
+
+    private static Tensor<T> ChannelLayerNorm(LayerNormalizationLayer<T> norm, Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        int b = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3];
+        var rows = engine.Reshape(engine.TensorPermute(x, new[] { 0, 2, 3, 1 }), new[] { b * h * w, c });
+        var normed = engine.Reshape(norm.Forward(rows), new[] { b, h, w, c });
+        return engine.TensorPermute(normed, new[] { 0, 3, 1, 2 });
+    }
+
+    private static Tensor<T> RunBlock(Block block, Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        x = engine.TensorGELU(x);
+        var shortcut = block.Shortcut is { } projection ? Apply(projection, x) : x;
+        var y = engine.TensorGELU(Apply(block.Conv1, x));
+        if (block.Height is not null && block.Width is not null)
+            y = engine.TensorGELU(Axial2D(block.Height, block.Width, y));
+        else if (block.Conv2 is { } conv2)
+            y = engine.TensorGELU(Apply(conv2, y));
+        y = Apply(block.Conv3, y);
+        return engine.TensorAdd(y, shortcut);
+    }
+
+    /// <summary>AxialAttention2D: the height axis, then the width axis, of <c>[N, C, H, W]</c>.</summary>
+    private static Tensor<T> Axial2D(AxialAttention height, AxialAttention width, Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        int n = x.Shape[0], c = x.Shape[1], h = x.Shape[2], w = x.Shape[3], v = height.ValueDepth;
+        var columns = engine.Reshape(engine.TensorPermute(x, new[] { 0, 3, 1, 2 }), new[] { n * w, c, h });
+        var y = Attend(height, columns);                                                        // [N*W, V, H]
+        var rows = engine.Reshape(engine.TensorPermute(engine.Reshape(y, new[] { n, w, v, h }), new[] { 0, 3, 2, 1 }), new[] { n * h, v, w });
+        var z = Attend(width, rows);                                                            // [N*H, V, W]
+        return engine.TensorPermute(engine.Reshape(z, new[] { n, h, v, w }), new[] { 0, 2, 1, 3 });
+    }
+
+    /// <summary>One axial attention over <c>[N, C, L]</c>, returning <c>[N, V, L]</c>.</summary>
+    private static Tensor<T> Attend(AxialAttention a, Tensor<T> x)
+    {
+        var engine = AiDotNetEngine.Current;
+        const int heads = KMaXPixelDecoderShape.Heads;
+        int n = x.Shape[0], length = x.Shape[2], key = a.KeyDepth, value = a.ValueDepth, dk = key / heads, dv = value / heads, nh = n * heads;
+        if (length > KMaXPixelDecoderShape.MaxSpan)
+            throw new InvalidOperationException($"kMaX's axial attention covers at most {KMaXPixelDecoderShape.MaxSpan} positions per axis; got {length}.");
+
+        var qkv = Common.KMaXTransformerDecoder.Rows(a.QkvNorm,
+            Common.KMaXTransformerDecoder.Rows(a.Qkv, engine.TensorPermute(x, new[] { 0, 2, 1 })));   // [N, L, 2K + V]
+        Tensor<T> Heads(int offset, int depth, int perHead) => engine.Reshape(
+            engine.TensorPermute(engine.Reshape(engine.TensorSlice(qkv, new[] { 0, 0, offset }, new[] { n, length, depth }),
+                new[] { n, length, heads, perHead }), new[] { 0, 2, 1, 3 }), new[] { nh, length, perHead });
+        var q = Heads(0, key, dk);
+        var k = Heads(key, key, dk);
+        var vh = Heads(2 * key, value, dv);
+
+        // Relative positions: entry (l, m) reads row (m - l) + MAX_SPAN - 1 of each table.
+        var distance = new int[length * length];
+        for (int l = 0; l < length; l++)
+            for (int m = 0; m < length; m++)
+                distance[l * length + m] = m - l + KMaXPixelDecoderShape.MaxSpan - 1;
+        var oneHot = engine.TensorOneHot<T>(new Tensor<int>(new[] { length * length }, new Vector<int>(distance)), KMaXPixelDecoderShape.RelativePositions);
+        Tensor<T> Table(DenseLayer<T> table, int depth) => engine.Reshape(table.Forward(oneHot), new[] { length, length, depth }); // [l, m, d]
+        var queryRpe = Table(a.QueryRpe, dk);
+        var keyRpe = Table(a.KeyRpe, dk);
+        var valueRpe = Table(a.ValueRpe, dv);
+
+        var content = engine.TensorMatMul(q, engine.TensorPermute(k, new[] { 0, 2, 1 }));                            // [NH, l, m]
+        var queryTerm = engine.TensorPermute(engine.TensorMatMul(engine.TensorPermute(q, new[] { 1, 0, 2 }),
+            engine.TensorPermute(queryRpe, new[] { 0, 2, 1 })), new[] { 1, 0, 2 });                                  // [NH, l, m]
+        var keyTerm = engine.TensorPermute(engine.TensorMatMul(engine.TensorPermute(k, new[] { 1, 0, 2 }),
+            engine.TensorPermute(keyRpe, new[] { 1, 2, 0 })), new[] { 1, 2, 0 });                                    // [NH, l, m]
+        Tensor<T> PerHead(Tensor<T> t) => engine.Reshape(t, new[] { n, heads, length, length });
+        var similarity = a.SimilarityNorm.Forward(engine.TensorConcatenate(new[] { PerHead(content), PerHead(queryTerm), PerHead(keyTerm) }, 1));
+        similarity = engine.ReduceSum(engine.Reshape(similarity, new[] { n, 3, heads, length, length }), new[] { 1 }, false);
+        var weights = engine.TensorSoftmax(engine.Reshape(similarity, new[] { nh, length, length }), 2);
+
+        var retrievedContent = engine.TensorMatMul(weights, vh);                                                    // [NH, l, dv]
+        var retrievedRpe = engine.TensorPermute(engine.TensorMatMul(engine.TensorPermute(weights, new[] { 1, 0, 2 }), valueRpe),
+            new[] { 1, 0, 2 });                                                                                      // [NH, l, dv]
+        Tensor<T> Channels(Tensor<T> t) => engine.Reshape(
+            engine.TensorPermute(engine.Reshape(t, new[] { n, heads, length, dv }), new[] { 0, 1, 3, 2 }), new[] { n, value, length });
+        var retrieved = engine.TensorConcatenate(new[] { Channels(retrievedContent), Channels(retrievedRpe) }, 1);   // [N, 2V, L]
+        retrieved = a.OutputNorm.Forward(engine.Reshape(retrieved, new[] { n, 2 * value, length, 1 }));
+        return engine.ReduceSum(engine.Reshape(retrieved, new[] { n, 2, value, length }), new[] { 1 }, false);
+    }
 }

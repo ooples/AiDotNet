@@ -18,9 +18,9 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     public MixedQueryTransformerOptions()
     {
         NumClasses = 133;   // COCO panoptic
-        NumQueries = 200;
+        NumQueries = 300;   // conditional queries (Wang et al. 2024, Sec. 4.1)
         DropRate = 0.1;
-        ModelSize = MixedQueryTransformerModelSize.R50;
+        ModelSize = MixedQueryTransformerModelSize.SwinBase;   // the paper's default image encoder
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -38,6 +38,8 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        NumLearnableQueries = other.NumLearnableQueries;
+        ArchitectureOverride = other.ArchitectureOverride;
         LearningRate = other.LearningRate;
     }
 
@@ -60,7 +62,7 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>
-    /// Gets or sets the backbone size variant. Default: <see cref="MixedQueryTransformerModelSize.R50"/>.
+    /// Gets or sets the backbone size variant. Default: <see cref="MixedQueryTransformerModelSize.SwinBase"/>, the paper's default.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
@@ -75,4 +77,16 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
+
+    /// <summary>
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>
+    /// Learnable queries mixed with the <see cref="PanopticSegmentationOptions.NumQueries"/> conditional queries the
+    /// encoder selects (100 learnable and 300 conditional in Wang et al. 2024, Sec. 4.1).
+    /// </summary>
+    public int NumLearnableQueries { get; set; } = 100;
 }
