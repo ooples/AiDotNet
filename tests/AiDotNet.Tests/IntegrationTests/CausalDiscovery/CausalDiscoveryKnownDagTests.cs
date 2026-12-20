@@ -106,6 +106,16 @@ public class CausalDiscoveryKnownDagTests
         Assert.Equal(0.0, adjacency[0, 3]);
         Assert.Equal(0.0, adjacency[1, 3]);
         AssertExactDag(adjacency, "RCD");
+
+        // Direct effects in the data's own units: the least-squares fit of each node on its parents (numpy
+        // 2.x lstsq with an intercept on this data). lingam 1.13.0 RCD().fit(X).adjacency_matrix_ gives the
+        // same 1.2075367698 and -0.8969104444 for node 2. The effects used to be on the standardized scale
+        // (0.66, -0.49, 0.83, -1.22, 1.31).
+        Assert.Equal(1.20753677, adjacency[0, 2], 1e-6);
+        Assert.Equal(-0.89691044, adjacency[1, 2], 1e-6);
+        Assert.Equal(0.81330958, adjacency[2, 3], 1e-6);
+        Assert.Equal(-0.99652570, adjacency[2, 4], 1e-6);
+        Assert.Equal(1.09109774, adjacency[3, 4], 1e-6);
     }
 
     [Fact(Timeout = 300000)]

@@ -247,7 +247,9 @@ public class RCDAlgorithm<T> : FunctionalBase<T>
         foreach (int unordered in remaining)
             predecessors[unordered] = ordering.ToArray();
 
-        var (raw, standardizedEffects) = EstimateDirectEffects(standardized, predecessors);
+        // The effects are estimated on the input data, so each edge weight is in the data's own units (as
+        // DirectLiNGAM and lingam's RCD report them); the threshold still compares the standardized effects.
+        var (raw, standardizedEffects) = EstimateDirectEffects(data, predecessors);
         return KeepStandardizedEffectsAbove(raw, standardizedEffects, _threshold);
     }
 
