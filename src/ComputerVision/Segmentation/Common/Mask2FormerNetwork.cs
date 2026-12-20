@@ -694,6 +694,28 @@ internal sealed class Mask2FormerNetwork<T>
 
     public MSDeformAttnPixelDecoder<T> PixelDecoder { get; }
 
+    /// <summary>
+    /// The transformer decoder's <c>nn.Embedding</c> tables (<c>query_feat</c>, <c>query_embed</c>, <c>level_embed</c>), which
+    /// detectron2's solver trains without weight decay (<c>WEIGHT_DECAY_EMBED</c> 0). The pixel decoder's
+    /// <c>level_embed</c> is an <c>nn.Parameter</c> in the reference and decays like any weight.
+    /// </summary>
+    public IEnumerable<ILayer<T>> EmbeddingLayers()
+    {
+        if (Spec.LearnedQueryFeatures) yield return _decoderLayers[Spec.QueryFeaturesIndex];
+        yield return _decoderLayers[Spec.QueryEmbedIndex];
+        if (Spec.Levels > 1) yield return _decoderLayers[Spec.LevelIndex];
+    }
+
+    /// <summary>
+    /// detectron2's solver over a model whose layer list holds this network's backbone first (Mask2Former, OneFormer,
+    /// OMG-Seg): the backbone is the first <see cref="PixelDecoderLayerStart"/> layers, the embeddings are
+    /// <see cref="EmbeddingLayers"/>, and the deformable encoder layers are walked with the model's layers for their norms.
+    /// </summary>
+    internal AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateSolver(DetectronSolver solver,
+        IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<ILayer<T>> layers, IEnumerable<ILayer<T>> modelModules)
+        => solver.Create(parameters, layers.Take(PixelDecoderLayerStart), EmbeddingLayers(),
+            modelModules.Cast<object?>().Concat(PixelDecoder.EncoderLayers));
+
     /// <summary>The deformable encoder layers as one parameter source.</summary>
     public CvParameterModule<T> EncoderComponent { get; }
 

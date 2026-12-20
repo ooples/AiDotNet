@@ -74,10 +74,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Masked-attention Mask Transformer for Universal Image Segmentation", "https://arxiv.org/abs/2112.01527", Year = 2022, Authors = "Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexander Kirillov, Rohit Girdhar")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, MaxGradientNorm = 0.01,
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
-                MilestoneFractions = [0.9, 0.95],
-                Source = "Cheng et al. 2022, Sec. 4: AdamW with an initial learning rate of 0.0001 and weight decay 0.05 for all backbones, the rate decayed by a factor of 10 at 0.9 and 0.95 fractions of the total training steps. The paper also applies a 0.1 rate multiplier to the backbone, which is a per-parameter-group setting this recipe does not express.")]
+                MilestoneFractions = [0.88889, 0.96296],
+                Source = "Cheng et al. 2022, Sec. 4 and configs/coco/panoptic-segmentation/Base-COCO-PanopticSegmentation.yaml SOLVER: AdamW with BASE_LR 0.0001 and WEIGHT_DECAY 0.05, the rate decayed by 10x at STEPS (327778, 355092) of MAX_ITER 368750, full-model gradient clipping at CLIP_VALUE 0.01, BACKBONE_MULTIPLIER 0.1 and no decay on norm and embedding parameters (the last two built by the model's DetectronSolver). WARMUP_FACTOR 1.0 makes the 10 warmup iterations a no-op, so none is declared.")]
 public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly Mask2FormerOptions _options;
@@ -152,11 +152,13 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
     /// <summary>
     /// Builds the optimizer used when the constructor was given none.
     /// </summary>
-    /// <returns>AdamW configured from this model's options.</returns>
+    /// <returns>detectron2's AdamW solver configured from this model's options.</returns>
     /// <remarks>
     /// <para>
-    /// AdamW with the paper's 1e-4 learning rate and 0.05 weight decay (Cheng et al. 2022, section 4), with gradient
-    /// clipping. Mask2Former's loss uses HUNGARIAN MATCHING, a discrete assignment, so a small parameter change can flip
+    /// The official solver (configs/coco/panoptic-segmentation/Base-COCO-PanopticSegmentation.yaml SOLVER and
+    /// train_net.py build_optimizer): AdamW at 1e-4 with weight decay 0.05, the backbone at 0.1x (BACKBONE_MULTIPLIER), no
+    /// decay on normalization parameters and <c>nn.Embedding</c> tables (WEIGHT_DECAY_NORM / WEIGHT_DECAY_EMBED 0), and
+    /// full-model gradient-norm clipping at 0.01. Mask2Former's loss uses HUNGARIAN MATCHING, a discrete assignment, so a small parameter change can flip
     /// which prediction is matched to which target and produce an abrupt gradient; clipping bounds what one such flip
     /// can do.
     /// </para>
@@ -169,6 +171,14 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
             throw new ArgumentOutOfRangeException(nameof(_options.WeightDecay), "Weight decay cannot be negative.");
         if (_options.MaxGradientNorm < 0.0)
             throw new ArgumentOutOfRangeException(nameof(_options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
+
+        if (_network is not null)
+        {
+            var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
+                ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
+            return PaperOptimizerFactory.VerifyHandBuilt(this,
+                _network.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+        }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(

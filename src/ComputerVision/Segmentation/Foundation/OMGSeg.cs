@@ -3,6 +3,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -68,6 +69,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("OMG-Seg: Is One Model Good Enough For All Segmentation?", "https://arxiv.org/abs/2401.10229", Year = 2024, Authors = "Li et al.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8,
+                MaxGradientNorm = 0.01, WarmupSteps = 500,
+                Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1, MilestoneFractions = [8.0 / 12, 11.0 / 12],
+                Source = "lxtGH/OMG-Seg seg/configs/_base_/schedules/schedule_12e.py (inherited by "
+                        + "m2_train_close_set/omg_convl_coco_vid_ade_yt19_yt21_vip_city.py): AdamW lr 0.0001, weight_decay 0.05, "
+                        + "eps 1e-8, betas (0.9, 0.999); LinearLR warmup from 0.001x over 500 iterations, then MultiStepLR "
+                        + "x0.1 at epochs 8 and 11 of 12; clip_grad max_norm 0.01; paramwise backbone lr_mult 0.1 (the CLIP "
+                        + "backbone is trained, fix=False), no decay on query_embed, query_feat, level_embed and norms "
+                        + "(the last two built by the model's DetectronSolver).")]
 public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly OMGSegOptions _options;
@@ -199,6 +209,19 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <summary>
+    /// OMG-Seg's solver (seg/configs/_base_/schedules/schedule_12e.py optim_wrapper): AdamW at 1e-4 with weight decay
+    /// 0.05, the backbone at 0.1x, no decay on the query and level embeddings and on normalization parameters, and
+    /// gradient-norm clipping at 0.01 - the detectron2-style solver the Mask2Former family shares.
+    /// </summary>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    {
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        return PaperOptimizerFactory.VerifyHandBuilt(this,
+            _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+    }
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
