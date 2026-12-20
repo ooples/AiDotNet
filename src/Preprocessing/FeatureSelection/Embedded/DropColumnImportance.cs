@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -73,6 +79,17 @@ public class DropColumnImportance<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (_scorer is null
+            && data.Rows > 0 && p > 0 && _nFolds > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p);
+            return;
+        }
 
         var scorer = _scorer ?? DefaultCVScorer;
 
@@ -200,7 +217,230 @@ public class DropColumnImportance<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         if (_selectedIndices is null)
             throw new InvalidOperationException("DropColumnImportance has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)
+    {
+        int n = data.Rows;
+        int foldSize = n / _nFolds;
+        const double Floor = 1e-10;
+
+        double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] droppedTotals = ArrayPool<double>.Shared.Rent(p);
+        double[] importances = ArrayPool<double>.Shared.Rent(p);
+        double[] fullPred = ArrayPool<double>.Shared.Rent(n);
+        double[] contrib = ArrayPool<double>.Shared.Rent(p * n);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yVals[r] = Unsafe.Add(ref tRef, r);
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++) xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yVals[r] = Unsafe.Add(ref tRef, r);
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++) xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+
+            Array.Clear(droppedTotals, 0, p);
+            double baselineTotal = 0.0;
+
+            for (int fold = 0; fold < _nFolds; fold++)
+            {
+                int testStart = fold * foldSize;
+                int testEnd = fold == _nFolds - 1 ? n : (fold + 1) * foldSize;
+                int testCount = testEnd - testStart;
+                int trainCount = n - testCount;
+                if (trainCount <= 0 || testCount <= 0)
+                    continue;
+
+                double yTrainSum = 0.0;
+                for (int r = 0; r < testStart; r++) yTrainSum += yVals[r];
+                for (int r = testEnd; r < n; r++) yTrainSum += yVals[r];
+                double yMean = yTrainSum / trainCount;
+
+                double yTrainSq = 0.0;
+                for (int r = 0; r < testStart; r++) { double dy = yVals[r] - yMean; yTrainSq += dy * dy; }
+                for (int r = testEnd; r < n; r++) { double dy = yVals[r] - yMean; yTrainSq += dy * dy; }
+                double yVar = yTrainSq / trainCount;
+                double yStd = Math.Sqrt(yVar);
+                double sqrtNTrain = Math.Sqrt(trainCount);
+
+                double yTestSum = 0.0;
+                for (int r = testStart; r < testEnd; r++) yTestSum += yVals[r];
+                double yTestMean = yTestSum / testCount;
+                double ssTot = 0.0;
+                for (int r = testStart; r < testEnd; r++) { double dy = yVals[r] - yTestMean; ssTot += dy * dy; }
+
+                for (int ti = 0; ti < testCount; ti++)
+                    fullPred[ti] = yMean;
+
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double xSum = 0.0;
+                    for (int r = 0; r < testStart; r++) xSum += xCols[colOff + r];
+                    for (int r = testEnd; r < n; r++) xSum += xCols[colOff + r];
+                    double xMean = xSum / trainCount;
+
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int r = 0; r < testStart; r++)
+                    {
+                        double dx = xCols[colOff + r] - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * (yVals[r] - yMean);
+                    }
+                    for (int r = testEnd; r < n; r++)
+                    {
+                        double dx = xCols[colOff + r] - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * (yVals[r] - yMean);
+                    }
+
+                    double xStd = Math.Sqrt(sxx / trainCount);
+                    double coeff = 0.0;
+                    if (xStd > Floor && sxx > Floor && yVar > Floor)
+                    {
+                        double corr = sxy / (Math.Sqrt(sxx) * yStd * sqrtNTrain);
+                        coeff = (corr * yStd) / xStd;
+                    }
+
+                    int cOff = j * testCount;
+                    if (coeff != 0.0)
+                    {
+                        for (int ti = 0; ti < testCount; ti++)
+                        {
+                            double cj = (xCols[colOff + testStart + ti] - xMean) * coeff;
+                            contrib[cOff + ti] = cj;
+                            fullPred[ti] += cj;
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(contrib, cOff, testCount);
+                    }
+                }
+
+                if (ssTot > Floor)
+                {
+                    double invSsTot = 1.0 / ssTot;
+                    double ssResFull = 0.0;
+                    for (int ti = 0; ti < testCount; ti++)
+                    {
+                        double err = yVals[testStart + ti] - fullPred[ti];
+                        ssResFull += err * err;
+                    }
+                    baselineTotal += 1.0 - ssResFull * invSsTot;
+
+                    if (p > 1)
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            int cOff = j * testCount;
+                            double ssResDrop = 0.0;
+                            for (int ti = 0; ti < testCount; ti++)
+                            {
+                                double err = yVals[testStart + ti] - (fullPred[ti] - contrib[cOff + ti]);
+                                ssResDrop += err * err;
+                            }
+                            droppedTotals[j] += 1.0 - ssResDrop * invSsTot;
+                        }
+                    }
+                }
+            }
+
+            double invFolds = 1.0 / _nFolds;
+            double baselineScore = baselineTotal * invFolds;
+            _baselineScore = NumOps.FromDouble(baselineScore);
+
+            var impVec = new Vector<T>(p);
+            var impSpan = impVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double iRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double imp = baselineScore - droppedTotals[j] * invFolds;
+                    importances[j] = imp;
+                    Unsafe.Add(ref iRef, j) = imp;
+                }
+            }
+            else
+            {
+                ref float iRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double imp = baselineScore - droppedTotals[j] * invFolds;
+                    importances[j] = imp;
+                    Unsafe.Add(ref iRef, j) = (float)imp;
+                }
+            }
+            _importances = impVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = importances[b].CompareTo(importances[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(droppedTotals);
+            ArrayPool<double>.Shared.Return(importances);
+            ArrayPool<double>.Shared.Return(fullPred);
+            ArrayPool<double>.Shared.Return(contrib);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
+        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
+        for (int r = 0; r < n; r++)
+        {
+            int srcRow = r * p, dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+        }
+        return result;
     }
 
     /// <inheritdoc />
