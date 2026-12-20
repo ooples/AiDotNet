@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Video;
@@ -43,30 +43,34 @@ public class DEVAOptions : SegmentationModelOptions
         MaxMemoryFrames = other.MaxMemoryFrames;
         AssociationIoUThreshold = other.AssociationIoUThreshold;
         MaxMissedMerges = other.MaxMissedMerges;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
-    /// Gets or sets the four encoder-stage channel dimensions. A null value uses
-    /// the selected <see cref="AiDotNet.Enums.DEVAModelSize"/> research configuration.
+    /// Gets or sets the four stage widths of a Swin backbone for the image-level model (each twice the previous).
+    /// A null value uses the selected <see cref="AiDotNet.Enums.DEVAModelSize"/> research configuration (ResNet).
     /// </summary>
     public int[]? ChannelDimensions { get; set; }
 
+    /// <summary>A network configuration that replaces the one the options select (reduced widths for tests).</summary>
+    internal DEVAConfiguration? ArchitectureOverride { get; set; }
+
     /// <summary>
-    /// Gets or sets the number of blocks in each of the four encoder stages. A
+    /// Gets or sets the number of blocks in each of the four stages of the image-level model's Swin backbone. A
     /// null value uses the selected model-size research configuration.
     /// </summary>
     public int[]? StageDepths { get; set; }
 
     /// <summary>
-    /// Gets or sets the decoder feature dimension. A null value uses the selected
-    /// model-size research configuration.
+    /// Gets or sets the image-level model's pixel-decoder and transformer-decoder width (a multiple of 8). A null value
+    /// uses Mask2Former's 256.
     /// </summary>
     public int? DecoderDimension { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the native encoder uses group normalization instead
-    /// of the research-default batch normalization. This is useful for genuine
-    /// single-frame training batches; the default remains <see langword="false"/>.
+    /// Gets or sets whether the propagation model's CBAM spatial attention normalizes with GroupNorm instead of the
+    /// reference's BatchNorm (useful for single-frame training batches). The ResNet encoders keep BatchNorm. Default
+    /// <see langword="false"/>.
     /// </summary>
     public bool UseGroupNormalization { get; set; }
 
