@@ -13,7 +13,7 @@ public class BatchedTimeEmbeddingTests
 {
     public static TheoryData<string> Predictors => new()
     {
-        "UNet", "DiT", "UViT", "FlagDiT", "VideoUNet",
+        "UNet", "UNetClassLabel", "DiT", "UViT", "FlagDiT", "VideoUNet",
     };
 
     private static (NoisePredictorBase<double> Predictor, int[] SampleShape) Create(string name) => name switch
@@ -21,6 +21,10 @@ public class BatchedTimeEmbeddingTests
         "UNet" => (new UNetNoisePredictor<double>(inputChannels: 4, outputChannels: 4, baseChannels: 8,
             channelMultipliers: [1, 2], numResBlocks: 1, attentionResolutions: [1], contextDim: 0, numHeads: 2,
             inputHeight: 8, seed: 42), [4, 8, 8]),
+        // The x4 upscaler's num_class_embeds row: one label row added to every element's time embedding.
+        "UNetClassLabel" => (new UNetNoisePredictor<double>(inputChannels: 4, outputChannels: 4, baseChannels: 8,
+            channelMultipliers: [1, 2], numResBlocks: 1, attentionResolutions: [1], contextDim: 0, numHeads: 2,
+            inputHeight: 8, seed: 42, numClassEmbeds: 10, classLabel: 3), [4, 8, 8]),
         "DiT" => (new DiTNoisePredictor<double>(inputChannels: 4, hiddenSize: 16, numLayers: 1, numHeads: 2,
             patchSize: 2, contextDim: 16, latentSpatialSize: 8, seed: 42), [4, 8, 8]),
         "UViT" => (new UViTNoisePredictor<double>(inputChannels: 4, hiddenSize: 16, numLayers: 2, numHeads: 2,
@@ -39,7 +43,7 @@ public class BatchedTimeEmbeddingTests
     public void BatchedEmbedding_EqualsEachElementAtItsOwnTimestep(string name)
     {
         var (predictor, sampleShape) = Create(name);
-        if (name is "UNet" or "VideoUNet") Randomize(predictor);
+        if (name is "UNet" or "UNetClassLabel" or "VideoUNet") Randomize(predictor);
         int[] timesteps = [3, 517, 999];
         int batch = timesteps.Length;
 

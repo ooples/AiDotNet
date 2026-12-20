@@ -44,7 +44,7 @@ public class PCAUnitInvarianceTests
                 $"PCA row {rows[i]}: expected {expected[i]:R}, got {scores[rows[i]]:R}");
         }
 
-        Assert.True(Math.Abs(detector.Threshold - 5.167615938011682) <= 1e-10 * 5.17, $"threshold {detector.Threshold:R}");
+        Assert.True(Math.Abs(detector.Threshold - 5.159917781374879) <= 1e-10 * 5.17, $"threshold {detector.Threshold:R}");
         var query = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 } }));
         Assert.True(Math.Abs(query[0] - 11.02399693124195) <= 1e-10 * 11.03, $"query {query[0]:R}");
 

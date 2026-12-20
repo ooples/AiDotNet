@@ -161,4 +161,44 @@ public class DqnFamilyMinibatchUpdateTests
         double bias = q.GetParameters()[StateSize * ActionSize];
         Assert.True(Math.Abs(bias - 0.01) < 1e-6, $"taken-action bias moved to {bias}; the clipped step is 0.01, unclipped 0.2");
     }
+
+    /// <summary>
+    /// Every step trains the action THAT step's batch took. A compiled step freezes every tensor its loss reads except
+    /// its input and target, and the taken-action mask used to be captured by the loss closure: from the second step on
+    /// the network kept regressing the first batch's action, so which action an agent took stopped mattering (its
+    /// exploration options changed nothing) and DQN could not learn a two-armed bandit. With zero weights, zero states,
+    /// a one-transition buffer and a terminal reward, each step moves only the taken action's output bias.
+    /// </summary>
+    [Fact]
+    public void Dqn_EachStepTrainsTheActionItsOwnBatchTook()
+    {
+        var agent = new DQNAgent<double>(new DQNOptions<double>
+        {
+            StateSize = StateSize, ActionSize = ActionSize, LearningRate = 0.01, DiscountFactor = 0.9, BatchSize = 1,
+            ReplayBufferSize = 1, WarmupSteps = 0, TargetUpdateFrequency = 1000, HiddenLayers = new List<int>(),
+            OptimizerFactory = () => new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(
+                null, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 }),
+        });
+        foreach (var name in new[] { "_qNetwork", "_targetNetwork" })
+        {
+            var network = (INeuralNetwork<double>)Field(agent, name);
+            network.Predict(new Tensor<double>(new[] { 1, StateSize }));
+            network.SetParameters(new Vector<double>(checked((int)network.ParameterCount)));
+        }
+
+        var q = (INeuralNetwork<double>)Field(agent, "_qNetwork");
+        double Bias(int action) => q.GetParameters()[StateSize * ActionSize + action];
+        for (int step = 0; step < 4; step++)
+        {
+            int taken = step % 2;
+            var action = new Vector<double>(ActionSize);
+            action[taken] = 1.0;
+            double[] before = { Bias(0), Bias(1) };
+            agent.StoreExperience(new Vector<double>(StateSize), action, 10.0, new Vector<double>(StateSize), true);
+            agent.Train();
+
+            Assert.True(Bias(taken) > before[taken] + 1e-9, $"step {step}: the taken action {taken}'s bias did not move");
+            Assert.Equal(before[1 - taken], Bias(1 - taken), 12);
+        }
+    }
 }

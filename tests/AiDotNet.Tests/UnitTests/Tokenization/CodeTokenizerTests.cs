@@ -155,6 +155,9 @@ public class CodeTokenizerTests
     public async Task Tokenize_WithJavaScriptLanguage_UsesCorrectKeywords()
     {
         // Arrange
+        // A keyword is one token when the vocabulary holds it; otherwise it is encoded through the base tokenizer
+        // so it never becomes [UNK] (#3009). The trained BPE vocabulary only holds "return" after a space.
+        _baseTokenizer.Vocabulary.AddToken("return");
         var jsTokenizer = new CodeTokenizer(_baseTokenizer, ProgrammingLanguage.JavaScript);
         var code = "function test() { return true; }";
 

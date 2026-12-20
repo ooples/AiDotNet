@@ -232,6 +232,24 @@ public static class DeserializationHelper
 
     public static ILayer<T> CreateLayerFromType<T>(string layerType, int[] inputShape, int[] outputShape, Dictionary<string, object>? additionalParams = null)
     {
+        // The depth tells PreResolveLazyShape which layer is the one being restored: a composite's constructor can build
+        // its sub-layers through this method too, and only the outermost layer receives the saved parameter vector.
+        t_layerBuildDepth++;
+        try
+        {
+            return CreateLayerFromTypeCore<T>(layerType, inputShape, outputShape, additionalParams);
+        }
+        finally
+        {
+            t_layerBuildDepth--;
+        }
+    }
+
+    [ThreadStatic]
+    private static int t_layerBuildDepth;
+
+    private static ILayer<T> CreateLayerFromTypeCore<T>(string layerType, int[] inputShape, int[] outputShape, Dictionary<string, object>? additionalParams)
+    {
         // Allow layerType to contain serialized constructor metadata, e.g. "MultiHeadAttentionLayer;HeadCount=8".
         if (TryParseLayerTypeIdentifier(layerType, out var parsedTypeName, out var parsedParams))
         {
@@ -4032,6 +4050,71 @@ public static class DeserializationHelper
     /// </summary>
     internal static bool IsBuildingStructureOnly => t_structureOnlyPreResolve;
 
+    // Set while a network deserializer builds a layer whose saved parameter vector it applies next (#1622).
+    [ThreadStatic]
+    private static bool t_parametersRestoredAfterBuild;
+
+    // The one layer whose freshly allocated trainable values a restore is about to overwrite, or null.
+    [ThreadStatic]
+    private static object? t_initializationOverwrittenByRestore;
+
+    /// <summary>
+    /// While the returned scope is open on this thread, each layer <see cref="CreateLayerFromType{T}"/> builds is about to
+    /// receive its saved parameter vector, so a layer that opts in may skip drawing random initial values.
+    /// </summary>
+    /// <param name="active">False returns a scope that changes nothing, so a caller can pass its own condition.</param>
+    internal static ParametersRestoredAfterBuildScope ParametersRestoredAfterBuild(bool active) => new(active);
+
+    /// <summary>
+    /// Marks <paramref name="layer"/>, and only that layer, as one whose trainable values the caller overwrites next with a
+    /// full saved parameter vector. Nested layers it builds are not marked: a composite's parameter vector need not cover
+    /// a sub-layer's state, so only the layer that receives the vector itself can skip its draw.
+    /// </summary>
+    internal static InitializationOverwrittenByRestoreScope InitializationOverwrittenByRestore(object layer) => new(layer);
+
+    /// <summary>True when <paramref name="layer"/> is the layer the open restore scope marked.</summary>
+    internal static bool IsInitializationOverwrittenByRestore(object layer)
+        => t_initializationOverwrittenByRestore is { } owner && ReferenceEquals(owner, layer);
+
+    /// <summary>Restores the previous build-for-restore setting on dispose.</summary>
+    internal readonly struct ParametersRestoredAfterBuildScope : IDisposable
+    {
+        private readonly bool _previous;
+        private readonly bool _changed;
+
+        internal ParametersRestoredAfterBuildScope(bool active)
+        {
+            _previous = t_parametersRestoredAfterBuild;
+            _changed = active;
+            if (active) t_parametersRestoredAfterBuild = true;
+        }
+
+        public void Dispose()
+        {
+            if (_changed) t_parametersRestoredAfterBuild = _previous;
+        }
+    }
+
+    /// <summary>Restores the previously marked layer on dispose.</summary>
+    internal readonly struct InitializationOverwrittenByRestoreScope : IDisposable
+    {
+        private readonly object? _previous;
+        // False for default(InitializationOverwrittenByRestoreScope), whose Dispose must leave the marked layer alone.
+        private readonly bool _active;
+
+        internal InitializationOverwrittenByRestoreScope(object layer)
+        {
+            _previous = t_initializationOverwrittenByRestore;
+            t_initializationOverwrittenByRestore = layer;
+            _active = true;
+        }
+
+        public void Dispose()
+        {
+            if (_active) t_initializationOverwrittenByRestore = _previous;
+        }
+    }
+
     /// <summary>Restores the previous structure-only setting on dispose.</summary>
     internal readonly struct StructureOnlyLayerScope : IDisposable
     {
@@ -4047,6 +4130,20 @@ public static class DeserializationHelper
     }
 
     private static void PreResolveLazyShape<T>(ILayer<T> layer, int[]? inputShape)
+    {
+        if (t_parametersRestoredAfterBuild && !t_structureOnlyPreResolve && t_layerBuildDepth == 1)
+        {
+            // The caller applies this layer's saved parameter vector next (ParametersRestoredAfterBuild), so an opted-in
+            // layer resolving here need not draw random values that the restore overwrites.
+            using var restored = InitializationOverwrittenByRestore(layer);
+            PreResolveLazyShapeCore(layer, inputShape);
+            return;
+        }
+
+        PreResolveLazyShapeCore(layer, inputShape);
+    }
+
+    private static void PreResolveLazyShapeCore<T>(ILayer<T> layer, int[]? inputShape)
     {
         if (t_structureOnlyPreResolve)
         {

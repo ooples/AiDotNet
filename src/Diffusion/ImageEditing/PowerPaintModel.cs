@@ -22,7 +22,8 @@ namespace AiDotNet.Diffusion.ImageEditing;
 /// PowerPaint uses learnable task prompts to handle multiple inpainting tasks including
 /// text-guided object insertion, object removal, shape-guided generation, and outpainting
 /// with a single model. Task-specific prompt tokens are prepended to guide behavior.
-/// Built on Stable Diffusion 2.1 with OpenCLIP ViT-H text encoder.
+/// Built on the Stable Diffusion 1.5 inpainting U-Net with the CLIP ViT-L/14 text encoder, as released
+/// (JunhaoZhuang/PowerPaint-v1: unet/ + text_encoder/; its diffusers U-Net is 859,535,364 parameters).
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> PowerPaint is a versatile inpainting model that can handle
@@ -32,8 +33,9 @@ namespace AiDotNet.Diffusion.ImageEditing;
 /// </para>
 /// <para>
 /// Technical specifications:
-/// - Base model: Stable Diffusion 2.1 (UNet)
-/// - Text encoder: OpenCLIP ViT-H/14 (1024-dim context)
+/// - Base model: Stable Diffusion 1.5 inpainting (UNet); PowerPaint v2's separate BrushNet branch is not built
+/// - Text encoder: CLIP ViT-L/14 (768-dim context; PowerPaint-v2-1's base U-Net config also has
+///   cross_attention_dim 768)
 /// - Input channels: 9 (4 latent + 4 masked image + 1 mask)
 /// - Task prompts: 4 learnable tokens per task type
 /// - Tasks: text-guided insertion, removal, shape-guided, outpainting
@@ -74,7 +76,7 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
     }
 
     private const int LATENT_CHANNELS = 4;
-    private const int PP_CONTEXT_DIM = 1024;
+    private const int PP_CONTEXT_DIM = 768;
     private const double DEFAULT_GUIDANCE = 7.5;
 
     private UNetNoisePredictor<T> _predictor;
@@ -109,7 +111,9 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
         _predictor = predictor ?? new UNetNoisePredictor<T>(
             architecture: Architecture, inputChannels: 9, outputChannels: LATENT_CHANNELS,
             baseChannels: PredictorSize.BaseChannels ?? 320, channelMultipliers: [1, 2, 4, 4],
-            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1], contextDim: PP_CONTEXT_DIM, seed: seed,
+            numResBlocks: PredictorSize.NumResBlocks ?? 2, attentionResolutions: [4, 2, 1],
+            // A supplied conditioner sets the cross-attention width; the release's CLIP ViT-L/14 (768) is the default.
+            contextDim: _conditioner?.EmbeddingDimension ?? PP_CONTEXT_DIM, seed: seed,
             numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
@@ -127,14 +131,14 @@ public partial class PowerPaintModel<T> : LatentDiffusionModelBase<T>
         {
             Name = "PowerPaint",
             Version = "2.0",
-            Description = "Versatile task-aware inpainting with learnable task prompts on SD2.1",
+            Description = "Versatile task-aware inpainting with learnable task prompts on SD 1.5 inpainting",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
-        m.SetProperty("architecture", "task-prompt-sd21-inpainting");
-        m.SetProperty("base_model", "Stable Diffusion 2.1");
-        m.SetProperty("text_encoder", "OpenCLIP ViT-H/14");
-        m.SetProperty("context_dim", PP_CONTEXT_DIM);
+        m.SetProperty("architecture", "task-prompt-sd15-inpainting");
+        m.SetProperty("base_model", "Stable Diffusion 1.5 inpainting");
+        m.SetProperty("text_encoder", "CLIP ViT-L/14");
+        m.SetProperty("context_dim", _predictor.ContextDimension);
         m.SetProperty("latent_channels", LATENT_CHANNELS);
         m.SetProperty("default_guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("tasks", "insertion, removal, shape-guided, outpainting");

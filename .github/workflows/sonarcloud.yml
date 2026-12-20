@@ -4730,10 +4730,27 @@ jobs:
           AIDOTNET_DIST_BENCH_FIXTURES: ${{ github.workspace }}/two-gpu-results/fixtures
         run: |
           New-Item -ItemType Directory -Path two-gpu-results -Force | Out-Null
-          dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
-            '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests' `
-            '--logger:trx;LogFileName=two-gpu.trx' '--logger:console;verbosity=normal' '--ResultsDirectory:two-gpu-results' `
-            '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
+          # Diagnostic: the benchmark's rank-0 steps stall for ~1.2 s at a fixed period on both transports. Sample every
+          # GPU client and the GPUs' clocks/throttle state once a second while the tests run, so the uploaded evidence
+          # shows whether another process (or throttling) shares the GPUs during the stalls.
+          $diag = New-Item -ItemType Directory -Path two-gpu-results/gpu-diagnostics -Force
+          $smi = (Get-Command nvidia-smi).Source
+          $samplers = @(
+            @{ Name = 'compute-apps'; Args = @('--query-compute-apps=timestamp,gpu_uuid,pid,process_name,used_memory', '--format=csv', '-l', '1') },
+            @{ Name = 'gpu-state'; Args = @('--query-gpu=timestamp,index,utilization.gpu,memory.used,clocks.sm,temperature.gpu,power.draw,clocks_throttle_reasons.active', '--format=csv', '-l', '1') },
+            @{ Name = 'pmon'; Args = @('pmon', '-s', 'um', '-o', 'DT', '-d', '1') }
+          ) | ForEach-Object {
+            Start-Process -FilePath $smi -ArgumentList $_.Args -NoNewWindow -PassThru `
+              -RedirectStandardOutput (Join-Path $diag "$($_.Name).csv") -RedirectStandardError (Join-Path $diag "$($_.Name).err")
+          }
+          try {
+            dotnet vstest tests/AiDotNet.Tests/bin/Release/net10.0/AiDotNetTests.dll `
+              '--TestCaseFilter:FullyQualifiedName~AiDotNet.Tests.IntegrationTests.DistributedTraining.MultiProcessGpuDistributedAcceptanceTests' `
+              '--logger:trx;LogFileName=two-gpu.trx' '--logger:console;verbosity=normal' '--ResultsDirectory:two-gpu-results' `
+              '--Blame:CollectHangDump;HangDumpType=None;TestTimeout=15m'
+          } finally {
+            foreach ($p in $samplers) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+          }
           if ($LASTEXITCODE -ne 0) { throw 'Two-GPU acceptance tests failed.' }
           [xml]$trx = Get-Content -Raw (Get-ChildItem two-gpu-results -Filter two-gpu.trx -Recurse | Select-Object -First 1).FullName
           $results = @($trx.TestRun.Results.UnitTestResult)
@@ -4770,6 +4787,7 @@ jobs:
           path: |
             two-gpu-results/*.json
             two-gpu-results/**/*.trx
+            two-gpu-results/gpu-diagnostics/*
           if-no-files-found: warn
           retention-days: 30
 

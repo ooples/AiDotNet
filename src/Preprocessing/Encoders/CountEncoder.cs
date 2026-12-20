@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -103,6 +109,20 @@ public class CountEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
 
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && _nTrainingSamples > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, columnsToProcess);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, columnsToProcess);
+                return;
+            }
+        }
+
         _countMaps = new Dictionary<int, CategoryValueMap<T>>();
         T trainingSamples = NumOps.FromDouble(_nTrainingSamples);
 
@@ -146,6 +166,14 @@ public class CountEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             unknownVal = _unknownValue / _nTrainingSamples;
         if (_logTransform)
             unknownVal = Math.Log(1 + unknownVal);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            T unknownScalar = NumOps.FromDouble(unknownVal);
+            return CategoryValueMap<T>.EncodeColumns(data, processSet, _countMaps, _ => unknownScalar,
+                _handleUnknown == CountEncoderHandleUnknown.Error);
+        }
+
         var unknown = PreprocessingTensorOps.Filled(new[] { numRows }, NumOps.FromDouble(unknownVal));
 
         var columns = new List<Tensor<T>>(numColumns);
@@ -181,6 +209,123 @@ public class CountEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var missing = PreprocessingTensorOps.MaskPositions(PreprocessingTensorOps.Not(found));
         if (missing.Length > 0)
             throw new ArgumentException($"Unknown category value: {column.GetFlat(missing[0])} in column {columnIndex}");
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        _countMaps = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        double[] buf = ArrayPool<double>.Shared.Rent(rows);
+        double invN = 1.0 / rows;
+        try
+        {
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                for (int r = 0; r < rows; r++)
+                {
+                    buf[r] = Unsafe.Add(ref src, r * cols + col);
+                }
+                Array.Sort(buf, 0, rows);
+
+                // Count unique values
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (buf[r] != buf[r - 1] && !(double.IsNaN(buf[r]) && double.IsNaN(buf[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var valVec = new Vector<T>(unique);
+                ref double cDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref double vDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(valVec.AsWritableSpan()));
+
+                int u = 0;
+                int runStart = 0;
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (buf[r] != buf[r - 1] && !(double.IsNaN(buf[r]) && double.IsNaN(buf[r - 1]))))
+                    {
+                        double cnt = r - runStart;
+                        if (_normalize) cnt *= invN;
+                        if (_logTransform) cnt = Math.Log(1.0 + cnt);
+                        Unsafe.Add(ref cDst, u) = buf[runStart];
+                        Unsafe.Add(ref vDst, u) = cnt;
+                        u++;
+                        runStart = r;
+                    }
+                }
+
+                _countMaps[col] = new CategoryValueMap<T>(catVec, valVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(buf);
+        }
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        _countMaps = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        float[] buf = ArrayPool<float>.Shared.Rent(rows);
+        float invN = 1f / rows;
+        try
+        {
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                for (int r = 0; r < rows; r++)
+                {
+                    buf[r] = Unsafe.Add(ref src, r * cols + col);
+                }
+                Array.Sort(buf, 0, rows);
+
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (buf[r] != buf[r - 1] && !(float.IsNaN(buf[r]) && float.IsNaN(buf[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var valVec = new Vector<T>(unique);
+                ref float cDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref float vDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(valVec.AsWritableSpan()));
+
+                int u = 0;
+                int runStart = 0;
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (buf[r] != buf[r - 1] && !(float.IsNaN(buf[r]) && float.IsNaN(buf[r - 1]))))
+                    {
+                        float cnt = r - runStart;
+                        if (_normalize) cnt *= invN;
+                        if (_logTransform) cnt = (float)Math.Log(1.0 + cnt);
+                        Unsafe.Add(ref cDst, u) = buf[runStart];
+                        Unsafe.Add(ref vDst, u) = cnt;
+                        u++;
+                        runStart = r;
+                    }
+                }
+
+                _countMaps[col] = new CategoryValueMap<T>(catVec, valVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buf);
+        }
     }
 
     /// <summary>

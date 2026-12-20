@@ -1,5 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -136,13 +141,32 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
+        if (data.Rows == 0 || numColumns == 0)
+        {
+            _median = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
+            _iqr = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
+            return;
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(numColumns));
+                return;
+            }
+        }
+
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, GetColumnsToProcess(numColumns));
         _median = ScalerTensorOps.FilledVector(numColumns, NumOps.Zero);
         _iqr = ScalerTensorOps.FilledVector(numColumns, NumOps.One);
-        if (data.Rows == 0 || numColumns == 0)
-        {
-            return;
-        }
 
         // scikit-learn: center_ = nanmedian, scale_ = nanpercentile(q_max) - nanpercentile(q_min) with linear
         // interpolation, and a zero (or sub-10-eps) range is treated as 1.
@@ -171,6 +195,18 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _median, _iqr, _withCentering, _withScaling, inverse: false);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _median, _iqr, _withCentering, _withScaling, inverse: false);
+            }
+        }
+
         // Unprocessed columns have center 0 and scale 1, so (x - 0) / 1 leaves them exactly unchanged.
         var center = _withCentering ? _median : ScalerTensorOps.FilledVector(_median.Length, NumOps.Zero);
         var scale = _withScaling ? _iqr : ScalerTensorOps.FilledVector(_iqr.Length, NumOps.One);
@@ -189,9 +225,243 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _median, _iqr, _withCentering, _withScaling, inverse: true);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _median, _iqr, _withCentering, _withScaling, inverse: true);
+            }
+        }
+
         var center = _withCentering ? _median : ScalerTensorOps.FilledVector(_median.Length, NumOps.Zero);
         var scale = _withScaling ? _iqr : ScalerTensorOps.FilledVector(_iqr.Length, NumOps.One);
         return ScalerTensorOps.ScaleThenShift(data, scale, center);
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var medVec = new Vector<T>(cols);
+        var iqrVec = new Vector<T>(cols);
+        ref double mDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(medVec.AsWritableSpan()));
+        ref double sDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(iqrVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref mDst, c) = 0.0;
+            Unsafe.Add(ref sDst, c) = 1.0;
+        }
+
+        double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
+        double qMin = _quantileRangeMin / 100.0;
+        double qMax = _quantileRangeMax / 100.0;
+        double[] buf = ArrayPool<double>.Shared.Rent(rows);
+        try
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    double v = Unsafe.Add(ref src, r * cols + col);
+                    if (!double.IsNaN(v))
+                    {
+                        buf[count++] = v;
+                    }
+                }
+
+                if (count == 0)
+                {
+                    if (_withCentering) Unsafe.Add(ref mDst, col) = double.NaN;
+                    if (_withScaling) Unsafe.Add(ref sDst, col) = double.NaN;
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                if (_withCentering)
+                {
+                    Unsafe.Add(ref mDst, col) = LinearQuantileDouble(buf, count, 0.5);
+                }
+                if (_withScaling)
+                {
+                    double range = LinearQuantileDouble(buf, count, qMax) - LinearQuantileDouble(buf, count, qMin);
+                    Unsafe.Add(ref sDst, col) = range < thresh ? 1.0 : range;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(buf);
+        }
+
+        _median = medVec;
+        _iqr = iqrVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var medVec = new Vector<T>(cols);
+        var iqrVec = new Vector<T>(cols);
+        ref float mDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(medVec.AsWritableSpan()));
+        ref float sDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(iqrVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref mDst, c) = 0f;
+            Unsafe.Add(ref sDst, c) = 1f;
+        }
+
+        float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
+        double qMin = _quantileRangeMin / 100.0;
+        double qMax = _quantileRangeMax / 100.0;
+        float[] buf = ArrayPool<float>.Shared.Rent(rows);
+        try
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    float v = Unsafe.Add(ref src, r * cols + col);
+                    if (!float.IsNaN(v))
+                    {
+                        buf[count++] = v;
+                    }
+                }
+
+                if (count == 0)
+                {
+                    if (_withCentering) Unsafe.Add(ref mDst, col) = float.NaN;
+                    if (_withScaling) Unsafe.Add(ref sDst, col) = float.NaN;
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                if (_withCentering)
+                {
+                    Unsafe.Add(ref mDst, col) = LinearQuantileFloat(buf, count, 0.5);
+                }
+                if (_withScaling)
+                {
+                    float range = LinearQuantileFloat(buf, count, qMax) - LinearQuantileFloat(buf, count, qMin);
+                    Unsafe.Add(ref sDst, col) = range < thresh ? 1f : range;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buf);
+        }
+
+        _median = medVec;
+        _iqr = iqrVec;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double LinearQuantileDouble(double[] sorted, int count, double q)
+    {
+        // Same form as the reference TensorNanQuantile (Linear): (1 - w) * x[floor] + w * x[ceil]. The weighted
+        // endpoints cannot overflow for finite inputs (the difference form overflows for opposite-sign extremes)
+        // and an integral position reads a single element (no 0 * Infinity from a neighbour).
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (1 - w) * sorted[lo] + w * sorted[hi];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float LinearQuantileFloat(float[] sorted, int count, double q)
+    {
+        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does.
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (float)((1 - w) * (double)sorted[lo] + w * (double)sorted[hi]);
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> medVec, Vector<T> iqrVec, bool withCentering, bool withScaling, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, medVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(iqrVec, data.Columns, nameof(iqrVec));
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(medVec.AsSpan()));
+        ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(iqrVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, rowOff + c);
+                if (inverse)
+                {
+                    if (withScaling) v *= Unsafe.Add(ref sRef, c);
+                    if (withCentering) v += Unsafe.Add(ref mRef, c);
+                }
+                else
+                {
+                    if (withCentering) v -= Unsafe.Add(ref mRef, c);
+                    if (withScaling) v /= Unsafe.Add(ref sRef, c);
+                }
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> medVec, Vector<T> iqrVec, bool withCentering, bool withScaling, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, medVec.Length);
+        PreprocessingFastPath.EnsureParameterWidth(iqrVec, data.Columns, nameof(iqrVec));
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(medVec.AsSpan()));
+        ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(iqrVec.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, rowOff + c);
+                if (inverse)
+                {
+                    if (withScaling) v *= Unsafe.Add(ref sRef, c);
+                    if (withCentering) v += Unsafe.Add(ref mRef, c);
+                }
+                else
+                {
+                    if (withCentering) v -= Unsafe.Add(ref mRef, c);
+                    if (withScaling) v /= Unsafe.Add(ref sRef, c);
+                }
+                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

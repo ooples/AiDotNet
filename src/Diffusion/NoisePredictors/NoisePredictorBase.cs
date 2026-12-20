@@ -2944,6 +2944,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         using (ModelPersistenceGuard.InternalOperation())
         {
             var copy = (NoisePredictorBase<T>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+            // Structure applied after construction (an adapter decorating attention blocks) is not a constructor
+            // argument, so the configuration copy lacks it; replay it before any parameters move.
+            copy.ReplayPostConstructionStructureFrom(this);
 
             // Copy the weights CHUNK BY CHUNK rather than through Serialize/Deserialize. The
             // roundtrip funnels every parameter into one MemoryStream, and a foundation-scale
@@ -2982,6 +2985,16 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
             }
             return copy;
         }
+    }
+
+    /// <summary>
+    /// Gives a configuration copy the structure <paramref name="source"/> acquired after its constructor ran, so the
+    /// copy's parameter layout matches the source's before <see cref="DeepCopy"/> transfers the parameters.
+    /// </summary>
+    /// <param name="source">The predictor being cloned.</param>
+    /// <remarks>The default does nothing: most predictors' structure is fixed by their constructor arguments.</remarks>
+    private protected virtual void ReplayPostConstructionStructureFrom(NoisePredictorBase<T> source)
+    {
     }
 
     /// <inheritdoc />
