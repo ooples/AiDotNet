@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -89,6 +95,15 @@ public class SAM<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -253,7 +268,354 @@ public class SAM<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         if (_selectedIndices is null)
             throw new InvalidOperationException("SAM has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (n == 0)
+            throw new ArgumentException("SAM requires exactly two distinct class labels.");
+
+        bool isDouble = typeof(T) == typeof(double);
+        ReadOnlySpan<double> ySpanD = isDouble ? Unsafe.As<Vector<double>>(target).AsSpan() : default;
+        ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
+
+        double firstLabel = isDouble ? ySpanD[0] : ySpanF[0];
+        bool hasSecond = false;
+        double secondLabel = 0.0;
+        for (int i = 1; i < n; i++)
+        {
+            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            if (yv == firstLabel) continue;
+            if (!hasSecond)
+            {
+                secondLabel = yv;
+                hasSecond = true;
+            }
+            else if (yv != secondLabel)
+            {
+                throw new ArgumentException("SAM requires exactly two distinct class labels.");
+            }
+        }
+
+        if (!hasSecond)
+            throw new ArgumentException("SAM requires exactly two distinct class labels.");
+
+        bool[] isClass0 = ArrayPool<bool>.Shared.Rent(n);
+        int n0 = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            bool c0 = yv == firstLabel;
+            isClass0[i] = c0;
+            if (c0) n0++;
+        }
+        int n1 = n - n0;
+        if (n0 < 2 || n1 < 2)
+        {
+            ArrayPool<bool>.Shared.Return(isClass0);
+            throw new ArgumentException("SAM requires at least 2 samples in each class.");
+        }
+
+        if (p == 0)
+        {
+            ArrayPool<bool>.Shared.Return(isClass0);
+            _dStatistics = new Vector<T>(0);
+            _fdr = new Vector<T>(0);
+            _qValues = new Vector<T>(0);
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int nPerms = _nPermutations;
+        int permTotal = nPerms * p;
+        double[] xBuf = ArrayPool<double>.Shared.Rent(n * p);
+        double[] mean0 = ArrayPool<double>.Shared.Rent(p);
+        double[] mean1 = ArrayPool<double>.Shared.Rent(p);
+        double[] colTotals = ArrayPool<double>.Shared.Rent(p);
+        double[] ss = ArrayPool<double>.Shared.Rent(p);
+        double[] se = ArrayPool<double>.Shared.Rent(p);
+        double[] sortedSE = ArrayPool<double>.Shared.Rent(p);
+        double[] denom = ArrayPool<double>.Shared.Rent(p);
+        double[] dStats = ArrayPool<double>.Shared.Rent(p);
+        double[] obsAbs = ArrayPool<double>.Shared.Rent(p);
+        double[] sortedObs = ArrayPool<double>.Shared.Rent(p);
+        double[] permSum0 = ArrayPool<double>.Shared.Rent(p);
+        double[] permAbs = ArrayPool<double>.Shared.Rent(permTotal);
+        double[] fdrArr = ArrayPool<double>.Shared.Rent(p);
+        int[] indices = ArrayPool<int>.Shared.Rent(n);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            if (isDouble)
+            {
+                ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+                src.CopyTo(xBuf.AsSpan(0, n * p));
+            }
+            else
+            {
+                ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+                for (int i = 0; i < n * p; i++) xBuf[i] = src[i];
+            }
+
+            Array.Clear(mean0, 0, p);
+            Array.Clear(mean1, 0, p);
+            Array.Clear(ss, 0, p);
+
+            for (int i = 0; i < n; i++)
+            {
+                int row = i * p;
+                double[] targetM = isClass0[i] ? mean0 : mean1;
+                for (int j = 0; j < p; j++)
+                    targetM[j] += xBuf[row + j];
+            }
+
+            double invN0 = 1.0 / n0;
+            double invN1 = 1.0 / n1;
+            for (int j = 0; j < p; j++)
+            {
+                colTotals[j] = mean0[j] + mean1[j];
+                mean0[j] *= invN0;
+                mean1[j] *= invN1;
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int row = i * p;
+                double[] targetM = isClass0[i] ? mean0 : mean1;
+                for (int j = 0; j < p; j++)
+                {
+                    double diff = xBuf[row + j] - targetM[j];
+                    ss[j] += diff * diff;
+                }
+            }
+
+            double seScale = (invN0 + invN1) / (n0 + n1 - 2);
+            for (int j = 0; j < p; j++)
+            {
+                double s = Math.Sqrt(ss[j] * seScale);
+                se[j] = s;
+                sortedSE[j] = s;
+            }
+
+            Array.Sort(sortedSE, 0, p);
+            double s0 = sortedSE[(int)(_s0Percentile * (p - 1))];
+            if (!(s0 > 0.0))
+                s0 = isDouble ? 1e-12 : 1e-6;
+
+            for (int j = 0; j < p; j++)
+            {
+                double den = se[j] + s0;
+                denom[j] = den;
+                double d = (mean1[j] - mean0[j]) / den;
+                dStats[j] = d;
+                double ad = Math.Abs(d);
+                double safeAd = double.IsNaN(ad) ? -1.0 : ad;
+                obsAbs[j] = safeAd;
+                sortedObs[j] = safeAd;
+            }
+
+            for (int i = 0; i < n; i++) indices[i] = i;
+
+            for (int perm = 0; perm < nPerms; perm++)
+            {
+                for (int i = n - 1; i > 0; i--)
+                {
+                    int j = random.Next(i + 1);
+                    int temp = indices[i];
+                    indices[i] = indices[j];
+                    indices[j] = temp;
+                }
+
+                Array.Clear(permSum0, 0, p);
+                for (int i = 0; i < n0; i++)
+                {
+                    int row = indices[i] * p;
+                    for (int j = 0; j < p; j++)
+                        permSum0[j] += xBuf[row + j];
+                }
+
+                int pOff = perm * p;
+                for (int j = 0; j < p; j++)
+                {
+                    double s0Sum = permSum0[j];
+                    double pm0 = s0Sum * invN0;
+                    double pm1 = (colTotals[j] - s0Sum) * invN1;
+                    double pd = Math.Abs((pm1 - pm0) / denom[j]);
+                    permAbs[pOff + j] = double.IsNaN(pd) ? -1.0 : pd;
+                }
+            }
+
+            Array.Sort(sortedObs, 0, p);
+            Array.Sort(permAbs, 0, permTotal);
+
+            for (int j = 0; j < p; j++)
+            {
+                double val = obsAbs[j];
+                bool isNum = !double.IsNaN(dStats[j]);
+                int obsBelow = LowerBound(sortedObs, p, val);
+                int permBelow = LowerBound(permAbs, permTotal, val);
+                int truePos = isNum ? p - obsBelow : 0;
+                double expFalsePos = (double)(permTotal - permBelow) / nPerms;
+                fdrArr[j] = truePos > 0 ? Math.Min(expFalsePos / truePos, 1.0) : 1.0;
+            }
+
+            var dVec = new Vector<T>(p);
+            var fdrVec = new Vector<T>(p);
+            var qVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> dDst = Unsafe.As<Vector<double>>(dVec).AsWritableSpan();
+                Span<double> fDst = Unsafe.As<Vector<double>>(fdrVec).AsWritableSpan();
+                Span<double> qDst = Unsafe.As<Vector<double>>(qVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    dDst[j] = dStats[j];
+                    fDst[j] = fdrArr[j];
+                    qDst[j] = fdrArr[j];
+                }
+            }
+            else
+            {
+                Span<float> dDst = Unsafe.As<Vector<float>>(dVec).AsWritableSpan();
+                Span<float> fDst = Unsafe.As<Vector<float>>(fdrVec).AsWritableSpan();
+                Span<float> qDst = Unsafe.As<Vector<float>>(qVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    dDst[j] = (float)dStats[j];
+                    float fv = (float)fdrArr[j];
+                    fDst[j] = fv;
+                    qDst[j] = fv;
+                }
+            }
+
+            int sigCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (!(fdrArr[j] > _fdrThreshold))
+                    sigCount++;
+            }
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (sigCount >= _nFeaturesToSelect)
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    if (fdrArr[j] > _fdrThreshold)
+                        obsAbs[j] = -1.0;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = obsAbs[i2].CompareTo(obsAbs[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _dStatistics = dVec;
+            _fdr = fdrVec;
+            _qValues = qVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isClass0);
+            ArrayPool<double>.Shared.Return(xBuf);
+            ArrayPool<double>.Shared.Return(mean0);
+            ArrayPool<double>.Shared.Return(mean1);
+            ArrayPool<double>.Shared.Return(colTotals);
+            ArrayPool<double>.Shared.Return(ss);
+            ArrayPool<double>.Shared.Return(se);
+            ArrayPool<double>.Shared.Return(sortedSE);
+            ArrayPool<double>.Shared.Return(denom);
+            ArrayPool<double>.Shared.Return(dStats);
+            ArrayPool<double>.Shared.Return(obsAbs);
+            ArrayPool<double>.Shared.Return(sortedObs);
+            ArrayPool<double>.Shared.Return(permSum0);
+            ArrayPool<double>.Shared.Return(permAbs);
+            ArrayPool<double>.Shared.Return(fdrArr);
+            ArrayPool<int>.Shared.Return(indices);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static int LowerBound(double[] sorted, int length, double value)
+    {
+        int lo = 0;
+        int hi = length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (sorted[mid] < value)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />
