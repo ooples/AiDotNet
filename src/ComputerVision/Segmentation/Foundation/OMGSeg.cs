@@ -349,7 +349,20 @@ internal sealed class OMGSegNetwork<T>
     /// them from CLIP's text encoder on the class names; without a text encoder they are the reference's fallback, a
     /// fixed orthogonal set (<c>torch.nn.init.orthogonal_</c> when no classifier file is named).
     /// </summary>
-    internal Tensor<T> ClassEmbeddings { get; }
+    internal Tensor<T> ClassEmbeddings { get; set; }
+
+    /// <summary>
+    /// Sets the class embeddings from CLIP's text embeddings of the class names <c>[K, E]</c> (normalized), with the
+    /// zero background column appended, as OMG-Seg reads them from its class-embedding file.
+    /// </summary>
+    internal void SetClassTextEmbeddings(Tensor<T> embeddings)
+    {
+        int k = ClassEmbeddings.Shape[1] - 1, e = ClassEmbeddings.Shape[0];
+        if (embeddings.Rank != 2 || embeddings.Shape[0] != k || embeddings.Shape[1] != e)
+            throw new ArgumentException($"Expected class text embeddings [{k}, {e}].", nameof(embeddings));
+        var normalized = Common.MaskClassificationOps.NormalizeAxis(embeddings, 1);
+        ClassEmbeddings = _engine.TensorConcatenate(new[] { _engine.TensorTranspose(normalized), new Tensor<T>(new[] { e, 1 }) }, 1);
+    }
 
     /// <summary>OMG-Seg's parameter count: the network plus the mask-pooling projection and the class projection.</summary>
     internal static long ParameterCount(Common.Mask2FormerNetworkConfiguration configuration, int textDim)
@@ -361,6 +374,12 @@ internal sealed class OMGSegNetwork<T>
     public IReadOnlyList<Common.Mask2FormerPrediction<T>> Forward(Tensor<T> image)
     {
         var (maskFeatures, levels) = Image.Encode(image);
+        return Decode(maskFeatures, levels);
+    }
+
+    /// <summary>The classified decoder predictions on given mask features and memory levels.</summary>
+    public IReadOnlyList<Common.Mask2FormerPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Common.Mask2FormerMemoryLevel<T>> levels)
+    {
         int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], hw = maskFeatures.Shape[2] * maskFeatures.Shape[3];
         var pixels = _engine.TensorPermute(_engine.Reshape(maskFeatures, new[] { b, d, hw }), new[] { 0, 2, 1 }); // [B, HW, D]
         return Image.Decode(maskFeatures, levels).Select(prediction => Classify(prediction, pixels)).ToList();
@@ -383,7 +402,7 @@ internal sealed class OMGSegNetwork<T>
 
     private static Tensor<T> Rows(ILayer<T> layer, Tensor<T> x) => Common.KMaXTransformerDecoder.Rows(layer, x);
 
-    private static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
+    internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
         var rows = new double[classes][];
         for (int k = 0; k < classes; k++)
