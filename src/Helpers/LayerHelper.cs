@@ -9227,6 +9227,11 @@ public static partial class LayerHelper<T>
         // sequence [B, N, numFeatures] back into a 2-D feature map [B, numFeatures, H/P,
         // W/P] before the DPT decoder below.
         yield return new PatchEmbeddingLayer<T>(patchSize, numFeatures);
+        // ViT/DINOv2 add a learned position embedding to the patch tokens (Dosovitskiy et al. 2021, Sec. 3.1;
+        // DINOv2 pos_embed). Without it the encoder is permutation-equivariant: four identical patches gave four
+        // identical tokens wherever they sat. One row per patch of the configured grid.
+        int gridPatches = System.Math.Max(1, (inputHeight / patchSize) * (inputWidth / patchSize));
+        yield return new LearnedPositionalEmbeddingLayer<T>(gridPatches, numFeatures);
         for (int i = 0; i < numEncoderBlocks; i++)
         {
             yield return new TransformerEncoderLayer<T>(numHeads, ffnDim);
