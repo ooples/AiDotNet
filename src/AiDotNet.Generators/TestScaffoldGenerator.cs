@@ -9727,16 +9727,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "TimeMAE" && model.TypeParameterCount == 1)
             {
-                // The fixture the default constructor built (512-step context, 96-step horizon, 6+2 layers), at an
-                // Adam rate of 1e-5. The default 1e-4 moves all 4.2 M weights of the 8192-wide reconstruction head by
-                // 1e-4 at once, and on the one-sample memorization fixture the evaluation loss never settled: 0.52,
-                // 1.04 (step 3), 0.49 (step 23), 1.37 (step 30), 1.52 (step 60). At 1e-5 it fell 0.94 -> 0.17 in 10
-                // steps and to 0.13 by step 60; at 1e-6 it fell monotonically (0.94 -> 0.32), so the gradient is right.
+                // The paper's recipe (Cheng et al., Sec. 4.1.4: embedding 64, 4 heads, Adam at 1e-3, dropout 0.2, now
+                // the options' defaults) without dropout. The invariants fit one sample, where a 0.2 dropout draw per
+                // step is most of the gradient: on this fixture the evaluation loss wandered 0.79, 1.08, 0.55, 1.24
+                // (step 30), 0.35 (step 80). With dropout 0 and everything else the paper's it fell 3.91 -> 0.051
+                // (step 10) -> 0.0005 (step 80), so the model and its optimizer fit; the noise was dropout's.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 512), " +
-                    "new AiDotNet.Models.Options.TimeMAEOptions<double> { LearningRate = 1e-5 })";
+                    "new AiDotNet.Models.Options.TimeMAEOptions<double> { DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "Sundial" && model.TypeParameterCount == 1)
             {
