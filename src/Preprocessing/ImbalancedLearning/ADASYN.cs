@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.ImbalancedLearning;
 
@@ -113,6 +119,20 @@ public class ADASYN<T> : OversamplingBase<T>
             return syntheticSamples;
         }
 
+        // The direct kernels rank neighbours by insertion exactly like ResamplingTensorOps.Nearest's small-k CPU
+        // search (cap <= 64); larger or non-positive k stays on the shared search, which sorts instead.
+        int fastK = Math.Min(KNeighbors, x.Rows - 1);
+        if (fastK >= 1 && fastK <= 64
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return GenerateSyntheticSamplesDouble(x, classIndices, numSamples);
+            if (typeof(T) == typeof(float))
+                return GenerateSyntheticSamplesFloat(x, classIndices, numSamples);
+        }
+
         var data = Tensor<T>.FromMatrix(x);
         int effectiveK = Math.Min(KNeighbors, x.Rows - 1);
         var inClass = new HashSet<int>(classIndices);
@@ -172,6 +192,281 @@ public class ADASYN<T> : OversamplingBase<T>
         }
 
         return syntheticSamples;
+    }
+
+    private List<Vector<T>> GenerateSyntheticSamplesDouble(Matrix<T> x, List<int> classIndices, int numSamples)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        int m = classIndices.Count;
+        int effectiveK = Math.Min(KNeighbors, nRows - 1);
+        int minorityK = Math.Min(KNeighbors, m - 1);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        bool[] inClass = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(inClass, 0, nRows);
+        for (int i = 0; i < m; i++) inClass[classIndices[i]] = true;
+
+        double[] ratios = ArrayPool<double>.Shared.Rent(m);
+        int[] samplesPerMin = ArrayPool<int>.Shared.Rent(m);
+        double[] topDists = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        int[] topIdx = ArrayPool<int>.Shared.Rent(Math.Max(1, effectiveK));
+        try
+        {
+            double sumRatios = 0.0;
+            for (int i = 0; i < m; i++)
+            {
+                int rowA = classIndices[i];
+                int offA = rowA * nCols;
+                int found = 0;
+                for (int j = 0; j < nRows; j++)
+                {
+                    if (j == rowA) continue;
+                    int offB = j * nCols;
+                    double distSq = 0.0;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        distSq += d * d;
+                    }
+                    // Rank by the distance itself (NaN first), as the shared search does
+                    double dist = double.IsNaN(distSq) ? double.NegativeInfinity : Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveK, dist, j);
+                }
+                int majCnt = 0;
+                for (int k = 0; k < found; k++)
+                {
+                    if (!inClass[topIdx[k]]) majCnt++;
+                }
+                double r = (double)majCnt / effectiveK;
+                ratios[i] = r;
+                sumRatios += r;
+            }
+
+            if (sumRatios <= 0.0)
+            {
+                throw new InvalidOperationException(
+                    "Not any neighbours belong to the majority class. This case will induce a NaN case with a " +
+                    "division by zero. ADASYN is not suited for this specific dataset. Use SMOTE instead.");
+            }
+
+            int totalToGen = 0;
+            for (int i = 0; i < m; i++)
+            {
+                int cnt = (int)Math.Round(ratios[i] / sumRatios * numSamples, MidpointRounding.ToEven);
+                samplesPerMin[i] = cnt;
+                totalToGen += cnt;
+            }
+
+            if (totalToGen == 0)
+            {
+                throw new InvalidOperationException("No samples will be generated with the provided ratio settings.");
+            }
+
+            var syntheticSamples = new List<Vector<T>>(totalToGen);
+            for (int i = 0; i < m; i++)
+            {
+                int genCount = samplesPerMin[i];
+                if (genCount <= 0 || minorityK <= 0) continue;
+
+                int rowA = classIndices[i];
+                int offA = rowA * nCols;
+                int found = 0;
+                for (int b = 0; b < m; b++)
+                {
+                    if (b == i) continue;
+                    int rowB = classIndices[b];
+                    int offB = rowB * nCols;
+                    double distSq = 0.0;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        distSq += d * d;
+                    }
+                    // Rank by the distance itself (NaN first), as the shared search does
+                    double dist = double.IsNaN(distSq) ? double.NegativeInfinity : Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, minorityK, dist, rowB);
+                }
+
+                for (int j = 0; j < genCount; j++)
+                {
+                    int neighborRow = topIdx[Random.Next(found)];
+                    double t = Random.NextDouble();
+                    var synth = new Vector<T>(nCols);
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(synth.AsWritableSpan()));
+                    int offNeigh = neighborRow * nCols;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        double bVal = Unsafe.Add(ref src, offA + c);
+                        double nVal = Unsafe.Add(ref src, offNeigh + c);
+                        Unsafe.Add(ref dst, c) = bVal + t * (nVal - bVal);
+                    }
+                    syntheticSamples.Add(synth);
+                }
+            }
+
+            return syntheticSamples;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(inClass);
+            ArrayPool<double>.Shared.Return(ratios);
+            ArrayPool<int>.Shared.Return(samplesPerMin);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<int>.Shared.Return(topIdx);
+        }
+    }
+
+    private List<Vector<T>> GenerateSyntheticSamplesFloat(Matrix<T> x, List<int> classIndices, int numSamples)
+    {
+        int nRows = x.Rows;
+        int nCols = x.Columns;
+        int m = classIndices.Count;
+        int effectiveK = Math.Min(KNeighbors, nRows - 1);
+        int minorityK = Math.Min(KNeighbors, m - 1);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        bool[] inClass = ArrayPool<bool>.Shared.Rent(nRows);
+        Array.Clear(inClass, 0, nRows);
+        for (int i = 0; i < m; i++) inClass[classIndices[i]] = true;
+
+        double[] ratios = ArrayPool<double>.Shared.Rent(m);
+        int[] samplesPerMin = ArrayPool<int>.Shared.Rent(m);
+        double[] topDists = ArrayPool<double>.Shared.Rent(Math.Max(1, effectiveK));
+        int[] topIdx = ArrayPool<int>.Shared.Rent(Math.Max(1, effectiveK));
+        try
+        {
+            double sumRatios = 0.0;
+            for (int i = 0; i < m; i++)
+            {
+                int rowA = classIndices[i];
+                int offA = rowA * nCols;
+                int found = 0;
+                for (int j = 0; j < nRows; j++)
+                {
+                    if (j == rowA) continue;
+                    int offB = j * nCols;
+                    // Accumulated in float like the shared float search (an overflowing gap ties at infinity)
+                    float distSq = 0.0f;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        distSq += d * d;
+                    }
+                    double dist = float.IsNaN(distSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, effectiveK, dist, j);
+                }
+                int majCnt = 0;
+                for (int k = 0; k < found; k++)
+                {
+                    if (!inClass[topIdx[k]]) majCnt++;
+                }
+                double r = (double)majCnt / effectiveK;
+                ratios[i] = r;
+                sumRatios += r;
+            }
+
+            if (sumRatios <= 0.0)
+            {
+                throw new InvalidOperationException(
+                    "Not any neighbours belong to the majority class. This case will induce a NaN case with a " +
+                    "division by zero. ADASYN is not suited for this specific dataset. Use SMOTE instead.");
+            }
+
+            int totalToGen = 0;
+            for (int i = 0; i < m; i++)
+            {
+                int cnt = (int)Math.Round(ratios[i] / sumRatios * numSamples, MidpointRounding.ToEven);
+                samplesPerMin[i] = cnt;
+                totalToGen += cnt;
+            }
+
+            if (totalToGen == 0)
+            {
+                throw new InvalidOperationException("No samples will be generated with the provided ratio settings.");
+            }
+
+            var syntheticSamples = new List<Vector<T>>(totalToGen);
+            for (int i = 0; i < m; i++)
+            {
+                int genCount = samplesPerMin[i];
+                if (genCount <= 0 || minorityK <= 0) continue;
+
+                int rowA = classIndices[i];
+                int offA = rowA * nCols;
+                int found = 0;
+                for (int b = 0; b < m; b++)
+                {
+                    if (b == i) continue;
+                    int rowB = classIndices[b];
+                    int offB = rowB * nCols;
+                    // Accumulated in float like the shared float search (an overflowing gap ties at infinity)
+                    float distSq = 0.0f;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        distSq += d * d;
+                    }
+                    double dist = float.IsNaN(distSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(distSq);
+                    InsertTopK(topDists, topIdx, ref found, minorityK, dist, rowB);
+                }
+
+                for (int j = 0; j < genCount; j++)
+                {
+                    int neighborRow = topIdx[Random.Next(found)];
+                    float t = (float)Random.NextDouble();
+                    var synth = new Vector<T>(nCols);
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(synth.AsWritableSpan()));
+                    int offNeigh = neighborRow * nCols;
+                    for (int c = 0; c < nCols; c++)
+                    {
+                        float bVal = Unsafe.Add(ref src, offA + c);
+                        float nVal = Unsafe.Add(ref src, offNeigh + c);
+                        Unsafe.Add(ref dst, c) = bVal + t * (nVal - bVal);
+                    }
+                    syntheticSamples.Add(synth);
+                }
+            }
+
+            return syntheticSamples;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(inClass);
+            ArrayPool<double>.Shared.Return(ratios);
+            ArrayPool<int>.Shared.Return(samplesPerMin);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<int>.Shared.Return(topIdx);
+        }
+    }
+
+    private static void InsertTopK(double[] topDists, int[] topIdx, ref int found, int kMax, double dist, int rowIdx)
+    {
+        if (found < kMax)
+        {
+            int pos = found;
+            while (pos > 0 && dist < topDists[pos - 1])
+            {
+                topDists[pos] = topDists[pos - 1];
+                topIdx[pos] = topIdx[pos - 1];
+                pos--;
+            }
+            topDists[pos] = dist;
+            topIdx[pos] = rowIdx;
+            found++;
+        }
+        else if (dist < topDists[kMax - 1])
+        {
+            int pos = kMax - 1;
+            while (pos > 0 && dist < topDists[pos - 1])
+            {
+                topDists[pos] = topDists[pos - 1];
+                topIdx[pos] = topIdx[pos - 1];
+                pos--;
+            }
+            topDists[pos] = dist;
+            topIdx[pos] = rowIdx;
+        }
     }
 
     /// <summary>

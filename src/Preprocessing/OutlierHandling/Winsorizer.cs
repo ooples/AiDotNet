@@ -1,9 +1,14 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.OutlierHandling;
 
@@ -129,6 +134,21 @@ public class Winsorizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && data.Rows > 0 && _nInputFeatures > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(_nInputFeatures));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(_nInputFeatures));
+                return;
+            }
+        }
+
         var mask = ScalerTensorOps.ColumnMask<T>(_nInputFeatures, GetColumnsToProcess(_nInputFeatures));
 
         // Percentile limits: linearly interpolated percentiles (numpy / pandas default); IQR limits:
@@ -179,10 +199,258 @@ public class Winsorizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(data.Rows, data.Columns);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _lowerBounds, _upperBounds, GetColumnsToProcess(data.Columns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _lowerBounds, _upperBounds, GetColumnsToProcess(data.Columns));
+            }
+        }
+
         // Clip to bounds on the processed columns; the other columns pass through.
         var clipped = ScalerTensorOps.ClipColumns(Tensor<T>.FromMatrix(data), _lowerBounds, _upperBounds);
         var mask = ScalerTensorOps.ColumnMask<T>(data.Columns, GetColumnsToProcess(data.Columns));
         return ScalerTensorOps.MergeColumns(mask, clipped, data);
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var lowVec = new Vector<T>(cols);
+        var highVec = new Vector<T>(cols);
+        ref double lDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lowVec.AsWritableSpan()));
+        ref double uDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(highVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref lDst, c) = double.MinValue;
+            Unsafe.Add(ref uDst, c) = double.MaxValue;
+        }
+
+        double[] buf = ArrayPool<double>.Shared.Rent(rows);
+        try
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            bool isPct = _limitType == WinsorizerLimitType.Percentile;
+            double qLow = isPct ? _lowerLimit / 100.0 : 0.25;
+            double qHigh = isPct ? _upperLimit / 100.0 : 0.75;
+
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    double v = Unsafe.Add(ref src, r * cols + col);
+                    if (!double.IsNaN(v)) buf[count++] = v;
+                }
+
+                if (count == 0)
+                {
+                    Unsafe.Add(ref lDst, col) = double.NaN;
+                    Unsafe.Add(ref uDst, col) = double.NaN;
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                double lo = LinearQuantileDouble(buf, count, qLow);
+                double hi = LinearQuantileDouble(buf, count, qHigh);
+                if (!isPct)
+                {
+                    double iqr = hi - lo;
+                    lo -= _lowerLimit * iqr;
+                    hi += _upperLimit * iqr;
+                }
+                Unsafe.Add(ref lDst, col) = lo;
+                Unsafe.Add(ref uDst, col) = hi;
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(buf);
+        }
+
+        _lowerBounds = lowVec;
+        _upperBounds = highVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var lowVec = new Vector<T>(cols);
+        var highVec = new Vector<T>(cols);
+        ref float lDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lowVec.AsWritableSpan()));
+        ref float uDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(highVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++)
+        {
+            Unsafe.Add(ref lDst, c) = float.MinValue;
+            Unsafe.Add(ref uDst, c) = float.MaxValue;
+        }
+
+        float[] buf = ArrayPool<float>.Shared.Rent(rows);
+        try
+        {
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            bool isPct = _limitType == WinsorizerLimitType.Percentile;
+            double qLow = isPct ? _lowerLimit / 100.0 : 0.25;
+            double qHigh = isPct ? _upperLimit / 100.0 : 0.75;
+            float lowMult = (float)_lowerLimit;
+            float highMult = (float)_upperLimit;
+
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    float v = Unsafe.Add(ref src, r * cols + col);
+                    if (!float.IsNaN(v)) buf[count++] = v;
+                }
+
+                if (count == 0)
+                {
+                    Unsafe.Add(ref lDst, col) = float.NaN;
+                    Unsafe.Add(ref uDst, col) = float.NaN;
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                float lo = LinearQuantileFloat(buf, count, qLow);
+                float hi = LinearQuantileFloat(buf, count, qHigh);
+                if (!isPct)
+                {
+                    float iqr = hi - lo;
+                    lo -= lowMult * iqr;
+                    hi += highMult * iqr;
+                }
+                Unsafe.Add(ref lDst, col) = lo;
+                Unsafe.Add(ref uDst, col) = hi;
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buf);
+        }
+
+        _lowerBounds = lowVec;
+        _upperBounds = highVec;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double LinearQuantileDouble(double[] sorted, int count, double q)
+    {
+        // Same form as the reference TensorNanQuantile (Linear): (1 - w) * x[floor] + w * x[ceil]. The weighted
+        // endpoints cannot overflow for finite inputs (the difference form overflows for opposite-sign extremes)
+        // and an integral position reads a single element (no 0 * Infinity from a neighbour).
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (1 - w) * sorted[lo] + w * sorted[hi];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float LinearQuantileFloat(float[] sorted, int count, double q)
+    {
+        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does.
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        double w = pos - lo;
+        return (float)((1 - w) * (double)sorted[lo] + w * (double)sorted[hi]);
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> lowVec, Vector<T> highVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lowVec.AsSpan()));
+            ref double uRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(highVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is null || selected[c])
+                    {
+                        double hi = Unsafe.Add(ref uRef, c);
+                        double lo = Unsafe.Add(ref lRef, c);
+                        if (v > hi) v = hi;
+                        if (v < lo) v = lo;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> lowVec, Vector<T> highVec, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            if (selected is not null)
+            {
+                Array.Clear(selected, 0, cols);
+                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lowVec.AsSpan()));
+            ref float uRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(highVec.AsSpan()));
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    if (selected is null || selected[c])
+                    {
+                        float hi = Unsafe.Add(ref uRef, c);
+                        float lo = Unsafe.Add(ref lRef, c);
+                        if (v > hi) v = hi;
+                        if (v < lo) v = lo;
+                    }
+                    Unsafe.Add(ref dst, rowOff + c) = v;
+                }
+            }
+        }
+        finally
+        {
+            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+        }
+        return result;
     }
 
     /// <summary>

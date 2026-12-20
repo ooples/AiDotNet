@@ -1,6 +1,11 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -99,6 +104,22 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
             return new Tensor<T>(new[] { 0, outputFeatures });
         }
 
+        if (data.Rank <= 2
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            // The typed loops write unchecked; only take them when the (possibly restored)
+            // output width is exactly what the configured windows produce. A mismatch (e.g. state
+            // imported from a transformer with different correlation windows) runs the reference
+            // path, whose bounds-checked indexer reports it.
+            && (long)_correlationWindowSizes.Length * CountCorrelationPairs(inputFeatures) == outputFeatures)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+        }
+
         var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
 
         // Track first valid index for forward fill
@@ -169,6 +190,198 @@ public class RollingCorrelationTransformer<T> : TimeSeriesTransformerBase<T>
         }
 
         return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = _correlationWindowSizes.Length > 0 ? _correlationWindowSizes.Max() : GetMaxWindowSize();
+        int firstValidIndex = -1;
+        var edgeHandling = Options.EdgeHandling;
+        bool computePartial = ShouldComputePartialWindows();
+        int pairsPerWindow = CountCorrelationPairs(inputFeatures);
+        bool fullMatrix = _fullMatrix;
+
+        for (int outT = 0; outT < outputTimeSteps; outT++)
+        {
+            int t = outT + startIndex;
+            int rowOff = outT * outputFeatures;
+            int outCol = 0;
+
+            for (int wi = 0; wi < _correlationWindowSizes.Length; wi++)
+            {
+                int windowSize = _correlationWindowSizes[wi];
+                bool isEdge = IsEdgeRegion(t, windowSize);
+                if (isEdge && edgeHandling == EdgeHandling.NaN)
+                {
+                    for (int i = 0; i < pairsPerWindow; i++)
+                        Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+                    continue;
+                }
+
+                if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                    firstValidIndex = outT;
+
+                int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                int startTime = Math.Max(0, t - effectiveWindow + 1);
+
+                for (int i = 0; i < inputFeatures; i++)
+                {
+                    int jStart = fullMatrix ? 0 : i + 1;
+                    for (int j = jStart; j < inputFeatures; j++)
+                    {
+                        if (i == j && !fullMatrix) continue;
+                        Unsafe.Add(ref dst, rowOff + outCol++) = ComputePairCorrelationDouble(ref src, startTime, t, inputFeatures, i, j);
+                    }
+                }
+            }
+        }
+
+        if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+            ApplyForwardFill(output, firstValidIndex);
+
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastFloat(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = _correlationWindowSizes.Length > 0 ? _correlationWindowSizes.Max() : GetMaxWindowSize();
+        int firstValidIndex = -1;
+        var edgeHandling = Options.EdgeHandling;
+        bool computePartial = ShouldComputePartialWindows();
+        int pairsPerWindow = CountCorrelationPairs(inputFeatures);
+        bool fullMatrix = _fullMatrix;
+
+        for (int outT = 0; outT < outputTimeSteps; outT++)
+        {
+            int t = outT + startIndex;
+            int rowOff = outT * outputFeatures;
+            int outCol = 0;
+
+            for (int wi = 0; wi < _correlationWindowSizes.Length; wi++)
+            {
+                int windowSize = _correlationWindowSizes[wi];
+                bool isEdge = IsEdgeRegion(t, windowSize);
+                if (isEdge && edgeHandling == EdgeHandling.NaN)
+                {
+                    for (int i = 0; i < pairsPerWindow; i++)
+                        Unsafe.Add(ref dst, rowOff + outCol++) = float.NaN;
+                    continue;
+                }
+
+                if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                    firstValidIndex = outT;
+
+                int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                int startTime = Math.Max(0, t - effectiveWindow + 1);
+
+                for (int i = 0; i < inputFeatures; i++)
+                {
+                    int jStart = fullMatrix ? 0 : i + 1;
+                    for (int j = jStart; j < inputFeatures; j++)
+                    {
+                        if (i == j && !fullMatrix) continue;
+                        Unsafe.Add(ref dst, rowOff + outCol++) = (float)ComputePairCorrelationFloat(ref src, startTime, t, inputFeatures, i, j);
+                    }
+                }
+            }
+        }
+
+        if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+            ApplyForwardFill(output, firstValidIndex);
+
+        return output;
+    }
+
+    private static double ComputePairCorrelationDouble(ref double src, int startTime, int endTime, int numFeatures, int fA, int fB)
+    {
+        double sumA = 0.0;
+        double sumB = 0.0;
+        int count = 0;
+        for (int t = startTime; t <= endTime; t++)
+        {
+            int rowOff = t * numFeatures;
+            double a = Unsafe.Add(ref src, rowOff + fA);
+            double b = Unsafe.Add(ref src, rowOff + fB);
+            if (!double.IsNaN(a) && !double.IsNaN(b))
+            {
+                sumA += a;
+                sumB += b;
+                count++;
+            }
+        }
+        if (count < 2) return double.NaN;
+
+        double meanA = sumA / count;
+        double meanB = sumB / count;
+        double sumAB = 0.0;
+        double sumA2 = 0.0;
+        double sumB2 = 0.0;
+        for (int t = startTime; t <= endTime; t++)
+        {
+            int rowOff = t * numFeatures;
+            double a = Unsafe.Add(ref src, rowOff + fA);
+            double b = Unsafe.Add(ref src, rowOff + fB);
+            if (!double.IsNaN(a) && !double.IsNaN(b))
+            {
+                double da = a - meanA;
+                double db = b - meanB;
+                sumAB += da * db;
+                sumA2 += da * da;
+                sumB2 += db * db;
+            }
+        }
+        double denom = Math.Sqrt(sumA2 * sumB2);
+        return denom < 1e-10 ? 0.0 : sumAB / denom;
+    }
+
+    private static double ComputePairCorrelationFloat(ref float src, int startTime, int endTime, int numFeatures, int fA, int fB)
+    {
+        double sumA = 0.0;
+        double sumB = 0.0;
+        int count = 0;
+        for (int t = startTime; t <= endTime; t++)
+        {
+            int rowOff = t * numFeatures;
+            float a = Unsafe.Add(ref src, rowOff + fA);
+            float b = Unsafe.Add(ref src, rowOff + fB);
+            if (!float.IsNaN(a) && !float.IsNaN(b))
+            {
+                sumA += a;
+                sumB += b;
+                count++;
+            }
+        }
+        if (count < 2) return double.NaN;
+
+        double meanA = sumA / count;
+        double meanB = sumB / count;
+        double sumAB = 0.0;
+        double sumA2 = 0.0;
+        double sumB2 = 0.0;
+        for (int t = startTime; t <= endTime; t++)
+        {
+            int rowOff = t * numFeatures;
+            float a = Unsafe.Add(ref src, rowOff + fA);
+            float b = Unsafe.Add(ref src, rowOff + fB);
+            if (!float.IsNaN(a) && !float.IsNaN(b))
+            {
+                double da = a - meanA;
+                double db = b - meanB;
+                sumAB += da * db;
+                sumA2 += da * da;
+                sumB2 += db * db;
+            }
+        }
+        double denom = Math.Sqrt(sumA2 * sumB2);
+        return denom < 1e-10 ? 0.0 : sumAB / denom;
     }
 
     /// <inheritdoc />
