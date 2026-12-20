@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.Foundation;
+﻿using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Medical;
@@ -908,7 +908,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task OMGLLaVA_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new OMGLLaVA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new OMGLLaVAOptions { NumClasses = 5 });
+        using var model = new OMGLLaVA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -936,7 +936,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ODISESegmentation_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new ODISESegmentation<float>(Arch(), options: new ODISESegmentationOptions { NumClasses = 5 });
+        using var model = new ODISESegmentation<float>(Arch(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyODISE(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 

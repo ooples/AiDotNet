@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -30,6 +30,13 @@ namespace AiDotNet.Generators;
 [Generator]
 public partial class TestScaffoldGenerator : IIncrementalGenerator
 {
+    /// <summary>ODISESegmentation's test-width network (every stage and tap of the paper's network at width 32).</summary>
+    internal const string ODISETinyOptions = "ImageSize = 64, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1, 1, 1 }, " +
+        "UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1, 1, 1 }, UNetAttentionHeads = 4, ContextDimension = 32, " +
+        "ClipImageSize = 28, ClipPatchSize = 14, ClipHiddenDimension = 32, ClipLayers = 1, ClipHeads = 4, ClipIntermediateDimension = 64, " +
+        "ClipEmbeddingDimension = 32, ProjectionDimension = 128, HiddenDimension = 32, NumQueries = 4, DecoderLayers = 2, " +
+        "DecoderFeedForwardDimension = 64, PixelDecoderLayers = 1, PixelDecoderFeedForwardDimension = 64";
+
     // Interface detection prefixes
     private const string IFullModelName = "AiDotNet.Interfaces.IFullModel";
     private const string INeuralNetworkModelName = "AiDotNet.Interfaces.INeuralNetworkModel";
@@ -10212,19 +10219,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "ODISESegmentation" && model.TypeParameterCount == 1)
             {
-                // ODISE retains its paper-scale diffusion feature hierarchy
-                // [320,640,1280,1280], two blocks per stage, and 256-wide decoder by
-                // default. The generated model stalled for over a minute in one FP32
-                // invariant. Exercise all four stages and the panoptic decoder using the
-                // new public architecture controls at CI scale.
+                // ODISE's paper model is Stable Diffusion v1.3 (VAE and U-Net), CLIP ViT-L/14-336 and Mask2Former's
+                // 256-wide decoders. Keep every stage and tap of that network at width 32 (CLIP 32 wide, one layer;
+                // 4 queries, 2 decoder layers) on a 64x64 backbone input.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: " +
                     "new AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions { " +
-                    "NumClasses = 4, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, " +
-                    "StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 16 })";
+                    "NumClasses = 4, DropRate = 0.0, " + ODISETinyOptions + " })";
             }
             else if (model.ClassName == "NaturalSpeech2" && model.TypeParameterCount == 1)
             {

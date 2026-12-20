@@ -1,4 +1,4 @@
-#nullable enable
+﻿#nullable enable
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
@@ -29629,3 +29629,103 @@ override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ChannelDimensions.get -> int[]!
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ChannelDimensions.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderDimension.get -> int
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderDimension.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.StageDepths.get -> int[]!
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.StageDepths.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISESegmentationDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISESegmentationEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGLLaVADecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGLLaVAEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeChannelMultipliers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetChannelMultipliers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetAttentionHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetAttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ContextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ContextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DiffusionTimestep.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DiffusionTimestep.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipPatchSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipPatchSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipIntermediateDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipIntermediateDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipEmbeddingDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipEmbeddingDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ProjectionDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ProjectionDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.HiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.HiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.NumQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.NumQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneWidth.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneWidth.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneDepths.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneDepths.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegHiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegHiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ClipTextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ClipTextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHidden.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHidden.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmKeyValueHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmKeyValueHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmIntermediate.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmIntermediate.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmRopeTheta.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmRopeTheta.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraRank.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraRank.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraAlpha.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraAlpha.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraDropout.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraDropout.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.get -> string?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.get -> byte[]?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.set -> void
