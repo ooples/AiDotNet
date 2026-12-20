@@ -237,7 +237,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task LISA_Construction_Succeeds()
     {
-        using var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa());
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -245,7 +245,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task LISA_Predict_ReturnsOutput()
     {
-        using var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa());
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -254,7 +254,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task LISA_Dispose_DoesNotThrow()
     {
-        var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new LISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
@@ -265,7 +265,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_Construction_Succeeds()
     {
-        using var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa());
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -273,7 +273,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_Predict_ReturnsOutput()
     {
-        using var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa());
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -282,7 +282,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_Dispose_DoesNotThrow()
     {
-        var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new VideoLISA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

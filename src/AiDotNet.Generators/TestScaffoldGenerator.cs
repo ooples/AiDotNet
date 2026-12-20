@@ -6229,18 +6229,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 && typeName.StartsWith(
                     "AiDotNet.ComputerVision.Segmentation.Referring.", System.StringComparison.Ordinal))
             {
-                // Precision-first and iteration-capping measurements were both performed before
-                // this reduction. The 70.8M-parameter paper-default fixture still overshot on its
-                // first AdamW updates. Exercise the same residual visual encoder -> dense SAM-style
-                // mask decoder through the model's public options at CI-smoke width and depth.
+                // VideoLISA builds the paper's CLIP tower, Phi-3-style LLM with LoRA, text_hidden_fcs and
+                // SAM (3.8B parameters at the paper defaults). Exercise every module through the model's
+                // public options at CI-smoke width and depth.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputFrames: 4, inputDepth: 3, inputHeight: 32, inputWidth: 32, outputSize: 4), " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputDepth: 3, inputHeight: 32, inputWidth: 32, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions { " +
-                    "ChannelDimensions = new[] { 16, 32, 64, 96 }, " +
-                    "EncoderDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 32, " +
-                    "LearningRate = 1e-4, WeightDecay = 1e-4 })";
+                    "NumClasses = 1, ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 2, ClipHeads = 4, ClipIntermediate = 64, " +
+                    "LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, " +
+                    "SamImageSize = 32, SamEncoderDim = 32, SamEncoderDepth = 2, SamEncoderHeads = 4, SamGlobalAttentionBlocks = new[] { 1 }, " +
+                    "SamPromptDimension = 32, SamDecoderMlpDimension = 64, SparseFrames = 3, DenseFrames = 2 })";
             }
             else if (model.ClassName == "YuE" && model.TypeParameterCount == 1
                 && typeName.StartsWith(
@@ -19305,27 +19305,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
         }
 
-
-        if (model.ClassName == "VideoLISA")
-        {
-            // VideoLISA's encoder (CreateVideoLISAEncoderLayers) begins with normalization layers, so a
-            // spatially CONSTANT probe carries no information that survives them: 0.1-everywhere and
-            // 0.9-everywhere normalize to the same tensor and the model necessarily returns the same
-            // mask. That is the normalization behaving correctly, not a collapsed network, but it
-            // fails DifferentInputs_ShouldProduceDifferentOutputs as written. Give each value its own
-            // spatial PATTERN rather than a flat fill — the same approach the audio base already uses
-            // for scale-normalizing front ends — so the two probes stay distinguishable after
-            // normalization and the invariant still catches a genuinely dead network.
-            sb.AppendLine();
-            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
-            sb.AppendLine("        if (value == 0.0) return tensor;");
-            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
-            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}System.Math.Sin((i + 1) * (value + 0.5) * 2.0);");
-            sb.AppendLine("        return tensor;");
-            sb.AppendLine("    }");
-        }
 
         if (model.ClassName is "SignatureInformedTransformer" or "GraphAttentionPortfolio")
         {
