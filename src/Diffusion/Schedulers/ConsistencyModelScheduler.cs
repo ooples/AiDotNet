@@ -79,6 +79,9 @@ public sealed class ConsistencyModelScheduler<T> : NoiseSchedulerBase<T>, INoise
     }
 
     /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps() => ComputeSigmas(Timesteps.Length);
+
+    /// <inheritdoc />
     /// <remarks>Sampling starts from x = sigma_max z (Song et al. 2023, Algorithm 1; diffusers' <c>init_noise_sigma</c>).</remarks>
     public T InitialNoiseSigma => _sigmas is { Length: > 0 }
         ? _sigmas[0]

@@ -1109,6 +1109,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // Layers with lazy initialization override this to allocate weights.
     }
 
+    /// <summary>
+    /// Whether this layer's parameter vector covers every value its initialization draws, so a restore that applies a
+    /// full saved vector right after building the layer may skip the draw. Off by default. A layer opts in only when it
+    /// holds no initialized state outside that vector: a seeded layer that rebuilds a fixed random projection or other
+    /// non-parameter state from its initialization must keep drawing, because no payload carries that state.
+    /// </summary>
+    private protected virtual bool RestoreOverwritesAllInitializedValues => false;
+
+    /// <summary>
+    /// True while this layer is being built or initialized only to receive a full saved parameter vector next (a
+    /// deserialize or a clone's restore), and it has opted in through <see cref="RestoreOverwritesAllInitializedValues"/>.
+    /// The layer then allocates its trainable tensors but skips the random draw: the restore overwrites every value.
+    /// </summary>
+    private protected bool InitializationOverwrittenByRestore
+        => RestoreOverwritesAllInitializedValues && DeserializationHelper.IsInitializationOverwrittenByRestore(this);
+
     // Generated setters raise this signal after atomically validating and rebinding the declared
     // trainable fields. The base initialization lifecycle then adopts those tensors before a lazy
     // layer's allocator can overwrite them. This is deliberately policy in LayerBase: individual
@@ -7107,6 +7123,10 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
                 if (savedShape[__axis] <= 0) { savedShape = null; break; }
             }
         }
+
+        // SetParameters at the end overwrites every value of this layer's parameter vector, so while the shape is resolved
+        // and the layer initialized below, an opted-in layer skips its random draw (RestoreOverwritesAllInitializedValues).
+        using var restored = DeserializationHelper.InitializationOverwrittenByRestore(this);
 
         if (savedShape is not null && IsShapeResolved
             && (!InputShape.SequenceEqual(savedShape)

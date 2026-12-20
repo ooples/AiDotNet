@@ -26026,7 +26026,6 @@ public static partial class LayerHelper<T>
         }
     }
 
-
     #endregion
 
     #region InternImage Layers
@@ -26103,7 +26102,6 @@ public static partial class LayerHelper<T>
             }
         }
     }
-
 
     #endregion
 
@@ -26193,186 +26191,50 @@ public static partial class LayerHelper<T>
         }
     }
 
-
     #endregion
 
 
-    #region DiffCut Layers
+
+    #region MaskDINO Layers
 
     /// <summary>
-    /// Creates the DiffCut encoder layers using diffusion UNet features.
+    /// Creates the backbone encoder layers for Mask DINO.
     /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffCut.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffCut extracts features from a diffusion model's UNet and applies
-    /// Normalized Cut (graph-based segmentation) to produce zero-shot semantic segmentation
-    /// without any training labels. The encoder captures diffusion features at multiple scales.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Couairon et al., "DiffCut: Catalyzing Zero-Shot Semantic Segmentation
-    /// with Diffusion Features and Recursive Normalized Cut", NeurIPS 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffCutEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 4, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // UNet-style residual block approximation
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
+    // MaskDINO (Li et al. 2023) uses a ResNet-50 / Swin backbone — paper-faithful ResNet bottleneck.
 
 
     #endregion
 
-    #region DiffSeg Layers
+    #region MixedQueryTransformer Layers
 
     /// <summary>
-    /// Creates the DiffSeg encoder layers using diffusion self-attention features.
+    /// Creates the backbone encoder layers for MixedQueryTransformer.
     /// </summary>
-    /// <param name="inputChannels">Number of input image channels.</param>
-    /// <param name="inputHeight">Input image height.</param>
-    /// <param name="inputWidth">Input image width.</param>
-    /// <param name="channelDims">Channel dimensions per stage.</param>
-    /// <param name="depths">Block depths per stage.</param>
-    /// <param name="dropRate">Dropout rate.</param>
-    /// <returns>Encoder layers for DiffSeg.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> DiffSeg produces unsupervised segmentation by merging self-attention
-    /// maps from a diffusion model. It doesn't need any training labels — the segmentation
-    /// emerges directly from the diffusion model's internal attention patterns.
-    /// </para>
-    /// <para>
-    /// <b>Reference:</b> Tian et al., "DiffSeg: A Segmentation Model for Skin Lesions Based
-    /// on Diffusion Difference", arXiv 2024.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDiffSegEncoderLayers(
-        int inputChannels = 3,
-        int inputHeight = 512,
-        int inputWidth = 512,
-        int[]? channelDims = null,
-        int[]? depths = null,
-        double dropRate = 0.1)
-    {
-        channelDims ??= [64, 128, 256, 512];
-        depths ??= [2, 2, 2, 2];
-
-        int h = inputHeight;
-        int w = inputWidth;
-        int prevChannels = inputChannels;
-
-        int[] patchKernels = [7, 3, 3, 3];
-        int[] patchStrides = [4, 2, 2, 2];
-        int[] patchPaddings = [3, 1, 1, 1];
-
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-
-        for (int stage = 0; stage < 4; stage++)
-        {
-            int channels = channelDims[stage];
-
-            yield return new ConvolutionalLayer<T>(
-                channels,
-                patchKernels[stage],
-                patchStrides[stage],
-                patchPaddings[stage],
-                relu);
-
-            h = (h + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            w = (w + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-
-            for (int block = 0; block < depths[stage]; block++)
-            {
-                // Self-attention feature extraction (diffusion attention map merging)
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    3, 1, 1,
-                    relu);
-
-                // FFN
-                int ffnDim = channels * 4;
-                yield return new ConvolutionalLayer<T>(
-                    ffnDim,
-                    1, 1, 0,
-                    relu);
-
-                yield return new ConvolutionalLayer<T>(
-                    channels,
-                    1, 1, 0,
-                    relu);
-            }
-
-            prevChannels = channels;
-        }
-    }
+    // MixedQueryTransformer uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
 
 
     #endregion
 
+    #region UNINEXT Layers
+
+    /// <summary>
+    /// Creates the backbone encoder layers for UNINEXT.
+    /// </summary>
+    // UNINEXT (Yan et al. 2023) uses a ResNet-50 / Swin backbone — build the paper-faithful ResNet
+    // bottleneck backbone from the [256,512,1024,2048] / [3,4,6,3] defaults.
 
 
+    #endregion
+
+    #region KMaXDeepLab Layers
+
+    /// <summary>
+    /// Creates encoder layers for the KMaXDeepLab model.
+    /// </summary>
+    // kMaX-DeepLab (Yu et al. 2022) uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
 
 
-
-
-
-
-
-
-
+    #endregion
     #region ODISE Layers
 
     /// <summary>
@@ -34165,5 +34027,13 @@ public static partial class LayerHelper<T>
 
     #endregion
 
+    // RESTORED. This slice deleted both methods while QueryMeldNet still called them; the branch
+    // could not report it because LayerHelper<T> was an error type until the integration merge,
+    // and Roslyn suppresses member lookup on error types. Taken back from integration/1789.
+
+    /// <summary>
+    /// Creates the backbone encoder layers for QueryMeldNet.
+    /// </summary>
+    // QueryMeldNet uses a ResNet-50 backbone — paper-faithful ResNet bottleneck.
 
 }

@@ -209,8 +209,8 @@ public class SamPromptReplayTests : IDisposable
         // A 4x8 image resized to the 8x8 square: y doubles, x stays.
         var square = new SamTraining<double>(engine, fixture.Network, 20.0, 1.0, 2.0, 0.25,
             new SamPredictor<double>(engine, fixture.Network, SamImageTransform.SquareBilinear));
-        Assert.Equal(new[] { 2.0, 6.0 }, square.EncoderFramePrompt(point, 4, 8)!.ToArray());
-        Assert.Equal(new[] { 1.0, 2.0, 6.0, 6.0 }, square.EncoderFramePrompt(box, 4, 8)!.ToArray());
+        Assert.Equal(new[] { 2.0, 6.0 }, Assert.IsType<Tensor<double>>(square.EncoderFramePrompt(point, 4, 8)).ToArray());
+        Assert.Equal(new[] { 1.0, 2.0, 6.0, 6.0 }, Assert.IsType<Tensor<double>>(square.EncoderFramePrompt(box, 4, 8)).ToArray());
         Assert.Equal(new[] { 2.0, 3.0 }, point.ToArray());
         // SAM's training pads without resizing: the prompts stay in the image's pixels.
         var padded = new SamTraining<double>(engine, fixture.Network, 20.0, 1.0, 2.0, 0.25,

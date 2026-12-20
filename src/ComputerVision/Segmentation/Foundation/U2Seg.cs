@@ -123,7 +123,8 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     /// <summary>The paper configuration: R50, FPN 256, semantic head 128 wide, 800 instance clusters.</summary>
     internal static U2SegConfiguration PaperConfiguration(int semanticClasses, int channels = 3) => new()
     {
-        Backbone = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels),
+        // CutLER/U2Seg configurations train the backbone with SyncBN, not FrozenBN.
+        Backbone = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels) with { FrozenBatchNorm = false },
         SemanticClasses = semanticClasses,
     };
 
@@ -245,7 +246,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
 /// <summary>The widths of U2Seg's Panoptic Cascade Mask R-CNN (detectron2 Base-Panoptic-FPN defaults).</summary>
 internal sealed record U2SegConfiguration
 {
-    public Common.MultiScaleBackboneConfiguration Backbone { get; init; } = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 });
+    public Common.MultiScaleBackboneConfiguration Backbone { get; init; } = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }) with { FrozenBatchNorm = false };
 
     /// <summary><c>FPN.OUT_CHANNELS</c> (256; the cascade head reads 256-channel levels).</summary>
     public int FpnDim { get; init; } = 256;

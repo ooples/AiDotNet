@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.ImbalancedLearning;
 
@@ -105,7 +111,7 @@ public class SMOTE<T> : OversamplingBase<T>
     /// </remarks>
     protected override List<Vector<T>> GenerateSyntheticSamples(Matrix<T> x, List<int> classIndices, int numSamples)
     {
-        var syntheticSamples = new List<Vector<T>>();
+        var syntheticSamples = new List<Vector<T>>(numSamples > 0 ? numSamples : 0);
 
         if (classIndices.Count < 2)
         {
@@ -114,6 +120,21 @@ public class SMOTE<T> : OversamplingBase<T>
         }
 
         int effectiveK = Math.Min(KNeighbors, classIndices.Count - 1);
+
+        // The direct kernels inline the interpolation, so a subclass that overrides InterpolateSamples keeps the
+        // virtual path; they rank neighbours by insertion like ResamplingTensorOps.Nearest's small-k search, so
+        // k above 64 (where the shared search sorts) or non-positive k stays on the shared path too.
+        if (GetType() == typeof(SMOTE<T>)
+            && effectiveK >= 1 && effectiveK <= 64
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return GenerateSyntheticSamplesDouble(x, classIndices, numSamples, effectiveK);
+            if (typeof(T) == typeof(float))
+                return GenerateSyntheticSamplesFloat(x, classIndices, numSamples, effectiveK);
+        }
 
         // Precompute nearest neighbors for each minority sample
         var data = Tensor<T>.FromMatrix(x);
@@ -143,6 +164,191 @@ public class SMOTE<T> : OversamplingBase<T>
             syntheticSamples.Add(synthetic);
         }
 
+        return syntheticSamples;
+    }
+
+    private List<Vector<T>> GenerateSyntheticSamplesDouble(Matrix<T> x, List<int> classIndices, int numSamples, int effectiveK)
+    {
+        int m = classIndices.Count;
+        int numCols = x.Columns;
+        var syntheticSamples = new List<Vector<T>>(numSamples > 0 ? numSamples : 0);
+        if (effectiveK <= 0 || numSamples <= 0) return syntheticSamples;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        int[] neighborsFlat = ArrayPool<int>.Shared.Rent(m * effectiveK);
+        double[] topDists = ArrayPool<double>.Shared.Rent(effectiveK);
+        int[] topIdx = ArrayPool<int>.Shared.Rent(effectiveK);
+        try
+        {
+            for (int a = 0; a < m; a++)
+            {
+                int rowA = classIndices[a];
+                int offA = rowA * numCols;
+                int found = 0;
+                for (int b = 0; b < m; b++)
+                {
+                    if (a == b) continue;
+                    int rowB = classIndices[b];
+                    int offB = rowB * numCols;
+                    double sumSq = 0.0;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        double d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        sumSq += d * d;
+                    }
+                    // Ranked by the distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = double.IsNaN(sumSq) ? double.NegativeInfinity : Math.Sqrt(sumSq);
+
+                    if (found < effectiveK)
+                    {
+                        int pos = found;
+                        while (pos > 0 && dist < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topIdx[pos] = topIdx[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = dist;
+                        topIdx[pos] = rowB;
+                        found++;
+                    }
+                    else if (dist < topDists[effectiveK - 1])
+                    {
+                        int pos = effectiveK - 1;
+                        while (pos > 0 && dist < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topIdx[pos] = topIdx[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = dist;
+                        topIdx[pos] = rowB;
+                    }
+                }
+                int baseOut = a * effectiveK;
+                for (int k = 0; k < effectiveK; k++)
+                    neighborsFlat[baseOut + k] = topIdx[k];
+            }
+
+            for (int i = 0; i < numSamples; i++)
+            {
+                int basePos = Random.Next(m);
+                int baseRow = classIndices[basePos];
+                int neighborRow = neighborsFlat[basePos * effectiveK + Random.Next(effectiveK)];
+                double t = Random.NextDouble();
+
+                var synth = new Vector<T>(numCols);
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(synth.AsWritableSpan()));
+                int offBase = baseRow * numCols;
+                int offNeigh = neighborRow * numCols;
+                for (int c = 0; c < numCols; c++)
+                {
+                    double bVal = Unsafe.Add(ref src, offBase + c);
+                    double nVal = Unsafe.Add(ref src, offNeigh + c);
+                    Unsafe.Add(ref dst, c) = bVal + t * (nVal - bVal);
+                }
+                syntheticSamples.Add(synth);
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(neighborsFlat);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<int>.Shared.Return(topIdx);
+        }
+        return syntheticSamples;
+    }
+
+    private List<Vector<T>> GenerateSyntheticSamplesFloat(Matrix<T> x, List<int> classIndices, int numSamples, int effectiveK)
+    {
+        int m = classIndices.Count;
+        int numCols = x.Columns;
+        var syntheticSamples = new List<Vector<T>>(numSamples > 0 ? numSamples : 0);
+        if (effectiveK <= 0 || numSamples <= 0) return syntheticSamples;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+        int[] neighborsFlat = ArrayPool<int>.Shared.Rent(m * effectiveK);
+        double[] topDists = ArrayPool<double>.Shared.Rent(effectiveK);
+        int[] topIdx = ArrayPool<int>.Shared.Rent(effectiveK);
+        try
+        {
+            for (int a = 0; a < m; a++)
+            {
+                int rowA = classIndices[a];
+                int offA = rowA * numCols;
+                int found = 0;
+                for (int b = 0; b < m; b++)
+                {
+                    if (a == b) continue;
+                    int rowB = classIndices[b];
+                    int offB = rowB * numCols;
+                    // Accumulated in float like the shared float search, so an overflowing gap ties at infinity
+                    float sumSq = 0.0f;
+                    for (int c = 0; c < numCols; c++)
+                    {
+                        float d = Unsafe.Add(ref src, offA + c) - Unsafe.Add(ref src, offB + c);
+                        sumSq += d * d;
+                    }
+                    // Ranked by the float distance with NaN first, exactly as ResamplingTensorOps.Nearest
+                    double dist = float.IsNaN(sumSq) ? double.NegativeInfinity : (double)(float)Math.Sqrt(sumSq);
+
+                    if (found < effectiveK)
+                    {
+                        int pos = found;
+                        while (pos > 0 && dist < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topIdx[pos] = topIdx[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = dist;
+                        topIdx[pos] = rowB;
+                        found++;
+                    }
+                    else if (dist < topDists[effectiveK - 1])
+                    {
+                        int pos = effectiveK - 1;
+                        while (pos > 0 && dist < topDists[pos - 1])
+                        {
+                            topDists[pos] = topDists[pos - 1];
+                            topIdx[pos] = topIdx[pos - 1];
+                            pos--;
+                        }
+                        topDists[pos] = dist;
+                        topIdx[pos] = rowB;
+                    }
+                }
+                int baseOut = a * effectiveK;
+                for (int k = 0; k < effectiveK; k++)
+                    neighborsFlat[baseOut + k] = topIdx[k];
+            }
+
+            for (int i = 0; i < numSamples; i++)
+            {
+                int basePos = Random.Next(m);
+                int baseRow = classIndices[basePos];
+                int neighborRow = neighborsFlat[basePos * effectiveK + Random.Next(effectiveK)];
+                float t = (float)Random.NextDouble();
+
+                var synth = new Vector<T>(numCols);
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(synth.AsWritableSpan()));
+                int offBase = baseRow * numCols;
+                int offNeigh = neighborRow * numCols;
+                for (int c = 0; c < numCols; c++)
+                {
+                    float bVal = Unsafe.Add(ref src, offBase + c);
+                    float nVal = Unsafe.Add(ref src, offNeigh + c);
+                    Unsafe.Add(ref dst, c) = bVal + t * (nVal - bVal);
+                }
+                syntheticSamples.Add(synth);
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(neighborsFlat);
+            ArrayPool<double>.Shared.Return(topDists);
+            ArrayPool<int>.Shared.Return(topIdx);
+        }
         return syntheticSamples;
     }
 
