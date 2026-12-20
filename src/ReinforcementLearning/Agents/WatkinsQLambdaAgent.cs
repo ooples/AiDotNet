@@ -71,6 +71,12 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     private Dictionary<string, Dictionary<int, T>> _eligibilityTraces;
     private double _epsilon;
 
+    // The previous transition's next state and its Q row as it stood BEFORE that transition's update. Watkins's
+    // Q(lambda) judges whether the following action a' is greedy against these values (S&B 1998, Fig. 7.14:
+    // a* = argmax_b Q(s', b) is taken before Q is updated), not against the Q values after the update.
+    private string? _pendingNextStateKey;
+    private Vector<T>? _pendingNextStateRow;
+
     /// <summary>
     /// Initializes a new instance with default settings.
     /// </summary>
@@ -115,13 +121,19 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
         // Watkins's Q(lambda) (Watkins 1989; Sutton & Barto 1998, Fig. 7.14): the traces are cut when the action
         // that FOLLOWS them is exploratory. Online, that is the incoming action a_t: if it is not greedy in s_t
         // (ties with the maximum count as greedy), every earlier trace is zeroed BEFORE this step's TD error is
-        // backed up, so the exploratory action's error reaches only (s_t, a_t).
-        var currentRow = RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
-        bool actionIsGreedy = NumOps.GreaterThanOrEquals(_qTable[stateKey][actionIndex], RLTensorOps.Max(currentRow));
+        // backed up, so the exploratory action's error reaches only (s_t, a_t). Greedy is judged against Q(s_t, .)
+        // as it stood when the previous step chose a* = argmax Q(s_t, .), i.e. before that step's update.
+        var greedyRow = _pendingNextStateRow is not null && _pendingNextStateKey == stateKey
+            ? _pendingNextStateRow
+            : RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
+        bool actionIsGreedy = NumOps.GreaterThanOrEquals(greedyRow[actionIndex], RLTensorOps.Max(greedyRow));
         if (!actionIsGreedy)
         {
             ResetEpisode();
         }
+
+        // Snapshot Q(s', .) before this step's update, for the greedy check of the next action.
+        var nextRowBeforeUpdate = done ? null : RLTensorOps.Row(_qTable[nextStateKey], _options.ActionSize);
 
         T currentQ = _qTable[stateKey][actionIndex];
         // A terminal transition does not bootstrap: its target is r alone.
@@ -144,6 +156,11 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
         {
             ResetEpisode();
             _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
+        }
+        else
+        {
+            _pendingNextStateKey = nextStateKey;
+            _pendingNextStateRow = nextRowBeforeUpdate;
         }
     }
 
@@ -171,7 +188,7 @@ public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T> { ["states_visited"] = NumOps.FromDouble(_qTable.Count), ["epsilon"] = NumOps.FromDouble(_epsilon) };
     /// <inheritdoc />
-    public override void ResetEpisode() { foreach (var s in _eligibilityTraces.Keys.ToList()) for (int a = 0; a < _options.ActionSize; a++) _eligibilityTraces[s][a] = NumOps.Zero; }
+    public override void ResetEpisode() { _pendingNextStateKey = null; _pendingNextStateRow = null; foreach (var s in _eligibilityTraces.Keys.ToList()) for (int a = 0; a < _options.ActionSize; a++) _eligibilityTraces[s][a] = NumOps.Zero; }
     /// <inheritdoc />
     public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
     public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
