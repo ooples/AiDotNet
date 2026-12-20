@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -10,6 +12,8 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using Xunit;
@@ -32,18 +36,16 @@ public class MaskQueryTransformerArchitectureTests
     private const int Size = 64;
     private const int Classes = 3;
 
-    // Mask DINO R50 (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml) with 80 classes: 52.1M, the paper's "52M".
+    // Mask DINO R50 (maskdino_R50_bs16_50ep_3s_dowsample1_2048.yaml) with 80 classes: 52.1M, the paper's "52M"; it
+    // includes the denoising label embedding label_enc (80 x 256).
     private const long MaskDinoR50Official = 52_111_124;
-
-    // Mask DINO's denoising label embedding (num_classes x 256), used only by its denoising training, which is not built.
-    private const long MaskDinoLabelEmbedding = 80 * 256;
 
     // UNINEXT's visual network at R50 (900 queries, 6 decoder layers, per-layer box heads), 80 classes.
     private const long UninextR50Visual = 48_248_748;
 
-    // MQ-Former with its default Swin-B (window 12) and Mask DINO's segmentation encoder and decoder plus 100
-    // learnable queries, 133 classes (no CLIP text tower).
-    private const long MqFormerSwinB = 112_651_793;
+    // MQ-Former with its default Swin-B (window 12) and Mask DINO's segmentation encoder and decoder (with its denoising
+    // label embedding, 133 x 256) plus 100 learnable queries, 133 classes (no CLIP text tower).
+    private const long MqFormerSwinB = 112_685_841;
 
     // UniVS R50: Mask2Former R50 with 200 queries (HuggingFace Mask2FormerForUniversalSegmentation), 80 classes.
     private const long UniVsR50 = 44_074_577;
@@ -79,9 +81,11 @@ public class MaskQueryTransformerArchitectureTests
         Classes = Classes,
     };
 
+    // Mask DINO and MQ-Former train with denoising and look-forward-twice boxes; UNINEXT (per-layer box heads) without.
     private static MaskDinoNetworkConfiguration TinyMaskDino(MultiScaleBackboneConfiguration backbone, int selected, int learnable, bool perLayerBoxHeads)
         => new(TinyPixel(backbone, 1), DecoderLayers: 2, DecoderFeedForward: 32, DecoderHeads: 4, DecoderPoints: 2,
-            SelectedQueries: selected, LearnableQueries: learnable, Classes: Classes, PerLayerBoxHeads: perLayerBoxHeads);
+            SelectedQueries: selected, LearnableQueries: learnable, Classes: Classes, PerLayerBoxHeads: perLayerBoxHeads,
+            DenoisingQueries: perLayerBoxHeads ? 0 : 4, LookForwardTwice: !perLayerBoxHeads, MaskBoxInitialization: !perLayerBoxHeads);
 
     private static Tensor<double> Image(int seed)
     {
@@ -107,7 +111,7 @@ public class MaskQueryTransformerArchitectureTests
     public void PaperConfigurations_MatchTheReferenceParameterCounts()
     {
         var maskDino = MaskDINO<double>.CreateConfiguration(new MaskDINOOptions { NumClasses = 80 }, 800, 1333);
-        Assert.Equal(MaskDinoR50Official, maskDino.ParameterCount() + MaskDinoLabelEmbedding);
+        Assert.Equal(MaskDinoR50Official, maskDino.ParameterCount());
 
         var uninext = UNINEXT<double>.CreateConfiguration(new UNINEXTOptions { NumClasses = 80 }, 800, 1333);
         Assert.Equal(UninextR50Visual, uninext.ParameterCount());
@@ -129,6 +133,8 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(9, maskDino.DecoderLayers);
         Assert.Equal(4, maskDino.Levels);
         Assert.Equal(2048, maskDino.Pixel.EncoderFeedForward);
+        Assert.Equal(100, maskDino.DenoisingQueries);
+        Assert.True(maskDino.LookForwardTwice);
 
         var mq = MixedQueryTransformer<double>.CreateConfiguration(new MixedQueryTransformerOptions(), 1024, 1024);
         Assert.Equal(300, mq.SelectedQueries);
@@ -138,6 +144,8 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(900, uninext.SelectedQueries);
         Assert.Equal(6, uninext.DecoderLayers);
         Assert.True(uninext.PerLayerBoxHeads);
+        Assert.Equal(0, uninext.DenoisingQueries);
+        Assert.False(uninext.LookForwardTwice);
 
         var univs = UniVS<double>.CreateConfiguration(new UniVSOptions(), 512, 512);
         Assert.Equal(200, univs.Queries);
@@ -264,6 +272,167 @@ public class MaskQueryTransformerArchitectureTests
                 double expected = i % 2 == 0 ? Math.Sin(phase) : Math.Cos(phase);
                 Assert.Equal(expected, embedding[0, 0, p * 4 + i], 12);
             }
+        }
+    }
+
+    [Fact]
+    public void MaskDinoDecoder_MaskToBoxInitialization_MatchesMasksToBoxes()
+    {
+        // box_ops.masks_to_boxes on logits > 0, then box_xyxy_to_cxcywh / (w, h, w, h) and inverse_sigmoid (eps 1e-5).
+        int h = 4, w = 5;
+        var logits = Enumerable.Repeat(-1.0, 2 * h * w).ToArray();
+        logits[1 * w + 1] = 2;   // (x 1, y 1)
+        logits[2 * w + 3] = 0.5; // (x 3, y 2)
+        logits[3 * w + 2] = 0;   // not foreground (logit 0)
+        var boxes = MaskDinoNetwork<double>.MaskBoxes(logits, 2, h, w);
+        double Logit(double p) => Math.Log(Math.Max(p, 1e-5) / Math.Max(1 - p, 1e-5));
+        double[] expected = { Logit(2.0 / w), Logit(1.5 / h), Logit(2.0 / w), Logit(1.0 / h) };
+        for (int j = 0; j < 4; j++) Assert.Equal(expected[j], boxes[j], 12);
+        // An empty mask: x1 = y1 = 1e8 and x2 = y2 = 0, so cx, cy clamp to 1 and w, h to 0.
+        Assert.Equal(new[] { Logit(1), Logit(1), Logit(0), Logit(0) }, boxes.Skip(4).ToArray());
+    }
+
+    // ---- Mask DINO criterion, point sampling and denoising (tools/reference-data/maskdino_loss_reference.py) ----
+
+    private static JsonElement LossFixture()
+    {
+        const string name = "maskdino_loss_reference.json";
+        string relative = Path.Combine("ComputerVision", "ReferenceData", name);
+        string path = Path.Combine(AppContext.BaseDirectory, relative);
+        if (!File.Exists(path))
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+            path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        }
+        return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
+    }
+
+    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+    private static int[] Integers(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+
+    /// <summary>prepare_for_dn on the fixture's segments with the reference's recorded torch.rand / randint draws.</summary>
+    private static MaskDinoDenoising? FixtureDenoising(JsonElement k)
+    {
+        var uniform = new Queue<double>(Values(k.GetProperty("u_label")).Concat(Values(k.GetProperty("u_box"))));
+        var integer = new Queue<int>(Integers(k.GetProperty("new_labels")));
+        var labels = k.GetProperty("gt_labels").EnumerateArray().Select(Integers).ToArray();
+        var boxes = k.GetProperty("gt_boxes").EnumerateArray().Select(Values).ToArray();
+        var plan = MaskDinoDenoising.Create(labels, boxes, k.GetProperty("classes").GetInt32(), k.GetProperty("dn_num").GetInt32(),
+            k.GetProperty("noise_scale").GetDouble(), uniform.Dequeue, _ => integer.Dequeue());
+        Assert.Empty(uniform);
+        Assert.Empty(integer);
+        return plan;
+    }
+
+    [Fact]
+    public void MaskDinoDenoising_MatchesTheReferenceQueriesAndAttentionMask()
+    {
+        var k = LossFixture();
+        var plan = FixtureDenoising(k) ?? throw new InvalidOperationException("No denoising group was built.");
+        Assert.Equal(k.GetProperty("groups").GetInt32(), plan.Groups);
+        Assert.Equal(k.GetProperty("single_pad").GetInt32(), plan.SinglePad);
+        Assert.Equal(k.GetProperty("pad_size").GetInt32(), plan.PadSize);
+        Assert.Equal(Integers(k.GetProperty("slot_labels")), plan.Labels);
+        var boxes = Values(k.GetProperty("slot_boxes"));
+        Assert.Equal(boxes.Length, plan.UnsigmoidBoxes.Length);
+        for (int i = 0; i < boxes.Length; i++) Assert.True(Math.Abs(boxes[i] - plan.UnsigmoidBoxes[i]) < 1e-12, $"box[{i}]");
+
+        // The reference mask is true where attention is blocked; the engine's is true where it is allowed.
+        int total = plan.PadSize + k.GetProperty("queries").GetInt32();
+        var blocked = Integers(k.GetProperty("attn_mask_blocked"));
+        var attend = plan.AttendMask(2, total);
+        Assert.Equal(new[] { plan.Batch, 2, total, total }, attend.Shape.ToArray());
+        for (int b = 0; b < plan.Batch; b++)
+            for (int h = 0; h < 2; h++)
+                for (int q = 0; q < total; q++)
+                    for (int key = 0; key < total; key++)
+                        Assert.Equal(blocked[q * total + key] == 0, attend[b, h, q, key]);
+    }
+
+    [Fact]
+    public void MaskDinoCriterion_MatchesTheReferenceLossAndGradients()
+    {
+        var k = LossFixture();
+        int batch = k.GetProperty("batch").GetInt32(), classes = k.GetProperty("classes").GetInt32();
+        int height = k.GetProperty("height").GetInt32(), width = k.GetProperty("width").GetInt32();
+        int maskHeight = k.GetProperty("mask_height").GetInt32(), maskWidth = k.GetProperty("mask_width").GetInt32();
+        var plan = FixtureDenoising(k);
+        var draws = new Queue<double>(Values(k.GetProperty("point_draws")));
+        var weights = MaskDinoLossWeights.MaskDino with
+        {
+            Points = new MaskPointSamplingSettings(k.GetProperty("points").GetInt32(), k.GetProperty("oversample_ratio").GetDouble(),
+                k.GetProperty("importance_sample_ratio").GetDouble()),
+        };
+        var target = new Tensor<double>(new[] { batch, height, width }, new Vector<double>(Values(k.GetProperty("labels"))));
+
+        var leaves = new List<(Tensor<double> Tensor, double[] Grad)>();
+        Tensor<double> Leaf(JsonElement part, string key, int queries, int columns)
+        {
+            var e = part.GetProperty(key);
+            var tensor = new Tensor<double>(new[] { batch, queries, columns }, new Vector<double>(Values(e.GetProperty("value"))));
+            leaves.Add((tensor, Values(e.GetProperty("grad"))));
+            return tensor;
+        }
+
+        MaskDinoPrediction<double> Prediction(JsonElement part, MaskDinoPrediction<double>? denoising)
+        {
+            int queries = part.GetProperty("pred_boxes").GetProperty("value").GetArrayLength() / (batch * 4);
+            return new MaskDinoPrediction<double>(Leaf(part, "pred_logits", queries, classes),
+                Leaf(part, "pred_masks", queries, maskHeight * maskWidth), Leaf(part, "pred_boxes", queries, 4), maskHeight, maskWidth, denoising);
+        }
+
+        var predictions = new List<MaskDinoPrediction<double>>();
+        foreach (var stage in k.GetProperty("stages").EnumerateArray())
+        {
+            var parts = stage.EnumerateArray().ToArray();
+            var denoising = parts.Length > 1 ? Prediction(parts[1], null) : null;
+            predictions.Add(Prediction(parts[0], denoising));
+        }
+
+        Tensor<double> loss;
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new GradientTape<double>())
+        {
+            loss = MaskDinoSetLoss.Loss(predictions, target, classes, 255, weights, plan, draws.Dequeue);
+            grads = tape.ComputeGradients(loss, sources: leaves.Select(l => l.Tensor).ToArray());
+        }
+
+        Assert.Empty(draws);
+
+        double expected = k.GetProperty("loss").GetDouble();
+        Assert.True(Math.Abs(expected - loss[0]) < 1e-9 * Math.Max(1, Math.Abs(expected)), $"{expected} vs {loss[0]}");
+        for (int l = 0; l < leaves.Count; l++)
+        {
+            var grad = grads[leaves[l].Tensor];
+            for (int i = 0; i < leaves[l].Grad.Length; i++)
+                Assert.True(Math.Abs(leaves[l].Grad[i] - grad[i]) < 1e-9, $"leaf {l} grad[{i}]: {leaves[l].Grad[i]} vs {grad[i]}");
+        }
+    }
+
+    [Fact]
+    public void MaskDinoTraining_ReachesTheProposalProjectionBoxHeadAndLabelEmbedding()
+    {
+        var configuration = TinyMaskDino(TinyResNet(), 6, 0, false);
+        var layers = new List<LayerBase<double>>();
+        var network = new MaskDinoNetwork<double>(AiDotNetEngine.Current, layers, configuration, new Random(7));
+        var heads = network.HeadLayers;
+        // enc_output, enc_output_norm, the shared box head's last layer (zero-initialized) and label_enc.
+        var watched = new[] { heads[0], heads[1], heads[11], heads[heads.Count - 1] };
+        var parameters = watched.Select(h => TapeTrainingStep<double>.CollectParameters(new[] { h }, -1)).ToArray();
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new GradientTape<double>())
+        {
+            var loss = MaskDinoSetLoss.Loss(network, Image(3), KMaXTarget(), Classes, null, MaskDinoLossWeights.MaskDino);
+            grads = tape.ComputeGradients(loss, sources: parameters.SelectMany(p => p).ToArray());
+        }
+
+        for (int i = 0; i < watched.Length; i++)
+        {
+            Assert.NotEmpty(parameters[i]);
+            double largest = parameters[i].Max(p => grads.TryGetValue(p, out var g) ? g.ToArray().Max(Math.Abs) : 0.0);
+            Assert.True(largest > 0, $"Head {i} received no gradient.");
         }
     }
 
