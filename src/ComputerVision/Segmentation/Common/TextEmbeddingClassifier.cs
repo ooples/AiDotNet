@@ -121,6 +121,38 @@ internal static class TextEmbeddingClassifier
             : engine.Reshape(logits, new[] { k, h, w });
     }
 
+    /// <summary>
+    /// SAM-style mask logits: the plain dot product of each query <c>[K, D]</c> with every pixel embedding of
+    /// <c>[D, H, W]</c> or <c>[B, D, H, W]</c>, returning <c>[K, H, W]</c> or <c>[B, K, H, W]</c>.
+    /// </summary>
+    internal static Tensor<T> DotProductMasks<T>(Tensor<T> pixelEmbeddings, Tensor<T> queries)
+    {
+        if (pixelEmbeddings is null) throw new ArgumentNullException(nameof(pixelEmbeddings));
+        if (queries is null) throw new ArgumentNullException(nameof(queries));
+        if (pixelEmbeddings.Rank != 3 && pixelEmbeddings.Rank != 4)
+            throw new ArgumentException("Pixel embeddings must be [D, H, W] or [B, D, H, W].", nameof(pixelEmbeddings));
+        if (queries.Rank != 2)
+            throw new ArgumentException("Queries must be [K, D].", nameof(queries));
+
+        bool batched = pixelEmbeddings.Rank == 4;
+        int b = batched ? pixelEmbeddings.Shape[0] : 1;
+        int offset = batched ? 1 : 0;
+        int d = pixelEmbeddings.Shape[offset], h = pixelEmbeddings.Shape[offset + 1], w = pixelEmbeddings.Shape[offset + 2];
+        int k = queries.Shape[0];
+        if (queries.Shape[1] != d)
+            throw new ArgumentException(
+                $"The network produces {d}-dimensional pixel embeddings but the queries are {queries.Shape[1]}-dimensional. " +
+                "The decoder's output width must equal the text encoder's TextEmbeddingDimension.", nameof(pixelEmbeddings));
+
+        var engine = AiDotNetEngine.Current;
+        var flat = engine.Reshape(pixelEmbeddings, new[] { b, d, h * w });
+        var broadcast = engine.TensorBroadcastTo(engine.Reshape(queries, new[] { 1, k, d }), new[] { b, k, d });
+        var logits = engine.TensorMatMul(broadcast, flat);
+        return batched
+            ? engine.Reshape(logits, new[] { b, k, h, w })
+            : engine.Reshape(logits, new[] { k, h, w });
+    }
+
     /// <summary>L2-normalizes each row of a <c>[K, D]</c> tensor.</summary>
     internal static Tensor<T> NormalizeRows<T>(Tensor<T> rows) => NormalizeAxis(rows, 1);
 
