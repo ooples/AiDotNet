@@ -165,8 +165,10 @@ public class InstructionEditConditioningTests
     }
 
     [Fact(Timeout = 60000)]
-    public void InstructionTokenizer_RejectsATypeItCannotSave()
+    public async System.Threading.Tasks.Task InstructionTokenizer_RejectsATypeItCannotSave()
     {
+        // xUnit enforces Timeout only on async tests; a synchronous [Fact(Timeout)] fails before it runs.
+        await System.Threading.Tasks.Task.Yield();
         var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
         var bpe = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(
             AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
