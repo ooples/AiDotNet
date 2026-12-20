@@ -651,8 +651,8 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     }
 
     /// <summary>
-    /// Records <see cref="ForwardForTraining"/> and the loss on a tape and returns the gradient of every live
-    /// registered weight.
+    /// Records the deterministic forward (the posterior mean decoded, as <see cref="Predict"/> computes it) and the loss on
+    /// a tape and returns the gradient of every live registered weight.
     /// </summary>
     /// <remarks>
     /// The weights are collected after the forward, which is when a lazy layer allocates them. Only chunks that
@@ -664,7 +664,11 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         ILossFunction<T> lossFunction)
     {
         using var tape = new GradientTape<T>();
-        var loss = TrainingLoss(ForwardForTraining(input), target, lossFunction);
+        // The gradient of lossFunction(Predict(input), target), as IGradientComputable.ComputeGradients documents: the
+        // posterior mean decoded, no KL term. Train's objective decodes a fresh posterior sample, so taking it here made
+        // the result a random function of the weights (0.0101 against a central difference of 0.0263 on one weight)
+        // and advanced the model's generator from a call that must leave the model unchanged.
+        var loss = lossFunction.ComputeTapeLoss(Decode(Encode(input, sampleMode: false)), target);
 
         EnsureComponentsRegistered();
         var parameters = _parameterRegistry.GetParameterStateChunks()
