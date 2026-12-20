@@ -598,26 +598,10 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     #region Parameter Updates
 
     /// <inheritdoc />
-    public override void UpdateParameters(Vector<T> parameters)
-    {
-        int offset = 0;
-        foreach (var layer in Layers)
-        {
-            var layerParams = layer.GetParameters();
-            int layerParamCount = layerParams.Length;
-
-            if (offset + layerParamCount > parameters.Length)
-            {
-                throw new ArgumentException(
-                    $"Parameter vector is too short: need {offset + layerParamCount} elements, but got {parameters.Length}.",
-                    nameof(parameters));
-            }
-
-            var newParams = new Vector<T>(parameters.AsSpan().Slice(offset, layerParamCount).ToArray());
-            layer.UpdateParameters(newParams);
-            offset += layerParamCount;
-        }
-    }
+    /// <remarks>The whole parameter vector, as <see cref="NeuralNetworkBase{T}.GetParameters"/> lays it out: the layers and
+    /// every registered non-layer component (an encoder or head held outside <c>Layers</c>), so no part of a model is
+    /// silently left at its old values.</remarks>
+    public override void UpdateParameters(Vector<T> parameters) => SetParameters(parameters);
     #endregion
 
     #region Serialization Helpers

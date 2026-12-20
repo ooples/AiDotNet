@@ -388,8 +388,18 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
         if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         Tensor<T> logits;
-        using (InferenceMode.Enter())
-            logits = MaskLogits(batched, new[] { expression });
+        // Inference runs in evaluation mode (no LoRA dropout), as Predict does, and restores the caller's mode.
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using (InferenceMode.Enter())
+                logits = MaskLogits(batched, new[] { expression });
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
         return BuildResult(Engine, NumOps, RemoveBatchDimension(logits), _maskThreshold, expression);
     }
 

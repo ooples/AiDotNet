@@ -174,6 +174,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
             Backbone = Common.MultiScaleBackboneConfiguration.ResNet(size == DEVAModelSize.Large ? new[] { 3, 4, 23, 3 } : new[] { 3, 4, 6, 3 }, channels),
             Classes = classes,
         },
+        Propagation = new DEVAPropagationConfiguration { ImageChannels = channels },
     };
 
     /// <summary>
@@ -210,7 +211,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
         return configuration with
         {
             Image = image,
-            Propagation = configuration.Propagation with { GroupNormalization = _options.UseGroupNormalization },
+            Propagation = configuration.Propagation with { GroupNormalization = _options.UseGroupNormalization, ImageChannels = _channels },
         };
     }
 
@@ -538,6 +539,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
         // Temporal propagation: memory reading, (the mask decoder,) soft aggregation, resizing to the mask grid.
         Tensor<T> probabilities;
+        Tensor<T>? nextHidden = null;
         if (o > 0)
         {
             Tensor<T> aggregated;
@@ -548,7 +550,8 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
                     Engine.TensorConcatenate(_memoryShrinkage.ToArray(), 1), Engine.TensorConcatenate(_memoryValues.ToArray(), 1),
                     features, _options.MemoryTopK);
                 var (objectLogits, hidden) = _propagation.Decode(features, Engine.Reshape(read, new[] { o, c.ValueDim, h, w }), _hidden);
-                _hidden = hidden;
+                // Committed only once the frame's corrections are validated, so a rejected call leaves the state as it was.
+                nextHidden = hidden;
                 int height = objectLogits.Shape[1], width = objectLogits.Shape[2];
                 aggregated = AggregateLogits(Engine.Reshape(Engine.Sigmoid(objectLogits), new[] { o, height * width }), height, width);
             }
@@ -569,6 +572,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
         bool merge = _options.MergeEvery > 0 && frameIndex % _options.MergeEvery == 0;
         var corrected = ApplyCorrections(ref probabilities);
+        if (nextHidden is not null) _hidden = nextHidden;
         if (merge)
         {
             probabilities = Integrate(probabilities, logits, corrected);
@@ -898,6 +902,10 @@ internal sealed record DEVAPropagationConfiguration
 
     public ResNetVariant ValueEncoder { get; init; } = ResNetVariant.ResNet18;
 
+    /// <summary>The image's channel count: the key encoder reads the image, the value encoder the image and two mask
+    /// channels (the object's mask and the other objects' combined mask).</summary>
+    public int ImageChannels { get; init; } = 3;
+
     public int KeyDim { get; init; } = 64;
 
     public int ValueDim { get; init; } = 512;
@@ -923,7 +931,7 @@ internal sealed record DEVAPropagationConfiguration
     public long ParameterCount()
     {
         int[] f = KeyChannels;
-        long total = Truncated(KeyEncoder).Parameters(3) + Truncated(ValueEncoder).Parameters(5);
+        long total = Truncated(KeyEncoder).Parameters(ImageChannels) + Truncated(ValueEncoder).Parameters(ImageChannels + 2);
         total += 2 * Conv(f[2], KeyDim, 3) + Conv(f[2], 1, 3);                                        // key projection
         total += FusionBlock(f[2], ValueChannels, ValueDim, ValueDim) + Conv(ValueDim + HiddenDim, 3 * HiddenDim, 3); // value encoder
         total += FusionBlock(f[2], ValueDim + HiddenDim, DecoderDim, DecoderDim);                     // decoder
@@ -1035,10 +1043,10 @@ internal sealed class DEVAPropagationNetwork<T>
         }
 
         _keyEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = 3 });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels });
         layers.AddRange(_keyEncoder.Trunk.LayersThrough(3));
         _valueEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = 5 });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2 });
         layers.AddRange(_valueEncoder.Trunk.LayersThrough(3));
 
         int[] f = c.KeyChannels;
@@ -1061,7 +1069,7 @@ internal sealed class DEVAPropagationNetwork<T>
 
     public DEVAPropagationConfiguration Configuration { get; }
 
-    /// <summary>The key encoder and key projection on a frame <c>[1, 3, H, W]</c>.</summary>
+    /// <summary>The key encoder and key projection on a frame <c>[1, C, H, W]</c>.</summary>
     public DEVAFrameFeatures<T> EncodeKey(Tensor<T> image)
     {
         var features = _keyEncoder.Trunk.Forward(image, 3);
@@ -1081,7 +1089,7 @@ internal sealed class DEVAPropagationNetwork<T>
         var mask = _engine.Reshape(masks, new[] { o, 1, height, width });
         var all = _engine.TensorBroadcastTo(_engine.ReduceSum(mask, new[] { 0 }, true), mask.Shape.ToArray());
         var others = _engine.TensorSubtract(all, mask);
-        var input = _engine.TensorConcatenate(new[] { PerObject(frame.Image, o), mask, others }, 1);    // [O, 5, H, W]
+        var input = _engine.TensorConcatenate(new[] { PerObject(frame.Image, o), mask, others }, 1);    // [O, C + 2, H, W]
         var g = _valueEncoder.Trunk.Forward(input, 3)[2];
         g = _valueFuser.Forward(this, frame.F16, g);
         return (g, Gate(_hiddenReinforce.Forward(_engine.TensorConcatenate(new[] { g, hidden }, 1)), hidden));

@@ -183,6 +183,9 @@ public class SegmentationInterfaceContractTests : IDisposable
         promptable.SetImage(Rand(3, 32, 32));
         var result = promptable.SegmentFromPoints(Rand(1, 2), Rand(1));
         Assert.NotNull(result);
+        // HQ mode fuses the best SAM candidate with the HQ mask: one mask and one score, not three.
+        Assert.Equal(1, result.Masks.Shape[0]);
+        Assert.Single(result.Scores);
     }
 
     [Fact(Timeout = 120000)]

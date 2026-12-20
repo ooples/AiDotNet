@@ -280,10 +280,10 @@ public class MaskQueryTransformerArchitectureTests
     {
         var x = Image(3);
         var before = predict(x).ToArray();
-        Assert.All(before, v => Assert.True(double.IsFinite(v)));
+        Assert.All(before, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         train(x, target);
         var after = predict(x).ToArray();
-        Assert.All(after, v => Assert.True(double.IsFinite(v)));
+        Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
     }
 }

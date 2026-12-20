@@ -235,6 +235,26 @@ public class Mask2FormerFamilyReferenceTests
         }
     }
 
+    // UpdateParameters replaces the whole vector GetParameters lays out, the registered non-layer components (the
+    // pixel decoder's encoder layers, cascade heads) included, not only the entries that belong to Layers.
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("XDecoder")]
+    [InlineData("DEVA")]
+    public void SetPredictionModels_UpdateParameters_ReplacesTheWholeVector(string name)
+    {
+        var model = TinyModel(name, 29);
+        var before = model.GetParameters();
+        var changed = new double[before.Length];
+        for (int i = 0; i < changed.Length; i++) changed[i] = before[i] + 1e-3 * ((i % 7) + 1);
+        model.UpdateParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(changed));
+        var after = model.GetParameters();
+        Assert.Equal(changed.Length, after.Length);
+        for (int i = 0; i < changed.Length; i++) Assert.Equal(changed[i], after[i], 12);
+    }
+
     [Theory]
     [InlineData("Mask2Former")]
     [InlineData("OneFormer")]

@@ -455,8 +455,10 @@ internal sealed class LlamaNetwork<T>
     /// (<c>[B, 1, VocabSize]</c>), as generation reads them.
     /// </summary>
     /// <param name="attentionMask">False for padding keys over every position read so far and these, <c>[B, past + L]</c>.</param>
+    /// <param name="computeLogits">False to skip the language-model head and return null logits, for callers that read
+    /// only the hidden states (a segmentation token's embedding, for example).</param>
     public (Tensor<T> Hidden, Tensor<T>? Logits) Forward(Tensor<T> embeddings, bool[,]? attentionMask, int[,]? positionIds, LlamaCache<T>? cache,
-        bool lastLogitsOnly)
+        bool lastLogitsOnly, bool computeLogits = true)
     {
         var c = Configuration;
         int b = embeddings.Shape[0], l = embeddings.Shape[1], rd = c.RotaryDim, half = rd / 2;
@@ -502,6 +504,7 @@ internal sealed class LlamaNetwork<T>
         for (int i = 0; i < Layers.Count; i++) x = Run(Layers[i], x, cos, sin, bias, cache, i);
         if (cache is not null) cache.Length = total;
         var hidden = FinalNorm is null ? x : Norm(FinalNorm, FinalNormBias, x);
+        if (!computeLogits) return (hidden, null);
         var read = lastLogitsOnly ? _engine.TensorSlice(hidden, new[] { 0, l - 1, 0 }, new[] { b, 1, c.Hidden }) : hidden;
         return (hidden, Head(read));
     }

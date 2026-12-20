@@ -250,7 +250,8 @@ internal sealed class OMGLLaVANetwork<T>
                 if (keep) next++;
             }
         }
-        var (hidden, _) = Llm.Forward(sequence, mask, positionIds);
+        // Only the [SEG] token's hidden state is read, so the language-model head (a vocabulary-wide projection) is skipped.
+        var (hidden, _) = Llm.Forward(sequence, mask, positionIds, cache: null, lastLogitsOnly: false, computeLogits: false);
         var seg = _engine.TensorSlice(hidden, new[] { 0, length - 1, 0 }, new[] { b, 1, h });              // [B, 1, H]
         var query = Rows(TextToVision2, Rows(TextToVision1, seg));                                       // [B, 1, 2D]
         int d = c.Seg.Dim;
