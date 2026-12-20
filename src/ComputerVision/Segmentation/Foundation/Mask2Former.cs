@@ -85,7 +85,9 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
     // Only Mask2Former's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _network;
     private bool _lazyShapesResolved;
 
@@ -143,7 +145,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
         options.Validate();
         _options = options;
         Options = _options;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
@@ -304,7 +306,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
 
     /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
     /// rather than the standard step on the configured loss.</summary>
-    private bool TrainsSetPredictionLoss => _usesSetPredictionLoss && _network is not null;
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _network is not null;
 
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
