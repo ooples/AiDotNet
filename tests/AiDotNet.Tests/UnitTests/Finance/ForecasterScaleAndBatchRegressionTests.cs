@@ -107,6 +107,42 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         Assert.True(MaxAbsDiff(swapped, y) > 1e-4, $"{name}: swapping the last two observations did not move the forecast.");
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void TSDiff_trains_each_example_of_a_batch_on_its_own_window()
+    {
+        // A [2, 16, 1] batch with [2, 2] targets was read as one 32-value series: one mean and std for both rows, and
+        // the conditioning tail came from row 1 while the target came from row 0. Each example now conditions its own
+        // draws on the latest 8 values of its own window, normalized with that window's statistics.
+        var model = new TSDiff<double>(Arch(1, 2), new TSDiffOptions<double>
+        {
+            SequenceLength = 16, ForecastHorizon = 2, HiddenDimension = 8, NumResidualBlocks = 1, NumDiffusionSteps = 4,
+            NumSamples = 2, NumAttentionHeads = 2, DropoutRate = 0, Seed = 3, TrainingBatchSize = 3,
+            UnconditionalProbability = 0,
+        });
+        Func<int, double> value = i => i < 16 ? Series(i) : (10 * Series(i - 16)) + 100;
+        var input = Rows(2, 16, value);
+        var target = new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new[] { 1.0, 2, 3, 4 }));
+        var define = typeof(TSDiff<double>).GetMethod("DefineTrainingObjectives", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var objectives = (System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<double>>)
+            define.Invoke(model, new object[] { input, target })!;
+        var rows = objectives.Single().Data[0];
+        Assert.Equal(2 * 3, rows.Shape[0]);
+        Assert.Equal(2 * 3, objectives.Single().Data[1].Shape[0]);
+
+        int width = rows.Shape[1];
+        var packed = rows.ToArray();
+        for (int e = 0; e < 2; e++)
+        {
+            var window = Enumerable.Range(0, 16).Select(t => value((e * 16) + t)).ToArray();
+            double mean = window.Average();
+            double std = Math.Sqrt(window.Select(v => (v - mean) * (v - mean)).Average() + 1e-5);
+            for (int r = 0; r < 3; r++)
+                for (int i = 0; i < 8; i++)
+                    Assert.Equal((window[8 + i] - mean) / std, packed[(((e * 3) + r) * width) + 2 + i], 9);
+        }
+    }
+
     [Theory]
     [Trait("category", "unit")]
     [InlineData(true)]
@@ -126,6 +162,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         var levels = new[] { 0.1, 0.5, 0.9 };
         var first = model.Forecast(x, levels).ToArray();
         var second = model.Forecast(x, levels).ToArray();
+        Assert.Equal(8 * levels.Length, first.Length);
         Assert.Equal(first, second);
         for (int h = 0; h < first.Length / 3; h++)
             Assert.True(first[h * 3] <= first[(h * 3) + 1] && first[(h * 3) + 1] <= first[(h * 3) + 2]);
@@ -170,6 +207,31 @@ public sealed class ForecasterScaleAndBatchRegressionTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void NonStationaryTransformer_custom_chain_normalizes_a_flat_window_as_its_forward_does()
+    {
+        // A custom layer chain reads a flat [1, 8] window as one series (one mean and std), so the instance
+        // normalization the activation walk applies must do the same, not normalize the two variables apart.
+        var layers = new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<double>>();
+        foreach (int width in new[] { 4, 4, 2 })
+            layers.Add(new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(width, (AiDotNet.Interfaces.IActivationFunction<double>)new AiDotNet.ActivationFunctions.IdentityActivation<double>()));
+        var model = new NonStationaryTransformer<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 8, outputSize: 2, layers: layers),
+            new NonStationaryTransformerOptions<double>
+            {
+                SequenceLength = 4, PredictionHorizon = 2, NumFeatures = 2, LabelLength = 2, ModelDimension = 8,
+                FeedForwardDimension = 8, NumHeads = 2, ProjectionDimension = 8, NumEncoderLayers = 1,
+                NumDecoderLayers = 1, Dropout = 0,
+            });
+        var values = new[] { 1.0, 10, 2, 30, 4, 20, 7, 60 };
+        double mean = values.Average();
+        double std = Math.Sqrt(values.Select(v => (v - mean) * (v - mean)).Average()) + 1e-5;
+        var actual = model.ApplyInstanceNormalization(new Tensor<double>(new[] { 1, 8 }, new Vector<double>(values))).ToArray();
+        for (int i = 0; i < values.Length; i++) Assert.Equal((values[i] - mean) / std, actual[i], 9);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void LagLlama_student_t_quantiles_are_exact()
     {
         // #3004 item 1: the Student-t quantile was a normal approximation scaled by sqrt(nu / (nu - 2)), 1.96 for the
@@ -202,6 +264,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         Assert.True(MaxAbsDiff(scaled, forecast.Select(v => (100 * v) + 50).ToArray()) < 0.05);
 
         var bands = model.Forecast(x, new[] { 0.025, 0.1, 0.5, 0.9, 0.975 }).ToArray();
+        Assert.Equal(8 * 5, bands.Length);
         for (int h = 0; h < bands.Length / 5; h++)
             for (int k = 1; k < 5; k++)
                 Assert.True(bands[(h * 5) + k] >= bands[(h * 5) + k - 1], $"Quantiles cross at step {h}.");

@@ -284,6 +284,54 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     {
         if (expectedOutput.Length <= 0) return Array.Empty<Training.TrainingObjective<T>>();
 
+        // A batch of examples ([B, L] or [B, L, C] windows with [B, H] targets) trains each window on its own target:
+        // every example is normalized with its own statistics and conditions only its own noise draws.
+        int examples = CountTrainingExamples(input, expectedOutput);
+        Tensor<T> rows, epsilonTrue;
+        if (examples == 1)
+        {
+            (rows, epsilonTrue) = BuildTrainingRows(input, expectedOutput);
+        }
+        else
+        {
+            var rowParts = new Tensor<T>[examples];
+            var noiseParts = new Tensor<T>[examples];
+            for (int e = 0; e < examples; e++)
+            {
+                (rowParts[e], noiseParts[e]) = BuildTrainingRows(
+                    Engine.TensorSliceAxis(input, 0, e), Engine.TensorSliceAxis(expectedOutput, 0, e));
+            }
+
+            rows = Engine.TensorConcatenate(rowParts, axis: 0);
+            epsilonTrue = Engine.TensorConcatenate(noiseParts, axis: 0);
+        }
+
+        return new[]
+        {
+            new Training.TrainingObjective<T>(
+                new[] { rows, epsilonTrue },
+                data => _lossFunction.ComputeTapeLoss(DenoiseRows(data[0]), data[1]))
+            {
+                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
+            },
+        };
+    }
+
+    /// <summary>
+    /// The number of examples in a training call: the leading dimension when both the window (<c>[B, L]</c> with
+    /// L &gt; 1, or <c>[B, L, C]</c>) and the target (<c>[B, H]</c> or deeper) carry it, otherwise one series.
+    /// </summary>
+    private static int CountTrainingExamples(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        bool batchedInput = input.Rank >= 3 || (input.Rank == 2 && input.Shape[1] > 1);
+        return batchedInput && expectedOutput.Rank >= 2 && input.Shape[0] > 1 && input.Shape[0] == expectedOutput.Shape[0]
+            ? input.Shape[0]
+            : 1;
+    }
+
+    /// <summary>The denoiser rows and true noise of one window and its target future.</summary>
+    private (Tensor<T> Rows, Tensor<T> Noise) BuildTrainingRows(Tensor<T> input, Tensor<T> expectedOutput)
+    {
         // The window is scaled to zero mean and unit variance and the target future with the window's statistics, so
         // the denoiser learns the normalized future the sampler draws (and ForwardNative maps back).
         var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
@@ -334,16 +382,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         // The denoiser's input row carries no parameter dependency (x_t, the conditioning copy and the timestep
         // encoding), so it is built here and handed to the shared fused session as the step's input: a compiled
         // plan replays each step's own draws.
-        var rows = BuildDenoiserInput(xt, condHidden, timesteps, dropConditioning);
-        return new[]
-        {
-            new Training.TrainingObjective<T>(
-                new[] { rows, epsilonTrue },
-                data => _lossFunction.ComputeTapeLoss(DenoiseRows(data[0]), data[1]))
-            {
-                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
-            },
-        };
+        return (BuildDenoiserInput(xt, condHidden, timesteps, dropConditioning), epsilonTrue);
     }
 
     /// <summary>
