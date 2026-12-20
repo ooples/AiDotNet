@@ -74,7 +74,11 @@ internal partial class InterpretableMultiHeadAttention<T> : AiDotNet.Interfaces.
     /// <param name="batch">The batch size.</param>
     /// <param name="seq">The sequence length.</param>
     /// <param name="dropout">Dropout applied to each head's output and to the result; null for none.</param>
-    public Tensor<T> Forward(Tensor<T> input, int batch, int seq, Func<Tensor<T>, Tensor<T>>? dropout = null)
+    /// <param name="causal">
+    /// True (the TFT's decoder masking, Lim et al. 2021, Sec. 4.5) lets position i attend only to positions j &lt;= i;
+    /// false attends to every position, as pytorch-forecasting's module does when its caller passes no mask.
+    /// </param>
+    public Tensor<T> Forward(Tensor<T> input, int batch, int seq, Func<Tensor<T>, Tensor<T>>? dropout = null, bool causal = true)
     {
         int nh = _numHeads, hd = _headDim;
 
@@ -86,11 +90,22 @@ internal partial class InterpretableMultiHeadAttention<T> : AiDotNet.Interfaces.
 
         // Decoder masking (Lim et al. 2021, Sec. 4.5): position i attends only to positions j <= i. The additive causal
         // mask gives every later key a weight of exactly zero after the softmax; the attention was unmasked (#3089).
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorMatMul(q, Engine.TensorPermute(k, [0, 1, 3, 2])), MathHelper.GetNumericOperations<T>().FromDouble(1.0 / Math.Sqrt(hd)));
-        scores = Engine.TensorAdd(scores,
-            Engine.TensorBroadcastTo(AiDotNet.ComputerVision.CvTensorOps<T>.CausalMask(seq, seq), [batch, nh, seq, seq]));
-        var heads = Engine.TensorMatMul(Engine.Softmax(scores, -1), v);
+        // The mask belongs to the caller (pytorch-forecasting passes it into the module), so the unmasked module still
+        // matches the reference's mask=None output.
+        Tensor<T> heads;
+        if (causal)
+        {
+            var scores = Engine.TensorMultiplyScalar(
+                Engine.TensorMatMul(q, Engine.TensorPermute(k, [0, 1, 3, 2])), MathHelper.GetNumericOperations<T>().FromDouble(1.0 / Math.Sqrt(hd)));
+            scores = Engine.TensorAdd(scores,
+                Engine.TensorBroadcastTo(AiDotNet.ComputerVision.CvTensorOps<T>.CausalMask(seq, seq), [batch, nh, seq, seq]));
+            heads = Engine.TensorMatMul(Engine.Softmax(scores, -1), v);
+        }
+        else
+        {
+            heads = Engine.ScaledDotProductAttention<T>(q, k, v, mask: null, scale: 1.0 / Math.Sqrt(hd), out _);
+        }
+
         if (dropout is not null) heads = dropout(heads);
 
         // Average the heads ([B, heads, S, hd] -> [B, S, hd]) and project back to d.

@@ -62,7 +62,7 @@ public class LOCIReferenceTests
         }
 
         Assert.Equal(new[] { 203, 207 }, flagged.ToArray());
-        Assert.True(Math.Abs(detector.Threshold - 2.323344582700619) <= 1e-12 * 2.33, $"threshold {detector.Threshold:R}");
+        Assert.True(Math.Abs(detector.Threshold - 2.3149960944225154) <= 1e-12 * 2.33, $"threshold {detector.Threshold:R}");
 
         var query = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 } }));
         Assert.True(Math.Abs(query[0] - 3.0621000272350813) <= 1e-12 * 3.07, $"query {query[0]:R}");

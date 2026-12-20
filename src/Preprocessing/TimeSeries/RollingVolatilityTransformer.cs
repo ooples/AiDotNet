@@ -1,6 +1,12 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -158,6 +164,20 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
             return new Tensor<T>(new[] { 0, outputFeatures });
         }
 
+        if (data.Rank <= 2
+            && _ohlcConfig is null
+            && (_enabledMeasures & (VolatilityMeasures.GarmanKlassVolatility | VolatilityMeasures.EwmaVolatility
+                | VolatilityMeasures.GarchVolatility | VolatilityMeasures.YangZhangVolatility | VolatilityMeasures.RogersSatchellVolatility)) == 0
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreFastDouble(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFastFloat(data, inputFeatures, outputTimeSteps, outputFeatures, startIndex);
+        }
+
         var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
 
         // Track first valid index for forward fill
@@ -218,6 +238,324 @@ public class RollingVolatilityTransformer<T> : TimeSeriesTransformerBase<T>
             ApplyForwardFill(output, firstValidIndex);
         }
 
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastDouble(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(2, GetMaxWindowSize());
+        double[] logRetBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int measuresPerFeature = CountEnabledMeasures();
+            int[] windows = WindowSizes;
+            var measures = _enabledMeasures;
+            double sqrtAnn = Math.Sqrt(_annualizationFactor);
+
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = measuresPerFeature * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = double.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        double lastSimple = double.NaN;
+                        double lastLog = double.NaN;
+                        bool hasValidSimple = false;
+                        int logRetCount = 0;
+                        double logRetSum = 0.0;
+                        double minPos = double.PositiveInfinity;
+                        double maxPos = double.NegativeInfinity;
+                        int posCount = 0;
+                        double firstPositivePrice = double.NaN;
+                        double lastPositivePrice = double.NaN;
+
+                        double prevPrice = double.NaN;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            double cur = srcT < 0 ? double.NaN : Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            if (!double.IsNaN(cur))
+                            {
+                                if (cur > 0.0)
+                                {
+                                    // ComputeMomentum uses the first/last positive prices.
+                                    if (posCount == 0) firstPositivePrice = cur;
+                                    lastPositivePrice = cur;
+                                    posCount++;
+                                    if (cur < minPos) minPos = cur;
+                                    if (cur > maxPos) maxPos = cur;
+                                }
+                            }
+                            if (i > 0 && !double.IsNaN(cur) && !double.IsNaN(prevPrice))
+                            {
+                                // The reference filters every NaN return (including computed ones such
+                                // as (4 - Inf) / Inf or Log(Inf / Inf)), so only non-NaN results count.
+                                if (Math.Abs(prevPrice) >= 1e-10)
+                                {
+                                    double sr = (cur - prevPrice) / prevPrice;
+                                    if (!double.IsNaN(sr))
+                                    {
+                                        lastSimple = sr;
+                                        hasValidSimple = true;
+                                    }
+                                }
+                                if (cur > 0.0 && prevPrice > 0.0)
+                                {
+                                    double lr = Math.Log(cur / prevPrice);
+                                    if (!double.IsNaN(lr))
+                                    {
+                                        lastLog = lr;
+                                        logRetBuf[logRetCount++] = lr;
+                                        logRetSum += lr;
+                                    }
+                                }
+                            }
+                            prevPrice = cur;
+                        }
+
+                        if ((measures & VolatilityMeasures.SimpleReturns) != 0)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = hasValidSimple ? lastSimple : double.NaN;
+
+                        if ((measures & VolatilityMeasures.LogReturns) != 0)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = hasValidSimple ? (logRetCount > 0 ? lastLog : 0.0) : double.NaN;
+
+                        if ((measures & VolatilityMeasures.RealizedVolatility) != 0)
+                        {
+                            double rv = double.NaN;
+                            if (logRetCount >= 2)
+                            {
+                                double mean = logRetSum / logRetCount;
+                                double sumSq = 0.0;
+                                for (int k = 0; k < logRetCount; k++)
+                                {
+                                    double d = logRetBuf[k] - mean;
+                                    sumSq += d * d;
+                                }
+                                rv = Math.Sqrt(sumSq / (logRetCount - 1)) * sqrtAnn;
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = rv;
+                        }
+
+                        if ((measures & VolatilityMeasures.ParkinsonVolatility) != 0)
+                        {
+                            double pv = double.NaN;
+                            if (posCount >= 2 && minPos > 0.0 && maxPos > 0.0)
+                            {
+                                double logRange = Math.Log(maxPos / minPos);
+                                // Same operation order as ComputeParkinsonApproximation (bit-identical).
+                                double variance = logRange * logRange / (4 * Math.Log(2));
+                                pv = Math.Sqrt(variance * _annualizationFactor);
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = pv;
+                        }
+
+                        if ((measures & VolatilityMeasures.Momentum) != 0)
+                        {
+                            double mom = double.NaN;
+                            if (posCount >= 2)
+                            {
+                                mom = (lastPositivePrice / firstPositivePrice) - 1;
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = mom;
+                        }
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(logRetBuf);
+        }
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFastFloat(Tensor<T> data, int inputFeatures, int outputTimeSteps, int outputFeatures, int startIndex)
+    {
+        var output = new Tensor<T>(new[] { outputTimeSteps, outputFeatures });
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        int maxWindow = Math.Max(2, GetMaxWindowSize());
+        double[] logRetBuf = ArrayPool<double>.Shared.Rent(maxWindow);
+        try
+        {
+            int firstValidIndex = -1;
+            var edgeHandling = Options.EdgeHandling;
+            bool computePartial = ShouldComputePartialWindows();
+            int measuresPerFeature = CountEnabledMeasures();
+            int[] windows = WindowSizes;
+            var measures = _enabledMeasures;
+            double sqrtAnn = Math.Sqrt(_annualizationFactor);
+
+            for (int outT = 0; outT < outputTimeSteps; outT++)
+            {
+                int t = outT + startIndex;
+                int rowOff = outT * outputFeatures;
+                int outCol = 0;
+
+                for (int wi = 0; wi < windows.Length; wi++)
+                {
+                    int windowSize = windows[wi];
+                    bool isEdge = IsEdgeRegion(t, windowSize);
+                    if (isEdge && edgeHandling == EdgeHandling.NaN)
+                    {
+                        int fillCount = measuresPerFeature * inputFeatures;
+                        for (int i = 0; i < fillCount; i++)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = float.NaN;
+                        continue;
+                    }
+
+                    if (firstValidIndex < 0 && !IsEdgeRegion(t, maxWindow))
+                        firstValidIndex = outT;
+
+                    int effectiveWindow = computePartial && isEdge ? GetEffectiveWindowSize(t, windowSize) : windowSize;
+                    int actualSize = Math.Max(1, Math.Min(effectiveWindow, t + 1));
+                    int startTime = t - actualSize + 1;
+
+                    for (int f = 0; f < inputFeatures; f++)
+                    {
+                        double lastSimple = double.NaN;
+                        double lastLog = double.NaN;
+                        bool hasValidSimple = false;
+                        int logRetCount = 0;
+                        double logRetSum = 0.0;
+                        double minPos = double.PositiveInfinity;
+                        double maxPos = double.NegativeInfinity;
+                        int posCount = 0;
+                        double firstPositivePrice = double.NaN;
+                        double lastPositivePrice = double.NaN;
+
+                        double prevPrice = double.NaN;
+                        for (int i = 0; i < actualSize; i++)
+                        {
+                            int srcT = startTime + i;
+                            double cur = srcT < 0 ? double.NaN : (double)Unsafe.Add(ref src, srcT * inputFeatures + f);
+                            if (!double.IsNaN(cur))
+                            {
+                                if (cur > 0.0)
+                                {
+                                    // ComputeMomentum uses the first/last positive prices.
+                                    if (posCount == 0) firstPositivePrice = cur;
+                                    lastPositivePrice = cur;
+                                    posCount++;
+                                    if (cur < minPos) minPos = cur;
+                                    if (cur > maxPos) maxPos = cur;
+                                }
+                            }
+                            if (i > 0 && !double.IsNaN(cur) && !double.IsNaN(prevPrice))
+                            {
+                                // The reference filters every NaN return (including computed ones such
+                                // as (4 - Inf) / Inf or Log(Inf / Inf)), so only non-NaN results count.
+                                if (Math.Abs(prevPrice) >= 1e-10)
+                                {
+                                    double sr = (cur - prevPrice) / prevPrice;
+                                    if (!double.IsNaN(sr))
+                                    {
+                                        lastSimple = sr;
+                                        hasValidSimple = true;
+                                    }
+                                }
+                                if (cur > 0.0 && prevPrice > 0.0)
+                                {
+                                    double lr = Math.Log(cur / prevPrice);
+                                    if (!double.IsNaN(lr))
+                                    {
+                                        lastLog = lr;
+                                        logRetBuf[logRetCount++] = lr;
+                                        logRetSum += lr;
+                                    }
+                                }
+                            }
+                            prevPrice = cur;
+                        }
+
+                        if ((measures & VolatilityMeasures.SimpleReturns) != 0)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)(hasValidSimple ? lastSimple : double.NaN);
+
+                        if ((measures & VolatilityMeasures.LogReturns) != 0)
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)(hasValidSimple ? (logRetCount > 0 ? lastLog : 0.0) : double.NaN);
+
+                        if ((measures & VolatilityMeasures.RealizedVolatility) != 0)
+                        {
+                            double rv = double.NaN;
+                            if (logRetCount >= 2)
+                            {
+                                double mean = logRetSum / logRetCount;
+                                double sumSq = 0.0;
+                                for (int k = 0; k < logRetCount; k++)
+                                {
+                                    double d = logRetBuf[k] - mean;
+                                    sumSq += d * d;
+                                }
+                                rv = Math.Sqrt(sumSq / (logRetCount - 1)) * sqrtAnn;
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)rv;
+                        }
+
+                        if ((measures & VolatilityMeasures.ParkinsonVolatility) != 0)
+                        {
+                            double pv = double.NaN;
+                            if (posCount >= 2 && minPos > 0.0 && maxPos > 0.0)
+                            {
+                                double logRange = Math.Log(maxPos / minPos);
+                                // Same operation order as ComputeParkinsonApproximation (bit-identical).
+                                double variance = logRange * logRange / (4 * Math.Log(2));
+                                pv = Math.Sqrt(variance * _annualizationFactor);
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)pv;
+                        }
+
+                        if ((measures & VolatilityMeasures.Momentum) != 0)
+                        {
+                            double mom = double.NaN;
+                            if (posCount >= 2)
+                            {
+                                mom = (lastPositivePrice / firstPositivePrice) - 1;
+                            }
+                            Unsafe.Add(ref dst, rowOff + outCol++) = (float)mom;
+                        }
+                    }
+                }
+            }
+
+            if (edgeHandling == EdgeHandling.ForwardFill && firstValidIndex > 0)
+                ApplyForwardFill(output, firstValidIndex);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(logRetBuf);
+        }
         return output;
     }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -118,6 +118,24 @@ public class RealisVSRPaperTests
         var main = model.LeadingMainBlockParameters;
         Assert.NotEmpty(branch);
         Assert.Equal(main.Count, branch.Count);
+        for (int k = 0; k < main.Count; k++) Assert.Equal(main[k].ToArray(), branch[k].ToArray());
+    }
+
+    // The branch starts as the main blocks for a standalone objective evaluation too, not only after a prediction.
+    [Fact(Timeout = 600000)]
+    public async Task ControlNet_StartsAsTheMainNetworksFirstBlocks_ForAnObjectiveEvaluation()
+    {
+        await Task.Yield();
+        var (input, target) = (Input(), Target());
+        var fresh = Small();
+        double objectiveFirst = ((ITrainingObjectiveProvider<double>)fresh).EvaluateTrainingObjective(input, target);
+        var predicted = Small();
+        predicted.Predict(input);
+        double objectiveAfterPredict = ((ITrainingObjectiveProvider<double>)predicted).EvaluateTrainingObjective(input, target);
+        Assert.Equal(objectiveAfterPredict, objectiveFirst);
+        var branch = fresh.BranchBlockParameters;
+        var main = fresh.LeadingMainBlockParameters;
+        Assert.NotEmpty(branch);
         for (int k = 0; k < main.Count; k++) Assert.Equal(main[k].ToArray(), branch[k].ToArray());
     }
 

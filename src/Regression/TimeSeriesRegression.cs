@@ -916,18 +916,18 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             if (corrected)
             {
                 next = Engine.Add(next, Engine.Multiply(previousTarget, _quasiDifferenceRho));
+
+                // Undoing the quasi-difference is part of forming the combined forecast, not a lagged-target feature:
+                // it carries the uncapped forecast, so the cap below is applied once to each combined forecast and a
+                // capped row does not shift the rows after it.
+                previousFeatures = features;
+                previousTarget = next;
             }
 
             // The cap applies to the forecast itself, so a capped value is also what later rows see as their lag.
             if (capped)
             {
                 next = Engine.TensorClamp(next.AsTensor(), NumOps.Negate(capBound), capBound).ToVector();
-            }
-
-            if (corrected)
-            {
-                previousFeatures = features;
-                previousTarget = next;
             }
 
             outputs.Add(next);

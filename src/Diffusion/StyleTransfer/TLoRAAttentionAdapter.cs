@@ -63,7 +63,7 @@ namespace AiDotNet.Diffusion.StyleTransfer;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width,
     Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public sealed partial class TLoRAAttentionAdapter<T> : LayerBase<T>, IAttentionBlockDecorator<T>, IShapeContract
+public sealed partial class TLoRAAttentionAdapter<T> : LayerBase<T>, IReplayableAttentionBlockDecorator<T>, IShapeContract
 {
     /// <inheritdoc />
     /// <remarks>
@@ -152,6 +152,17 @@ public sealed partial class TLoRAAttentionAdapter<T> : LayerBase<T>, IAttentionB
             rank: Math.Max(1, Math.Min(rank, channels)),
             inputDim: channels, outputDim: channels,
             totalTimesteps: totalTimesteps, random: random ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
+    }
+
+    /// <inheritdoc />
+    ILayer<T> IReplayableAttentionBlockDecorator<T>.WrapLike(ILayer<T> inner)
+    {
+        // The adapter is parameter-transparent (its state stays out of GetParameters), so the clone's parameter
+        // restore never reaches it: carry an independent copy of the COMPLETE state here, the frozen initialization
+        // triplet included, which the adapter subtracts and the copy would otherwise redraw.
+        var copy = new TLoRAAttentionAdapter<T>(inner, _channels, _rank, _totalTimesteps) { CurrentTimestep = CurrentTimestep };
+        copy._adapter.CopyStateFrom(_adapter);
+        return copy;
     }
 
     /// <summary>

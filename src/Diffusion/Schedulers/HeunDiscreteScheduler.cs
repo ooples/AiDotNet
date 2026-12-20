@@ -91,11 +91,15 @@ public sealed class HeunDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
             }
         }
 
-        // One sigma per timestep-list entry followed by the terminal 0: [s0, s1, s1, ..., s_{N-1}, s_{N-1}, 0].
-        var sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, timesteps);
-
         SetTimestepArray(timesteps);
-        _sigmas = sigmas;
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
+        // One sigma per timestep-list entry followed by the terminal 0: [s0, s1, s1, ..., s_{N-1}, s_{N-1}, 0].
+        _sigmas = SchedulerTensorOps.KarrasSigmas(AlphasCumulativeProduct, Timesteps);
         ResetState();
     }
 

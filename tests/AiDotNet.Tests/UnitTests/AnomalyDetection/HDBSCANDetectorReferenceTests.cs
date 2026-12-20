@@ -103,9 +103,10 @@ public class HDBSCANDetectorReferenceTests
             }
         }
 
-        // contamination 0.1 of 42 rows: the threshold is the 5th largest score (0.5776), so the 4 rows above it
-        // (37, 40, 39, 0) are flagged
-        Assert.Equal(4, flagged);
+        // contamination 0.1 of 42 rows: the threshold is np.percentile(scores, 90), 0.9 of the way from the 6th- to the
+        // 5th-largest score (position 0.9 * 41 = 36.9), so the 5 rows above it (37, 40, 39, 0 and the 5th-largest,
+        // 0.5776) are flagged, as pyod's labels_
+        Assert.Equal(5, flagged);
     }
 
     [Fact(Timeout = 120000)]

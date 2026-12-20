@@ -319,6 +319,25 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         return new StandardVAE<T>();
     }
 
+    /// <summary>
+    /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
+    /// </summary>
+    /// <remarks>
+    /// Point-E (Nichol et al., 2022) diffuses the coloured point cloud itself (XYZ + RGB per point); there is no latent
+    /// autoencoder in its pipeline, so the denoised sample already is the output. The <see cref="VAE"/> only encodes conditioning images, and it reads 4-channel latents, so routing a
+    /// 6-channel sample through it (as the generic pixel-shape <c>Generate</c> does) would fail.
+    /// </remarks>
+    public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
+    {
+        if (latent is null) throw new ArgumentNullException(nameof(latent));
+        // An image latent from EncodeToLatent ([B, VAE channels, h, w]) still decodes through the image VAE, so the
+        // ILatentDiffusionModel encode/decode round trip holds; only the model's own samples pass through.
+        int imageLatentChannels = VAE.LatentChannels;
+        if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
+            return base.DecodeFromLatent(latent);
+        return latent;
+    }
+
     #region Generation Methods
 
     /// <summary>
