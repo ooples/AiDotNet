@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -85,6 +91,20 @@ public class MissingIndicator<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
         else
         {
+            if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    _featuresWithMissing = FindMissingColumnsDouble(data, columnsToProcess, _missingValue);
+                    return;
+                }
+                if (typeof(T) == typeof(float))
+                {
+                    _featuresWithMissing = FindMissingColumnsFloat(data, columnsToProcess, (float)_missingValue);
+                    return;
+                }
+            }
+
             // Find columns that actually have missing values (kept in the columnsToProcess order)
             var hasMissing = Engine.ReduceMax(MissingMask(Tensor<T>.FromMatrix(data)), new[] { 0 }, false);
             var flags = hasMissing.Cast<int>().AsSpan().ToArray();
@@ -111,8 +131,155 @@ public class MissingIndicator<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return new Matrix<T>(numRows, numOutputCols);
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            // The typed gathers index rows unchecked, so they run on a private copy of the (publicly mutable)
+            // fitted indices whose every entry was validated against this input's width. Any out-of-range
+            // index takes the reference path, which raises its managed exception as before.
+            int[] features = (int[])_featuresWithMissing.Clone();
+            bool inRange = true;
+            for (int j = 0; j < features.Length; j++)
+            {
+                if ((uint)features[j] >= (uint)data.Columns)
+                {
+                    inRange = false;
+                    break;
+                }
+            }
+
+            if (inRange)
+            {
+                return typeof(T) == typeof(double)
+                    ? TransformCoreDouble(data, features, _missingValue)
+                    : TransformCoreFloat(data, features, (float)_missingValue);
+            }
+        }
+
         var indicators = MissingMask(Tensor<T>.FromMatrix(data)).ToMatrix();
         return PreprocessingTensorOps.SelectColumns(indicators, _featuresWithMissing);
+    }
+
+    private static int[] FindMissingColumnsDouble(Matrix<T> data, int[] columnsToProcess, double missingValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        bool isNaN = double.IsNaN(missingValue);
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+        int[] found = ArrayPool<int>.Shared.Rent(columnsToProcess.Length);
+        int foundCount = 0;
+        try
+        {
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                int col = columnsToProcess[i];
+                for (int r = 0; r < rows; r++)
+                {
+                    double v = Unsafe.Add(ref src, r * cols + col);
+                    if (isNaN ? double.IsNaN(v) : v == missingValue)
+                    {
+                        found[foundCount++] = col;
+                        break;
+                    }
+                }
+            }
+
+            if (foundCount == 0) return Array.Empty<int>();
+            var result = new int[foundCount];
+            Array.Copy(found, 0, result, 0, foundCount);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(found);
+        }
+    }
+
+    private static int[] FindMissingColumnsFloat(Matrix<T> data, int[] columnsToProcess, float missingValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        bool isNaN = float.IsNaN(missingValue);
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+
+        int[] found = ArrayPool<int>.Shared.Rent(columnsToProcess.Length);
+        int foundCount = 0;
+        try
+        {
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                int col = columnsToProcess[i];
+                for (int r = 0; r < rows; r++)
+                {
+                    float v = Unsafe.Add(ref src, r * cols + col);
+                    if (isNaN ? float.IsNaN(v) : v == missingValue)
+                    {
+                        found[foundCount++] = col;
+                        break;
+                    }
+                }
+            }
+
+            if (foundCount == 0) return Array.Empty<int>();
+            var result = new int[foundCount];
+            Array.Copy(found, 0, result, 0, foundCount);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(found);
+        }
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[] featuresWithMissing, double missingValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        int outCols = featuresWithMissing.Length;
+        var result = new Matrix<T>(rows, outCols);
+        bool isNaN = double.IsNaN(missingValue);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * cols;
+            int dstRow = r * outCols;
+            for (int j = 0; j < outCols; j++)
+            {
+                double v = Unsafe.Add(ref src, srcRow + featuresWithMissing[j]);
+                Unsafe.Add(ref dst, dstRow + j) = (isNaN ? double.IsNaN(v) : v == missingValue) ? 1.0 : 0.0;
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[] featuresWithMissing, float missingValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        int outCols = featuresWithMissing.Length;
+        var result = new Matrix<T>(rows, outCols);
+        bool isNaN = float.IsNaN(missingValue);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * cols;
+            int dstRow = r * outCols;
+            for (int j = 0; j < outCols; j++)
+            {
+                float v = Unsafe.Add(ref src, srcRow + featuresWithMissing[j]);
+                Unsafe.Add(ref dst, dstRow + j) = (isNaN ? float.IsNaN(v) : v == missingValue) ? 1f : 0f;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

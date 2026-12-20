@@ -14,6 +14,8 @@ public class CodeTokenizationPipelineTests
     public async Task Tokenize_Sql_ProducesOffsetsAndSpans()
     {
         var baseTokenizer = CharacterTokenizer.CreateAscii(SpecialTokens.Bert(), lowercase: false);
+        // A keyword is one token when the vocabulary holds it; a character vocabulary alone spells it out (#3009).
+        baseTokenizer.Vocabulary.AddToken("SELECT");
         var tokenizer = new CodeTokenizer(baseTokenizer, ProgrammingLanguage.SQL, splitIdentifiers: true);
         var pipeline = new CodeTokenizationPipeline();
 

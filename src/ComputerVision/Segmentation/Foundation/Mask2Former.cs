@@ -239,7 +239,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>
     {
         var configuration = _options.ArchitectureOverride
             ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate);
-        return configuration with { Classes = _numClasses };
+        return configuration with { Classes = _numClasses, Queries = _options.NumQueries };
     }
 
     /// <summary>

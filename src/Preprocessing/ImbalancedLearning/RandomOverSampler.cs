@@ -1,6 +1,9 @@
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.ImbalancedLearning;
 
@@ -97,10 +100,28 @@ public class RandomOverSampler<T> : OversamplingBase<T>
     /// </remarks>
     protected override List<Vector<T>> GenerateSyntheticSamples(Matrix<T> x, List<int> classIndices, int numSamples)
     {
-        var syntheticSamples = new List<Vector<T>>();
+        var syntheticSamples = new List<Vector<T>>(numSamples > 0 ? numSamples : 0);
 
-        if (classIndices.Count == 0)
+        if (classIndices.Count == 0 || numSamples <= 0)
         {
+            return syntheticSamples;
+        }
+
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int numCols = x.Columns;
+            var srcSpan = x.AsSpan();
+            int count = classIndices.Count;
+            for (int i = 0; i < numSamples; i++)
+            {
+                int idx = classIndices[Random.Next(count)];
+                var copy = new Vector<T>(numCols);
+                srcSpan.Slice(idx * numCols, numCols).CopyTo(copy.AsWritableSpan());
+                syntheticSamples.Add(copy);
+            }
             return syntheticSamples;
         }
 

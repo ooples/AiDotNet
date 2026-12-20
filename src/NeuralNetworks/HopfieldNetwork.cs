@@ -82,6 +82,14 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
     private Tensor<T> _weights;
 
     /// <summary>
+    /// How many patterns the Hebbian memory holds, P in W = (1/P) sum_p p p^T, so a later <see cref="Train(List{Vector{T}})"/>
+    /// adds its patterns to the memory instead of replacing it; 0 until the first storage, while the weights are still
+    /// the random pre-training state.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter]
+    private int _storedPatternCount;
+
+    /// <summary>
     /// Gets or sets the size of the network, which is the number of neurons.
     /// </summary>
     /// <remarks>
@@ -223,8 +231,9 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
     /// This method trains the Hopfield network using the Hebbian learning rule, which adjusts the weights
     /// based on the correlation between pattern elements. For each pattern, the method updates the weight
     /// matrix by adding the product of each pair of elements. After processing all patterns, the weights
-    /// are divided by the number of patterns, so the result is W = (1/P) sum_p p p^T with a zero diagonal.
-    /// Each call replaces the stored memory with the given patterns; the random initial weights are discarded.
+    /// are divided by the number of patterns, so the result is W = (1/P) sum_p p p^T with a zero diagonal over every
+    /// pattern stored so far: a later call adds its patterns to the memory (Hopfield's storage is a sum, so patterns
+    /// learned one call at a time give the same W as learning them together). The random initial weights are discarded.
     /// </para>
     /// <para><b>For Beginners:</b> This teaches the network to remember a set of patterns.
     /// 
@@ -249,11 +258,14 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         if (_size == 0 || patterns.Count == 0)
             return;
 
-        // Hebbian storage (Hopfield 1982): W = (1/P) sum_p p p^T with a zero diagonal. The sum starts from zero:
-        // the random initialization is only a pre-training state and is not part of the stored memory, and a
-        // second call replaces the memory rather than dividing the earlier patterns by P again.
+        // Hebbian storage (Hopfield 1982): W = (1/P) sum_p p p^T with a zero diagonal over all P stored patterns. The
+        // first sum starts from zero: the random initialization is only a pre-training state and is not part of the
+        // stored memory. A later call continues the sum (P W is the earlier patterns' sum), so it neither forgets the
+        // earlier patterns nor divides them by P again.
         var offDiagonal = Engine.TensorEquals(Engine.TensorEye<T>(_size), NumOps.Zero);
-        var accumulated = new Tensor<T>([_size, _size]);
+        var accumulated = _storedPatternCount > 0
+            ? Engine.TensorMultiplyScalar(_weights, NumOps.FromDouble(_storedPatternCount))
+            : new Tensor<T>([_size, _size]);
         foreach (var pattern in patterns)
         {
             var column = Tensor<T>.FromVector(pattern.GetSubVector(0, _size));
@@ -262,7 +274,8 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         }
 
         // Average over the P stored patterns.
-        Engine.TensorDivideScalar(accumulated, NumOps.FromDouble(patterns.Count)).CopyTo(_weights.AsWritableSpan());
+        _storedPatternCount = checked(_storedPatternCount + patterns.Count);
+        Engine.TensorDivideScalar(accumulated, NumOps.FromDouble(_storedPatternCount)).CopyTo(_weights.AsWritableSpan());
     }
 
     /// <summary>
@@ -473,10 +486,9 @@ public partial class HopfieldNetwork<T> : VectorModelLayoutBase<T>
         if (input.Rank == 1)
             input = input.Reshape([1, input.Shape[0]]);
 
-        // Hebbian storage replaces the memory with the patterns it is given. When this step is one batch of a fit
-        // (the optimizer's or the facade's minibatch loop), storing only the batch would let the last batch erase
-        // every earlier one, so the whole training set the fit batches is stored instead: the result is the same
-        // for any batch size.
+        // When this step is one batch of a fit (the optimizer's or the facade's minibatch loop), the whole training set
+        // the fit batches is stored instead of the batch, so every pattern carries the same weight in the average
+        // however the fit splits it: the result is the same for any batch size.
         if (TrainingSetInput is Tensor<T> trainingSet && !ReferenceEquals(trainingSet, input))
         {
             var whole = trainingSet.Rank == 1 ? trainingSet.Reshape([1, trainingSet.Shape[0]]) : trainingSet;

@@ -188,7 +188,15 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
         }
     }
 
-    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+    // The Q-table is keyed by the state's values, so a state of another width would silently open a separate table
+    // entry instead of being rejected; StateSize declares the width, as QLambdaAgent enforces.
+    private string GetStateKey(Vector<T> state)
+    {
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        if (state.Length != _options.StateSize)
+            throw new ArgumentException($"State dimension mismatch. Expected {_options.StateSize} but got {state.Length}.", nameof(state));
+        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+    }
 
     private int ArgMax(Vector<T> values)
     {

@@ -120,6 +120,13 @@ public abstract class OversamplingBase<T> : IResamplingStrategy<T>
     /// </remarks>
     public virtual (Matrix<T> resampledX, Vector<T> resampledY) Resample(Matrix<T> x, Vector<T> y)
     {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (y is null) throw new ArgumentNullException(nameof(y));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException($"The features have {x.Rows} rows but there are {y.Length} labels.", nameof(y));
+        }
+
         // Analyze class distribution
         var classCounts = GetClassCounts(y);
         int majorityCount = classCounts.Values.Max();

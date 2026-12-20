@@ -978,7 +978,9 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
                 // VITS input-projection layer is the canonical case). Fall through to
                 // InitializeParameters, which honours RandomSeed. Mirrors
                 // MultiHeadAttentionLayer's `&& !InitializationStrategy.IsLazy` guard.
-                if (InitializationStrategy is not null && !InitializationStrategy.IsLazy)
+                // A restore that applies the full saved parameter vector next skips the draw; the allocation above stands.
+                bool drawInitialValues = !InitializationOverwrittenByRestore;
+                if (drawInitialValues && InitializationStrategy is not null && !InitializationStrategy.IsLazy)
                 {
                     // Through LayerBase's rule, as every other layer: a pinned RandomSeed drives the strategy's own
                     // distribution from a seeded copy (WithSeededRandom); without one the strategy draws from its
@@ -988,7 +990,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
                     InitializeLayerWeights(_weights, inputSize, outputSize);
                     if (UseBias) InitializeLayerBiases(_biases);
                 }
-                else
+                else if (drawInitialValues)
                 {
                     InitializeParameters();
                 }
@@ -1014,6 +1016,10 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
             _isInitialized = true;
         }
     }
+
+    /// <inheritdoc />
+    /// <remarks>The weights and biases are the whole parameter vector and the layer draws nothing else.</remarks>
+    private protected override bool RestoreOverwritesAllInitializedValues => true;
 
     /// <summary>
     /// Initializes the weights and biases with appropriate values.

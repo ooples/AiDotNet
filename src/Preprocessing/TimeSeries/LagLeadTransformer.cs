@@ -1,6 +1,11 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Preprocessing.TimeSeries;
 
@@ -89,6 +94,18 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
         int inputFeatures = InputFeatureCount;
         int outputFeatures = OutputFeatureCount;
 
+        if (data.Rank <= 2
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && TrySnapshotInRangeSteps(timeSteps, out int[] safeLags, out int[] safeLeads))
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data, timeSteps, inputFeatures, outputFeatures, safeLags, safeLeads);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data, timeSteps, inputFeatures, outputFeatures, safeLags, safeLeads);
+        }
+
         var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
 
         for (int t = 0; t < timeSteps; t++)
@@ -122,6 +139,122 @@ public class LagLeadTransformer<T> : TimeSeriesTransformerBase<T>
             }
         }
 
+        return output;
+    }
+
+    /// <summary>
+    /// Snapshots the lag/lead step arrays (the options arrays are caller-owned and mutable) and
+    /// verifies every step keeps the unchecked typed loops inside the input rows: lags must be
+    /// non-negative (so t - lag never exceeds t) and leads non-negative without int overflow for
+    /// any t &lt; timeSteps. Otherwise the reference path runs, which preserves its indexer exceptions.
+    /// </summary>
+    private bool TrySnapshotInRangeSteps(int timeSteps, out int[] lags, out int[] leads)
+    {
+        lags = (int[])_lagSteps.Clone();
+        leads = (int[])_leadSteps.Clone();
+        for (int i = 0; i < lags.Length; i++)
+        {
+            if (lags[i] < 0) return false;
+        }
+        long maxT = Math.Max(0, timeSteps - 1);
+        for (int i = 0; i < leads.Length; i++)
+        {
+            if (leads[i] < 0 || maxT + leads[i] > int.MaxValue) return false;
+        }
+        return true;
+    }
+
+    private Tensor<T> TransformCoreDouble(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures, int[] lags, int[] leads)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        if (timeSteps == 0 || outputFeatures == 0) return output;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int t = 0; t < timeSteps; t++)
+        {
+            int dstRow = t * outputFeatures;
+            int outCol = 0;
+            for (int li = 0; li < lags.Length; li++)
+            {
+                int sourceTime = t - lags[li];
+                if (sourceTime >= 0)
+                {
+                    int srcRow = sourceTime * inputFeatures;
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = Unsafe.Add(ref src, srcRow + f);
+                }
+                else
+                {
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = double.NaN;
+                }
+            }
+
+            for (int li = 0; li < leads.Length; li++)
+            {
+                int sourceTime = t + leads[li];
+                if (sourceTime < timeSteps)
+                {
+                    int srcRow = sourceTime * inputFeatures;
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = Unsafe.Add(ref src, srcRow + f);
+                }
+                else
+                {
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = double.NaN;
+                }
+            }
+        }
+        return output;
+    }
+
+    private Tensor<T> TransformCoreFloat(Tensor<T> data, int timeSteps, int inputFeatures, int outputFeatures, int[] lags, int[] leads)
+    {
+        var output = new Tensor<T>(new[] { timeSteps, outputFeatures });
+        if (timeSteps == 0 || outputFeatures == 0) return output;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
+
+        for (int t = 0; t < timeSteps; t++)
+        {
+            int dstRow = t * outputFeatures;
+            int outCol = 0;
+            for (int li = 0; li < lags.Length; li++)
+            {
+                int sourceTime = t - lags[li];
+                if (sourceTime >= 0)
+                {
+                    int srcRow = sourceTime * inputFeatures;
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = Unsafe.Add(ref src, srcRow + f);
+                }
+                else
+                {
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = float.NaN;
+                }
+            }
+
+            for (int li = 0; li < leads.Length; li++)
+            {
+                int sourceTime = t + leads[li];
+                if (sourceTime < timeSteps)
+                {
+                    int srcRow = sourceTime * inputFeatures;
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = Unsafe.Add(ref src, srcRow + f);
+                }
+                else
+                {
+                    for (int f = 0; f < inputFeatures; f++)
+                        Unsafe.Add(ref dst, dstRow + outCol++) = float.NaN;
+                }
+            }
+        }
         return output;
     }
 

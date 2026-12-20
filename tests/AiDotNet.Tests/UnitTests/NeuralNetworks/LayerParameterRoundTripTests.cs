@@ -133,6 +133,55 @@ public sealed class LayerParameterRoundTripTests
             Assert.Equal(BitConverter.DoubleToInt64Bits(values[i]), BitConverter.DoubleToInt64Bits(back[i]));
     }
 
+    // A restore marks only the layer it is about to overwrite (#1622): a layer it is not restoring keeps drawing its
+    // initial values, and an inactive (default) scope must not clear a mark an outer scope set.
+    [Fact]
+    public void RestoreScope_MarksOnlyTheLayerBeingRestored()
+    {
+        var restoring = new DenseLayer<double>(4);
+        var other = new DenseLayer<double>(4);
+
+        using (AiDotNet.Helpers.DeserializationHelper.InitializationOverwrittenByRestore(restoring))
+        {
+            Assert.True(AiDotNet.Helpers.DeserializationHelper.IsInitializationOverwrittenByRestore(restoring));
+            Assert.False(AiDotNet.Helpers.DeserializationHelper.IsInitializationOverwrittenByRestore(other));
+
+            using (default(AiDotNet.Helpers.DeserializationHelper.InitializationOverwrittenByRestoreScope))
+            {
+            }
+
+            Assert.True(AiDotNet.Helpers.DeserializationHelper.IsInitializationOverwrittenByRestore(restoring));
+        }
+
+        Assert.False(AiDotNet.Helpers.DeserializationHelper.IsInitializationOverwrittenByRestore(restoring));
+    }
+
+    // The opted-in layers skip their random draw while a restore builds them, so the restore alone must supply every
+    // value: a layer restored into a fresh, unresolved instance has to match its source bit for bit, in parameters and
+    // in its forward pass.
+    [Fact]
+    public void DenseAndConvolution_RestoredIntoFreshLayers_MatchTheirSourcesExactly()
+    {
+        var dense = new DenseLayer<double>(6);
+        dense.RandomSeed = 5;
+        var denseInput = Tensor<double>.CreateRandom(2, 7);
+        var denseExpected = dense.Forward(denseInput);
+        var restoredDense = new DenseLayer<double>(6);
+        Deserialize(restoredDense, Serialize(dense));
+        Assert.Equal(dense.GetParameters().ToArray(), restoredDense.GetParameters().ToArray());
+        Assert.Equal(denseExpected.ToArray(), restoredDense.Forward(denseInput).ToArray());
+
+        var identity = (IActivationFunction<double>)new IdentityActivation<double>();
+        var convolution = new ConvolutionalLayer<double>(4, 3, 1, 1, identity);
+        convolution.RandomSeed = 7;
+        var convolutionInput = Tensor<double>.CreateRandom(1, 2, 6, 6);
+        var convolutionExpected = convolution.Forward(convolutionInput);
+        var restoredConvolution = new ConvolutionalLayer<double>(4, 3, 1, 1, identity);
+        Deserialize(restoredConvolution, Serialize(convolution));
+        Assert.Equal(convolution.GetParameters().ToArray(), restoredConvolution.GetParameters().ToArray());
+        Assert.Equal(convolutionExpected.ToArray(), restoredConvolution.Forward(convolutionInput).ToArray());
+    }
+
     private static byte[] Serialize(LayerBase<float> layer) => SerializeCore(layer.Serialize);
 
     private static byte[] Serialize(LayerBase<double> layer) => SerializeCore(layer.Serialize);
