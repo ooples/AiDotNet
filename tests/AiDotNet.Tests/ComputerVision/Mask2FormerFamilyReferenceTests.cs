@@ -147,6 +147,52 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void Mask2Former_DeclaredObjective_IsTheSetPredictionLossTrainDescends()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = 7,
+        });
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+        var x = Image(3);
+        var y = Target();
+        model.SetTrainingMode(false);
+        double before = objective.EvaluateTrainingObjective(x, y);
+        Assert.Equal(model.SetPredictionLoss(x, y).ToArray()[0], before, 12);
+        // The set loss sums the class CE, BCE and Dice of every prediction: far above a per-pixel CE of the inference.
+        Assert.True(before > Math.Log(Classes + 1), $"The set-prediction objective {before} is below one class CE term.");
+
+        for (int step = 0; step < 5; step++) model.Train(x, y);
+        model.SetTrainingMode(false);
+        double after = objective.EvaluateTrainingObjective(x, y);
+        Assert.True(after < before, $"Training did not lower the declared objective ({before} -> {after}).");
+    }
+
+    [Fact]
+    public void Mask2Former_DeclaredObjective_WithAGivenLossFunction_IsTheStandardObjective()
+    {
+        var configuration = Tiny(TinySwin());
+        var model = new Mask2Former<double>(Architecture(), lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>(),
+            options: new Mask2FormerOptions
+            {
+                NumClasses = Classes,
+                NumQueries = configuration.Queries,
+                ArchitectureOverride = configuration,
+                Seed = 7,
+            });
+        var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+        var x = Image(3);
+        var y = Target();
+        model.SetTrainingMode(false);
+        // Train takes the standard step on the given loss, so the declared objective is that step's objective.
+        Assert.Equal(model.EvaluateTrainingObjective(x, y), objective.EvaluateTrainingObjective(x, y), 12);
+    }
+
+    [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions
