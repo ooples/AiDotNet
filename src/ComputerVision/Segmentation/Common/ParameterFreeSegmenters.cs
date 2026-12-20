@@ -11,6 +11,7 @@ internal static class ParameterFreeSegmentation
     /// <summary>The logit given to class channels beyond the discovered segments: below every segment score.</summary>
     public const double UnusedChannelLogit = -2.0;
 
+    [AiDotNet.Attributes.ScalarKernel("Host copy of detached values for the non-differentiable partition step.")]
     public static double[] Host<T>(Tensor<T> x)
     {
         var ops = MathHelper.GetNumericOperations<T>();
@@ -20,6 +21,7 @@ internal static class ParameterFreeSegmentation
         return result;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Builds a constant tensor from host values computed by the partition step.")]
     public static Tensor<T> Constant<T>(int[] shape, double[] values)
     {
         var ops = MathHelper.GetNumericOperations<T>();
