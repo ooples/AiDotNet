@@ -230,7 +230,7 @@ internal sealed class SedNetwork<T> : ILayerAliasOwner<T>
     private static int[] Surviving(Tensor<T> aux, int topK)
     {
         int b = aux.Shape[0], t = aux.Shape[1], pixels = aux.Shape[2] * aux.Shape[3];
-        var span = aux.AsSpan();
+        var span = aux.Cast<double>().ToArray();
         var keep = new bool[t];
         var order = new int[t];
         for (int i = 0; i < b; i++)
@@ -238,8 +238,7 @@ internal sealed class SedNetwork<T> : ILayerAliasOwner<T>
             {
                 for (int k = 0; k < t; k++) order[k] = k;
                 int image = i, pixel = p;
-                Array.Sort(order, (x, y) => NumOps.ToDouble(span[(image * t + y) * pixels + pixel])
-                    .CompareTo(NumOps.ToDouble(span[(image * t + x) * pixels + pixel])));
+                Array.Sort(order, (x, y) => span[(image * t + y) * pixels + pixel].CompareTo(span[(image * t + x) * pixels + pixel]));
                 for (int k = 0; k < Math.Min(topK, t); k++) keep[order[k]] = true;
             }
         return Enumerable.Range(0, t).Where(k => keep[k]).ToArray();

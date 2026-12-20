@@ -88,10 +88,11 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
                         + "weight decay of 0.05 and a multi-step learning rate decay schedule, training "
                         + "the first phase on COCO-Panoptic or COCO-Stuff for 20 epochs at a batch size "
                         + "of 8. The decay milestones are not stated, so none are declared.")]
-public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
+public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly MaskAdapterOptions _options;
-    private readonly bool _usesPaperLoss;
+    // The paper's objective is selected by its marker loss, which a clone carries over with the loss function.
+    private bool _usesPaperLoss => LossFunction is OpenVocabularyPaperLoss<T>;
     private MaskAdapterNetwork<T>? _network;
     private PromptEnsemble<T>? _prompts;
 
@@ -113,12 +114,11 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MaskAdapterOptions? options = null)
-        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new MaskAdapterOptions()))
+        : base(architecture, optimizer, lossFunction ?? PaperLossFor(options ??= new MaskAdapterOptions()), textEncoder, Validated(options ??= new MaskAdapterOptions()))
     {
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
-        _usesPaperLoss = lossFunction is null;
         InitializeLayers();
         SetBaseTrainOptimizer(Optimizer);
     }
@@ -144,6 +144,9 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
         InitializeLayers();
     }
+
+    private static ILossFunction<T> PaperLossFor(MaskAdapterOptions options)
+        => new OpenVocabularyPaperLoss<T>(options.NumClasses, options.IgnoreIndex, outputsScores: true);
 
     private static MaskAdapterOptions Validated(MaskAdapterOptions options)
     {
@@ -190,7 +193,7 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
 
     /// <summary>The parameters of the network <paramref name="options"/> build (frozen ConvNeXt CLIP tower, adapter, void
     /// embedding); 214,679,920 for the paper's configuration with 768-wide text embeddings.</summary>
-    internal static long ParameterCount(MaskAdapterOptions options, int textDim)
+    internal static long AnalyticParameterCount(MaskAdapterOptions options, int textDim)
     {
         var c = BuildConfiguration(options, textDim);
         return ClipConvNeXt<T>.ParameterCount(c.Clip) + MaskAdapterNetwork<T>.AdapterParameterCount(c) + textDim;
@@ -235,7 +238,8 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         var rows = Engine.TensorBroadcastTo(Engine.Reshape(text, new[] { 1, k, e }), new[] { b, k, e });
         var similarity = Engine.TensorMatMul(rows, pixels);                                                 // [B, K, hw]
         var winners = Engine.TensorArgMax(similarity, 1);                                                   // [B, hw]
-        var masks = Engine.TensorPermute(Engine.TensorOneHot<T>(winners, k), new[] { 0, 2, 1 });           // [B, K, hw]
+        var oneHot = Engine.Reshape(Engine.TensorOneHot<T>(Engine.Reshape(winners, new[] { b * h * w }), k), new[] { b, h * w, k });
+        var masks = Engine.TensorPermute(oneHot, new[] { 0, 2, 1 });                                        // [B, K, hw]
         return Engine.StopGradient(Engine.Reshape(masks, new[] { b, k, h, w }));
     }
 
@@ -264,12 +268,12 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         var masks = OpenVocabOps.OneHot(labels, k, _options.IgnoreIndex);                                    // [B, K, H, W]
         // Mask m of image i is labelled with class m when that class is present; absent classes get an all-zero row.
         var target = new T[b * k * (k + 1)];
-        var span = masks.AsSpan();
+        var span = masks.Cast<double>().ToArray();
         int hw = masks.Shape[2] * masks.Shape[3], valid = 0;
         for (int i = 0; i < b; i++)
             for (int m = 0; m < k; m++)
                 for (int p = 0; p < hw; p++)
-                    if (NumOps.ToDouble(span[(i * k + m) * hw + p]) > 0)
+                    if (span[(i * k + m) * hw + p] > 0)
                     {
                         target[(i * k + m) * (k + 1) + m] = NumOps.One;
                         valid++;
@@ -291,8 +295,18 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         var frozen = new HashSet<Tensor<T>>(
             Training.TapeTrainingStep<T>.CollectParameters((network.Clip.AllLayers()).Cast<ILayer<T>>().ToList(), -1),
             Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-        foreach (var kept in Enumerable.Empty<Tensor<T>>()) frozen.Remove(kept);
         return parameters.Where(p => !frozen.Contains(p)).ToList();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The CLIP tower's layers are declared frozen.</remarks>
+    protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+    {
+        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || _network is null) return declared;
+        var layer = Layers[layerIndex];
+        return _network.Clip.AllLayers().Any(l => ReferenceEquals(l, layer))
+            ? AiDotNet.Models.Parameters.ParameterSlotRole.Frozen
+            : declared;
     }
 
     /// <summary>The native network encodes the names with its prompt templates; only an ONNX export's pixel embeddings
@@ -326,6 +340,26 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>
         if (preparedTarget is not null && preparedTarget.Rank == 2 && preparedInput.Rank == 4 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
+    }
+
+    /// <summary>
+    /// Mask-Adapter derives the ground-truth masks and their labels from the target on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc />
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the paper's loss, or the configured loss on Predict's output.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && _usesPaperLoss)) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return PaperLoss(input, target)[0];
     }
 
     /// <inheritdoc />

@@ -59,7 +59,7 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     /// The names the forward scores: those of an in-flight <see cref="SegmentWithText"/> call, otherwise the closed-set
     /// class names. Models that encode the names themselves (with prompt templates) read them here.
     /// </summary>
-    protected IReadOnlyList<string> ActiveClassNames => _queryNames ?? _vocabularyNames;
+    private protected IReadOnlyList<string> ActiveClassNames => _queryNames ?? _vocabularyNames;
 
     /// <summary>
     /// Gets the text encoder whose embeddings the pixel embeddings are compared with.
@@ -210,12 +210,13 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     internal virtual bool ScoresNamesIndependently => false;
 
     /// <summary>
-    /// Whether Predict returns per-name probabilities rather than logits.
+    /// Whether Predict returns per-name scores to read directly rather than logits.
     /// </summary>
     /// <remarks>
     /// The mask-classification models (SAN, Mask-Adapter) end, as their official inference does, with
-    /// <c>sum_q p(name | q) * mask_q</c>: a per-pixel score in [0, 1] that is already a probability, so
-    /// <see cref="SegmentWithText"/> reads it directly instead of applying a softmax or sigmoid.
+    /// <c>sum_q p(name | q) * mask_q</c>: a non-negative per-pixel score (at most one when the masks partition the
+    /// image, as Mask-Adapter's do; up to the query count for SAN's soft masks), so <see cref="SegmentWithText"/> reads
+    /// it directly instead of applying a softmax or sigmoid.
     /// </remarks>
     internal virtual bool OutputsProbabilities => false;
 

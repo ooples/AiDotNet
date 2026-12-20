@@ -1,3 +1,4 @@
+using AiDotNet.LossFunctions;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks.Layers;
@@ -202,17 +203,33 @@ internal static class OpenVocabOps
         return engine.ReduceMean(loss, new[] { 0, 1, 2, 3 }, false);
     }
 
+    /// <summary>A <c>[B, K, H, W]</c> mask that is 1 at every pixel not labelled <paramref name="ignoreIndex"/>.</summary>
+    internal static Tensor<T> ValidPixels<T>(Tensor<T> labels, int classes, int? ignoreIndex)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int b = labels.Shape[0], h = labels.Shape[1], w = labels.Shape[2], hw = h * w;
+        var values = new T[b * classes * hw];
+        var span = labels.Cast<double>().ToArray();
+        for (int i = 0; i < b; i++)
+            for (int p = 0; p < hw; p++)
+            {
+                if (ignoreIndex is int ignored && (int)Math.Round(span[i * hw + p]) == ignored) continue;
+                for (int c = 0; c < classes; c++) values[(i * classes + c) * hw + p] = ops.One;
+            }
+        return new Tensor<T>(new[] { b, classes, h, w }, new Vector<T>(values));
+    }
+
     /// <summary>The one-hot <c>[B, K, H, W]</c> of a class-index map <c>[B, H, W]</c>; ignored pixels are all zero.</summary>
     internal static Tensor<T> OneHot<T>(Tensor<T> labels, int classes, int? ignoreIndex)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int b = labels.Shape[0], h = labels.Shape[1], w = labels.Shape[2], hw = h * w;
         var values = new T[b * classes * hw];
-        var span = labels.AsSpan();
+        var span = labels.Cast<double>().ToArray();
         for (int i = 0; i < b; i++)
             for (int p = 0; p < hw; p++)
             {
-                double raw = ops.ToDouble(span[i * hw + p]);
+                double raw = span[i * hw + p];
                 int c = (int)Math.Round(raw);
                 if (ignoreIndex is int ignored && c == ignored) continue;
                 if (c < 0 || c >= classes)
@@ -232,7 +249,7 @@ internal static class OpenVocabOps
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int b = labels.Shape[0], h = labels.Shape[1], w = labels.Shape[2], hw = height * width;
-        var span = labels.AsSpan();
+        var span = labels.Cast<double>().ToArray();
         var result = new Common.MaskSetPredictionLoss.Segments<T>[b];
         for (int i = 0; i < b; i++)
         {
@@ -243,7 +260,7 @@ internal static class OpenVocabOps
                 {
                     // PyTorch's nearest: source index floor(dst * in / out).
                     int sr = Math.Min(h - 1, (int)((long)r * h / height)), sc = Math.Min(w - 1, (int)((long)c * w / width));
-                    double raw = ops.ToDouble(span[(i * h + sr) * w + sc]);
+                    double raw = span[(i * h + sr) * w + sc];
                     int label = (int)Math.Round(raw);
                     if (ignoreIndex is int ignored && label == ignored) { map[r * width + c] = -1; continue; }
                     if (label < 0 || label >= classes)
@@ -347,7 +364,7 @@ internal sealed class PromptEnsemble<T>
     internal Tensor<T> PerTemplate(IReadOnlyList<string> names)
     {
         Refresh(names);
-        return _cachedPerTemplate!;
+        return Owned(_cachedPerTemplate!);
     }
 
     /// <summary>
@@ -356,8 +373,11 @@ internal sealed class PromptEnsemble<T>
     internal Tensor<T> Averaged(IReadOnlyList<string> names)
     {
         Refresh(names);
-        return _cachedAveraged!;
+        return Owned(_cachedAveraged!);
     }
+
+    // A copy in fresh storage, so neither the cache nor a caller's in-place op can change the other.
+    private static Tensor<T> Owned(Tensor<T> x) => new(x.Shape.ToArray(), new Vector<T>(x.ToArray()));
 
     private void Refresh(IReadOnlyList<string> names)
     {
@@ -374,8 +394,70 @@ internal sealed class PromptEnsemble<T>
         int d = rows.Shape[1];
         var perTemplate = engine.Reshape(rows, new[] { k, p, d });
         var averaged = OpenVocabOps.Normalize(engine.ReduceMean(perTemplate, new[] { 1 }, false), 1);
-        _cachedPerTemplate = perTemplate;
-        _cachedAveraged = averaged;
+        // The cache owns its storage: a view of an engine or arena buffer can be overwritten by later steps.
+        _cachedPerTemplate = Owned(perTemplate);
+        _cachedAveraged = Owned(averaged);
         _cachedNames = names.ToArray();
+    }
+}
+
+/// <summary>
+/// The default loss of SAN, CAT-Seg, SED and Mask-Adapter. Its presence selects the paper's training objective (the
+/// model's own set-prediction, per-class BCE or mask-classification loss, which needs the network's internal outputs);
+/// a caller-supplied loss replaces it and is applied to Predict's output instead. It survives cloning with the model's
+/// loss function, which a flag set from a null constructor argument would not.
+/// </summary>
+/// <remarks>
+/// Applied directly to Predict's output it scores each class's map by binary cross-entropy against the one-hot target
+/// (pixels labelled with the ignore index have an all-zero row): on logits (CAT-Seg, SED) this is their paper loss of
+/// the final prediction. The mask-classification scores of SAN and Mask-Adapter are not logits (SAN's sum over queries
+/// can exceed 1), so they are scored by the squared error against the one-hot target, a proper scoring rule that is
+/// differentiable everywhere.
+/// </remarks>
+/// <typeparam name="T">The numeric type.</typeparam>
+internal sealed class OpenVocabularyPaperLoss<T> : LossFunctionBase<T>
+{
+    internal OpenVocabularyPaperLoss(int numClasses, int? ignoreIndex, bool outputsScores)
+    {
+        // The options validator reports a non-positive class count; the loss is built before it runs.
+        NumClasses = Math.Max(1, numClasses);
+        IgnoreIndex = ignoreIndex;
+        OutputsScores = outputsScores;
+    }
+
+    internal int NumClasses { get; }
+
+    internal int? IgnoreIndex { get; }
+
+    internal bool OutputsScores { get; }
+
+    /// <inheritdoc />
+    /// <remarks>The vectors are one image's flattened <c>[K, N]</c> output and <c>[K, N]</c> class scores.</remarks>
+    public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
+    {
+        ValidateVectorLengths(predicted, actual);
+        if (predicted.Length == 0 || predicted.Length % NumClasses != 0)
+            throw new ArgumentException($"The length {predicted.Length} is not a positive multiple of {NumClasses} classes.", nameof(predicted));
+        var shape = new[] { 1, NumClasses, predicted.Length / NumClasses, 1 };
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return ComputeTapeLoss(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual)).ToArray()[0];
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
+    {
+        if (predicted is null) throw new ArgumentNullException(nameof(predicted));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        var engine = Engine;
+        var batched = predicted.Rank == 4 ? predicted : engine.Reshape(predicted, new[] { 1 }.Concat(predicted.Shape.ToArray()).ToArray());
+        var labels = OpenVocabOps.ClassIndexMap(target, batched.Shape[0], NumClasses);
+        if (!OutputsScores) return OpenVocabOps.OneHotBinaryCrossEntropy(batched, labels, IgnoreIndex);
+        var p = OpenVocabOps.Resize(batched, labels.Shape[1], labels.Shape[2]);
+        var oneHot = OpenVocabOps.OneHot(labels, NumClasses, IgnoreIndex);
+        var error = engine.TensorSubtract(p, oneHot);
+        // An ignored pixel has no target: its scores are left out rather than pulled to zero.
+        var valid = OpenVocabOps.ValidPixels(labels, NumClasses, IgnoreIndex);
+        var squared = engine.TensorMultiply(engine.TensorMultiply(error, error), valid);
+        return engine.ReduceMean(squared, new[] { 0, 1, 2, 3 }, false);
     }
 }

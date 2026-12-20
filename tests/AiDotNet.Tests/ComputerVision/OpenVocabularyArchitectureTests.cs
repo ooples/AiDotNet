@@ -58,19 +58,19 @@ public class OpenVocabularyArchitectureTests
 
     [Fact]
     public void SAN_PaperConfiguration_HasTheOfficialParameterCount()
-        => Assert.Equal(86_192_640L + 8_219_058L + 512L, SAN<float>.ParameterCount(new SANOptions(), 512, 640, 640));
+        => Assert.Equal(86_192_640L + 8_219_058L + 512L, SAN<float>.AnalyticParameterCount(new SANOptions(), 512, 640, 640));
 
     [Fact]
     public void CATSeg_PaperConfiguration_HasTheOfficialParameterCount()
-        => Assert.Equal(86_192_640L + 2_308_961L + 2_359_680L, CATSeg<float>.ParameterCount(new CATSegOptions(), 512));
+        => Assert.Equal(86_192_640L + 2_308_961L + 2_359_680L, CATSeg<float>.AnalyticParameterCount(new CATSegOptions(), 512));
 
     [Fact]
     public void SED_PaperConfiguration_HasTheOfficialParameterCount()
-        => Assert.Equal(88_221_824L + 1_376_396L, SED<float>.ParameterCount(new SEDOptions(), 640));
+        => Assert.Equal(88_221_824L + 1_376_396L, SED<float>.AnalyticParameterCount(new SEDOptions(), 640));
 
     [Fact]
     public void MaskAdapter_PaperConfiguration_HasTheOfficialParameterCount()
-        => Assert.Equal(199_770_816L + 14_907_568L + 768L, MaskAdapter<float>.ParameterCount(new MaskAdapterOptions(), 768));
+        => Assert.Equal(199_770_816L + 14_907_568L + 768L, MaskAdapter<float>.AnalyticParameterCount(new MaskAdapterOptions(), 768));
 
     // ---------------------------------------------------------------- count functions vs built networks
 
@@ -80,7 +80,7 @@ public class OpenVocabularyArchitectureTests
         await System.Threading.Tasks.Task.Yield();
         var options = OpenVocabularyTinyOptions.San(Classes);
         using var model = new SAN<float>(Arch(), Encoder(), options: options);
-        Assert.Equal(SAN<float>.ParameterCount(options, TextDim, Size, Size), (long)model.GetParameterCount());
+        Assert.Equal(SAN<float>.AnalyticParameterCount(options, TextDim, Size, Size), (long)model.GetParameterCount());
     }
 
     [Fact(Timeout = 120000)]
@@ -89,7 +89,7 @@ public class OpenVocabularyArchitectureTests
         await System.Threading.Tasks.Task.Yield();
         var options = OpenVocabularyTinyOptions.CatSeg(Classes);
         using var model = new CATSeg<float>(Arch(), Encoder(), options: options);
-        Assert.Equal(CATSeg<float>.ParameterCount(options, TextDim), (long)model.GetParameterCount());
+        Assert.Equal(CATSeg<float>.AnalyticParameterCount(options, TextDim), (long)model.GetParameterCount());
     }
 
     [Fact(Timeout = 120000)]
@@ -98,7 +98,7 @@ public class OpenVocabularyArchitectureTests
         await System.Threading.Tasks.Task.Yield();
         var options = OpenVocabularyTinyOptions.Sed(Classes);
         using var model = new SED<float>(Arch(), Encoder(), options: options);
-        Assert.Equal(SED<float>.ParameterCount(options, TextDim), (long)model.GetParameterCount());
+        Assert.Equal(SED<float>.AnalyticParameterCount(options, TextDim), (long)model.GetParameterCount());
     }
 
     [Fact(Timeout = 120000)]
@@ -107,7 +107,7 @@ public class OpenVocabularyArchitectureTests
         await System.Threading.Tasks.Task.Yield();
         var options = OpenVocabularyTinyOptions.MaskAdapter(Classes);
         using var model = new MaskAdapter<float>(Arch(), Encoder(), options: options);
-        Assert.Equal(MaskAdapter<float>.ParameterCount(options, TextDim), (long)model.GetParameterCount());
+        Assert.Equal(MaskAdapter<float>.AnalyticParameterCount(options, TextDim), (long)model.GetParameterCount());
     }
 
     // ---------------------------------------------------------------- shapes
@@ -141,13 +141,23 @@ public class OpenVocabularyArchitectureTests
         Assert.Equal(5, result.Scores.Length);
     }
 
-    [Theory(Timeout = 120000)]
-    [InlineData("SAN")]
-    [InlineData("MaskAdapter")]
-    public async System.Threading.Tasks.Task MaskClassificationModels_PredictProbabilities(string name)
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task SAN_PredictsTheSumOverQueriesOfClassProbabilityTimesMask()
     {
         await System.Threading.Tasks.Task.Yield();
-        using var model = Build(name);
+        // semantic_inference: sum_q softmax(class_q)[k] * sigmoid(mask_q), at most one per query.
+        var options = OpenVocabularyTinyOptions.San(Classes);
+        using var model = new SAN<float>(Arch(), Encoder(), options: options);
+        var output = model.Predict(Image(3, 3, Size, Size));
+        Assert.All(output.ToArray(), v => Assert.InRange(v, 0f, options.NumQueries + 1e-4f));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task MaskAdapter_PredictsProbabilities()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        // One zero-shot mask per class partitions the pixels, so sum_m softmax(class_m)[k] * mask_m is at most one.
+        using var model = Build("MaskAdapter");
         var output = model.Predict(Image(3, 3, Size, Size));
         Assert.All(output.ToArray(), v => Assert.InRange(v, 0f, 1f + 1e-5f));
     }

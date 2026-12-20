@@ -80,10 +80,11 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 [ResearchPaper("CAT-Seg: Cost Aggregation for Open-Vocabulary Semantic Segmentation", "https://arxiv.org/abs/2303.11797", Year = 2024, Authors = "Cho et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-4, WeightDecay = 1e-4,
                 Source = "Cho et al. 2024: AdamW at a learning rate of 2e-4 for the model and 2e-6 for the CLIP backbone, with weight decay 1e-4. The backbone rate is not applied here because this model builds one optimizer over all parameters; applying two would need per-parameter-group rates.")]
-public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>
+public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly CATSegOptions _options;
-    private readonly bool _usesPaperLoss;
+    // The paper's objective is selected by its marker loss, which a clone carries over with the loss function.
+    private bool _usesPaperLoss => LossFunction is OpenVocabularyPaperLoss<T>;
     private CatSegNetwork<T>? _network;
     private PromptEnsemble<T>? _prompts;
 
@@ -105,12 +106,11 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         CATSegOptions? options = null)
-        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new CATSegOptions()))
+        : base(architecture, optimizer, lossFunction ?? PaperLossFor(options ??= new CATSegOptions()), textEncoder, Validated(options ??= new CATSegOptions()))
     {
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
-        _usesPaperLoss = lossFunction is null;
         InitializeLayers();
         SetBaseTrainOptimizer(Optimizer);
     }
@@ -136,6 +136,9 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
         InitializeLayers();
     }
+
+    private static ILossFunction<T> PaperLossFor(CATSegOptions options)
+        => new OpenVocabularyPaperLoss<T>(options.NumClasses, options.IgnoreIndex, outputsScores: false);
 
     private static CATSegOptions Validated(CATSegOptions options)
     {
@@ -198,7 +201,7 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>
 
     /// <summary>The parameters of the network <paramref name="options"/> build (CLIP image tower, guidance upsamplers,
     /// aggregator); 90,861,281 for the paper's configuration with 512-wide text embeddings.</summary>
-    internal static long ParameterCount(CATSegOptions options, int textDim)
+    internal static long AnalyticParameterCount(CATSegOptions options, int textDim)
     {
         var c = BuildConfiguration(options, textDim);
         return ClipVisionTransformer<T>.ParameterCount(c.Clip) + CatSegNetwork<T>.HeadParameterCount(c, textDim);
@@ -287,6 +290,26 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>
         if (preparedTarget is not null && preparedTarget.Rank == 2 && preparedInput.Rank == 4 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
+    }
+
+    /// <summary>
+    /// CAT-Seg builds the one-hot target on the host and, past 256 classes, picks the classes to aggregate from the cost volume on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc />
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the paper's loss, or the configured loss on Predict's output.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && _usesPaperLoss)) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return PaperLoss(input, target)[0];
     }
 
     /// <inheritdoc />

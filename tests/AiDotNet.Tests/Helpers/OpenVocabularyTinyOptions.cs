@@ -6,7 +6,7 @@ namespace AiDotNet.Tests.Helpers;
 /// Tiny configurations of the open-vocabulary segmentation models (SAN, CAT-Seg, SED, Mask-Adapter) for tests: the same
 /// architectures as the paper defaults with every width and depth shrunk, so a 64 x 64 image runs in milliseconds. The
 /// paper configurations build 90M to 215M parameters and are never constructed by tests; their sizes are checked
-/// analytically.
+/// analytically. Each is seeded, so two models built from the same options start identical.
 /// </summary>
 internal static class OpenVocabularyTinyOptions
 {
@@ -14,6 +14,7 @@ internal static class OpenVocabularyTinyOptions
     internal static SANOptions San(int numClasses) => new()
     {
         NumClasses = numClasses,
+        Seed = 7,
         ClipWidth = 16,
         ClipLayers = 3,
         ClipHeads = 2,
@@ -32,6 +33,7 @@ internal static class OpenVocabularyTinyOptions
     internal static CATSegOptions CatSeg(int numClasses) => new()
     {
         NumClasses = numClasses,
+        Seed = 7,
         ClipWidth = 16,
         ClipLayers = 3,
         ClipHeads = 2,
@@ -54,6 +56,7 @@ internal static class OpenVocabularyTinyOptions
     internal static SEDOptions Sed(int numClasses) => new()
     {
         NumClasses = numClasses,
+        Seed = 7,
         ClipDims = new[] { 8, 16, 16, 16 },
         ClipDepths = new[] { 1, 1, 1, 1 },
         ClipResolution = 64,
@@ -65,16 +68,21 @@ internal static class OpenVocabularyTinyOptions
         DecoderKernelSize = 3,
     };
 
-    /// <summary>Mask-Adapter with a one-block-per-stage ConvNeXt CLIP at 64 x 64 and a one-block, 16-wide adapter.</summary>
+    /// <summary>Mask-Adapter with a one-block-per-stage ConvNeXt CLIP at 128 x 128 and a one-block, 16-wide adapter.</summary>
     internal static MaskAdapterOptions MaskAdapter(int numClasses) => new()
     {
         NumClasses = numClasses,
+        Seed = 7,
         ClipDims = new[] { 8, 16, 16, 16 },
         ClipDepths = new[] { 1, 1, 1, 1 },
-        ClipResolution = 64,
+        // 128 gives a 4 x 4 last stage, so each mask reaches the adapter with some shape.
+        ClipResolution = 128,
         MaskInChannels = 4,
         AdapterChannels = 16,
         NumOutputMaps = 2,
         AdapterBlocks = 1,
+        // CLIP's logit scale of 100 saturates the class softmax of a random 16-wide model, and 1 bounds the logits to
+        // [-1, 1] so the cross-entropy barely moves; 10 keeps it graded and learnable.
+        Temperature = 0.1,
     };
 }

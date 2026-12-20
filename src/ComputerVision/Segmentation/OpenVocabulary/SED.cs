@@ -79,10 +79,11 @@ namespace AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-4, WeightDecay = 1e-4,
                 Source = "xb534/SED configs/config.yaml: AdamW at 2e-4 with weight decay 1e-4, a cosine schedule and full-model gradient clipping at 0.01; CLIP's 0.01 learning-rate multiplier is not applied because this model builds one optimizer over all parameters.")]
 [ResearchPaper("SED: A Simple Encoder-Decoder for Open-Vocabulary Semantic Segmentation", "https://arxiv.org/abs/2311.15537", Year = 2024, Authors = "Xie et al.")]
-public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
+public partial class SED<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly SEDOptions _options;
-    private readonly bool _usesPaperLoss;
+    // The paper's objective is selected by its marker loss, which a clone carries over with the loss function.
+    private bool _usesPaperLoss => LossFunction is OpenVocabularyPaperLoss<T>;
     private SedNetwork<T>? _network;
     private PromptEnsemble<T>? _prompts;
 
@@ -104,12 +105,11 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         SEDOptions? options = null)
-        : base(architecture, optimizer, lossFunction, textEncoder, Validated(options ??= new SEDOptions()))
+        : base(architecture, optimizer, lossFunction ?? PaperLossFor(options ??= new SEDOptions()), textEncoder, Validated(options ??= new SEDOptions()))
     {
         _options = options; Options = _options;
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 640;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
-        _usesPaperLoss = lossFunction is null;
         InitializeLayers();
         SetBaseTrainOptimizer(Optimizer);
     }
@@ -135,6 +135,9 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 640;
         InitializeLayers();
     }
+
+    private static ILossFunction<T> PaperLossFor(SEDOptions options)
+        => new OpenVocabularyPaperLoss<T>(options.NumClasses, options.IgnoreIndex, outputsScores: false);
 
     private static SEDOptions Validated(SEDOptions options)
     {
@@ -184,7 +187,7 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
 
     /// <summary>The parameters of the network <paramref name="options"/> build (ConvNeXt CLIP image tower and decoder);
     /// 89,598,220 for the paper's configuration with 640-wide text embeddings.</summary>
-    internal static long ParameterCount(SEDOptions options, int textDim)
+    internal static long AnalyticParameterCount(SEDOptions options, int textDim)
     {
         var c = BuildConfiguration(options, textDim);
         return ClipConvNeXt<T>.ParameterCount(c.Clip) + SedNetwork<T>.DecoderParameterCount(c);
@@ -268,6 +271,26 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>
         if (preparedTarget is not null && preparedTarget.Rank == 2 && preparedInput.Rank == 4 && preparedInput.Shape[0] == 1)
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
+    }
+
+    /// <summary>
+    /// SED builds the one-hot target on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
+    /// </summary>
+    protected override bool SupportsFusedCompiledTraining => false;
+
+    /// <inheritdoc />
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc />
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: the paper's loss, or the configured loss on Predict's output.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && _usesPaperLoss)) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return PaperLoss(input, target)[0];
     }
 
     /// <inheritdoc />

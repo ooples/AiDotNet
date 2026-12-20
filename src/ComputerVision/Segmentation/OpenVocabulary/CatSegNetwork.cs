@@ -381,10 +381,10 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         var engine = AiDotNetEngine.Current;
         int b = cost.Shape[0], t = cost.Shape[1];
         var best = engine.ReduceMax(engine.Reshape(cost, new[] { b, t, cost.Length / (b * t) }), new[] { 2 }, false, out _);
+        var values = best.Cast<double>().ToArray();
         var scores = new double[t];
-        var span = best.AsSpan();
         for (int i = 0; i < b; i++)
-            for (int k = 0; k < t; k++) scores[k] += NumOps.ToDouble(span[i * t + k]);
+            for (int k = 0; k < t; k++) scores[k] += values[i * t + k];
         return Enumerable.Range(0, t).OrderByDescending(k => scores[k]).Take(count).OrderBy(k => k).ToArray();
     }
 

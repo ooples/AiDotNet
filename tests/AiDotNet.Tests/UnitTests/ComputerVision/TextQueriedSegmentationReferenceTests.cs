@@ -411,8 +411,8 @@ public class TextQueriedSegmentationReferenceTests
     public async System.Threading.Tasks.Task SAN_ScoresTheNamesByTheirMaskClassificationProbabilities()
     {
         await System.Threading.Tasks.Task.Yield();
-        // SAN's inference is sum_q softmax(class_q) * sigmoid(mask_q): Predict is already a per-name probability, so a
-        // name scores the mean of that probability over the pixels it wins.
+        // SAN's inference is sum_q softmax(class_q) * sigmoid(mask_q): Predict is already the per-name score, so a name
+        // scores the mean of it over the pixels it wins.
         var options = OpenVocabularyTinyOptions.San(2);
         options.ClassNames = new[] { "cat", "dog" };
         options.Seed = 7;
@@ -449,7 +449,7 @@ public class TextQueriedSegmentationReferenceTests
                 int best = 0;
                 for (int c = 1; c < k; c++)
                     if (probabilities[c, y, x] > probabilities[best, y, x]) best = c;
-                Assert.InRange(probabilities[best, y, x], 0.0, 1.0);
+                Assert.True(probabilities[best, y, x] >= 0.0);
                 sum[best] += probabilities[best, y, x];
                 count[best]++;
             }
