@@ -149,10 +149,16 @@ public class LISAOptions : ReferringSegmentationOptions
             throw new ArgumentException("The CLIP side must be a positive multiple of its patch.", nameof(ClipImageSize));
         if (ClipHidden <= 0 || ClipHeads <= 0 || ClipHidden % ClipHeads != 0 || ClipIntermediate <= 0 || ClipLayers < 1)
             throw new ArgumentException("The CLIP width must divide by its heads, with a positive depth and MLP width.", nameof(ClipHidden));
-        if (LlmHidden <= 0 || LlmHeads <= 0 || LlmHidden % LlmHeads != 0 || LlmIntermediate <= 0 || LlmLayers < 1 || LlmRmsEpsilon <= 0)
-            throw new ArgumentException("The LLM width must divide by its heads, with a positive depth, MLP width and epsilon.", nameof(LlmHidden));
-        if (LoraRank < 0 || LoraDropout < 0 || LoraDropout >= 1)
-            throw new ArgumentException("The LoRA rank cannot be negative and its dropout is a fraction in [0, 1).", nameof(LoraRank));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LlmRmsEpsilon) || LlmRmsEpsilon <= 0)
+            throw new ArgumentException("The LLM's RMSNorm epsilon must be finite and positive.", nameof(LlmRmsEpsilon));
+        if (LlmHidden <= 0 || LlmHeads <= 0 || LlmHidden % LlmHeads != 0 || LlmIntermediate <= 0 || LlmLayers < 1)
+            throw new ArgumentException("The LLM width must divide by its heads, with a positive depth and MLP width.", nameof(LlmHidden));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraAlpha))
+            throw new ArgumentException("The LoRA alpha must be finite.", nameof(LoraAlpha));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraDropout) || LoraDropout < 0 || LoraDropout >= 1)
+            throw new ArgumentException("The LoRA dropout must be a finite fraction in [0, 1).", nameof(LoraDropout));
+        if (LoraRank < 0)
+            throw new ArgumentException("The LoRA rank cannot be negative.", nameof(LoraRank));
         if (SamImageSize <= 0 || SamImageSize % 16 != 0)
             throw new ArgumentException("SAM's side must be a positive multiple of its 16-pixel patch.", nameof(SamImageSize));
         if (SamEncoderDim <= 0 || SamEncoderHeads <= 0 || SamEncoderDim % SamEncoderHeads != 0 || SamEncoderDepth < 1)

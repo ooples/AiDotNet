@@ -239,7 +239,9 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         {
             var image = Engine.TensorSlice(input, new[] { b, 0, 0, 0 }, new[] { 1, input.Shape[1], input.Shape[2], input.Shape[3] });
             var visual = VisualTokens(image);
-            var masks = prompts.Select(p => SegmentFrames(image, Network.SegEmbedding(p.Before, visual, p.After))).ToArray();
+            // SAM encodes the image once; each class prompt only decodes its own [SEG] embedding.
+            var encoded = EncodeFrames(image);
+            var masks = prompts.Select(p => SegmentFrames(encoded, Network.SegEmbedding(p.Before, visual, p.After), image.Shape[2], image.Shape[3])).ToArray();
             perImage.Add(masks.Length == 1 ? masks[0] : Engine.TensorConcatenate(masks, 1));
         }
         var logits = perImage.Count == 1 ? perImage[0] : Engine.TensorConcatenate(perImage.ToArray(), 0);
@@ -271,19 +273,29 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         return network.VideoTokens(frameTokens, LisaNetwork<T>.DenseIndices(_options.SparseFrames, _options.DenseFrames));
     }
 
-    /// <summary>One-Token-Seg-All: the mask logits <c>[F, 1, H, W]</c> of every frame <c>[F, C, H, W]</c> for one
-    /// <c>[SEG]</c> embedding.</summary>
-    private Tensor<T> SegmentFrames(Tensor<T> frames, Tensor<T> seg)
+    /// <summary>SAM's image embedding and resized side of every frame <c>[F, C, H, W]</c>.</summary>
+    private (Tensor<T> Embedding, int InputH, int InputW)[] EncodeFrames(Tensor<T> frames)
     {
         var network = Network;
         int h = frames.Shape[2], w = frames.Shape[3];
-        var masks = new Tensor<T>[frames.Shape[0]];
-        for (int f = 0; f < masks.Length; f++)
+        var encoded = new (Tensor<T> Embedding, int InputH, int InputW)[frames.Shape[0]];
+        for (int f = 0; f < encoded.Length; f++)
         {
             var frame = Engine.TensorSlice(frames, new[] { f, 0, 0, 0 }, new[] { 1, frames.Shape[1], h, w });
             var (samInput, inputH, inputW) = network.SamInput(frame);
-            masks[f] = network.DecodeMask(seg, network.Sam.EncodeImage(samInput), inputH, inputW, h, w);
+            encoded[f] = (network.Sam.EncodeImage(samInput), inputH, inputW);
         }
+        return encoded;
+    }
+
+    /// <summary>One-Token-Seg-All: the mask logits <c>[F, 1, H, W]</c> of every encoded frame (frames <c>H x W</c>) for
+    /// one <c>[SEG]</c> embedding.</summary>
+    private Tensor<T> SegmentFrames((Tensor<T> Embedding, int InputH, int InputW)[] encoded, Tensor<T> seg, int h, int w)
+    {
+        var network = Network;
+        var masks = new Tensor<T>[encoded.Length];
+        for (int f = 0; f < masks.Length; f++)
+            masks[f] = network.DecodeMask(seg, encoded[f].Embedding, encoded[f].InputH, encoded[f].InputW, h, w);
         return masks.Length == 1 ? masks[0] : Engine.TensorConcatenate(masks, 0);
     }
 
@@ -334,6 +346,13 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     {
         base.SetTrainingMode(isTraining);
         if (_network is not null) _network.Training = isTraining;
+    }
+
+    /// <inheritdoc />
+    private protected override bool NetworkDropoutActive
+    {
+        get => _network?.Training ?? false;
+        set { if (_network is not null) _network.Training = value; }
     }
 
     /// <inheritdoc />
@@ -435,8 +454,8 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (expression is null) throw new ArgumentNullException(nameof(expression));
         if (!_useNativeMode) return base.SegmentFromExpression(image, expression);
-        var frames = image.Rank == 4 ? image : Engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] });
-        return SegmentVideo(frames, expression)[0];
+        // One image of a batch (batch zero, as the Predict path selects it) is a one-frame video.
+        return SegmentVideo(SingleImageBatch(image), expression)[0];
     }
 
     /// <inheritdoc/>
@@ -461,12 +480,8 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
 
     private List<ReferringSegmentationResult<T>> SegmentVideo(Tensor<T> frames, string expression)
     {
-        Tensor<T> logits;
-        using (InferenceMode.Enter())
-        {
-            var (before, after) = PromptIds($"{expression}. Please output the segmentation masks.");
-            logits = SegmentFrames(frames, Network.SegEmbedding(before, VisualTokens(frames), after));
-        }
+        var (before, after) = PromptIds($"{expression}. Please output the segmentation masks.");
+        var logits = InferNative(() => SegmentFrames(EncodeFrames(frames), Network.SegEmbedding(before, VisualTokens(frames), after), frames.Shape[2], frames.Shape[3]));
         var results = new List<ReferringSegmentationResult<T>>(frames.Shape[0]);
         for (int f = 0; f < frames.Shape[0]; f++)
         {

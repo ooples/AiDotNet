@@ -154,13 +154,37 @@ public class PixelLMOptions : ReferringSegmentationOptions
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, when
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when a network size is invalid.
     /// </exception>
     public void Validate()
     {
         ValidateSegmentationCore();
         ValidateTextQuerySettings();
         ValidateMaskThreshold();
+        if (ClipImageSize <= 0 || ClipPatchSize <= 0 || ClipImageSize % ClipPatchSize != 0)
+            throw new ArgumentException("The CLIP side must be a positive multiple of its patch.", nameof(ClipImageSize));
+        if (ClipHidden <= 0 || ClipHeads <= 0 || ClipHidden % ClipHeads != 0 || ClipIntermediate <= 0 || ClipLayers < 1)
+            throw new ArgumentException("The CLIP width must divide by its heads, with a positive depth and MLP width.", nameof(ClipHidden));
+        if (LlmHidden <= 0 || LlmHeads <= 0 || LlmHidden % LlmHeads != 0 || LlmIntermediate <= 0 || LlmLayers < 1)
+            throw new ArgumentException("The LLM width must divide by its heads, with a positive depth and MLP width.", nameof(LlmHidden));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraAlpha))
+            throw new ArgumentException("The LoRA alpha must be finite.", nameof(LoraAlpha));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraDropout) || LoraDropout < 0 || LoraDropout >= 1)
+            throw new ArgumentException("The LoRA dropout must be a finite fraction in [0, 1).", nameof(LoraDropout));
+        if (LoraRank < 0)
+            throw new ArgumentException("The LoRA rank cannot be negative.", nameof(LoraRank));
+        if (SegTokensPerScale < 1)
+            throw new ArgumentException("PixelLM needs at least one codebook token per scale.", nameof(SegTokensPerScale));
+        if (FeatureScales < 1 || FeatureScales > PixelLMConfiguration.ScaleLayers.Length)
+            throw new ArgumentException($"PixelLM reads one or {PixelLMConfiguration.ScaleLayers.Length} CLIP scales.", nameof(FeatureScales));
+        if (ClipLayers + 1 < -PixelLMConfiguration.ScaleLayers[FeatureScales - 1])
+            throw new ArgumentException("The CLIP tower is too shallow for the hidden states the scales read.", nameof(ClipLayers));
+        if (LlmVocabSize < 259 + SegTokensPerScale * FeatureScales)
+            throw new ArgumentException("The vocabulary must hold LLaMA's specials, its 256 byte pieces and the codebook.", nameof(LlmVocabSize));
+        if (MaskDecoderHeads <= 0 || PromptDimension < 8 || PromptDimension % 8 != 0 || PromptDimension % MaskDecoderHeads != 0)
+            throw new ArgumentException("The pixel decoder's width must be a positive multiple of 8 that divides by its heads.", nameof(PromptDimension));
+        if (MaskDecoderDepth < 1 || MaskDecoderMlpDimension <= 0)
+            throw new ArgumentException("The pixel decoder needs a positive depth and MLP width.", nameof(MaskDecoderDepth));
     }
 }
