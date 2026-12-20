@@ -94,6 +94,7 @@ internal sealed class SegFormerHead<T>
     /// The reference initialization: PyTorch's default <c>nn.Linear</c> init for the projections (uniform in
     /// ±1/√fan_in for weight and bias), mmcv's Kaiming init for the fusion module and N(0, 0.01²) for the classifier.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("One-time host initialization draws, in the reference's order, from a seeded Random.")]
     public void Initialize(Random random)
     {
         var ops = MathHelper.GetNumericOperations<T>();
