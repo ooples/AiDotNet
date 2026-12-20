@@ -85,7 +85,9 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     // Only X-Decoder's OWN configuration. _height, _width, _channels, _numClasses, _useNativeMode,
     // _onnxModelPath, _onnxSession, _optimizer, _disposed, _encoderLayerEnd and _numStuffClasses all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly bool _usesSetPredictionLoss;
+    // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
+    // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
+    private readonly ILossFunction<T>? _lossFunction;
     private XDecoderNetwork<T>? _network;
     private bool _lazyShapesResolved;
 
@@ -136,7 +138,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         options.Validate();
         _options = options;
         Options = _options;
-        _usesSetPredictionLoss = lossFunction is null;
+        _lossFunction = lossFunction;
         InitializeLayers();
     }
 
@@ -235,7 +237,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
 
     /// <summary>Whether Train runs the set-prediction loss (no loss function was given and the native network exists)
     /// rather than the standard step on the configured loss.</summary>
-    private bool TrainsSetPredictionLoss => _usesSetPredictionLoss && _network is not null;
+    private bool TrainsSetPredictionLoss => _lossFunction is null && _network is not null;
 
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
