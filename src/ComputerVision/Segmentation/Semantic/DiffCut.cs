@@ -6,6 +6,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.ComputerVision.Segmentation.Common;
+using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -42,20 +43,25 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 /// <b>Reference:</b> Couairon et al., "DiffCut: Catalyzing Zero-Shot Semantic Segmentation
 /// with Diffusion Features and Recursive Normalized Cut", NeurIPS 2024.
 /// </para>
+/// <para>
+/// <b>Architecture:</b> this class is a thin model over <see cref="AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutNetwork{T}"/>,
+/// the reference pipeline (github.com/PaulCouairon/DiffCut): the SDXL VAE encoder and the <c>segmind/SSD-1B</c> U-Net
+/// encoder at 1024x1024, the last down block's last self-attention output at step 50 as the features, then the
+/// recursive normalized cut (alpha 10, tau 0.5) and the concept assignment on a 128x128 grid. It holds no decoder.
+/// Segments are placed on the class axis largest first; channels past the last segment read -2. The empty prompt's
+/// text embeddings are model state (zeros until a checkpoint provides them). DiffCut is training-free, so
+/// <c>Train</c> throws <see cref="NotSupportedException"/>.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a DiffCut model for zero-shot semantic segmentation
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.MultiClassClassification,
-///     inputHeight: 512, inputWidth: 512, inputDepth: 3, outputSize: 150);
-/// var model = new DiffCut&lt;double&gt;(architecture);
-/// // Every tunable is now set through the options object; these are the defaults:
-/// var custom = new DiffCut&lt;double&gt;(architecture,
-///     options: new DiffCutOptions { NumClasses = 150, DropRate = 0.1 });
+///     inputHeight: 1024, inputWidth: 1024, inputDepth: 3, outputSize: 64);
+/// var model = new DiffCut&lt;double&gt;(architecture, options: new DiffCutOptions { NumClasses = 64 });
 ///
-/// // Or load a pre-trained ONNX model for unsupervised segmentation
+/// // Or load an exported ONNX model.
 /// var onnxModel = new DiffCut&lt;double&gt;(architecture, "diffcut.onnx");
 /// </code>
 /// </example>
@@ -71,42 +77,30 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
 
     #region Fields
 
-    // Only DiffCut's OWN configuration lives here. _height, _width, _channels, _numClasses,
-    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from SemanticSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private int[] _stageEnds = Array.Empty<int>();
-    private bool _paperDecoder;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    // _height, _width, _channels, _numClasses, _useNativeMode, _onnxSession and _encoderLayerEnd come from
+    // SemanticSegmentationBase -> SegmentationModelBase.
+    private DiffCutNetwork<T>? _network;
 
     #endregion
 
     #region Properties
 
-    // SupportsTraining and NumClasses are inherited from SegmentationModelBase and say exactly the
-    // same thing, so re-declaring them here would only create two sources of one fact.
     internal bool UseNativeMode => _useNativeMode;
+
+    internal DiffCutNetwork<T> Network => _network ?? throw new InvalidOperationException("DiffCut has no native network in ONNX mode.");
+
+    /// <inheritdoc />
+    public override bool SupportsTraining => false;
 
     #endregion
 
     #region Constructors
 
-    /// <summary>
-    /// Initializes DiffCut in native (trainable) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
-    /// <param name="optimizer">Gradient-based optimizer (default: AdamW, consistent with diffusion
-    /// model fine-tuning practices).</param>
-    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Creates a trainable DiffCut model. While DiffCut is designed for
-    /// zero-shot segmentation (no training needed), this mode allows optional fine-tuning of
-    /// the diffusion feature extractor for specific domains.
-    /// </para>
-    /// </remarks>
+    /// <summary>Builds the DiffCut pipeline (SDXL VAE, SSD-1B U-Net encoder, recursive normalized cut).</summary>
+    /// <param name="architecture">The input shape; custom layers are not supported.</param>
+    /// <param name="optimizer">Unused: DiffCut is training-free.</param>
+    /// <param name="lossFunction">Unused: DiffCut is training-free.</param>
+    /// <param name="options">The pipeline's sizes and cut settings; null uses the paper's.</param>
     public DiffCut(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
@@ -115,28 +109,13 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
-        _dropRate = _options.DropRate;
-
-        _channelDims = [64, 128, 256, 512];
-        _depths = [2, 2, 4, 2];
-
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Initializes DiffCut in ONNX (inference-only) mode.
-    /// </summary>
-    /// <param name="architecture">Neural network architecture configuration.</param>
-    /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
-    /// <param name="options">Optional model options.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Loads a pre-trained DiffCut for fast zero-shot inference.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="ArgumentException">Thrown if path is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if file not found.</exception>
-    /// <exception cref="InvalidOperationException">Thrown if ONNX load fails.</exception>
+    /// <summary>Loads an exported DiffCut ONNX model.</summary>
+    /// <param name="architecture">The input shape.</param>
+    /// <param name="onnxModelPath">The ONNX file.</param>
+    /// <param name="options">The options; only <see cref="SegmentationModelOptions.NumClasses"/> applies.</param>
     public DiffCut(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         DiffCutOptions? options = null)
@@ -144,16 +123,10 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
-        _dropRate = _options.DropRate;
-
-        _channelDims = [64, 128, 256, 512];
-        _depths = [2, 2, 4, 2];
-
         InitializeLayers();
     }
 
-    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
-    // cannot honour) fail before the layers are built or the ONNX session opens.
+    // Validates the options while the base initializer runs, so invalid options fail before anything is built.
     private static DiffCutOptions Validated(DiffCutOptions options)
     {
         options.Validate();
@@ -162,57 +135,87 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
 
     #endregion
 
-    #region Public Methods
-
-    /// <summary>
-    /// Runs a forward pass to produce per-pixel segmentation logits.
-    /// </summary>
-    /// <param name="input">Input image tensor [C, H, W] or [B, C, H, W].</param>
-    /// <returns>Per-pixel class logits tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Extracts diffusion features and applies Normalized Cut to segment
-    /// the image into meaningful regions, then classifies each region.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return !_useNativeMode ? PredictOnnx(input) : Forward(input);
-    }
-
-    #endregion
-
     #region Private Methods
 
     /// <inheritdoc />
+    protected override string? TrainingUnavailableReason =>
+        "DiffCut is a zero-shot, training-free segmentation method over frozen diffusion features.";
+
+    /// <inheritdoc />
+    protected override Tensor<T> PredictCore(Tensor<T> input) => !_useNativeMode ? PredictOnnx(input) : Forward(input);
+
+    /// <summary>Per-class scores <c>[B, NumClasses, H, W]</c>: segment k's concept score on channel k.</summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        if (!_paperDecoder) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        // DiffCut has no learned decoder: recursive normalized cut of the 1/32 features, then high-resolution concept
-        // assignment at 1/8 of the input (the reference's 128x128 mask for a 1024 image).
-        var scores = DiffCutRecursiveNormalizedCut.Forward(Engine, features, _numClasses,
-            Math.Max(1, input.Shape[2] / 8), Math.Max(1, input.Shape[3] / 8));
-        return hasBatch ? scores : RemoveBatchDimension(scores);
+        var network = Network;
+        int b = input.Shape[0], h = input.Shape[2], w = input.Shape[3], k = _numClasses;
+        var features = network.Features(input).Cast<double>();
+        int c = features.Shape[1], g = features.Shape[2], m = network.Configuration.MaskSize;
+        var values = new double[b * k * h * w];
+        var data = features.ToArray();
+        for (int image = 0; image < b; image++)
+        {
+            var map = new double[c, g * g];
+            for (int ch = 0; ch < c; ch++)
+                for (int j = 0; j < g * g; j++) map[ch, j] = data[(image * c + ch) * g * g + j];
+            var (scores, segments) = network.Segment(map, g);
+            for (int s = 0; s < k; s++)
+            {
+                int offset = (image * k + s) * h * w;
+                for (int y = 0; y < h; y++)
+                {
+                    // The concept grid is read at the image's resolution with nearest sampling.
+                    int sy = Math.Min(m - 1, y * m / h);
+                    for (int x = 0; x < w; x++)
+                        values[offset + y * w + x] = s < segments
+                            ? scores[s][sy, Math.Min(m - 1, x * m / w)]
+                            : ParameterFreeSegmentation.UnusedChannelLogit;
+                }
+            }
+        }
+        var logits = new Tensor<double>(values, new[] { b, k, h, w }).Cast<T>();
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
 
     /// <inheritdoc />
-    /// <remarks>The segmentation step reads the encoder's features directly, so training runs the prediction graph.</remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
-    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (!_paperDecoder) base.ResolveLazyLayerShapes();
-    }
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
     /// <inheritdoc />
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-        => !_paperDecoder ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDoubleVector("DiffCutNetwork.NullPrompt",
+            () => _network is null ? null : new Vector<double>(_network.NullPrompt.Cast<double>().ToArray()),
+            value =>
+            {
+                if (value is null) return;
+                (_network ?? throw new InvalidOperationException("The saved model has a native DiffCut network but this instance has none."))
+                    .SetNullPrompt(value);
+            });
+    }
+
+    /// <summary>The network configuration the options describe.</summary>
+    internal static DiffCutConfiguration Configuration(DiffCutOptions o) => new()
+    {
+        ImageSize = o.ImageSize,
+        VaeBase = o.VaeBaseChannels,
+        BlockChannels = (int[])o.BlockChannels.Clone(),
+        TransformerDepths = (int[])o.TransformerDepths.Clone(),
+        HeadDim = o.AttentionHeadDimension,
+        ContextDim = o.ContextDimension,
+        PooledDim = o.PooledTextDimension,
+        AddTimeDim = o.AddTimeDimension,
+        Timestep = o.Timestep,
+        Alpha = o.Alpha,
+        Tau = o.Tau,
+        MaskSize = o.MaskSize,
+        NoiseSeed = o.Seed ?? 42,
+    };
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -237,66 +240,42 @@ public partial class DiffCut<T> : Common.SemanticSegmentationBase<T>
 
     #region Abstract Implementation
 
-    /// <summary>
-    /// Initializes the feature encoder. DiffCut has no learned decoder.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In native mode, creates the layers that extract features. Segmenting them needs no
-    /// weights: a recursive normalized cut of the patch-affinity graph and a high-resolution concept assignment
-    /// (Couairon et al. 2024). In ONNX mode, no layers are created.
-    /// </para>
-    /// <para>
-    /// The paper reads the features of a frozen SSD-1B diffusion U-Net encoder (its last self-attention block, 1/32
-    /// resolution); the library has no such pretrained U-Net, so this encoder is a convolutional stack of the same
-    /// 1/32 output stride, and its features, unlike the paper's, are trainable.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
+        if (!_useNativeMode)
         {
-            Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
+            ClearLayers();
+            return;
         }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateDiffCutEncoderLayers(
-                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count;
-            Layers.AddRange(encoderLayers);
-            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
-            // No decoder layers: the paper's segmentation step (recursive NCut + concept assignment) has no weights.
-            _paperDecoder = true;
-        }
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("DiffCut builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new DiffCutNetwork<T>(Engine, layers, Configuration(_options));
+        _network.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = Layers.Count;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Collects model metadata.
-    /// </summary>
-    /// <returns>Model metadata.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Summary of the model for saving, comparing, or display.
-    /// </para>
-    /// </remarks>
-    public override ModelMetadata<T> GetModelMetadata()
+    /// <inheritdoc />
+    /// <remarks>The network's layers size themselves on their first forward.</remarks>
+    protected override void ResolveLazyLayerShapes()
     {
-        return new ModelMetadata<T>
-        {
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "ModelName", "DiffCut" }, { "Description", "DiffCut Zero-Shot Semantic Segmentation" },
-                { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-                { "NumClasses", _numClasses }, { "DropRate", _dropRate },
-                { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
-            },
-            ModelDataProvider = () => SerializeForMetadata()
-        };
     }
+
+    /// <inheritdoc />
+    public override ModelMetadata<T> GetModelMetadata() => new()
+    {
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "ModelName", "DiffCut" }, { "Description", "DiffCut Zero-Shot Semantic Segmentation" },
+            { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
+            { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+        },
+        ModelDataProvider = () => SerializeForMetadata()
+    };
 
     #endregion
 }

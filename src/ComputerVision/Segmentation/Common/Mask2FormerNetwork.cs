@@ -61,6 +61,13 @@ internal sealed record MultiScaleBackboneConfiguration
     /// <summary>Channels of res2..res5.</summary>
     public int[] Channels => Kind == MultiScaleBackboneKind.ResNet ? Widths.Select(w => w * Expansion).ToArray() : Widths.ToArray();
 
+    /// <summary>
+    /// ResNet: detectron2's FrozenBatchNorm2d in the backbone (the reference R50 configurations of Mask2Former, MaskDINO
+    /// and UniVS): fixed per-channel affine and statistics, applied in eval form even in training, never updated.
+    /// Default on, as those configurations set it.
+    /// </summary>
+    public bool FrozenBatchNorm { get; init; } = true;
+
     /// <summary>ResNet: bottleneck blocks (R50 and deeper) rather than basic blocks (R18, R34).</summary>
     public bool Bottleneck { get; init; } = true;
 
@@ -214,7 +221,12 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
         if (c.StemWidth != 64 || !c.Widths.SequenceEqual(new[] { 64, 128, 256, 512 }))
             throw new ArgumentException("The ResNet backbone has torchvision's widths.", nameof(c));
         Network = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ResNetVariant, InChannels = c.InputChannels });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions
+            {
+                Variant = c.ResNetVariant,
+                InChannels = c.InputChannels,
+                FrozenBatchNorm = c.FrozenBatchNorm,
+            });
         layers.AddRange(Network.Layers.Cast<LayerBase<T>>());
         Channels = c.Channels;
     }
