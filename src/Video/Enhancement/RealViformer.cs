@@ -209,6 +209,11 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
 
     private Tensor<T> RunClips(Tensor<T> frames)
     {
+        // This model's shape resolution materializes every native layer, the discriminator's included, from one probe
+        // pass. Predict defers the base class's resolution to the real forward (#1622), and the forward never runs the
+        // discriminator, so on a fresh instance its lazy layers stayed unmaterialized until the first training step.
+        // Every native forward resolves here first; once resolved it returns at once.
+        ResolveLazyLayerShapes();
         bool batched = frames.Rank == 5;
         var clips = batched ? frames : Engine.Reshape(frames, new[] { 1 }.Concat(frames._shape).ToArray());
         var output = Backbone.Run(Engine, Layers, clips);
