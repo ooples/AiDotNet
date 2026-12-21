@@ -308,19 +308,21 @@ public class MarkovBlanketSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
                 ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
 
-                double yMin = double.PositiveInfinity, yMax = double.NegativeInfinity;
+                float yMin = float.PositiveInfinity, yMax = float.NegativeInfinity;
                 for (int r = 0; r < n; r++)
                 {
-                    double v = Unsafe.Add(ref tRef, r);
+                    float v = Unsafe.Add(ref tRef, r);
                     if (v < yMin) yMin = v;
                     if (v > yMax) yMax = v;
                 }
-                double yRange = yMax - yMin;
-                if (yRange > 1e-10)
+                float yRange = yMax - yMin;
+                float scaleBinsF = (float)scaleBins;
+                if (yRange > 1e-10f)
                 {
                     for (int r = 0; r < n; r++)
                     {
-                        int idx = (int)Math.Floor((Unsafe.Add(ref tRef, r) - yMin) / yRange * scaleBins);
+                        float scaled = (Unsafe.Add(ref tRef, r) - yMin) / yRange * scaleBinsF;
+                        int idx = (int)Math.Floor(scaled);
                         yBins[r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
                     }
                 }
@@ -331,20 +333,21 @@ public class MarkovBlanketSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
                 for (int j = 0; j < p; j++)
                 {
-                    double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity;
+                    float xMin = float.PositiveInfinity, xMax = float.NegativeInfinity;
                     for (int r = 0; r < n; r++)
                     {
-                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        float v = Unsafe.Add(ref dRef, r * p + j);
                         if (v < xMin) xMin = v;
                         if (v > xMax) xMax = v;
                     }
                     int colOff = j * n;
-                    double xRange = xMax - xMin;
-                    if (xRange > 1e-10)
+                    float xRange = xMax - xMin;
+                    if (xRange > 1e-10f)
                     {
                         for (int r = 0; r < n; r++)
                         {
-                            int idx = (int)Math.Floor((Unsafe.Add(ref dRef, r * p + j) - xMin) / xRange * scaleBins);
+                            float scaled = (Unsafe.Add(ref dRef, r * p + j) - xMin) / xRange * scaleBinsF;
+                            int idx = (int)Math.Floor(scaled);
                             xBins[colOff + r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
                         }
                     }
@@ -544,18 +547,46 @@ public class MarkovBlanketSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

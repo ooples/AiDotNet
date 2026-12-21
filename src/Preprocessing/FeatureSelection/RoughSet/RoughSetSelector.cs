@@ -317,7 +317,8 @@ public class RoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
                     {
                         for (int r = 0; r < n; r++)
                         {
-                            int bin = (int)Math.Floor((Unsafe.Add(ref dRef, r * p + j) - cMin) / range * scaleBins);
+                            float scaled = (Unsafe.Add(ref dRef, r * p + j) - (float)cMin) / (float)range * (float)scaleBins;
+                            int bin = (int)Math.Floor(scaled);
                             codes[colOff + r] = bin < 0 ? 0 : (bin >= _nBins ? _nBins - 1 : bin);
                         }
                     }
@@ -519,18 +520,46 @@ public class RoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

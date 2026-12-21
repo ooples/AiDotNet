@@ -80,6 +80,8 @@ public class ExponentialDecaySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     {
         int n = data.Rows;
         int p = data.Columns;
+        if (_ewmaMeans is not null && _ewmaMeans.Shape[1] != p + 1)
+            throw new ArgumentException("Feature count must match earlier fits.", nameof(data));
         _nInputFeatures = p;
 
         if (Engine.GetType() == typeof(CpuEngine)
@@ -349,7 +351,7 @@ public class ExponentialDecaySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             double decayN = Math.Pow(_decayFactor, n);
             _effectiveN = decayN * _effectiveN + (1.0 - decayN) / (1.0 - _decayFactor);
 
-            double eps = isDouble ? 1e-10 : 1e-6;
+            double eps = 1e-10;
             double yVar = vars[p];
             for (int j = 0; j < p; j++)
             {
@@ -403,39 +405,42 @@ public class ExponentialDecaySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         int p = data.Columns;
         int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0)
+        if (k == 0)
             return result;
 
-        if (typeof(T) == typeof(double))
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
-            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
-            ref double srcRef = ref MemoryMarshal.GetReference(src);
-            ref double dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
+            for (int c = 0; c < k; c++)
             {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
             }
-        }
-        else
-        {
-            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
-            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
-            ref float srcRef = ref MemoryMarshal.GetReference(src);
-            ref float dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
-            {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
-            }
-        }
 
-        return result;
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

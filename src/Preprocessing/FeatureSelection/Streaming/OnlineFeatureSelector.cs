@@ -76,6 +76,8 @@ public class OnlineFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Initialize or update statistics
         int n = data.Rows;
         int p = data.Columns;
+        if (n != target.Length)
+            throw new ArgumentException("Target length must match rows in data.", nameof(target));
         _nInputFeatures = p;
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
@@ -241,7 +243,7 @@ public class OnlineFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 var targetSpan = target.AsSpan();
                 double rate = _learningRate;
                 double keep = 1.0 - rate;
-                double eps = isDouble ? 1e-10 : 1e-6;
+                double eps = 1e-10;
 
                 if (_sampleCount == 0)
                 {

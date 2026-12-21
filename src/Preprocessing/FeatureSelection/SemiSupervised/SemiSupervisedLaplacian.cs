@@ -304,9 +304,30 @@ public class SemiSupervisedLaplacian<T> : TransformerBase<T, Matrix<T>, Matrix<T
             }
             if (nLabeled > 0) yLabMean /= nLabeled;
             double yLabVar = 0.0;
+            double yMaxAbs = 0.0;
             for (int r = 0; r < n; r++)
             {
-                if (isLabeled[r]) { double dy = yVals[r] - yLabMean; yLabVar += dy * dy; }
+                if (isLabeled[r])
+                {
+                    double dy = yVals[r] - yLabMean;
+                    yLabVar += dy * dy;
+                    double ady = Math.Abs(dy);
+                    if (ady > yMaxAbs) yMaxAbs = ady;
+                }
+            }
+            double yNormScaled = 0.0;
+            if (yMaxAbs > 0.0)
+            {
+                double syyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    if (isLabeled[r])
+                    {
+                        double ys = (yVals[r] - yLabMean) / yMaxAbs;
+                        syyScaled += ys * ys;
+                    }
+                }
+                yNormScaled = Math.Sqrt(syyScaled);
             }
 
             double invTotalDeg = 1.0 / (totalDegree + 1e-10);
@@ -346,24 +367,39 @@ public class SemiSupervisedLaplacian<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
                 // Supervised score on labeled rows
                 double supScore = 0.0;
-                if (nLabeled > 0 && yLabVar > 1e-10)
+                if (nLabeled > 0 && yLabVar > 1e-10 && yMaxAbs > 0.0 && yNormScaled > 0.0)
                 {
                     double xLabMean = 0.0;
                     for (int r = 0; r < n; r++) if (isLabeled[r]) xLabMean += xMat[r * p + j];
                     xLabMean /= nLabeled;
-                    double xLabVar = 0.0, cov = 0.0;
+                    double xLabVar = 0.0;
+                    double xMaxAbs = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         if (isLabeled[r])
                         {
                             double dx = xMat[r * p + j] - xLabMean;
-                            double dy = yVals[r] - yLabMean;
                             xLabVar += dx * dx;
-                            cov += dx * dy;
+                            double adx = Math.Abs(dx);
+                            if (adx > xMaxAbs) xMaxAbs = adx;
                         }
                     }
-                    double denom = Math.Sqrt(xLabVar * yLabVar);
-                    if (denom > 1e-10) supScore = Math.Abs(cov / denom);
+                    if (xLabVar > 1e-10 && xMaxAbs > 0.0)
+                    {
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            if (isLabeled[r])
+                            {
+                                double xs = (xMat[r * p + j] - xLabMean) / xMaxAbs;
+                                double ys = (yVals[r] - yLabMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                        }
+                        double denom = Math.Sqrt(sxxScaled) * yNormScaled;
+                        if (denom > 0.0) supScore = Math.Abs(sxyScaled / denom);
+                    }
                 }
 
                 scores[j] = supScore * _alpha + (1.0 - lapScore) * (1.0 - _alpha);
@@ -414,18 +450,46 @@ public class SemiSupervisedLaplacian<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

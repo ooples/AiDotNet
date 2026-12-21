@@ -280,6 +280,12 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         try
         {
             ComputeAbsTargetCorrelationsCpuFast(data, target, n, p, scores);
+            bool isFloat = typeof(T) == typeof(float);
+            if (isFloat)
+            {
+                for (int j = 0; j < p; j++)
+                    scores[j] = (float)scores[j];
+            }
             Array.Clear(current, 0, p);
             Array.Clear(tabuUntil, 0, p);
             Array.Clear(importances, 0, p);
@@ -290,11 +296,12 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             {
                 int idx = indices[i];
                 current[idx] = 1;
-                currentSum += scores[idx];
+                currentSum = isFloat ? (float)(currentSum + scores[idx]) : currentSum + scores[idx];
             }
 
-            double invK = numToSelect > 0 ? 1.0 / numToSelect : 0.0;
-            double currentScore = currentSum * invK;
+            double currentScore = numToSelect > 0
+                ? (isFloat ? (float)currentSum / numToSelect : currentSum / numToSelect)
+                : 0.0;
             Array.Copy(current, best, p);
             double bestScore = currentScore;
 
@@ -318,11 +325,13 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     {
                         int r = selectedBuf[ri];
                         bool rTabu = tabuUntil[r] > iter;
-                        double baseSum = currentSum - scores[r];
+                        double baseSum = isFloat ? (float)((float)currentSum - (float)scores[r]) : currentSum - scores[r];
                         for (int ai = 0; ai < uCount; ai++)
                         {
                             int a = unselectedBuf[ai];
-                            double swapScore = (baseSum + scores[a]) * invK;
+                            double swapScore = isFloat
+                                ? (float)((float)baseSum + (float)scores[a]) / numToSelect
+                                : (baseSum + scores[a]) / numToSelect;
                             if ((!rTabu && tabuUntil[a] <= iter) || swapScore > bestScore)
                             {
                                 if (bestR < 0 || swapScore > bestMoveScore)
@@ -339,10 +348,17 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                     {
                         current[bestR] = 0;
                         current[bestA] = 1;
-                        currentSum = currentSum - scores[bestR] + scores[bestA];
+                        currentSum = 0.0;
+                        for (int j = 0; j < p; j++)
+                        {
+                            if (current[j] != 0)
+                                currentSum = isFloat ? (float)(currentSum + scores[j]) : currentSum + scores[j];
+                        }
                         tabuUntil[bestR] = iter + _tabuTenure;
                         tabuUntil[bestA] = iter + _tabuTenure;
-                        currentScore = bestMoveScore;
+                        currentScore = numToSelect > 0
+                            ? (isFloat ? (float)currentSum / numToSelect : currentSum / numToSelect)
+                            : 0.0;
 
                         if (currentScore > bestScore)
                         {
@@ -355,7 +371,7 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 for (int j = 0; j < p; j++)
                 {
                     if (current[j] != 0)
-                        importances[j] += currentScore;
+                        importances[j] = isFloat ? (float)(importances[j] + currentScore) : importances[j] + currentScore;
                 }
             }
 
@@ -408,72 +424,193 @@ public class TabuSearchSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     {
         var dataSpan = data.AsSpan();
         var targetSpan = target.AsSpan();
-        double yMean = 0.0, yVar = 0.0;
 
         if (typeof(T) == typeof(double))
         {
             ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
             ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
             yMean /= n;
-            for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
-            if (yVar <= 0.0) { Array.Clear(scores, 0, p); return; }
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
             for (int j = 0; j < p; j++)
             {
                 double xMean = 0.0;
-                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
                 xMean /= n;
-                double xVar = 0.0, cov = 0.0;
+
+                double xVar = 0.0, xMaxAbs = 0.0;
                 for (int r = 0; r < n; r++)
                 {
                     double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
-                    double dy = Unsafe.Add(ref tRef, r) - yMean;
-                    xVar += dx * dx; cov += dx * dy;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
                 }
-                double denom = Math.Sqrt(xVar * yVar);
-                scores[j] = denom > 0.0 ? Math.Abs(cov / denom) : 0.0;
+
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0))
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
             }
         }
         else
         {
             ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
             ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
             yMean /= n;
-            for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
-            if (yVar <= 0.0) { Array.Clear(scores, 0, p); return; }
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
             for (int j = 0; j < p; j++)
             {
                 double xMean = 0.0;
-                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
                 xMean /= n;
-                double xVar = 0.0, cov = 0.0;
+
+                double xVar = 0.0, xMaxAbs = 0.0;
                 for (int r = 0; r < n; r++)
                 {
                     double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
-                    double dy = Unsafe.Add(ref tRef, r) - yMean;
-                    xVar += dx * dx; cov += dx * dy;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
                 }
-                double denom = Math.Sqrt(xVar * yVar);
-                scores[j] = denom > 0.0 ? Math.Abs(cov / denom) : 0.0;
+
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0))
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
             }
         }
     }
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

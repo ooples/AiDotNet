@@ -145,11 +145,19 @@ public class BaseClassWave72HotpathTests
         double ticksToMs = 1000.0 / Stopwatch.Frequency;
         for (int i = 0; i < iters; i++)
         {
+#if NETCOREAPP3_0_OR_GREATER
             long b0 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long b0 = 0L;
+#endif
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
+#if NETCOREAPP3_0_OR_GREATER
             long b1 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long b1 = 0L;
+#endif
             times[i] = (t1 - t0) * ticksToMs;
             bytes[i] = b1 - b0;
         }

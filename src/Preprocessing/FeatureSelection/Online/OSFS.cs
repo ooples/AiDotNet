@@ -508,7 +508,7 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             double factor0 = factors[0];
             var bestCandidates = new List<int>();
             int maxWidth = p + 1;
-            double[] corrMat = ArrayPool<double>.Shared.Rent(maxWidth * maxWidth);
+            double[]? corrMat = null;
             int[] vars = ArrayPool<int>.Shared.Rent(maxWidth);
             int[] membersBuf = ArrayPool<int>.Shared.Rent(maxWidth);
             int[] othersBuf = ArrayPool<int>.Shared.Rent(maxWidth);
@@ -530,6 +530,16 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                         membersBuf[m] = bestCandidates[m];
 
                     int width = mCount + 1;
+                    int needed = checked(width * width);
+                    if (corrMat is null || corrMat.Length < needed)
+                    {
+                        if (corrMat is not null)
+                        {
+                            ArrayPool<double>.Shared.Return(corrMat);
+                            corrMat = null;
+                        }
+                        corrMat = ArrayPool<double>.Shared.Rent(needed);
+                    }
                     vars[0] = p;
                     for (int m = 0; m < mCount; m++)
                         vars[m + 1] = membersBuf[m];
@@ -567,7 +577,8 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             }
             finally
             {
-                ArrayPool<double>.Shared.Return(corrMat);
+                if (corrMat is not null)
+                    ArrayPool<double>.Shared.Return(corrMat);
                 ArrayPool<int>.Shared.Return(vars);
                 ArrayPool<int>.Shared.Return(membersBuf);
                 ArrayPool<int>.Shared.Return(othersBuf);
@@ -622,11 +633,10 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         }
 
         double scale = Math.Max(Math.Abs(colMax), Math.Abs(colMin));
-        double invScale = 1.0 / scale;
         double sum = 0.0;
         for (int r = 0; r < n; r++)
         {
-            double s = colBuf[r] * invScale;
+            double s = colBuf[r] / scale;
             colBuf[r] = s;
             sum += s;
         }
@@ -884,23 +894,42 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         int p = data.Columns;
         int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0)
+        if (k == 0)
             return result;
 
-        var srcSpan = data.AsSpan();
-        var dstSpan = result.AsWritableSpan();
-        ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
-        ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
-
-        for (int r = 0; r < n; r++)
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p;
-            int dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
-        }
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
 
-        return result;
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

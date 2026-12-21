@@ -311,12 +311,23 @@ public class KnockoffFilter<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
             }
             double invN = 1.0 / n;
             double yMean = ySum * invN;
-            double ySq = 0.0;
+            double yMaxAbs = 0.0;
             for (int i = 0; i < n; i++)
             {
                 double d = yCentered[i] - yMean;
                 yCentered[i] = d;
-                ySq += d * d;
+                double ad = Math.Abs(d);
+                if (ad > yMaxAbs) yMaxAbs = ad;
+            }
+            double ySq = 0.0;
+            if (yMaxAbs > 0.0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    double ds = yCentered[i] / yMaxAbs;
+                    yCentered[i] = ds;
+                    ySq += ds * ds;
+                }
             }
             double yNorm = Math.Sqrt(ySq);
             bool yValid = yNorm > 0.0;
@@ -648,39 +659,42 @@ public class KnockoffFilter<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         int p = data.Columns;
         int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0)
+        if (k == 0)
             return result;
 
-        if (typeof(T) == typeof(double))
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
-            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
-            ref double srcRef = ref MemoryMarshal.GetReference(src);
-            ref double dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
+            for (int c = 0; c < k; c++)
             {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
             }
-        }
-        else
-        {
-            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
-            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
-            ref float srcRef = ref MemoryMarshal.GetReference(src);
-            ref float dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
-            {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
-            }
-        }
 
-        return result;
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

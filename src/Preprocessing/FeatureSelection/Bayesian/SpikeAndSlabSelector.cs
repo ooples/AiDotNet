@@ -355,6 +355,8 @@ public class SpikeAndSlabSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             _inclusionProbabilities = probVec;
 
             int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (typeof(T) == typeof(float))
+                for (int j = 0; j < p; j++) gamma[j] = (float)gamma[j];
             int[] order = new int[p];
             for (int j = 0; j < p; j++) order[j] = j;
             Array.Sort(order, (a, b) =>
@@ -376,18 +378,46 @@ public class SpikeAndSlabSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

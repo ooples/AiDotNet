@@ -119,7 +119,7 @@ public class TrendFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixedCountF
     private void FitCpuFast(Matrix<T> data, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         double tMean = (n - 1) * 0.5;
         double tNorm = Math.Sqrt(n * ((double)n * n - 1.0) / 12.0);
         double invTNorm = 1.0 / tNorm;

@@ -260,7 +260,7 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
             double invN = 1.0 / n;
             var dataSpan = data.AsSpan();
             var targetSpan = target.AsSpan();
-            double yMean = 0.0, syy = 0.0;
+            double yMean = 0.0, yMax = 0.0, syyScaled = 0.0, yNorm = 0.0;
 
             if (typeof(T) == typeof(double))
             {
@@ -268,26 +268,63 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
                 ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
                 yMean *= invN;
-                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yDiff[r] = dy; syy += dy * dy; }
+                for (int r = 0; r < n; r++)
+                {
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    yDiff[r] = dy;
+                    double a = Math.Abs(dy);
+                    if (a > yMax) yMax = a;
+                }
+                if (yMax > 0.0)
+                {
+                    double invYMax = 1.0 / yMax;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ys = yDiff[r] * invYMax;
+                        yDiff[r] = ys;
+                        syyScaled += ys * ys;
+                    }
+                    yNorm = yMax * Math.Sqrt(syyScaled);
+                }
+                double sqrtSyyScaled = Math.Sqrt(syyScaled);
                 for (int j = 0; j < p; j++)
                 {
                     double xMean = 0.0;
                     for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
                     xMean *= invN;
                     int colOff = j * n;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMax = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
                         xDiff[colOff + r] = dx;
-                        sxx += dx * dx;
-                        sxy += dx * yDiff[r];
+                        double a = Math.Abs(dx);
+                        if (a > xMax) xMax = a;
                     }
-                    if (sxx > 1e-10 && syy > 1e-10)
+                    if (xMax > 0.0 && yMax > 0.0)
                     {
-                        double invD = 1.0 / Math.Sqrt(sxx * syy);
-                        invDenom[j] = invD;
-                        origCorr[j] = Math.Abs(sxy * invD);
+                        double invXMax = 1.0 / xMax;
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double xs = xDiff[colOff + r] * invXMax;
+                            xDiff[colOff + r] = xs;
+                            sxxScaled += xs * xs;
+                            sxyScaled += xs * yDiff[r];
+                        }
+                        double sqrtSxxScaled = Math.Sqrt(sxxScaled);
+                        double xNorm = xMax * sqrtSxxScaled;
+                        if (xNorm * yNorm > 1e-10)
+                        {
+                            double invD = 1.0 / (sqrtSxxScaled * sqrtSyyScaled);
+                            invDenom[j] = invD;
+                            origCorr[j] = Math.Abs(sxyScaled * invD);
+                        }
+                        else
+                        {
+                            invDenom[j] = 0.0;
+                            origCorr[j] = 0.0;
+                        }
                     }
                     else
                     {
@@ -302,26 +339,63 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
                 ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
                 yMean *= invN;
-                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yDiff[r] = dy; syy += dy * dy; }
+                for (int r = 0; r < n; r++)
+                {
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    yDiff[r] = dy;
+                    double a = Math.Abs(dy);
+                    if (a > yMax) yMax = a;
+                }
+                if (yMax > 0.0)
+                {
+                    double invYMax = 1.0 / yMax;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ys = yDiff[r] * invYMax;
+                        yDiff[r] = ys;
+                        syyScaled += ys * ys;
+                    }
+                    yNorm = yMax * Math.Sqrt(syyScaled);
+                }
+                double sqrtSyyScaled = Math.Sqrt(syyScaled);
                 for (int j = 0; j < p; j++)
                 {
                     double xMean = 0.0;
                     for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
                     xMean *= invN;
                     int colOff = j * n;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMax = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
                         xDiff[colOff + r] = dx;
-                        sxx += dx * dx;
-                        sxy += dx * yDiff[r];
+                        double a = Math.Abs(dx);
+                        if (a > xMax) xMax = a;
                     }
-                    if (sxx > 1e-10 && syy > 1e-10)
+                    if (xMax > 0.0 && yMax > 0.0)
                     {
-                        double invD = 1.0 / Math.Sqrt(sxx * syy);
-                        invDenom[j] = invD;
-                        origCorr[j] = Math.Abs(sxy * invD);
+                        double invXMax = 1.0 / xMax;
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double xs = xDiff[colOff + r] * invXMax;
+                            xDiff[colOff + r] = xs;
+                            sxxScaled += xs * xs;
+                            sxyScaled += xs * yDiff[r];
+                        }
+                        double sqrtSxxScaled = Math.Sqrt(sxxScaled);
+                        double xNorm = xMax * sqrtSxxScaled;
+                        if (xNorm * yNorm > 1e-10)
+                        {
+                            double invD = 1.0 / (sqrtSxxScaled * sqrtSyyScaled);
+                            invDenom[j] = invD;
+                            origCorr[j] = Math.Abs(sxyScaled * invD);
+                        }
+                        else
+                        {
+                            invDenom[j] = 0.0;
+                            origCorr[j] = 0.0;
+                        }
                     }
                     else
                     {
@@ -426,18 +500,46 @@ public class BorutaFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervised
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

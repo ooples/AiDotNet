@@ -127,7 +127,7 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         int paddedN = (n % 2 == 1) ? n + 1 : n;
         int width = p + 1;
         double invSqrt2 = 1.0 / Math.Sqrt(2.0);
@@ -264,13 +264,24 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
         yMean *= invM;
 
         double syy = 0.0;
+        double yMaxAbs = 0.0;
         for (int i = 0; i < m; i++)
         {
             double dy = cols[yOff + i] - yMean;
             syy += dy * dy;
+            double ady = Math.Abs(dy);
+            if (ady > yMaxAbs) yMaxAbs = ady;
         }
-        if (syy <= eps)
+        if (!(syy > eps) || !(yMaxAbs > 0.0))
             return;
+
+        double yScaledSumSq = 0.0;
+        for (int i = 0; i < m; i++)
+        {
+            double dys = (cols[yOff + i] - yMean) / yMaxAbs;
+            yScaledSumSq += dys * dys;
+        }
+        double yScaledNorm = Math.Sqrt(yScaledSumSq);
 
         for (int j = 0; j < p; j++)
         {
@@ -280,17 +291,26 @@ public class WaveletCoefficientSelector<T> : TransformerBase<T, Matrix<T>, Matri
                 xMean += cols[xOff + i];
             xMean *= invM;
 
-            double sxx = 0.0, sxy = 0.0;
+            double sxx = 0.0;
+            double xMaxAbs = 0.0;
             for (int i = 0; i < m; i++)
             {
                 double dx = cols[xOff + i] - xMean;
-                double dy = cols[yOff + i] - yMean;
                 sxx += dx * dx;
-                sxy += dx * dy;
+                double adx = Math.Abs(dx);
+                if (adx > xMaxAbs) xMaxAbs = adx;
             }
-            if (sxx > eps)
+            if (sxx > eps && xMaxAbs > 0.0)
             {
-                totalScore[j] += Math.Abs(sxy / Math.Sqrt(sxx * syy));
+                double xScaledSumSq = 0.0, sxyScaled = 0.0;
+                for (int i = 0; i < m; i++)
+                {
+                    double dxs = (cols[xOff + i] - xMean) / xMaxAbs;
+                    double dys = (cols[yOff + i] - yMean) / yMaxAbs;
+                    xScaledSumSq += dxs * dxs;
+                    sxyScaled += dxs * dys;
+                }
+                totalScore[j] += Math.Abs((sxyScaled / Math.Sqrt(xScaledSumSq)) / yScaledNorm);
             }
         }
     }

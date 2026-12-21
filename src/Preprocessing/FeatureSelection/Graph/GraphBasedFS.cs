@@ -294,19 +294,32 @@ public class GraphBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                 for (int i = 0; i < n; i++) { yCentered[i] = ySpan[i]; ySum += ySpan[i]; }
             }
             double yMean = ySum / n;
-            double ySq = 0.0;
+            double yMax = 0.0;
             for (int i = 0; i < n; i++)
             {
                 double d = yCentered[i] - yMean;
                 yCentered[i] = d;
-                ySq += d * d;
+                double a = Math.Abs(d);
+                if (a > yMax) yMax = a;
             }
-            double yNorm = Math.Sqrt(ySq);
-            bool yValid = yNorm > 0.0;
-            if (yValid)
+            bool yValid = false;
+            if (yMax > 0.0)
             {
-                double invY = 1.0 / yNorm;
-                for (int i = 0; i < n; i++) yCentered[i] *= invY;
+                double invYMax = 1.0 / yMax;
+                double ySq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double ys = yCentered[i] * invYMax;
+                    yCentered[i] = ys;
+                    ySq += ys * ys;
+                }
+                double yNorm = Math.Sqrt(ySq);
+                if (yNorm > 0.0)
+                {
+                    yValid = true;
+                    double invY = 1.0 / yNorm;
+                    for (int i = 0; i < n; i++) yCentered[i] *= invY;
+                }
             }
 
             ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
@@ -326,26 +339,43 @@ public class GraphBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                     sum += v;
                 }
                 double mean = sum * invN;
-                double sq = 0.0;
+                double xMax = 0.0;
                 for (int i = 0; i < n; i++)
                 {
                     double d = xNorm[colOff + i] - mean;
                     xNorm[colOff + i] = d;
-                    sq += d * d;
+                    double a = Math.Abs(d);
+                    if (a > xMax) xMax = a;
                 }
-                double norm = Math.Sqrt(sq);
-                if (norm > 0.0)
+                if (xMax > 0.0)
                 {
-                    colValid[j] = true;
-                    double invNorm = 1.0 / norm;
-                    double dotY = 0.0;
+                    double invXMax = 1.0 / xMax;
+                    double sq = 0.0;
                     for (int i = 0; i < n; i++)
                     {
-                        double u = xNorm[colOff + i] * invNorm;
-                        xNorm[colOff + i] = u;
-                        if (yValid) dotY += u * yCentered[i];
+                        double xs = xNorm[colOff + i] * invXMax;
+                        xNorm[colOff + i] = xs;
+                        sq += xs * xs;
                     }
-                    targetCorr[j] = yValid ? Math.Abs(dotY) : 0.0;
+                    double norm = Math.Sqrt(sq);
+                    if (norm > 0.0)
+                    {
+                        colValid[j] = true;
+                        double invNorm = 1.0 / norm;
+                        double dotY = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = xNorm[colOff + i] * invNorm;
+                            xNorm[colOff + i] = u;
+                            if (yValid) dotY += u * yCentered[i];
+                        }
+                        targetCorr[j] = yValid ? Math.Abs(dotY) : 0.0;
+                    }
+                    else
+                    {
+                        colValid[j] = false;
+                        targetCorr[j] = 0.0;
+                    }
                 }
                 else
                 {
@@ -610,39 +640,42 @@ public class GraphBasedFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         int p = data.Columns;
         int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0)
+        if (k == 0)
             return result;
 
-        if (typeof(T) == typeof(double))
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
-            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
-            ref double srcRef = ref MemoryMarshal.GetReference(src);
-            ref double dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
+            for (int c = 0; c < k; c++)
             {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
             }
-        }
-        else
-        {
-            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
-            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
-            ref float srcRef = ref MemoryMarshal.GetReference(src);
-            ref float dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
-            {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
-            }
-        }
 
-        return result;
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

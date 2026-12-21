@@ -111,7 +111,7 @@ public class MaximalInformation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     private void FitCpuFast(Matrix<T> data, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         int nBins = _nBins;
         int lastBin = nBins - 1;
         double invN = 1.0 / n;

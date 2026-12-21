@@ -273,14 +273,13 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                             if (a > scale) scale = a;
                         }
                         if (!(scale > 0.0)) scale = 1.0;
-                        double invScale = 1.0 / scale;
-                        double epsOverS = Eps * invScale;
-                        double epsOverS2 = epsOverS * invScale;
+                        double epsOverS = Eps / scale;
+                        double epsOverS2 = epsOverS / scale;
 
                         double sumPos = 0.0, sumNeg = 0.0;
                         for (int r = 0; r < n; r++)
                         {
-                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            double u = Unsafe.Add(ref dRef, r * p + j) / scale;
                             if (isPos[r]) sumPos += u; else sumNeg += u;
                         }
                         double meanPos = sumPos * invCountPos;
@@ -289,7 +288,7 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         double sqPos = 0.0, sqNeg = 0.0;
                         for (int r = 0; r < n; r++)
                         {
-                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            double u = Unsafe.Add(ref dRef, r * p + j) / scale;
                             if (isPos[r]) { double d = u - meanPos; sqPos += d * d; }
                             else { double d = u - meanNeg; sqNeg += d * d; }
                         }
@@ -316,14 +315,13 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                             if (a > scale) scale = a;
                         }
                         if (!(scale > 0.0)) scale = 1.0;
-                        double invScale = 1.0 / scale;
-                        double epsOverS = Eps * invScale;
-                        double epsOverS2 = epsOverS * invScale;
+                        double epsOverS = Eps / scale;
+                        double epsOverS2 = epsOverS / scale;
 
                         double sumPos = 0.0, sumNeg = 0.0;
                         for (int r = 0; r < n; r++)
                         {
-                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            double u = Unsafe.Add(ref dRef, r * p + j) / scale;
                             if (isPos[r]) sumPos += u; else sumNeg += u;
                         }
                         double meanPos = sumPos * invCountPos;
@@ -332,7 +330,7 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
                         double sqPos = 0.0, sqNeg = 0.0;
                         for (int r = 0; r < n; r++)
                         {
-                            double u = Unsafe.Add(ref dRef, r * p + j) * invScale;
+                            double u = Unsafe.Add(ref dRef, r * p + j) / scale;
                             if (isPos[r]) { double d = u - meanPos; sqPos += d * d; }
                             else { double d = u - meanNeg; sqNeg += d * d; }
                         }
@@ -369,14 +367,32 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
             int[] qualBuf = ArrayPool<int>.Shared.Rent(p);
             try
             {
-                for (int j = 0; j < p; j++)
-                    if (posteriors[j] >= _threshold) qualBuf[qualifying++] = j;
-
-                Array.Sort(qualBuf, 0, qualifying, Comparer<int>.Create((a, b) =>
+                if (typeof(T) == typeof(double))
                 {
-                    int cmp = posteriors[b].CompareTo(posteriors[a]);
-                    return cmp != 0 ? cmp : a.CompareTo(b);
-                }));
+                    double thresh = _threshold;
+                    for (int j = 0; j < p; j++)
+                        if (posteriors[j] >= thresh) qualBuf[qualifying++] = j;
+
+                    Array.Sort(qualBuf, 0, qualifying, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = posteriors[b].CompareTo(posteriors[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                }
+                else
+                {
+                    float thresh = (float)_threshold;
+                    for (int j = 0; j < p; j++)
+                        if ((float)posteriors[j] >= thresh) qualBuf[qualifying++] = j;
+
+                    Array.Sort(qualBuf, 0, qualifying, Comparer<int>.Create((a, b) =>
+                    {
+                        float pb = (float)posteriors[b];
+                        float pa = (float)posteriors[a];
+                        int cmp = pb.CompareTo(pa);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                }
 
                 int take = Math.Min(_nFeaturesToSelect, qualifying);
                 var selected = new int[take];
@@ -400,18 +416,46 @@ public class BayesianFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

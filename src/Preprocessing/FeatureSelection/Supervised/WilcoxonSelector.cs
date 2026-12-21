@@ -114,7 +114,7 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         var targetSpan = target.AsSpan();
         var dataSpan = data.AsSpan();
 

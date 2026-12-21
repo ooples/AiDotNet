@@ -160,39 +160,9 @@ public class FuzzyRoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         {
             bool isDouble = typeof(T) == typeof(double);
             var dataSpan = data.AsSpan();
-            var targetSpan = target.AsSpan();
-
-            // Map target values to class IDs
-            var classMap = new Dictionary<double, int>();
-            int nextClass = 0;
-            if (isDouble)
-            {
-                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double v = Unsafe.Add(ref ySpan, i);
-                    if (!classMap.TryGetValue(v, out int cid))
-                    {
-                        cid = nextClass++;
-                        classMap[v] = cid;
-                    }
-                    classId[i] = cid;
-                }
-            }
-            else
-            {
-                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++)
-                {
-                    double v = Unsafe.Add(ref ySpan, i);
-                    if (!classMap.TryGetValue(v, out int cid))
-                    {
-                        cid = nextClass++;
-                        classMap[v] = cid;
-                    }
-                    classId[i] = cid;
-                }
-            }
+            // Map target values to class IDs using the same normalization as the fallback
+            int[] normalizedClasses = FilterStatisticTensorOps.ClassIndex(target, out _);
+            Array.Copy(normalizedClasses, classId, n);
 
             // Range-scale each feature column into column-major scaledCols [p, n]
             for (int j = 0; j < p; j++)
@@ -223,6 +193,14 @@ public class FuzzyRoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     }
                 }
                 double range = max - min;
+                if (double.IsInfinity(range) && !double.IsInfinity(min) && !double.IsInfinity(max))
+                {
+                    for (int i = 0; i < n; i++)
+                        scaledCols[colOff + i] *= 0.5;
+                    min *= 0.5;
+                    max *= 0.5;
+                    range = max - min;
+                }
                 if (range > 1e-10)
                 {
                     for (int i = 0; i < n; i++)

@@ -73,7 +73,10 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         int n = data.Rows;
         int p = data.Columns;
 
+        const long MaxDenseWorkspaceElements = 4_194_304L;
         if (n > 0 && p > 0
+            && (long)p * (p + 1) <= MaxDenseWorkspaceElements
+            && (long)p * n <= int.MaxValue
             && Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null
@@ -323,7 +326,7 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         {
             var dataSpan = data.AsSpan();
             var targetSpan = target.AsSpan();
-            double ySum = 0.0, yty = 0.0;
+            double ySum = 0.0;
 
             if (typeof(T) == typeof(double))
             {
@@ -334,7 +337,6 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                     double yv = Unsafe.Add(ref tRef, r);
                     yVals[r] = yv;
                     ySum += yv;
-                    yty += yv * yv;
                 }
                 for (int j = 0; j < p; j++)
                 {
@@ -352,7 +354,6 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                     double yv = Unsafe.Add(ref tRef, r);
                     yVals[r] = yv;
                     ySum += yv;
-                    yty += yv * yv;
                 }
                 for (int j = 0; j < p; j++)
                 {
@@ -403,7 +404,7 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                     if (inParents[j]) continue;
                     Array.Copy(parents, testParents, parentCount);
                     testParents[parentCount] = j;
-                    double score = ComputeBicFromGram(gram, xty, yty, testParents, parentCount + 1, p, n, logN, _penaltyDiscount, aug, beta);
+                    double score = ComputeBicFromGram(gram, xty, xCols, yVals, testParents, parentCount + 1, p, n, logN, _penaltyDiscount, aug, beta);
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -441,7 +442,7 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                         int w = 0;
                         for (int m = 0; m < parentCount; m++)
                             if (m != idx) testParents[w++] = parents[m];
-                        score = ComputeBicFromGram(gram, xty, yty, testParents, k, p, n, logN, _penaltyDiscount, aug, beta);
+                        score = ComputeBicFromGram(gram, xty, xCols, yVals, testParents, k, p, n, logN, _penaltyDiscount, aug, beta);
                     }
 
                     if (score > bestScore)
@@ -511,7 +512,7 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
     }
 
     private static double ComputeBicFromGram(
-        double[] gram, double[] xty, double yty, int[] subset, int k, int p, int n, double logN, double penaltyDiscount,
+        double[] gram, double[] xty, double[] xCols, double[] yVals, int[] subset, int k, int p, int n, double logN, double penaltyDiscount,
         double[] aug, double[] beta)
     {
         int stride = k + 1;
@@ -570,37 +571,61 @@ public class GES_Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             beta[i] = Math.Abs(diag) > 1e-10 ? s / diag : s;
         }
 
-        double rss = yty;
-        for (int i = 0; i < k; i++)
+        double rss = 0.0;
+        for (int r = 0; r < n; r++)
         {
-            double bi = beta[i];
-            int fi = subset[i];
-            rss -= 2.0 * bi * xty[fi];
-            int gRow = fi * p;
-            double q = 0.0;
-            for (int j = 0; j < k; j++)
-                q += beta[j] * gram[gRow + subset[j]];
-            rss += bi * q;
+            double pred = 0.0;
+            for (int i = 0; i < k; i++)
+                pred += beta[i] * xCols[subset[i] * n + r];
+            double err = yVals[r] - pred;
+            rss += err * err;
         }
-        if (rss < 0.0) rss = 0.0;
 
         return -n * Math.Log(rss / n + 1e-10) - penaltyDiscount * (k + 1) * logN;
     }
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

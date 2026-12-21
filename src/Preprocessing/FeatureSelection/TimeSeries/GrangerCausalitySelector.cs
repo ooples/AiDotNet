@@ -151,7 +151,7 @@ public class GrangerCausalitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         try
         {
             bool isDouble = typeof(T) == typeof(double);
-            double eps = isDouble ? 1e-10 : 1e-6;
+            double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
             var targetSpan = target.AsSpan();
             if (isDouble)
             {

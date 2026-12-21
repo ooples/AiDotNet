@@ -71,6 +71,36 @@ public class BaseClassWave65HotpathTests
             Assert.True(Math.Abs(expected[i] - actual[i]) <= tol,
                 $"Vector mismatch at {i}: expected={expected[i]}, actual={actual[i]}");
     }
+    private static void AssertMatrixEqual(Matrix<float> expected, Matrix<float> actual, float tol)
+    {
+        Assert.Equal(expected.Rows, actual.Rows);
+        Assert.Equal(expected.Columns, actual.Columns);
+        for (int r = 0; r < expected.Rows; r++)
+            for (int c = 0; c < expected.Columns; c++)
+                Assert.True(Math.Abs(expected[r, c] - actual[r, c]) <= tol,
+                    $"Matrix mismatch at ({r},{c}): expected={expected[r, c]}, actual={actual[r, c]}");
+    }
+
+    private static void AssertVectorEqual(Vector<float>? expected, Vector<float>? actual, float tol)
+    {
+        Assert.NotNull(expected);
+        Assert.NotNull(actual);
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= tol,
+                $"Vector mismatch at {i}: expected={expected[i]}, actual={actual[i]}");
+    }
+
+    private static void AssertSelectedColumnsEqual(Matrix<float> input, int[]? selectedIndices, Matrix<float> output)
+    {
+        Assert.NotNull(selectedIndices);
+        Assert.Equal(input.Rows, output.Rows);
+        Assert.Equal(selectedIndices.Length, output.Columns);
+        for (int r = 0; r < output.Rows; r++)
+            for (int c = 0; c < output.Columns; c++)
+                Assert.Equal(input[r, selectedIndices[c]], output[r, c]);
+    }
+
 
     [Fact]
     public void BatAlgorithm_Parity_And_TapeFallback()
@@ -93,8 +123,17 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 102);
         var fastF = new BatAlgorithm<float>(nFeaturesToSelect: 4, populationSize: 10, maxIterations: 10, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new BatAlgorithm<float>(nFeaturesToSelect: 4, populationSize: 10, maxIterations: 10, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.FeatureScores, fastF.FeatureScores, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -118,8 +157,17 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 104);
         var fastF = new CuckooSearch<float>(nFeaturesToSelect: 4, populationSize: 10, maxIterations: 10, discoveryRate: 0.25, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new CuckooSearch<float>(nFeaturesToSelect: 4, populationSize: 10, maxIterations: 10, discoveryRate: 0.25, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.FeatureScores, fastF.FeatureScores, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -144,8 +192,18 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 106);
         var fastF = new AntColonyOptimization<float>(nFeaturesToSelect: 4, nAnts: 8, nIterations: 8, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new AntColonyOptimization<float>(nFeaturesToSelect: 4, nAnts: 8, nIterations: 8, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.FeatureScores, fastF.FeatureScores, 1e-4f);
+        AssertVectorEqual(tapeF.Pheromones, fastF.Pheromones, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -169,8 +227,17 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 108);
         var fastF = new TabuSearchSelector<float>(nFeaturesToSelect: 4, tabuTenure: 4, nIterations: 25, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new TabuSearchSelector<float>(nFeaturesToSelect: 4, tabuTenure: 4, nIterations: 25, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.FeatureImportances, fastF.FeatureImportances, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -201,8 +268,23 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 110);
         var fastF = new NSGAIISelector<float>(maxFeatures: 4, populationSize: 12, nGenerations: 6);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.InRange(outF.Columns, 1, 4);
+        Assert.NotNull(fastF.SelectedIndices);
+        Assert.NotNull(fastF.FeatureImportances);
+        Assert.Equal(12, fastF.FeatureImportances.Length);
+        Assert.InRange(fastF.SelectedIndices.Length, 1, 4);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
+
+        var tapeF = new NSGAIISelector<float>(maxFeatures: 4, populationSize: 12, nGenerations: 6);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+        Assert.NotNull(tapeF.SelectedIndices);
+        Assert.NotNull(tapeF.FeatureImportances);
+        Assert.Equal(12, tapeF.FeatureImportances.Length);
+        Assert.InRange(tapeF.SelectedIndices.Length, 1, 4);
+        AssertSelectedColumnsEqual(xf, tapeF.SelectedIndices, tapeOutF);
     }
 
     [Fact]
@@ -233,8 +315,23 @@ public class BaseClassWave65HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 112);
         var fastF = new SPEAIISelector<float>(nFeaturesToSelect: 4, populationSize: 12, archiveSize: 6, nGenerations: 6);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.InRange(outF.Columns, 1, 4);
+        Assert.NotNull(fastF.SelectedIndices);
+        Assert.NotNull(fastF.FeatureImportances);
+        Assert.Equal(12, fastF.FeatureImportances.Length);
+        Assert.InRange(fastF.SelectedIndices.Length, 1, 4);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
+
+        var tapeF = new SPEAIISelector<float>(nFeaturesToSelect: 4, populationSize: 12, archiveSize: 6, nGenerations: 6);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+        Assert.NotNull(tapeF.SelectedIndices);
+        Assert.NotNull(tapeF.FeatureImportances);
+        Assert.Equal(12, tapeF.FeatureImportances.Length);
+        Assert.InRange(tapeF.SelectedIndices.Length, 1, 4);
+        AssertSelectedColumnsEqual(xf, tapeF.SelectedIndices, tapeOutF);
     }
 
     private void Bench(string name, Action action)
@@ -247,11 +344,19 @@ public class BaseClassWave65HotpathTests
         long[] allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
+#if NETCOREAPP3_0_OR_GREATER
             long a0 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a0 = 0L;
+#endif
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
+#if NETCOREAPP3_0_OR_GREATER
             long a1 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a1 = 0L;
+#endif
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = a1 - a0;
         }

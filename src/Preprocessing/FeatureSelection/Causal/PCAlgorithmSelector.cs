@@ -412,7 +412,9 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         bool isDouble = typeof(T) == typeof(double);
         // Column-major flat array [totalVars, n] + precomputed column sums & Gram matrix G[a, b] = sum_k X[a, k] * X[b, k]
         double[] cols = ArrayPool<double>.Shared.Rent(Math.Max(1, totalVars * n));
+        double[] centeredCols = ArrayPool<double>.Shared.Rent(Math.Max(1, totalVars * n));
         double[] colSums = ArrayPool<double>.Shared.Rent(totalVars);
+        double[] colVars = ArrayPool<double>.Shared.Rent(totalVars);
         double[] gram = ArrayPool<double>.Shared.Rent(totalVars * totalVars);
         double[] corrMat = ArrayPool<double>.Shared.Rent(totalVars * totalVars);
         int[] nbrBuf = ArrayPool<int>.Shared.Rent(totalVars);
@@ -500,17 +502,30 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
             for (int a = 0; a < totalVars; a++)
             {
+                int offA = a * n;
                 double meanA = colSums[a] * invN;
-                double varA = gram[a * totalVars + a] - colSums[a] * meanA;
-                if (varA < 0.0) varA = 0.0;
+                double varA = 0.0;
+                for (int k = 0; k < n; k++)
+                {
+                    double d = cols[offA + k] - meanA;
+                    centeredCols[offA + k] = d;
+                    varA += d * d;
+                }
+                colVars[a] = varA;
+            }
+
+            for (int a = 0; a < totalVars; a++)
+            {
+                int offA = a * n;
+                double sqrtVarA = Math.Sqrt(colVars[a]);
                 corrMat[a * totalVars + a] = 1.0;
                 for (int b = a + 1; b < totalVars; b++)
                 {
-                    double meanB = colSums[b] * invN;
-                    double varB = gram[b * totalVars + b] - colSums[b] * meanB;
-                    if (varB < 0.0) varB = 0.0;
-                    double cov = gram[a * totalVars + b] - colSums[a] * meanB;
-                    double r = cov / (Math.Sqrt(varA * varB) + 1e-10);
+                    int offB = b * n;
+                    double cov = 0.0;
+                    for (int k = 0; k < n; k++)
+                        cov += centeredCols[offA + k] * centeredCols[offB + k];
+                    double r = cov / (sqrtVarA * Math.Sqrt(colVars[b]) + 1e-10);
                     corrMat[a * totalVars + b] = r;
                     corrMat[b * totalVars + a] = r;
                 }
@@ -609,7 +624,9 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         finally
         {
             ArrayPool<double>.Shared.Return(cols);
+            ArrayPool<double>.Shared.Return(centeredCols);
             ArrayPool<double>.Shared.Return(colSums);
+            ArrayPool<double>.Shared.Return(colVars);
             ArrayPool<double>.Shared.Return(gram);
             ArrayPool<double>.Shared.Return(corrMat);
             ArrayPool<int>.Shared.Return(nbrBuf);
@@ -747,39 +764,42 @@ public class PCAlgorithmSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         int p = data.Columns;
         int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0)
+        if (k == 0)
             return result;
 
-        if (typeof(T) == typeof(double))
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
-            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
-            ref double srcRef = ref MemoryMarshal.GetReference(src);
-            ref double dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
+            for (int c = 0; c < k; c++)
             {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
             }
-        }
-        else
-        {
-            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
-            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
-            ref float srcRef = ref MemoryMarshal.GetReference(src);
-            ref float dstRef = ref MemoryMarshal.GetReference(dst);
-            for (int i = 0; i < n; i++)
-            {
-                int sRow = i * p;
-                int dRow = i * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
-            }
-        }
 
-        return result;
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

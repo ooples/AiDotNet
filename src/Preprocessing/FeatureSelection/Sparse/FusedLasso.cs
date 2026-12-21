@@ -173,6 +173,7 @@ public class FusedLasso<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         try
         {
             bool isDouble = typeof(T) == typeof(double);
+            double minStd = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
             var dataSpan = data.AsSpan();
             var targetSpan = target.AsSpan();
             double invN = 1.0 / n;
@@ -203,7 +204,7 @@ public class FusedLasso<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                         varSum += d * d;
                     }
                     double std = Math.Sqrt(varSum * invN);
-                    if (std > 1e-10)
+                    if (std >= minStd)
                     {
                         double invStd = 1.0 / std;
                         int colOff = j * n;
@@ -238,7 +239,7 @@ public class FusedLasso<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
                         varSum += d * d;
                     }
                     double std = Math.Sqrt(varSum * invN);
-                    if (std > 1e-6)
+                    if (std >= minStd)
                     {
                         double invStd = 1.0 / std;
                         int colOff = j * n;

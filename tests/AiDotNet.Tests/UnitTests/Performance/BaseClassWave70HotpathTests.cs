@@ -75,6 +75,36 @@ public class BaseClassWave70HotpathTests
             Assert.True(Math.Abs(expected[i] - actual[i]) <= tol,
                 $"Vector mismatch at {i}: expected={expected[i]}, actual={actual[i]}");
     }
+    private static void AssertMatrixEqual(Matrix<float> expected, Matrix<float> actual, float tol)
+    {
+        Assert.Equal(expected.Rows, actual.Rows);
+        Assert.Equal(expected.Columns, actual.Columns);
+        for (int r = 0; r < expected.Rows; r++)
+            for (int c = 0; c < expected.Columns; c++)
+                Assert.True(Math.Abs(expected[r, c] - actual[r, c]) <= tol,
+                    $"Matrix mismatch at ({r},{c}): expected={expected[r, c]}, actual={actual[r, c]}");
+    }
+
+    private static void AssertVectorEqual(Vector<float>? expected, Vector<float>? actual, float tol)
+    {
+        Assert.NotNull(expected);
+        Assert.NotNull(actual);
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= tol,
+                $"Vector mismatch at {i}: expected={expected[i]}, actual={actual[i]}");
+    }
+
+    private static void AssertSelectedColumnsEqual(Matrix<float> input, int[]? selectedIndices, Matrix<float> output)
+    {
+        Assert.NotNull(selectedIndices);
+        Assert.Equal(input.Rows, output.Rows);
+        Assert.Equal(selectedIndices.Length, output.Columns);
+        for (int r = 0; r < output.Rows; r++)
+            for (int c = 0; c < output.Columns; c++)
+                Assert.Equal(input[r, selectedIndices[c]], output[r, c]);
+    }
+
 
     [Fact]
     public void SalpSwarm_Parity_And_TapeFallback()
@@ -97,8 +127,17 @@ public class BaseClassWave70HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 602);
         var fastF = new SalpSwarm<float>(nFeaturesToSelect: 4, populationSize: 10, nIterations: 10, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new SalpSwarm<float>(nFeaturesToSelect: 4, populationSize: 10, nIterations: 10, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.FeatureScores, fastF.FeatureScores, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -122,8 +161,17 @@ public class BaseClassWave70HotpathTests
         var (xf, yf) = CreateDataFloat(60, 12, 604);
         var fastF = new AntColonySelector<float>(nFeaturesToSelect: 4, nAnts: 8, nIterations: 8, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new AntColonySelector<float>(nFeaturesToSelect: 4, nAnts: 8, nIterations: 8, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.Pheromones, fastF.Pheromones, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -150,8 +198,21 @@ public class BaseClassWave70HotpathTests
         var (xf, yf) = CreateDataFloat(80, 12, 606);
         var fastF = new ThompsonSamplingSelector<float>(nFeaturesToSelect: 4, nIterations: 30, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(80, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new ThompsonSamplingSelector<float>(nFeaturesToSelect: 4, nIterations: 30, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        Assert.NotNull(tapeF.PosteriorMeans);
+        Assert.NotNull(fastF.PosteriorMeans);
+        Assert.Equal(tapeF.PosteriorMeans.Length, fastF.PosteriorMeans.Length);
+        for (int i = 0; i < tapeF.PosteriorMeans.Length; i++)
+            Assert.True(Math.Abs(tapeF.PosteriorMeans[i] - fastF.PosteriorMeans[i]) <= 1e-5f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -175,8 +236,17 @@ public class BaseClassWave70HotpathTests
         var (xf, yf) = CreateDataFloat(60, 10, 608);
         var fastF = new GradientBoostingImportance<float>(nFeaturesToSelect: 4, nEstimators: 10, maxDepth: 3, randomState: 77);
         var outF = fastF.FitTransform(xf, yf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new GradientBoostingImportance<float>(nFeaturesToSelect: 4, nEstimators: 10, maxDepth: 3, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.Importances, fastF.Importances, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -200,8 +270,17 @@ public class BaseClassWave70HotpathTests
         var (xf, _) = CreateDataFloat(60, 10, 610);
         var fastF = new LyapunovSelector<float>(nFeaturesToSelect: 4, embeddingDimension: 3, delay: 1);
         var outF = fastF.FitTransform(xf);
-        Assert.Equal(60, outF.Rows);
-        Assert.Equal(4, outF.Columns);
+        var tapeF = new LyapunovSelector<float>(nFeaturesToSelect: 4, embeddingDimension: 3, delay: 1);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        AssertVectorEqual(tapeF.LyapunovValues, fastF.LyapunovValues, 1e-4f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     [Fact]
@@ -228,6 +307,19 @@ public class BaseClassWave70HotpathTests
         var outF = fastF.FitTransform(xf, yf);
         Assert.Equal(60, outF.Rows);
         Assert.InRange(outF.Columns, 1, 10);
+
+        var tapeF = new BioBorutaFloat(maxIterations: 12, pValue: 0.05, randomState: 77);
+        Matrix<float> tapeOutF;
+        using (new GradientTape<float>())
+        {
+            tapeOutF = tapeF.FitTransform(xf, yf);
+        }
+
+        Assert.Equal(tapeF.SelectedIndices, fastF.SelectedIndices);
+        Assert.Equal(tapeF.Decisions, fastF.Decisions);
+        AssertVectorEqual(tapeF.Importances, fastF.Importances, 1e-5f);
+        AssertMatrixEqual(tapeOutF, outF, 1e-6f);
+        AssertSelectedColumnsEqual(xf, fastF.SelectedIndices, outF);
     }
 
     private void Bench(string name, Action action)
@@ -240,11 +332,19 @@ public class BaseClassWave70HotpathTests
         long[] allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
+#if NETCOREAPP3_0_OR_GREATER
             long a0 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a0 = 0L;
+#endif
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
+#if NETCOREAPP3_0_OR_GREATER
             long a1 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a1 = 0L;
+#endif
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = a1 - a0;
         }

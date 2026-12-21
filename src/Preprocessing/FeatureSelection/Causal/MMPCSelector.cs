@@ -234,6 +234,7 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         double[] xc = ArrayPool<double>.Shared.Rent(p * n);
         double[] yc = ArrayPool<double>.Shared.Rent(n);
         double[] residY = ArrayPool<double>.Shared.Rent(n);
+        double[] residX = ArrayPool<double>.Shared.Rent(n);
         double[] scores = ArrayPool<double>.Shared.Rent(p);
         double[] minAssoc = ArrayPool<double>.Shared.Rent(p);
         double[] partialStore = ArrayPool<double>.Shared.Rent(maxCand * p);
@@ -246,7 +247,7 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             var dataSpan = data.AsSpan();
             var targetSpan = target.AsSpan();
             double yMean = 0.0;
-            double syy = 0.0;
+            double yMax = 0.0, syyScaled = 0.0, sqrtSyyScaled = 0.0, yNorm = 0.0;
 
             if (typeof(T) == typeof(double))
             {
@@ -254,23 +255,54 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                 ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
                 yMean *= invN;
-                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yc[r] = dy; syy += dy * dy; }
+                for (int r = 0; r < n; r++)
+                {
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    yc[r] = dy;
+                    double a = Math.Abs(dy);
+                    if (a > yMax) yMax = a;
+                }
+                double invYMax = yMax > 0.0 ? 1.0 / yMax : 0.0;
+                if (yMax > 0.0)
+                {
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ys = yc[r] * invYMax;
+                        syyScaled += ys * ys;
+                    }
+                    sqrtSyyScaled = Math.Sqrt(syyScaled);
+                    yNorm = yMax * sqrtSyyScaled;
+                }
                 for (int j = 0; j < p; j++)
                 {
                     double xMean = 0.0;
                     for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
                     xMean *= invN;
                     int colOff = j * n;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMax = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
                         xc[colOff + r] = dx;
-                        sxx += dx * dx;
-                        sxy += dx * yc[r];
+                        double a = Math.Abs(dx);
+                        if (a > xMax) xMax = a;
                     }
-                    double denom = Math.Sqrt(sxx * syy);
-                    double sc = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                    double sc = 0.0;
+                    if (xMax > 0.0 && yMax > 0.0)
+                    {
+                        double invXMax = 1.0 / xMax;
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double xs = xc[colOff + r] * invXMax;
+                            sxxScaled += xs * xs;
+                            sxyScaled += xs * (yc[r] * invYMax);
+                        }
+                        double sqrtSxxScaled = Math.Sqrt(sxxScaled);
+                        double xNorm = xMax * sqrtSxxScaled;
+                        if (xNorm * yNorm > 1e-10)
+                            sc = Math.Abs(sxyScaled / (sqrtSxxScaled * sqrtSyyScaled));
+                    }
                     scores[j] = sc;
                     minAssoc[j] = sc;
                 }
@@ -281,23 +313,54 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                 ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
                 yMean *= invN;
-                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yc[r] = dy; syy += dy * dy; }
+                for (int r = 0; r < n; r++)
+                {
+                    double dy = Unsafe.Add(ref tRef, r) - yMean;
+                    yc[r] = dy;
+                    double a = Math.Abs(dy);
+                    if (a > yMax) yMax = a;
+                }
+                double invYMax = yMax > 0.0 ? 1.0 / yMax : 0.0;
+                if (yMax > 0.0)
+                {
+                    for (int r = 0; r < n; r++)
+                    {
+                        double ys = yc[r] * invYMax;
+                        syyScaled += ys * ys;
+                    }
+                    sqrtSyyScaled = Math.Sqrt(syyScaled);
+                    yNorm = yMax * sqrtSyyScaled;
+                }
                 for (int j = 0; j < p; j++)
                 {
                     double xMean = 0.0;
                     for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
                     xMean *= invN;
                     int colOff = j * n;
-                    double sxx = 0.0, sxy = 0.0;
+                    double xMax = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
                         xc[colOff + r] = dx;
-                        sxx += dx * dx;
-                        sxy += dx * yc[r];
+                        double a = Math.Abs(dx);
+                        if (a > xMax) xMax = a;
                     }
-                    double denom = Math.Sqrt(sxx * syy);
-                    double sc = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                    double sc = 0.0;
+                    if (xMax > 0.0 && yMax > 0.0)
+                    {
+                        double invXMax = 1.0 / xMax;
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            double xs = xc[colOff + r] * invXMax;
+                            sxxScaled += xs * xs;
+                            sxyScaled += xs * (yc[r] * invYMax);
+                        }
+                        double sqrtSxxScaled = Math.Sqrt(sxxScaled);
+                        double xNorm = xMax * sqrtSxxScaled;
+                        if (xNorm * yNorm > 1e-10)
+                            sc = Math.Abs(sxyScaled / (sqrtSxxScaled * sqrtSyyScaled));
+                    }
                     scores[j] = sc;
                     minAssoc[j] = sc;
                 }
@@ -350,12 +413,25 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                         ryMean += ry;
                     }
                     ryMean *= invN;
-                    double sry = 0.0;
+                    double ryMax = 0.0;
                     for (int r = 0; r < n; r++)
                     {
                         double ry = residY[r] - ryMean;
                         residY[r] = ry;
-                        sry += ry * ry;
+                        double a = Math.Abs(ry);
+                        if (a > ryMax) ryMax = a;
+                    }
+                    double invRyMax = ryMax > 0.0 ? 1.0 / ryMax : 0.0;
+                    double sryScaled = 0.0, sqrtSryScaled = 0.0, ryNorm = 0.0;
+                    if (ryMax > 0.0)
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            double rys = residY[r] * invRyMax;
+                            sryScaled += rys * rys;
+                        }
+                        sqrtSryScaled = Math.Sqrt(sryScaled);
+                        ryNorm = ryMax * sqrtSryScaled;
                     }
 
                     for (int j = 0; j < p; j++)
@@ -365,15 +441,30 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
                         for (int r = 0; r < n; r++) zx += xc[zOff + r] * xc[colOff + r];
                         double slopeX = zx * invVarZ;
 
-                        double srx = 0.0, sxy = 0.0;
+                        double rxMax = 0.0;
                         for (int r = 0; r < n; r++)
                         {
                             double rx = xc[colOff + r] - slopeX * xc[zOff + r];
-                            srx += rx * rx;
-                            sxy += rx * residY[r];
+                            residX[r] = rx;
+                            double a = Math.Abs(rx);
+                            if (a > rxMax) rxMax = a;
                         }
-                        double denom = Math.Sqrt(srx * sry);
-                        double pa = denom > 1e-10 ? Math.Abs(sxy / denom) : 0.0;
+                        double pa = 0.0;
+                        if (rxMax > 0.0 && ryMax > 0.0)
+                        {
+                            double invRxMax = 1.0 / rxMax;
+                            double srxScaled = 0.0, sxyScaled = 0.0;
+                            for (int r = 0; r < n; r++)
+                            {
+                                double rxs = residX[r] * invRxMax;
+                                srxScaled += rxs * rxs;
+                                sxyScaled += rxs * (residY[r] * invRyMax);
+                            }
+                            double sqrtSrxScaled = Math.Sqrt(srxScaled);
+                            double rxNorm = rxMax * sqrtSrxScaled;
+                            if (rxNorm * ryNorm > 1e-10)
+                                pa = Math.Abs(sxyScaled / (sqrtSrxScaled * sqrtSryScaled));
+                        }
                         partialStore[pOff + j] = pa;
                         if (pa < minAssoc[j]) minAssoc[j] = pa;
                     }
@@ -472,6 +563,7 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
             ArrayPool<double>.Shared.Return(xc);
             ArrayPool<double>.Shared.Return(yc);
             ArrayPool<double>.Shared.Return(residY);
+            ArrayPool<double>.Shared.Return(residX);
             ArrayPool<double>.Shared.Return(scores);
             ArrayPool<double>.Shared.Return(minAssoc);
             ArrayPool<double>.Shared.Return(partialStore);
@@ -483,18 +575,46 @@ public class MMPCSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
 
     private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
     {
-        int n = data.Rows, p = data.Columns, k = selectedIndices.Length;
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
         var result = new Matrix<T>(n, k);
-        if (n == 0 || k == 0) return result;
-        ref T srcRef = ref MemoryMarshal.GetReference(data.AsSpan());
-        ref T dstRef = ref MemoryMarshal.GetReference(result.AsWritableSpan());
-        for (int r = 0; r < n; r++)
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
         {
-            int srcRow = r * p, dstRow = r * k;
             for (int c = 0; c < k; c++)
-                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

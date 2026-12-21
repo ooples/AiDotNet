@@ -109,11 +109,19 @@ public class BaseClassWave63HotpathTests
         var allocs = new long[iters];
         for (int i = 0; i < iters; i++)
         {
+#if NETCOREAPP3_0_OR_GREATER
             long a0 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a0 = 0L;
+#endif
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
+#if NETCOREAPP3_0_OR_GREATER
             long a1 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a1 = 0L;
+#endif
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = a1 - a0;
         }

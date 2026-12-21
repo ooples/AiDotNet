@@ -201,61 +201,158 @@ public class DifferentialEvolutionSelector<T> : TransformerBase<T, Matrix<T>, Ma
             double invN = 1.0 / n;
 
             // Compute absolute Pearson correlation of each feature with target
-            double yMean = 0.0;
             if (isDouble)
             {
                 ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
-                yMean *= invN;
-                double syy = 0.0;
+                double yMin = ySpan, yMax = ySpan, yMean = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                    syy += dy * dy;
+                    double v = Unsafe.Add(ref ySpan, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    yMean += v;
                 }
-                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int j = 0; j < p; j++)
+                if (yMax == yMin)
                 {
-                    double xMean = 0.0;
-                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
-                    xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
+                    Array.Clear(corr, 0, p);
+                }
+                else
+                {
+                    yMean *= invN;
+                    double yMaxAbs = 0.0;
                     for (int i = 0; i < n; i++)
                     {
-                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
-                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                        sxx += dx * dx;
-                        sxy += dx * dy;
+                        double ady = Math.Abs(Unsafe.Add(ref ySpan, i) - yMean);
+                        if (ady > yMaxAbs) yMaxAbs = ady;
                     }
-                    corr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double yNorm = 0.0;
+                    if (yMaxAbs > 0.0)
+                    {
+                        double syyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                            syyScaled += ys * ys;
+                        }
+                        yNorm = Math.Sqrt(syyScaled);
+                    }
+                    if (!(yMaxAbs > 0.0) || !(yNorm > 0.0))
+                    {
+                        Array.Clear(corr, 0, p);
+                    }
+                    else
+                    {
+                        ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int j = 0; j < p; j++)
+                        {
+                            double x0 = Unsafe.Add(ref dSpan, j);
+                            double xMin = x0, xMax = x0, xMean = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, i * p + j);
+                                if (v < xMin) xMin = v;
+                                if (v > xMax) xMax = v;
+                                xMean += v;
+                            }
+                            if (xMax == xMin) { corr[j] = 0.0; continue; }
+                            xMean *= invN;
+                            double xMaxAbs = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double adx = Math.Abs(Unsafe.Add(ref dSpan, i * p + j) - xMean);
+                                if (adx > xMaxAbs) xMaxAbs = adx;
+                            }
+                            if (!(xMaxAbs > 0.0)) { corr[j] = 0.0; continue; }
+                            double sxxScaled = 0.0, sxyScaled = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xs = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                                double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                            double denom = Math.Sqrt(sxxScaled) * yNorm;
+                            corr[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+                        }
+                    }
                 }
             }
             else
             {
                 ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
-                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
-                yMean *= invN;
-                double syy = 0.0;
+                float yMin = ySpan, yMax = ySpan;
+                double yMean = 0.0;
                 for (int i = 0; i < n; i++)
                 {
-                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                    syy += dy * dy;
+                    float v = Unsafe.Add(ref ySpan, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    yMean += v;
                 }
-                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int j = 0; j < p; j++)
+                if (yMax == yMin)
                 {
-                    double xMean = 0.0;
-                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
-                    xMean *= invN;
-                    double sxx = 0.0, sxy = 0.0;
+                    Array.Clear(corr, 0, p);
+                }
+                else
+                {
+                    yMean *= invN;
+                    double yMaxAbs = 0.0;
                     for (int i = 0; i < n; i++)
                     {
-                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
-                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
-                        sxx += dx * dx;
-                        sxy += dx * dy;
+                        double ady = Math.Abs(Unsafe.Add(ref ySpan, i) - yMean);
+                        if (ady > yMaxAbs) yMaxAbs = ady;
                     }
-                    corr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double yNorm = 0.0;
+                    if (yMaxAbs > 0.0)
+                    {
+                        double syyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                            syyScaled += ys * ys;
+                        }
+                        yNorm = Math.Sqrt(syyScaled);
+                    }
+                    if (!(yMaxAbs > 0.0) || !(yNorm > 0.0))
+                    {
+                        Array.Clear(corr, 0, p);
+                    }
+                    else
+                    {
+                        ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int j = 0; j < p; j++)
+                        {
+                            float x0 = Unsafe.Add(ref dSpan, j);
+                            float xMin = x0, xMax = x0;
+                            double xMean = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                float v = Unsafe.Add(ref dSpan, i * p + j);
+                                if (v < xMin) xMin = v;
+                                if (v > xMax) xMax = v;
+                                xMean += v;
+                            }
+                            if (xMax == xMin) { corr[j] = 0.0; continue; }
+                            xMean *= invN;
+                            double xMaxAbs = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double adx = Math.Abs(Unsafe.Add(ref dSpan, i * p + j) - xMean);
+                                if (adx > xMaxAbs) xMaxAbs = adx;
+                            }
+                            if (!(xMaxAbs > 0.0)) { corr[j] = 0.0; continue; }
+                            double sxxScaled = 0.0, sxyScaled = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xs = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                                double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                            double denom = Math.Sqrt(sxxScaled) * yNorm;
+                            corr[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+                        }
+                    }
                 }
             }
 

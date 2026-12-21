@@ -237,11 +237,19 @@ public class BaseClassWave67HotpathTests
         long[] allocs = new long[runs];
         for (int i = 0; i < runs; i++)
         {
+#if NETCOREAPP3_0_OR_GREATER
             long a0 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a0 = 0L;
+#endif
             long t0 = Stopwatch.GetTimestamp();
             action();
             long t1 = Stopwatch.GetTimestamp();
+#if NETCOREAPP3_0_OR_GREATER
             long a1 = GC.GetAllocatedBytesForCurrentThread();
+#else
+            long a1 = 0L;
+#endif
             times[i] = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
             allocs[i] = a1 - a0;
         }

@@ -131,7 +131,7 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
         bool isDouble = typeof(T) == typeof(double);
-        double eps = isDouble ? 1e-10 : 1e-6;
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
         var targetSpan = target.AsSpan();
         var dataSpan = data.AsSpan();
 
@@ -142,14 +142,14 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         {
             Array.Clear(scores, 0, p);
 
-            var uniqueList = new List<double>();
-            var classMap = new Dictionary<double, int>();
+            var uniqueList = new List<int>();
+            var classMap = new Dictionary<int, int>();
             if (isDouble)
             {
                 ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int i = 0; i < n; i++)
                 {
-                    double v = Unsafe.Add(ref ySpan, i);
+                    int v = (int)Math.Round(Unsafe.Add(ref ySpan, i));
                     if (!classMap.ContainsKey(v))
                     {
                         classMap[v] = uniqueList.Count;
@@ -162,7 +162,7 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
                 ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                 for (int i = 0; i < n; i++)
                 {
-                    double v = Unsafe.Add(ref ySpan, i);
+                    int v = (int)Math.Round((double)Unsafe.Add(ref ySpan, i));
                     if (!classMap.ContainsKey(v))
                     {
                         classMap[v] = uniqueList.Count;
@@ -204,7 +204,7 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
                         ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
                         for (int i = 0; i < n; i++)
                         {
-                            int c = classMap[Unsafe.Add(ref ySpan, i)];
+                            int c = classMap[(int)Math.Round(Unsafe.Add(ref ySpan, i))];
                             classIndex[i] = c;
                             classCounts[c]++;
                         }
@@ -226,7 +226,7 @@ public class ANCOVASelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
                         ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
                         for (int i = 0; i < n; i++)
                         {
-                            int c = classMap[Unsafe.Add(ref ySpan, i)];
+                            int c = classMap[(int)Math.Round((double)Unsafe.Add(ref ySpan, i))];
                             classIndex[i] = c;
                             classCounts[c]++;
                         }
