@@ -265,6 +265,49 @@ public class QuantizationRetentionDiagnosticsTests
     }
 
     [Fact]
+    public void Analyze_IncomparableSample_IsExcludedFromEveryScoreAndReported()
+    {
+        var network = CreateLayeredNetwork();
+        var perturbed = network.GetParameters().ToArray();
+        for (int i = 0; i < perturbed.Length; i++)
+        {
+            perturbed[i] += 0.05;
+        }
+
+        var perturbedModel = network.DeepCopy();
+        perturbedModel.SetParameters(new Vector<double>(perturbed));
+
+        Tensor<double> Sample(double value)
+        {
+            var sample = new Tensor<double>(new[] { 1, Features });
+            for (int i = 0; i < Features; i++)
+            {
+                sample[0, i] = value + 0.1 * i;
+            }
+
+            return sample;
+        }
+
+        var finite = new[] { Sample(0.25), Sample(0.5) };
+        var withIncomparable = new[] { finite[0], Sample(double.NaN), finite[1] };
+        var config = new QuantizationConfiguration { EnableRetentionDiagnostics = true };
+
+        var expected = QuantizationRetentionAnalyzer<double>.Analyze(network, perturbedModel, config, finite);
+        var report = QuantizationRetentionAnalyzer<double>.Analyze(network, perturbedModel, config, withIncomparable);
+
+        Assert.Null(expected.Error);
+        Assert.Equal(2, expected.EvaluatedSamples);
+        Assert.True(expected.QuantizedLoss > 0.0);
+
+        Assert.Equal(2, report.EvaluatedSamples);
+        Assert.Contains("2 of 3", report.Error, StringComparison.Ordinal);
+        Assert.Equal(expected.QuantizedLoss, report.QuantizedLoss, 12);
+        Assert.Equal(
+            expected.LayerAttributions.Select(l => l.RestoredLoss),
+            report.LayerAttributions.Select(l => l.RestoredLoss));
+    }
+
+    [Fact]
     public void InferGroupName_NormalizesIndexedLayerAndProjectionNames()
     {
         Assert.Equal("DenseLayer", QuantizationRetentionAnalyzer<double>.InferGroupName("DenseLayer_0", LayerCategory.Dense));
