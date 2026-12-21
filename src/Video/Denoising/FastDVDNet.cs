@@ -297,12 +297,6 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunCascade(PreprocessFrames(input));
 
-    // The five-frame windows (copied out of the input's storage) and the noise map (from a host noise estimate) are
-    // host values derived from each step's clip, which a compiled plan would bake at trace time and replay for every
-    // later clip of the same shape; the eager tape re-runs them per step.
-    /// <inheritdoc/>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     private Tensor<T> RunCascade(Tensor<T> input)
     {
         if (!_defaultCascade || Layers.Count != 2 * DenBlockLayerCount)
