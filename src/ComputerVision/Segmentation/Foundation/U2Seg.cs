@@ -307,6 +307,9 @@ internal sealed class U2SegNetwork<T>
     private readonly List<List<(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm)>> _semantic = new();
     private readonly ConvolutionalLayer<T> _predictor;
 
+    // The FPN width the library's cascade head is built for (detectron2's FPN.OUT_CHANNELS).
+    private const int CascadeWidth = 256;
+
     public U2SegNetwork(IEngine engine, List<LayerBase<T>> layers, U2SegConfiguration configuration, Random random)
     {
         _engine = engine;
@@ -336,7 +339,7 @@ internal sealed class U2SegNetwork<T>
         _predictor = Own(ConvolutionalLayer<T>.WithInputDepth(c, configuration.SemanticClasses, 1));
         if (configuration.InstanceClasses > 0)
         {
-            if (f != Panoptic.CascadeMaskRCNNHead<T>.Channels)
+            if (f != CascadeWidth)
                 throw new ArgumentException("The cascade head reads 256-channel FPN levels.", nameof(configuration));
             InstanceHead = new Panoptic.CascadeMaskRCNNHead<T>(configuration.InstanceClasses);
         }
