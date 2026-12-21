@@ -89,6 +89,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
+    // The network configuration a derived model (panoptic ODISE) fixes; null derives it from the options.
+    private readonly ODISEConfiguration? _configuration;
     private HashSet<ILayer<T>>? _frozenLayers;
     private bool _lazyShapesResolved;
 
@@ -152,6 +154,29 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
                options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
     {
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
+        options.Validate();
+        _options = options; Options = _options;
+        _lossFunction = lossFunction;
+        _usesSetPredictionLoss = lossFunction is null;
+        InitializeLayers();
+    }
+
+    /// <summary>
+    /// Builds the native network of an explicit configuration with a CLIP text encoder: the construction path the
+    /// panoptic ODISE shares.
+    /// </summary>
+    private protected ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        ODISESegmentationOptions options,
+        ODISEConfiguration configuration)
+        : base(architecture, optimizer,
+               Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses),
+               options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
+    {
+        _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
@@ -318,7 +343,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             return;
         }
 
-        var configuration = Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
+        var configuration = _configuration ?? Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         Tensor<T> classes;
         if (_textEncoder is not null)
