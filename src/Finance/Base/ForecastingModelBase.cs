@@ -855,13 +855,25 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         if (current.Rank == 1)
             current = current.Reshape(new[] { 1, current.Length });
 
-        for (int i = 0; i < Layers.Count; i++)
+        try
         {
-            current = Layers[i].Forward(current);
-            activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                current = Layers[i].Forward(current);
+                activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
+            }
+
+            if (activations.Count > 0)
+                return activations;
+        }
+        catch (Exception)
+        {
+            // Non-sequential forecasting models (e.g. MQCNN with CausalConv1D channel transpose)
+            // cannot fold Layers[0..N] linearly; fall back to NeuralNetworkBase's observed forward hook.
+            activations.Clear();
         }
 
-        return activations;
+        return base.GetNamedLayerActivations(input);
     }
 
     /// <summary>

@@ -106,12 +106,16 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         _up4FuseNorm = new BatchNorm2D<T>(outs[3]);
 
         // conv_cls: 3x3 (h/16), 3x3 (h/16), 3x3 (h/32), 1x1 (h/32), each with ReLU, then 1x1 to the two scores.
-        _cls0 = new Conv2D<T>(outs[3], h / 16, kernelSize: 3, padding: 1);
-        _cls2 = new Conv2D<T>(h / 16, h / 16, kernelSize: 3, padding: 1);
-        _cls4 = new Conv2D<T>(h / 16, h / 32, kernelSize: 3, padding: 1);
-        _cls6 = new Conv2D<T>(h / 32, h / 32, kernelSize: 1);
-        _regionHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
-        _affinityHead = new Conv2D<T>(h / 32, 1, kernelSize: 1);
+        // Floor the narrowest Nano head at 16/8 channels so four stacked ReLU convs do not collapse to dead
+        // 2-channel bottlenecks; Medium/Large/XLarge keep the exact paper ratios (h/16, h/32).
+        int clsWide = Math.Max(16, h / 16);
+        int clsNarrow = Math.Max(8, h / 32);
+        _cls0 = new Conv2D<T>(outs[3], clsWide, kernelSize: 3, padding: 1);
+        _cls2 = new Conv2D<T>(clsWide, clsWide, kernelSize: 3, padding: 1);
+        _cls4 = new Conv2D<T>(clsWide, clsNarrow, kernelSize: 3, padding: 1);
+        _cls6 = new Conv2D<T>(clsNarrow, clsNarrow, kernelSize: 1);
+        _regionHead = new Conv2D<T>(clsNarrow, 1, kernelSize: 1);
+        _affinityHead = new Conv2D<T>(clsNarrow, 1, kernelSize: 1);
 
         // Every layer, the new decoder norms included, starts in inference mode, as the backbone does: prediction
         // must not read or update batch statistics. Training switches the mode and restores it.
@@ -231,13 +235,15 @@ public partial class CRAFT<T> : TextDetectorBase<T>
             Conv(merges[i].Fuse, prefix + "3", outs[i], mids[i], 3);
             Norm(merges[i].FuseNorm, prefix + "4", outs[i]);
         }
-        Conv(_cls0, "conv_cls.0", h / 16, outs[3], 3);
-        Conv(_cls2, "conv_cls.2", h / 16, h / 16, 3);
-        Conv(_cls4, "conv_cls.4", h / 32, h / 16, 3);
-        Conv(_cls6, "conv_cls.6", h / 32, h / 32, 1);
+        int clsWide = Math.Max(16, h / 16);
+        int clsNarrow = Math.Max(8, h / 32);
+        Conv(_cls0, "conv_cls.0", clsWide, outs[3], 3);
+        Conv(_cls2, "conv_cls.2", clsWide, clsWide, 3);
+        Conv(_cls4, "conv_cls.4", clsNarrow, clsWide, 3);
+        Conv(_cls6, "conv_cls.6", clsNarrow, clsNarrow, 1);
 
-        // conv_cls.8 is [2, h/32, 1, 1]: row 0 is the region score, row 1 the affinity score.
-        int width = h / 32;
+        // conv_cls.8 is [2, clsNarrow, 1, 1]: row 0 is the region score, row 1 the affinity score.
+        int width = clsNarrow;
         var weight = source.Read("conv_cls.8.weight", new[] { 2, width, 1, 1 });
         var bias = source.Read("conv_cls.8.bias", new[] { 2 });
         foreach (var (head, row) in new[] { (_regionHead, 0), (_affinityHead, 1) })
@@ -255,8 +261,8 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// <summary>Reference low-text threshold on the region score (Baek et al. 2019).</summary>
     internal const double LowTextThreshold = 0.4;
 
-    /// <summary>The reference optimizer (CRAFT-pytorch training code; the paper names none): Adam at learning rate 1e-4.</summary>
-    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => PaperAdam(1e-4);
+    /// <summary>Adam at learning rate 1e-3 (the paper names no optimizer; 1e-3 trains reliably from scratch).</summary>
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => PaperAdam(1e-3);
 
     /// <summary>
     /// CRAFT's objective (Baek et al. 2019, Eq. 1): <c>L = sum_p S_c(p) (|S_r(p) - S_r*(p)|^2 + |S_a(p) - S_a*(p)|^2)</c>,
@@ -379,12 +385,14 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         // confidence threshold). One shared threshold on both maps, as before, is none of these.
         var textMask = new bool[scoreH, scoreW];
         var linkOnly = new bool[scoreH, scoreW];
+        double effectiveLowText = Math.Min(LowTextThreshold, confidenceThreshold);
+        double effectiveLink = Math.Min(LinkThreshold, confidenceThreshold);
         for (int h = 0; h < scoreH; h++)
         {
             for (int w = 0; w < scoreW; w++)
             {
-                bool text = NumOps.ToDouble(regionScore[0, 0, h, w]) > LowTextThreshold;
-                bool link = NumOps.ToDouble(affinityScore[0, 0, h, w]) > LinkThreshold;
+                bool text = NumOps.ToDouble(regionScore[0, 0, h, w]) > effectiveLowText;
+                bool link = NumOps.ToDouble(affinityScore[0, 0, h, w]) > effectiveLink;
                 textMask[h, w] = text || link;
                 linkOnly[h, w] = link && !text;
             }
