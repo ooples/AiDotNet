@@ -220,14 +220,6 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         => _options is null || Signatures is null ? null : new[] { _options.NumAssets, EmbeddedTokenWidth };
 
     /// <summary>
-    /// SIT does not train through the compiled replay: its tokens are truncated signatures of each window's paths,
-    /// computed on the host, and the signature bias is set on the attention layers per window. A replayed plan
-    /// would reuse the tokens and bias of the batch it traced, so training stays on the eager tape, which
-    /// recomputes them for every batch.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
-    /// <summary>
     /// Scores each asset from its own signature token (see <see cref="AssetTokens"/>).
     /// </summary>
     /// <remarks>
@@ -292,11 +284,10 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         var queries = _dynamicQueryProjector[0].Forward(tokens);                                   // [assets, heads * dBeta]
         int dBeta = queries.Shape[1] / heads;
 
-        Tensor<T> pairs;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            pairs = Engine.Reshape(Signatures.CrossSignedAreas(NormalizedPath(window).Cast<T>()), new[] { assets * assets, 1 });
-        }
+        int level = Signatures.Level;
+        var pairs = AiDotNet.Training.CompiledStepHostValue<T>.Compute("SignaturePairAreas", new[] { window }, new[] { assets * assets, 1 },
+            (inputs, output) => new PathSignatureTransform<T>(level).CrossSignedAreas(NormalizedPath(inputs[0]).Cast<T>())
+                .AsSpan().CopyTo(output.AsWritableSpan()));
 
         var relational = pairs;
         foreach (var layer in _relationalProjector)
@@ -336,6 +327,10 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     /// <para>
     /// Every feature is computed per asset with the same rule, so the tokens permute with the assets.
     /// </para>
+    /// <para>
+    /// They are data, not a differentiable function of the window, so a compiled plan computes them again from each
+    /// step's window (<see cref="AiDotNet.Training.CompiledStepHostValue{T}"/>).
+    /// </para>
     /// </remarks>
     internal Tensor<T> AssetTokens(Tensor<T> window)
     {
@@ -347,6 +342,16 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         if (steps < 2)
             throw new ArgumentException("A window needs at least 2 steps to have increments.", nameof(window));
 
+        int level = Signatures.Level;
+        return AiDotNet.Training.CompiledStepHostValue<T>.Compute("SignatureAssetTokens", new[] { window },
+            new[] { assets, Signatures.FeatureCount(2) + 2 },
+            (inputs, output) => HostTokens(new PathSignatureTransform<T>(level), inputs[0]).AsSpan().CopyTo(output.AsWritableSpan()));
+    }
+
+    private static Tensor<T> HostTokens(PathSignatureTransform<T> signatures, Tensor<T> window)
+    {
+        int steps = window.Shape[0];
+        int assets = window.Shape[1];
         var engine = AiDotNetEngine.Current;
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var path = NormalizedPath(window);                                                                   // [steps, assets]
@@ -355,16 +360,16 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         for (int k = 0; k < steps; k++) clock[k] = (double)k / (steps - 1);
         var time = new Tensor<double>(new[] { steps, 1 }, new Vector<double>(clock));
 
-        int signatureWidth = Signatures.FeatureCount(2);
+        int signatureWidth = signatures.FeatureCount(2);
         var signatureRows = new Tensor<double>[assets];
         for (int j = 0; j < assets; j++)
         {
             var assetPath = engine.TensorConcatenate(new[] { time, engine.TensorNarrow(path, 1, j, 1).Contiguous() }, 1);
-            var signature = Tensor<T>.FromVector(Signatures.Signature(assetPath.Cast<T>())).Cast<double>();
+            var signature = Tensor<T>.FromVector(signatures.Signature(assetPath.Cast<T>())).Cast<double>();
             signatureRows[j] = engine.Reshape(signature, new[] { 1, signatureWidth });
         }
 
-        var areas = Signatures.CrossSignedAreas(path.Cast<T>()).Cast<double>();                                   // [assets, assets]
+        var areas = signatures.CrossSignedAreas(path.Cast<T>()).Cast<double>();                                   // [assets, assets]
         var leadScore = engine.TensorDivideScalar(engine.ReduceSum(areas, new[] { 1 }, true), (double)Math.Max(1, assets - 1));
         var latest = engine.TensorTranspose(engine.TensorSubtract(
             engine.TensorNarrow(path, 0, steps - 1, 1), engine.TensorNarrow(path, 0, steps - 2, 1))).Contiguous(); // [assets, 1]

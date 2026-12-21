@@ -240,8 +240,6 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
         => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
 
-    /// <inheritdoc />
-    protected override bool SupportsFusedCompiledTraining => false;
     #endregion
 
     #region Abstract Implementation

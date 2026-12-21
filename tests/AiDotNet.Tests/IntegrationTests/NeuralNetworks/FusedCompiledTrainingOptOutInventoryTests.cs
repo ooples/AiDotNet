@@ -87,22 +87,6 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         // - point-cloud transformers whose space-filling-curve serialization and octree pooling indices are
         //   data-dependent per point cloud:
         "Concerto", "PointTransformerV3", "Sonata",
-
-        // - SAM-family and promptable/interactive segmentation models whose training objective samples prompts
-        //   and corrective points on the host from each step's own predictions:
-        "BiomedParse", "EdgeSAM", "EfficientSAM", "FastSAM", "MedSAM", "MobileSAM", "OpenVocabSAM", "SAM", "SEEM",
-        "SlimSAM",
-
-        // - YOLO-Seg instance segmenters whose loss assigns targets on the host from each step's predictions:
-        "YOLO11Seg", "YOLO26Seg", "YOLOv12Seg", "YOLOv8Seg", "YOLOv9Seg",
-
-        // - real-time and open-vocabulary segmenters whose OHEM/boundary/text-query selection reads host values
-        //   per step:
-        "CATSeg", "MaskAdapter", "PIDNet", "SAN", "SED",
-
-        // - signature-informed portfolio transformer whose path signatures and attention biases are computed on
-        //   the host per price window:
-        "SignatureInformedTransformer",
     };
 
     [Fact]
