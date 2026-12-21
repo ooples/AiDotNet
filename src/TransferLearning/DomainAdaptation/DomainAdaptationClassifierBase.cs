@@ -322,6 +322,11 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
             throw new InvalidOperationException("AdaptationWeight must be a non-negative, finite number.");
 
+        // Fitting is not a step of the caller's training loop: the fitted classifier outlives the call, and an engine
+        // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as AnomalyDetectorBase
+        // and CausalDiscoveryBase do).
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+
         NumFeatures = x.Columns;
         ClassLabels = ExtractClassLabels(y);
         NumClasses = ClassLabels.Length;

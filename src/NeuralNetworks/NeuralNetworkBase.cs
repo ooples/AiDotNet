@@ -4784,6 +4784,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (Architecture.OutputSize > 0 && !AreShapesCompatible([Architecture.OutputSize], outputShape))
         {
+            // Sequence-output tasks (SequenceToSequence, TextGeneration, or explicit full-sequence
+            // architectures) emit [..., seqLen, outputSize] where Architecture.OutputSize is the
+            // per-timestep feature/vocab width (the trailing dimension), not seqLen * outputSize.
+            bool isSequenceOutputTask = Architecture.ShouldReturnFullSequence
+                || Architecture.TaskType == AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence
+                || Architecture.TaskType == AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration;
+            if (isSequenceOutputTask
+                && outputShape.Length >= 2
+                && outputShape[outputShape.Length - 1] == Architecture.OutputSize)
+            {
+                error = string.Empty;
+                return true;
+            }
             // A RESOLVED multi-dimensional output describes the same tensor as the architecture's flat
             // OutputSize whenever its dimensions multiply out to that count: a generator emitting
             // [3, 32, 32] and an OutputSize of 3072 are the same 3072 values, differing only in whether
@@ -4875,6 +4888,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return true;
 
         if (ShapesMatchKnownDimensions(expectedWithoutLeadingBatch, actualWithoutLeadingBatch))
+            return true;
+
+        // TrimLeadingBatchLikeDimensions strips every leading dim <= 1, which overshoots when a
+        // leading batch/depth dim of 1 is followed by wildcard spatial dims (e.g. [1, -1, -1]
+        // from a lazy 3D architecture collapses to [-1] instead of [-1, -1], failing to match a
+        // 2D layer shape like [6, 8]). Strip only as many leading batch-like dims (<= 1) as needed
+        // to align ranks.
+        if (ShapesMatchAfterTrimmingExcessBatchDims(expectedShape, actualShape)
+            || ShapesMatchAfterTrimmingExcessBatchDims(actualShape, expectedShape))
             return true;
 
         // Rank-N declared vs rank-(N+1) post-forward-resolved batch path.
@@ -4985,6 +5007,29 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trimmed = new int[shape.Length - start];
         Array.Copy(shape, start, trimmed, 0, trimmed.Length);
         return trimmed;
+    }
+
+    private static bool ShapesMatchAfterTrimmingExcessBatchDims(int[] longer, int[] shorter)
+    {
+        int excess = longer.Length - shorter.Length;
+        if (excess <= 0 || shorter.Length == 0)
+            return false;
+
+        for (int i = 0; i < excess; i++)
+        {
+            if (longer[i] > 1)
+                return false;
+        }
+
+        for (int i = 0; i < shorter.Length; i++)
+        {
+            int a = longer[excess + i];
+            int b = shorter[i];
+            if (a > 0 && b > 0 && a != b)
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -7632,6 +7677,39 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             s_trainingSetInput = _previousInput;
         }
     }
+
+    // Ratio of training-split size to evaluated-split size during held-out objective evaluation; see EvaluationCorpusScale.
+    [ThreadStatic]
+    private static double? s_evaluationCorpusScale;
+
+    /// <summary>
+    /// Ratio of training-split size to evaluated-split size (<c>trainLength / evalLength</c>) while an optimizer
+    /// scores a held-out split via <see cref="ITrainingObjectiveProvider{T}.EvaluateTrainingObjective"/>, or null
+    /// outside such evaluation. A model whose objective regresses on raw corpus-total counts (such as GloVe's
+    /// <c>log X_ij</c>) rescales held-out counts by this scalar so the held-out split is scored on the same
+    /// corpus-size scale the model was trained on, without reading any training counts.
+    /// </summary>
+    internal static double? EvaluationCorpusScale => s_evaluationCorpusScale;
+
+    /// <summary>Sets <see cref="EvaluationCorpusScale"/> until the returned scope is disposed.</summary>
+    internal static IDisposable ScopeEvaluationCorpusScale(double scale)
+    {
+        double? previous = s_evaluationCorpusScale;
+        if (scale > 0.0 && !double.IsNaN(scale) && !double.IsInfinity(scale))
+        {
+            s_evaluationCorpusScale = scale;
+        }
+
+        return new EvaluationCorpusScaleScope(previous);
+    }
+
+    private sealed class EvaluationCorpusScaleScope : IDisposable
+    {
+        private readonly double? _previous;
+        public EvaluationCorpusScaleScope(double? previous) => _previous = previous;
+        public void Dispose() => s_evaluationCorpusScale = _previous;
+    }
+
 
     // The data-parallel training-set total of the fit _globalTrainingSetFit, summed across ranks once per fit.
     private object? _globalTrainingSetFit;

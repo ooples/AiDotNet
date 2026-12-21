@@ -20107,7 +20107,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (testNames.Contains(baseName + "IntegrationTests")) return true;
         if (testNames.Contains(baseName + "UnitTests")) return true;
 
-        // Check if any test class name contains the model name at a word boundary
+        // Check if any test class name contains the model name at a word boundary.
+        // An all-uppercase acronym model name (e.g. FLIP, CLIP, SAM, TEST) embedded inside
+        // another identifier as a lowercase/title-case English word (e.g.
+        // SpatialTransformRotationFlipTests) is a coincidence, not a test of the acronym model.
+        // Require an exact-case match for all-uppercase model names when matching inside a longer
+        // test class name (exact "{Name}Tests" matches are already handled case-insensitively above).
+        var substringComparison = IsAllUpperAcronym(baseName)
+            ? System.StringComparison.Ordinal
+            : System.StringComparison.OrdinalIgnoreCase;
         foreach (var testName in testNames)
         {
             // A class cannot be its own test. Without this, a model whose name ends in "Test" is
@@ -20116,7 +20124,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             if (string.Equals(testName, baseName, System.StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            int idx = testName.IndexOf(baseName, System.StringComparison.OrdinalIgnoreCase);
+            int idx = testName.IndexOf(baseName, substringComparison);
             if (idx < 0) continue;
             int afterMatch = idx + baseName.Length;
 
@@ -20140,6 +20148,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
 
         return false;
+    }
+
+    private static bool IsAllUpperAcronym(string name)
+    {
+        bool hasLetter = false;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsLetter(c))
+            {
+                hasLetter = true;
+                if (!char.IsUpper(c))
+                    return false;
+            }
+        }
+
+        return hasLetter;
     }
 
     /// <summary>
