@@ -18220,7 +18220,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
             // Parent-owned components may run an explicit custom objective (GAN generator/discriminator steps).
             // Only their ordinary independent Train path must defer to the parent graph.
-            GraphBreakReason = !SupportsFusedCompiledTraining
+            GraphBreakReason = !SupportsFusedCompiledTraining || StagesCompiledTrainingStep
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
@@ -18318,6 +18318,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         finally
         {
             AccumulationLogicalBatchExamples = outerLogicalExamples;
+            ReleaseStagedTrainingStep();
         }
     }
 
@@ -20342,6 +20343,36 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return _forwardForTrainingOverridden == 0;
     }
 
+    /// <summary>
+    /// Whether the training forward's structure is computed on the host from each batch (a point cloud's voxels,
+    /// neighbourhoods and orders), so that a plan can replay it only when <see cref="StageCompiledTrainingStep"/> has
+    /// computed it before the step. Such a model never takes the plain compiled path, which would keep the first batch's.
+    /// </summary>
+    private protected virtual bool StagesCompiledTrainingStep => false;
+
+    /// <summary>
+    /// Computes <paramref name="input"/>'s structure and this step's random draws, and makes every training forward use
+    /// them, as tensors of a bucketed shape, until the result is disposed. Null when this model cannot (custom layers),
+    /// which leaves the step on the eager tape.
+    /// </summary>
+    private protected virtual IDisposable? StageCompiledTrainingStep(Tensor<T> input) => null;
+
+    /// <summary>The tensors a staged step trains: those its objective reaches.</summary>
+    private protected virtual IReadOnlyList<Tensor<T>> StagedStepParameters() => CollectModelTrainableTensors();
+
+    // The staged step in progress. It outlives a declined fused attempt, so the eager tape runs the same structure and
+    // draws instead of taking the generator's next ones.
+    private IDisposable? _stagedTrainingStep;
+
+    // The optimizer whose staged step the fused path last declined: staging every later step would only cost its padding.
+    private object? _stagingDeclinedFor;
+
+    private void ReleaseStagedTrainingStep()
+    {
+        _stagedTrainingStep?.Dispose();
+        _stagedTrainingStep = null;
+    }
+
     private bool TryTrainWithFusedOptimizer(
         Tensor<T> input,
         Tensor<T> expected,
@@ -20631,6 +20662,54 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             GraphBreakReason = LayerGraphBreakReason(),
         };
 
+        if (StagesCompiledTrainingStep)
+        {
+            if (compiledLocalForward is not null || fusedReadoutHead is not null)
+                return EmitFusedMissAndFallback("a staged step compiles the model's own forward and loss only");
+            if (!FusedSession.IsCommitted && ReferenceEquals(_stagingDeclinedFor, resolvedOptimizer))
+                return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "the fused path declined this optimizer's staged step");
+            // The closure runs only as the step itself, so lazy layers are sized first, as the eager step sizes them.
+            if (HasLazyUninitializedLayers())
+            {
+                bool wasTraining = IsTrainingMode;
+                if (wasTraining) SetTrainingMode(false);
+                try
+                {
+                    using (new NoGradScope<T>())
+                        ForwardForTraining(input);
+                }
+                finally
+                {
+                    if (wasTraining) SetTrainingMode(true);
+                    AfterShapeWarmupForward?.Invoke();
+                }
+            }
+
+            _stagedTrainingStep = StageCompiledTrainingStep(input);
+            if (_stagedTrainingStep is null)
+                return EmitFusedMissAndFallback("the model's layers cannot compute their structure before the step");
+            Func<Tensor<T>> stagedObjective = () => stepLossFn(stepForward(input), expected);
+            var placeholder = new Tensor<T>(new[] { 1 });
+            var stagedParameters = StagedStepParameters();
+            request = new Training.FusedTrainingStepRequest<T>
+            {
+                Layers = Array.Empty<ITrainableLayer<T>>(),
+                Input = placeholder,
+                Target = placeholder,
+                Forward = _ => stagedObjective(),
+                ComputeLoss = (value, _) => value,
+                Optimizer = resolvedOptimizer,
+                ExtraParameters = stagedParameters,
+                Selection = stagedParameters,
+                ModelGradientClip = EffectiveMaxGradNormValue,
+                ExcludesParametersFromWeightDecay = _excludesWeightDecayDelegate ??= HasDecayExcludedParameters,
+                RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
+                OnGradients = _scatterFusedGradientsDelegate ??= ScatterFusedGradients,
+                OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
+                ClosureObjective = stagedObjective,
+            };
+        }
+
         // Eager moments restored from a checkpoint are held by eager parameter index; bind them to the parameters now
         // so a freshly configured plan can take them over (by reference) instead of restarting the optimizer.
         // The parameter walk runs only while restored moments wait to be bound; an ordinary fused step skips it.
@@ -20679,7 +20758,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         if (outcome == Training.FusedStepOutcome.Declined)
+        {
+            if (_stagedTrainingStep is not null) _stagingDeclinedFor = resolvedOptimizer;
             return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+        }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
         // says nothing about the model) and throws for anything else, since the plan's optimizer moments cannot
@@ -21129,7 +21211,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // model anyway; when the plan then could not be built, the eager step that followed ran the objective a second
         // time, after the trace had already advanced the forward's per-step state (stochastic depth and SpecAugment
         // draws, batch-norm running statistics), and the model trained on a different trajectory than its eager step.
-        if (!SupportsFusedCompiledTraining) return false;
+        // A staged model's custom objective runs its unstaged forward, whose geometry a plan would keep.
+        if (!SupportsFusedCompiledTraining || StagesCompiledTrainingStep) return false;
         var declaredSession = LayerGraphBreakReason() is not null
             ? ObjectiveSession(ResolveCustomStepOptimizer(optimizer)) : null;
         bool RefuseUnsupportedDeclaredBreak(string reason)

@@ -83,10 +83,6 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         //   compile-once forward-backward plan cannot replay:
         "DeepRitzMethod", "HamiltonianNeuralNetwork", "LagrangianNeuralNetwork", "PhysicsInformedNeuralNetwork",
         "VariationalPINN",
-
-        // - point-cloud transformers whose space-filling-curve serialization and octree pooling indices are
-        //   data-dependent per point cloud:
-        "Concerto", "PointTransformerV3", "Sonata",
     };
 
     [Fact]
