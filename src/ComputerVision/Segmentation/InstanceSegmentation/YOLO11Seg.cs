@@ -208,12 +208,6 @@ public partial class YOLO11Seg<T> : Common.InstanceSegmentationBase<T>
         TrainWithCustomObjective(input, input, (images, _) => runtime.TrainingObjective(images, batch));
     }
 
-    /// <summary>
-    /// The loss assigns targets on the host from each step's predictions, which a compiled training plan would replay
-    /// as constants, so this model trains eagerly.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc/>
     public override InstanceSegmentationResult<T> DetectInstances(Tensor<T> image)
     {

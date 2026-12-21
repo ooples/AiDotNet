@@ -305,14 +305,19 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
         var batched = input.Rank == 4 ? input : AddBatchDimension(input);
         int b = batched.Shape[0];
         var labels = OpenVocabOps.ClassIndexMap(expected, b, _numClasses);
+        int classes = _numClasses, ignored = _options.IgnoreIndex ?? 0;
+        bool ignores = _options.IgnoreIndex is not null;
         var outputs = Network.Forward(ToNetworkSize(batched), ClassText(), _logitScale, all: true);
         int mh = outputs[0].Masks.Shape[2], mw = outputs[0].Masks.Shape[3];
-        var segments = OpenVocabOps.SegmentsOf(labels, _numClasses, _options.IgnoreIndex, mh, mw);
+        // Which query a segment is matched to depends on the step's predictions, so a compiled plan matches and scores
+        // again on every replay.
         Tensor<T>? total = null;
         foreach (var (masks, classLogits) in outputs)
         {
-            var term = Common.MaskSetPredictionLoss.Mask2Former(classLogits,
-                Engine.Reshape(masks, new[] { b, masks.Shape[1], mh * mw }), segments);
+            var term = Training.CompiledStepHostObjective<T>.Compute("SanSetPredictionLoss",
+                new[] { classLogits, Engine.Reshape(masks, new[] { b, masks.Shape[1], mh * mw }) }, new[] { labels },
+                (p, data) => Common.MaskSetPredictionLoss.Mask2Former(p[0], p[1],
+                    OpenVocabOps.SegmentsOf(data[0], classes, ignores ? ignored : null, mh, mw)));
             total = total is null ? term : Engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("SAN decoded no side-adapter output.");
@@ -349,11 +354,6 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
     }
-
-    /// <summary>
-    /// SAN's set-prediction loss matches queries to segments by the Hungarian algorithm on the host and builds the ground-truth segments from the target on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;

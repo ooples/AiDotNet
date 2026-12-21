@@ -308,12 +308,19 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         var guidance8 = Upsample2.Forward(intermediate[1]);
 
         // CAT-Seg keeps at most pad_len classes: those with the highest initial cost.
-        int[]? kept = null;
+        Tensor<T>? slots = null;
         var classText = text;
         if (c.PadLength > 0 && t > c.PadLength)
         {
-            kept = TopClasses(CostVolume.Correlation(image, text), c.PadLength);
-            classText = engine.TensorIndexSelect(text, new Tensor<int>(kept, new[] { kept.Length }), 0);
+            // The choice reads the step's costs, so a compiled plan must choose again on every replay.
+            int keep = c.PadLength;
+            var choice = Training.CompiledStepHostValue<T>.Compute("CatSegTopClasses",
+                new[] { CostVolume.Correlation(image, text) }, new[] { keep + t },
+                (inputs, output) => FillTopClasses(inputs[0], keep, output));
+            slots = engine.TensorNarrow(choice, 0, keep, t);
+            classText = engine.Reshape(engine.TensorEmbeddingLookupFromFloatIndices(
+                engine.Reshape(text, new[] { t, text.Length / t }), engine.TensorNarrow(choice, 0, 0, keep)),
+                new[] { keep, text.Shape[1], text.Shape[2] });
         }
         int classes = classText.Shape[0];
         var cost = CostVolume.Correlation(image, classText);                                                // [B, T, P, h, w]
@@ -347,7 +354,7 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         }
         var logits = Head.Forward(y);
         logits = engine.Reshape(logits, new[] { b, classes, logits.Shape[2], logits.Shape[3] });
-        return kept is null ? logits : Scatter(logits, kept, t);
+        return slots is null ? logits : Scatter(logits, slots, t);
     }
 
     private static Tensor<T> PatchMap(Tensor<T> tokens, int channels, int gh, int gw)
@@ -460,14 +467,28 @@ internal sealed class CatSegNetwork<T> : ILayerAliasOwner<T>
         return Enumerable.Range(0, t).OrderByDescending(k => scores[k]).Take(count).OrderBy(k => k).ToArray();
     }
 
-    private static Tensor<T> Scatter(Tensor<T> logits, int[] kept, int classes)
+    // The kept classes in ascending order [count], then for every class its row among them, or count when it was dropped.
+    private static void FillTopClasses(Tensor<T> cost, int count, Tensor<T> output)
+    {
+        var kept = TopClasses(cost, count);
+        var values = Enumerable.Repeat((double)count, count + cost.Shape[1]).ToArray();
+        for (int i = 0; i < count; i++)
+        {
+            values[i] = kept[i];
+            values[count + kept[i]] = i;
+        }
+        new Tensor<double>(values, new[] { values.Length }).Cast<T>().AsSpan().CopyTo(output.AsWritableSpan());
+    }
+
+    // Every class's logits for one image: its kept row, or -100 where the class was dropped.
+    private static Tensor<T> Scatter(Tensor<T> logits, Tensor<T> slots, int classes)
     {
         var engine = AiDotNetEngine.Current;
-        int b = logits.Shape[0], h = logits.Shape[2], w = logits.Shape[3];
-        var filler = new Tensor<T>(new[] { b, 1, h, w }, new Vector<T>(Enumerable.Repeat(NumOps.FromDouble(-100.0), b * h * w).ToArray()));
-        var columns = new Tensor<T>[classes];
-        for (int k = 0; k < kept.Length; k++) columns[kept[k]] = engine.TensorNarrow(logits, 1, k, 1);
-        for (int k = 0; k < classes; k++) columns[k] ??= filler;
-        return engine.TensorConcatenate(columns, 1);
+        int kept = logits.Shape[1], h = logits.Shape[2], w = logits.Shape[3];
+        var rows = engine.TensorConcatenate(new[]
+        {
+            engine.Reshape(logits, new[] { kept, h * w }), Tensor<T>.CreateDefault(new[] { 1, h * w }, NumOps.FromDouble(-100.0)),
+        }, 0);
+        return engine.Reshape(engine.TensorEmbeddingLookupFromFloatIndices(rows, slots), new[] { 1, classes, h, w });
     }
 }
