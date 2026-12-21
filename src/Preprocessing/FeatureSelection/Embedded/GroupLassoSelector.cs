@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -103,6 +109,16 @@ public class GroupLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             }
         }
 
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, groups, n, p, nGroups);
+            return;
+        }
+
         var engine = Engine;
 
         // Standardize data (population std; a near-zero std is replaced by 1) and center the target
@@ -203,7 +219,252 @@ public class GroupLassoSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         if (_selectedIndices is null)
             throw new InvalidOperationException("GroupLassoSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int[][] groups, int n, int p, int nGroups)
+    {
+        double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] residuals = ArrayPool<double>.Shared.Rent(n);
+        double[] beta = ArrayPool<double>.Shared.Rent(p);
+        double[] groupThresholds = ArrayPool<double>.Shared.Rent(nGroups);
+        double[] groupNorms = ArrayPool<double>.Shared.Rent(nGroups);
+        double[] stepBuf = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double yMean = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) residuals[r] = Unsafe.Add(ref tRef, r) - yMean;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int r = 0; r < n; r++) mean += Unsafe.Add(ref dRef, r * p + j);
+                    mean /= n;
+                    int colOff = j * n;
+                    double sq = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double d = Unsafe.Add(ref dRef, r * p + j) - mean;
+                        xCols[colOff + r] = d;
+                        sq += d * d;
+                    }
+                    double std = Math.Sqrt(sq / n);
+                    if (std > 1e-10)
+                    {
+                        double invStd = 1.0 / std;
+                        for (int r = 0; r < n; r++) xCols[colOff + r] *= invStd;
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) residuals[r] = Unsafe.Add(ref tRef, r) - yMean;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int r = 0; r < n; r++) mean += Unsafe.Add(ref dRef, r * p + j);
+                    mean /= n;
+                    int colOff = j * n;
+                    double sq = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double d = Unsafe.Add(ref dRef, r * p + j) - mean;
+                        xCols[colOff + r] = d;
+                        sq += d * d;
+                    }
+                    double std = Math.Sqrt(sq / n);
+                    if (std > 1e-10)
+                    {
+                        double invStd = 1.0 / std;
+                        for (int r = 0; r < n; r++) xCols[colOff + r] *= invStd;
+                    }
+                }
+            }
+
+            Array.Clear(beta, 0, p);
+            for (int g = 0; g < nGroups; g++)
+                groupThresholds[g] = Math.Sqrt(groups[g].Length) * _alpha;
+
+            double invN = 1.0 / n;
+            const double Eps = 1e-10;
+
+            for (int iter = 0; iter < _maxIterations; iter++)
+            {
+                double maxChange = 0.0;
+                for (int g = 0; g < nGroups; g++)
+                {
+                    int[] group = groups[g];
+                    int gSize = group.Length;
+                    double normSq = 0.0;
+
+                    for (int k = 0; k < gSize; k++)
+                    {
+                        int j = group[k];
+                        int colOff = j * n;
+                        double grad = 0.0;
+                        for (int r = 0; r < n; r++)
+                            grad += xCols[colOff + r] * residuals[r];
+                        double s = beta[j] + grad * invN;
+                        stepBuf[k] = s;
+                        normSq += s * s;
+                    }
+
+                    double gradNorm = Math.Sqrt(normSq);
+                    double scale = 1.0 - groupThresholds[g] / (gradNorm + Eps);
+                    if (scale < 0.0) scale = 0.0;
+
+                    for (int k = 0; k < gSize; k++)
+                    {
+                        int j = group[k];
+                        double newBeta = stepBuf[k] * scale;
+                        double delta = newBeta - beta[j];
+                        beta[j] = newBeta;
+                        if (delta != 0.0)
+                        {
+                            int colOff = j * n;
+                            for (int r = 0; r < n; r++)
+                                residuals[r] -= delta * xCols[colOff + r];
+                            double absD = Math.Abs(delta);
+                            if (absD > maxChange) maxChange = absD;
+                        }
+                    }
+                }
+
+                if (maxChange < _tolerance)
+                    break;
+            }
+
+            var normVec = new Vector<T>(nGroups);
+            var normSpan = normVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double nRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(normSpan));
+                for (int g = 0; g < nGroups; g++)
+                {
+                    int[] group = groups[g];
+                    double sq = 0.0;
+                    for (int k = 0; k < group.Length; k++) { double b = beta[group[k]]; sq += b * b; }
+                    double gn = Math.Sqrt(sq);
+                    groupNorms[g] = gn;
+                    Unsafe.Add(ref nRef, g) = gn;
+                }
+            }
+            else
+            {
+                ref float nRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(normSpan));
+                for (int g = 0; g < nGroups; g++)
+                {
+                    int[] group = groups[g];
+                    double sq = 0.0;
+                    for (int k = 0; k < group.Length; k++) { double b = beta[group[k]]; sq += b * b; }
+                    double gn = Math.Sqrt(sq);
+                    groupNorms[g] = gn;
+                    Unsafe.Add(ref nRef, g) = (float)gn;
+                }
+            }
+            _groupNorms = normVec;
+
+            int nToSelect = Math.Min(_nGroupsToSelect, nGroups);
+            int[] gOrder = new int[nGroups];
+            for (int g = 0; g < nGroups; g++) gOrder[g] = g;
+            Array.Sort(gOrder, (a, b) =>
+            {
+                int cmp = groupNorms[b].CompareTo(groupNorms[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selectedGroups = new int[nToSelect];
+            Array.Copy(gOrder, selectedGroups, nToSelect);
+            Array.Sort(selectedGroups);
+            _selectedGroups = selectedGroups;
+
+            int totalSel = 0;
+            for (int i = 0; i < nToSelect; i++) totalSel += groups[selectedGroups[i]].Length;
+            var selectedIndices = new int[totalSel];
+            int pos = 0;
+            for (int i = 0; i < nToSelect; i++)
+            {
+                int[] grp = groups[selectedGroups[i]];
+                for (int k = 0; k < grp.Length; k++) selectedIndices[pos++] = grp[k];
+            }
+            Array.Sort(selectedIndices);
+            _selectedIndices = selectedIndices;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(residuals);
+            ArrayPool<double>.Shared.Return(beta);
+            ArrayPool<double>.Shared.Return(groupThresholds);
+            ArrayPool<double>.Shared.Return(groupNorms);
+            ArrayPool<double>.Shared.Return(stepBuf);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

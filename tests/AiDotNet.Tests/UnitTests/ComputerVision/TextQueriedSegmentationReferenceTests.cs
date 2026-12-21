@@ -128,10 +128,13 @@ public class TextQueriedSegmentationReferenceTests
     {
         await System.Threading.Tasks.Task.Yield();
         // Two encoders that swap the embeddings of "cat" and "dog" must swap the two names' maps:
-        // the model only ever sees the encoder's vectors, never the characters of the names.
-        var a = new DeterministicTextEncoder<double>(4).With("cat", 1, 0, 0, 0).With("dog", 0, 1, 0, 0);
-        var b = new DeterministicTextEncoder<double>(4).With("cat", 0, 1, 0, 0).With("dog", 1, 0, 0, 0);
-        var options = new CATSegOptions { NumClasses = 3, DropRate = 0.0, Seed = 7 };
+        // the model only ever sees the encoder's vectors, never the characters of the names. CAT-Seg encodes each name
+        // in its prompt template, so the templated texts carry the swapped embeddings.
+        const string Cat = "A photo of a cat in the scene", Dog = "A photo of a dog in the scene";
+        var a = new DeterministicTextEncoder<double>(4).With(Cat, 1, 0, 0, 0).With(Dog, 0, 1, 0, 0);
+        var b = new DeterministicTextEncoder<double>(4).With(Cat, 0, 1, 0, 0).With(Dog, 1, 0, 0, 0);
+        var options = OpenVocabularyTinyOptions.CatSeg(3);
+        options.Seed = 7;
         using var modelA = new CATSeg<double>(Arch(), a, options: new CATSegOptions(options));
         using var modelB = new CATSeg<double>(Arch(), b, options: new CATSegOptions(options));
         var image = new Tensor<double>(new[] { 3, 64, 64 });
@@ -155,7 +158,7 @@ public class TextQueriedSegmentationReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheLogits()
+    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndIgnoresTheTemperature()
     {
         // SAN scores pixels by CLIP's cosine similarity over a temperature (logits = cos / tau), so halving tau doubles
         // every logit and |logit| <= 1 / tau.
@@ -186,6 +189,9 @@ public class TextQueriedSegmentationReferenceTests
         // LISA (Lai et al. 2024) decodes the projected [SEG] token with SAM's mask decoder, whose mask logit is the
         // plain dot product hyper_in @ upscaled_embedding: no cosine normalization and no temperature (#3162).
         await System.Threading.Tasks.Task.Yield();
+        // LISA's mask logits are the plain dot product of the projected [SEG] token and the pixel embeddings, with no
+        // cosine and no temperature (Lai et al. 2024; #3162), so models that differ only in Temperature agree. Two
+        // models with one seed must also start from the same weights.
         var encoder = new DeterministicTextEncoder<double>(8);
         using var sharp = new LISA<double>(Arch(), encoder,
             options: new LISAOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
@@ -204,7 +210,7 @@ public class TextQueriedSegmentationReferenceTests
         for (int i = 0; i < a.Length; i++)
         {
             Assert.Equal(a[i], b[i], 1e-12);
-            if (a[i] != 0.0) anyNonZero = true;
+            if (Math.Abs(a[i]) > 1e-6) anyNonZero = true;
         }
         Assert.True(anyNonZero, "LISA's mask logits are all zero, so the comparison above checks nothing.");
     }
@@ -417,8 +423,10 @@ public class TextQueriedSegmentationReferenceTests
         await System.Threading.Tasks.Task.Yield();
         // CAT-Seg trains with binary cross-entropy and reads outputs.sigmoid(); the closed-set names equal the query
         // names, so Predict's logits are the ones SegmentWithText classifies.
-        using var model = new CATSeg<double>(Arch(), CatDog(),
-            options: new CATSegOptions { NumClasses = 2, ClassNames = new[] { "cat", "dog" }, DropRate = 0.0, Seed = 7 });
+        var options = OpenVocabularyTinyOptions.CatSeg(2);
+        options.ClassNames = new[] { "cat", "dog" };
+        options.Seed = 7;
+        using var model = new CATSeg<double>(Arch(), CatDog(), options: options);
         AssertScoresFollowThePaper(model, sigmoid: true);
     }
 
@@ -426,17 +434,60 @@ public class TextQueriedSegmentationReferenceTests
     public async System.Threading.Tasks.Task SED_ScoresEachNameByItsSigmoid_AsTheOfficialInference()
     {
         await System.Threading.Tasks.Task.Yield();
-        using var model = new SED<double>(Arch(), CatDog(),
-            options: new SEDOptions { NumClasses = 2, ClassNames = new[] { "cat", "dog" }, DropRate = 0.0, Seed = 7 });
+        var options = OpenVocabularyTinyOptions.Sed(2);
+        options.ClassNames = new[] { "cat", "dog" };
+        options.Seed = 7;
+        using var model = new SED<double>(Arch(), CatDog(), options: options);
         AssertScoresFollowThePaper(model, sigmoid: true);
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task SAN_ScoresTheNamesBySoftmax()
+    public async System.Threading.Tasks.Task SAN_ScoresTheNamesByTheirMaskClassificationProbabilities()
     {
         await System.Threading.Tasks.Task.Yield();
-        using var model = new SAN<double>(Arch(), CatDog(),
-            options: new SANOptions { NumClasses = 2, ClassNames = new[] { "cat", "dog" }, DropRate = 0.0, Seed = 7 });
-        AssertScoresFollowThePaper(model, sigmoid: false);
+        // SAN's inference is sum_q softmax(class_q) * sigmoid(mask_q): Predict is already the per-name score, so a name
+        // scores the mean of it over the pixels it wins.
+        var options = OpenVocabularyTinyOptions.San(2);
+        options.ClassNames = new[] { "cat", "dog" };
+        options.Seed = 7;
+        using var model = new SAN<double>(Arch(), CatDog(), options: options);
+        AssertProbabilityScores(model);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task MaskAdapter_ScoresTheNamesByTheirMaskClassificationProbabilities()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = OpenVocabularyTinyOptions.MaskAdapter(2);
+        options.ClassNames = new[] { "cat", "dog" };
+        options.Seed = 7;
+        using var model = new MaskAdapter<double>(Arch(), CatDog(), options: options);
+        AssertProbabilityScores(model);
+    }
+
+    private static void AssertProbabilityScores(OpenVocabSegmentationBase<double> model)
+    {
+        var image = new Tensor<double>(new[] { 3, 64, 64 });
+        var rng = RandomHelper.CreateSeededRandom(13);
+        for (int i = 0; i < image.Length; i++) image[i] = rng.NextDouble();
+
+        var probabilities = SegmentationTensorOps.EnsureUnbatched(model.Predict(image));
+        var result = model.SegmentWithText(image, new[] { "cat", "dog" });
+
+        int k = probabilities.Shape[0], h = probabilities.Shape[1], w = probabilities.Shape[2];
+        var sum = new double[k];
+        var count = new int[k];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int best = 0;
+                for (int c = 1; c < k; c++)
+                    if (probabilities[c, y, x] > probabilities[best, y, x]) best = c;
+                Assert.True(probabilities[best, y, x] >= 0.0);
+                sum[best] += probabilities[best, y, x];
+                count[best]++;
+            }
+        for (int c = 0; c < k; c++)
+            Assert.Equal(count[c] > 0 ? sum[c] / count[c] : 0.0, result.Scores[c], 1e-9);
     }
 }

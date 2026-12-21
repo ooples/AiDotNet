@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -53,6 +59,16 @@ public class MADThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFeatur
     {
         _nInputFeatures = data.Columns;
         int n = data.Rows;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, n, data.Columns);
+            return;
+        }
+
         var engine = Engine;
         var x = FilterStatisticTensorOps.AsTensor(data);
 
@@ -74,7 +90,134 @@ public class MADThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFeatur
         if (_selectedIndices is null)
             throw new InvalidOperationException("MADThreshold has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        if (n == 0 || p == 0)
+        {
+            _madValues = new Vector<T>(p);
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        int[] selBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            double medPos = 0.5 * (n - 1);
+            int medLo = (int)Math.Floor(medPos);
+            int medHi = medLo + 1 < n ? medLo + 1 : n - 1;
+            double medFrac = medPos - medLo;
+
+            var madVec = new Vector<T>(p);
+            Span<double> madDstD = isDouble ? Unsafe.As<Vector<double>>(madVec).AsWritableSpan() : default;
+            Span<float> madDstF = !isDouble ? Unsafe.As<Vector<float>>(madVec).AsWritableSpan() : default;
+            int selCount = 0;
+
+            for (int j = 0; j < p; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    colBuf[i] = isDouble
+                        ? Unsafe.Add(ref xRefD, i * p + j)
+                        : Unsafe.Add(ref xRefF, i * p + j);
+                }
+
+                Array.Sort(colBuf, 0, n);
+                double median = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+
+                for (int i = 0; i < n; i++)
+                    colBuf[i] = Math.Abs(colBuf[i] - median);
+
+                Array.Sort(colBuf, 0, n);
+                double mad = colBuf[medLo] + medFrac * (colBuf[medHi] - colBuf[medLo]);
+
+                if (isDouble)
+                {
+                    madDstD[j] = mad;
+                    if (mad > _threshold) selBuf[selCount++] = j;
+                }
+                else
+                {
+                    float madF = (float)mad;
+                    madDstF[j] = madF;
+                    if (madF > (float)_threshold) selBuf[selCount++] = j;
+                }
+            }
+
+            var selected = new int[selCount];
+            Array.Copy(selBuf, 0, selected, 0, selCount);
+
+            _madValues = madVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<int>.Shared.Return(selBuf);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

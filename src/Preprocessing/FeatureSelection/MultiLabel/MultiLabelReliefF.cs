@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -81,6 +87,16 @@ public class MultiLabelReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
         int n = data.Rows;
         int p = data.Columns;
         int numLabels = labels.Columns;
+
+        if (n > 0 && p > 0 && numLabels > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, labels, n, p, numLabels);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -189,7 +205,276 @@ public class MultiLabelReliefF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
         if (_selectedIndices is null)
             throw new InvalidOperationException("MultiLabelReliefF has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Matrix<T> labels, int n, int p, int numLabels)
+    {
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        byte[] labelBin = ArrayPool<byte>.Shared.Rent(n * numLabels);
+        int[] labelCounts = ArrayPool<int>.Shared.Rent(n);
+        double[] scaled = ArrayPool<double>.Shared.Rent(n * p);
+        double[] weights = ArrayPool<double>.Shared.Rent(p);
+        double[] similarity = ArrayPool<double>.Shared.Rent(n);
+        double[] closeness = ArrayPool<double>.Shared.Rent(n);
+        int[] hitBuf = ArrayPool<int>.Shared.Rent(n);
+        int[] missBuf = ArrayPool<int>.Shared.Rent(n);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var labelSpan = labels.AsSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(labelSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * numLabels;
+                    int cnt = 0;
+                    for (int l = 0; l < numLabels; l++)
+                    {
+                        byte b = Unsafe.Add(ref lRef, rowOff + l) > 0.5 ? (byte)1 : (byte)0;
+                        labelBin[rowOff + l] = b;
+                        cnt += b;
+                    }
+                    labelCounts[r] = cnt;
+                }
+
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < cMin) cMin = v;
+                        if (v > cMax) cMax = v;
+                    }
+                    double rng = cMax - cMin;
+                    double invRange = rng > 0.0 ? 1.0 / rng : 1.0;
+                    for (int r = 0; r < n; r++)
+                        scaled[r * p + j] = Unsafe.Add(ref dRef, r * p + j) * invRange;
+                }
+            }
+            else
+            {
+                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(labelSpan));
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * numLabels;
+                    int cnt = 0;
+                    for (int l = 0; l < numLabels; l++)
+                    {
+                        byte b = Unsafe.Add(ref lRef, rowOff + l) > 0.5f ? (byte)1 : (byte)0;
+                        labelBin[rowOff + l] = b;
+                        cnt += b;
+                    }
+                    labelCounts[r] = cnt;
+                }
+
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double cMin = double.PositiveInfinity, cMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < cMin) cMin = v;
+                        if (v > cMax) cMax = v;
+                    }
+                    double rng = cMax - cMin;
+                    double invRange = rng > 0.0 ? 1.0 / rng : 1.0;
+                    for (int r = 0; r < n; r++)
+                        scaled[r * p + j] = Unsafe.Add(ref dRef, r * p + j) * invRange;
+                }
+            }
+
+            Array.Clear(weights, 0, p);
+            int numIterations = Math.Min(_nIterations, n);
+
+            for (int iter = 0; iter < numIterations; iter++)
+            {
+                int idx = random.Next(n);
+                int idxLabOff = idx * numLabels;
+                int idxCnt = labelCounts[idx];
+                int idxFeatOff = idx * p;
+                int hitCount = 0;
+                int missCount = 0;
+
+                for (int r = 0; r < n; r++)
+                {
+                    if (r == idx)
+                    {
+                        similarity[r] = 1.0;
+                        closeness[r] = 0.0;
+                        continue;
+                    }
+
+                    int rLabOff = r * numLabels;
+                    int inter = 0;
+                    for (int l = 0; l < numLabels; l++)
+                        inter += labelBin[rLabOff + l] & labelBin[idxLabOff + l];
+                    int uni = labelCounts[r] + idxCnt - inter;
+                    double sim = uni > 0 ? (double)inter / uni : 0.0;
+                    similarity[r] = sim;
+
+                    int rFeatOff = r * p;
+                    double sq = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double diff = scaled[rFeatOff + j] - scaled[idxFeatOff + j];
+                        sq += diff * diff;
+                    }
+                    closeness[r] = -Math.Sqrt(sq);
+
+                    if (sim > 0.5) hitBuf[hitCount++] = r;
+                    else missBuf[missCount++] = r;
+                }
+
+                if (hitCount > 0)
+                {
+                    Array.Sort(hitBuf, 0, hitCount, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = closeness[b].CompareTo(closeness[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    int kHits = Math.Min(_nNeighbors, hitCount);
+                    double invKHits = 1.0 / kHits;
+                    for (int h = 0; h < kHits; h++)
+                    {
+                        int nb = hitBuf[h];
+                        double factor = (1.0 - similarity[nb]) * invKHits;
+                        int nbOff = nb * p;
+                        for (int j = 0; j < p; j++)
+                            weights[j] -= factor * Math.Abs(scaled[nbOff + j] - scaled[idxFeatOff + j]);
+                    }
+                }
+
+                if (missCount > 0)
+                {
+                    Array.Sort(missBuf, 0, missCount, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = closeness[b].CompareTo(closeness[a]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+                    int kMisses = Math.Min(_nNeighbors, missCount);
+                    double invKMisses = 1.0 / kMisses;
+                    for (int m = 0; m < kMisses; m++)
+                    {
+                        int nb = missBuf[m];
+                        double factor = (1.0 - similarity[nb]) * invKMisses;
+                        int nbOff = nb * p;
+                        for (int j = 0; j < p; j++)
+                            weights[j] += factor * Math.Abs(scaled[nbOff + j] - scaled[idxFeatOff + j]);
+                    }
+                }
+            }
+
+            double invIter = numIterations > 0 ? 1.0 / numIterations : 1.0;
+            var wVec = new Vector<T>(p);
+            var wSpan = wVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double wRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(wSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double v = weights[j] * invIter;
+                    weights[j] = v;
+                    Unsafe.Add(ref wRef, j) = v;
+                }
+            }
+            else
+            {
+                ref float wRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(wSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double v = weights[j] * invIter;
+                    weights[j] = v;
+                    Unsafe.Add(ref wRef, j) = (float)v;
+                }
+            }
+            _featureWeights = wVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = weights[b].CompareTo(weights[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(labelBin);
+            ArrayPool<int>.Shared.Return(labelCounts);
+            ArrayPool<double>.Shared.Return(scaled);
+            ArrayPool<double>.Shared.Return(weights);
+            ArrayPool<double>.Shared.Return(similarity);
+            ArrayPool<double>.Shared.Return(closeness);
+            ArrayPool<int>.Shared.Return(hitBuf);
+            ArrayPool<int>.Shared.Return(missBuf);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

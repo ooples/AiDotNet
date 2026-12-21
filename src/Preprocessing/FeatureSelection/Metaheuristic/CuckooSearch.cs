@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -89,6 +95,17 @@ public class CuckooSearch<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int p = data.Columns;
         int targetCount = Math.Min(_nFeaturesToSelect, p);
+
+        if (data.Rows > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p, targetCount);
+            return;
+        }
+
         var engine = Engine;
 
         var random = _randomState.HasValue
@@ -236,7 +253,332 @@ public class CuckooSearch<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         if (_selectedIndices is null)
             throw new InvalidOperationException("CuckooSearch has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p, int targetCount)
+    {
+        int n = data.Rows;
+        int pop = _populationSize;
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        double[] correlations = ArrayPool<double>.Shared.Rent(p);
+        double[] nests = ArrayPool<double>.Shared.Rent(pop * p);
+        double[] fitness = ArrayPool<double>.Shared.Rent(pop);
+        double[] bestNest = ArrayPool<double>.Shared.Rent(p);
+        double[] newSol = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(pop);
+        try
+        {
+            ComputeAbsTargetCorrelationsCpuFast(data, target, n, p, correlations);
+
+            int total = pop * p;
+            for (int i = 0; i < total; i++)
+                nests[i] = random.NextDouble();
+
+            int bestIdx = 0;
+            for (int i = 0; i < pop; i++)
+            {
+                double f = EvaluateThresholdFitness(nests, i * p, p, correlations, targetCount, 0.1);
+                fitness[i] = f;
+                if (f > fitness[bestIdx]) bestIdx = i;
+            }
+
+            double bestFitness = fitness[bestIdx];
+            Array.Copy(nests, bestIdx * p, bestNest, 0, p);
+
+            int nAbandon = (int)(pop * _discoveryRate);
+            double invBeta = 1.0 / LevyBeta;
+            const double TwoPi = 2.0 * Math.PI;
+
+            for (int iter = 0; iter < _maxIterations; iter++)
+            {
+                int cuckooIdx = random.Next(pop);
+                int cuckooOff = cuckooIdx * p;
+                for (int j = 0; j < p; j++)
+                {
+                    double u1 = random.NextDouble();
+                    double u2 = random.NextDouble();
+                    double v1 = random.NextDouble();
+                    double v2 = random.NextDouble();
+
+                    double u = Math.Sqrt(-2.0 * Math.Log(u1 + 1e-10)) * Math.Cos(TwoPi * u2) * MantegnaSigma;
+                    double v = Math.Sqrt(-2.0 * Math.Log(v1 + 1e-10)) * Math.Cos(TwoPi * v2);
+                    double cVal = nests[cuckooOff + j];
+                    double diff = cVal - bestNest[j];
+                    double step = diff == 0.0 ? 0.0 : (0.01 * u / Math.Pow(Math.Abs(v), invBeta)) * diff;
+                    double ns = cVal + step;
+                    newSol[j] = ns < 0.0 ? 0.0 : (ns > 1.0 ? 1.0 : ns);
+                }
+
+                double newFit = EvaluateThresholdFitness(newSol, 0, p, correlations, targetCount, 0.1);
+                int randomNest = random.Next(pop);
+                if (newFit > fitness[randomNest])
+                {
+                    Array.Copy(newSol, 0, nests, randomNest * p, p);
+                    fitness[randomNest] = newFit;
+                    if (newFit > bestFitness)
+                    {
+                        bestFitness = newFit;
+                        Array.Copy(newSol, 0, bestNest, 0, p);
+                    }
+                }
+
+                if (nAbandon > 0)
+                {
+                    for (int i = 0; i < pop; i++) order[i] = i;
+                    Array.Sort(order, 0, pop, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = fitness[a].CompareTo(fitness[b]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+
+                    int freshBestIdx = -1;
+                    double freshBestFit = double.NegativeInfinity;
+                    for (int a = 0; a < nAbandon; a++)
+                    {
+                        int targetIdx = order[a];
+                        int rowOff = targetIdx * p;
+                        for (int j = 0; j < p; j++)
+                            nests[rowOff + j] = random.NextDouble();
+
+                        double f = EvaluateThresholdFitness(nests, rowOff, p, correlations, targetCount, 0.1);
+                        fitness[targetIdx] = f;
+                        if (freshBestIdx < 0 || f > freshBestFit)
+                        {
+                            freshBestFit = f;
+                            freshBestIdx = targetIdx;
+                        }
+                    }
+
+                    if (freshBestIdx >= 0 && freshBestFit > bestFitness)
+                    {
+                        bestFitness = freshBestFit;
+                        Array.Copy(nests, freshBestIdx * p, bestNest, 0, p);
+                    }
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = bestNest[j];
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = (float)bestNest[j];
+            }
+            _featureScores = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] featOrder = new int[p];
+            for (int j = 0; j < p; j++) featOrder[j] = j;
+            Array.Sort(featOrder, (a, b) =>
+            {
+                int cmp = bestNest[b].CompareTo(bestNest[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+
+            var selected = new int[numToSelect];
+            Array.Copy(featOrder, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(correlations);
+            ArrayPool<double>.Shared.Return(nests);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<double>.Shared.Return(bestNest);
+            ArrayPool<double>.Shared.Return(newSol);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static double EvaluateThresholdFitness(
+        double[] row, int rowOff, int p, double[] correlations, int targetCount, double penalty)
+    {
+        int count = 0;
+        double sum = 0.0;
+        for (int j = 0; j < p; j++)
+        {
+            if (row[rowOff + j] > 0.5)
+            {
+                count++;
+                sum += correlations[j];
+            }
+        }
+        return count == 0 ? 0.0 : sum / count - Math.Abs(count - targetCount) * penalty;
+    }
+
+    private static void ComputeAbsTargetCorrelationsCpuFast(
+        Matrix<T> data, Vector<T> target, int n, int p, double[] scores)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0)) { Array.Clear(scores, 0, p); return; }
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0)) { Array.Clear(scores, 0, p); return; }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+                double xVar = 0.0, xMaxAbs = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
+                }
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0)) { scores[j] = 0.0; continue; }
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+            }
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0)) { Array.Clear(scores, 0, p); return; }
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0)) { Array.Clear(scores, 0, p); return; }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+                double xVar = 0.0, xMaxAbs = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
+                }
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0)) { scores[j] = 0.0; continue; }
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+            }
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />
