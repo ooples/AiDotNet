@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Diffusion;
+using AiDotNet.ComputerVision.Segmentation.Panoptic;
 using AiDotNet.ComputerVision.Segmentation.Referring;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -31,6 +32,13 @@ public class ODISEAndOMGLLaVAArchitectureTests
         ClipImageSize = 28, ClipPatchSize = 14, ClipHiddenDimension = 32, ClipLayers = 1, ClipHeads = 4, ClipIntermediateDimension = 64,
         ClipEmbeddingDimension = 32, ProjectionDimension = 128, HiddenDimension = 32, NumQueries = 4, DecoderLayers = 2,
         DecoderFeedForwardDimension = 64, PixelDecoderLayers = 1, PixelDecoderFeedForwardDimension = 64,
+    };
+
+    /// <summary>Panoptic ODISE on the same test-width network (its text width is the text encoder's).</summary>
+    internal static ODISEOptions TinyPanopticODISE(int classes = 3) => new()
+    {
+        NumClasses = classes, Seed = 7, DropRate = 0,
+        ArchitectureOverride = ODISESegmentation<double>.Configuration(TinyODISE(classes), classes),
     };
 
     /// <summary>OMG-LLaVA at test width: OMG-Seg on a 32-wide ConvNeXt, a 1-layer InternLM2-shaped LLM with LoRA.</summary>
@@ -157,6 +165,63 @@ public class ODISEAndOMGLLaVAArchitectureTests
         model.Train(image, target);
         clone.Train(image, target);
         Assert.Equal(model.Predict(image).ToArray(), clone.Predict(image).ToArray());
+    }
+
+    [Fact]
+    public void ODISEPanoptic_DefaultOptions_BuildTheSharedPaperNetwork()
+    {
+        // The panoptic model's default options are the paper's network, the one ODISESegmentation builds.
+        var c = ODISE<double>.NetworkConfiguration(new ODISEOptions(), Architecture(512, 133), new DeterministicTextEncoder<double>(768));
+        var reference = ODISESegmentation<double>.Configuration(new ODISESegmentationOptions(), 133, 3, 768);
+        Assert.Equal(ODISENetwork<double>.ParameterCount(reference), ODISENetwork<double>.ParameterCount(c));
+        Assert.Equal(ODISENetwork<double>.FrozenParameterCount(reference), ODISENetwork<double>.FrozenParameterCount(c));
+        Assert.Equal(28_067_009L, ODISENetwork<double>.TrainableParameterCount(c));   // published: 28.1M trainable
+        Assert.Equal(reference.Decoder.DecoderSpec, c.Decoder.DecoderSpec);
+        Assert.Equal(0.07, c.Temperature);
+    }
+
+    [Fact]
+    public void ODISEPanoptic_TinyNetwork_PredictsAndSegmentsPanoptically()
+    {
+        var encoder = new DeterministicTextEncoder<double>(16);
+        var options = TinyPanopticODISE(3);
+        using var model = new ODISE<double>(Architecture(32, 3), encoder, new DeterministicVisualEncoder<double>(16), options: options);
+        Assert.Equal(ODISENetwork<double>.ParameterCount(ODISE<double>.NetworkConfiguration(options, Architecture(32, 3), encoder)),
+            (long)model.GetParameterCount());
+
+        var probabilities = model.Predict(Pattern(1, 3, 32, 32));
+        Assert.Equal(new[] { 1, 3, 32, 32 }, probabilities.Shape.ToArray());
+        Assert.All(probabilities.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+
+        var closedSet = model.SegmentPanoptic(Pattern(3, 32, 32));
+        Assert.Equal(new[] { 32, 32 }, closedSet.SemanticMap.Shape.ToArray());
+        Assert.Equal(new[] { 32, 32 }, closedSet.PanopticMap.Shape.ToArray());
+        Assert.All(closedSet.SemanticMap.ToArray(), v => Assert.InRange(v, -1, 2));
+
+        // Open vocabulary: four categories the model was not built with.
+        var open = model.SegmentPanoptic(Pattern(1, 3, 32, 32), new[] { "sky" }, new[] { "car", "person", "dog" });
+        Assert.Equal(new[] { 32, 32 }, open.SemanticMap.Shape.ToArray());
+        Assert.All(open.SemanticMap.ToArray(), v => Assert.InRange(v, -1, 3));
+    }
+
+    [Fact]
+    public void ODISEPanoptic_Train_MovesPredictions_AndLeavesTheDiffusionModelAlone()
+    {
+        using var model = new ODISE<double>(Architecture(32, 3), new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: TinyPanopticODISE(3));
+        var network = model.Network ?? throw new InvalidOperationException("ODISE built no native network.");
+        var image = Pattern(1, 3, 32, 32);
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = (i / 32) < 16 ? 0 : 2;
+        var before = model.Predict(image).ToArray();
+        var unet = network.UNetIn.GetParameters().ToArray();
+        var projection = network.Projections[0].Conv1.GetParameters().ToArray();
+        model.Train(image, target);
+        var after = model.Predict(image).ToArray();
+        Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        Assert.NotEqual(before, after);
+        Assert.NotEqual(projection, network.Projections[0].Conv1.GetParameters().ToArray());
+        Assert.Equal(unet, network.UNetIn.GetParameters().ToArray());
     }
 
     [Fact]
