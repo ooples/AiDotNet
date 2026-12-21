@@ -16172,6 +16172,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             step();
             succeeded = true;
+            foreach (var layer in Layers)
+                (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
             // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
             PruningSchedule?.AfterOptimizerStep(this);
         }
