@@ -910,9 +910,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (xSelected is not Tensor<T> x || ySelected is not Tensor<T> y)
             return false;
 
+        double evalScale = data.XTrain is Tensor<T> xTrain && !ReferenceEquals(xTrain, x) && x.Length > 0 && xTrain.Length > 0
+            ? (double)xTrain.Length / x.Length
+            : 1.0;
+
         var nn = input.Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         bool wasTraining = nn?.IsTrainingMode ?? false;
         nn?.SetTrainingMode(false);
+        using System.IDisposable? evalScaleScope = evalScale != 1.0
+            ? AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.ScopeEvaluationCorpusScale(evalScale)
+            : null;
         try
         {
             T objective = provider.EvaluateTrainingObjective(x, provider.ResolveTrainingTarget(x, y));

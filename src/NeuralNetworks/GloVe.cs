@@ -418,6 +418,19 @@ namespace AiDotNet.NeuralNetworks
                     if (global.TryGetValue(key, out double corpusCount)) counts[key] = corpusCount;
                 }
             }
+            else if (NeuralNetworkBase<T>.EvaluationCorpusScale is double evalScale && evalScale > 0.0 && evalScale != 1.0)
+            {
+                // Held-out validation/test splits are typically smaller than the training split (e.g., 15% vs 70%),
+                // which shifts raw log X_ij downward by log(N_train / N_eval) relative to the counts trained on.
+                // Rescaling the held-out counts by the split-size ratio puts log X_ij on the training corpus's scale
+                // while using only the held-out split's own co-occurrence pairs and relative frequencies.
+                var evalPairs = new List<long>(counts.Keys);
+                foreach (long key in evalPairs)
+                {
+                    counts[key] *= evalScale;
+                }
+            }
+
 
             return CooccurrenceTensors(counts, nameof(input));
         }
