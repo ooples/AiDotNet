@@ -331,25 +331,47 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
 
     // [N, C, H, W] frame sequence -> [N, 5C, H, W] windows centered on each frame, and [N, 1, H, W] noise maps at the
     // sequence's Laplacian noise estimate (the noise map carries sigma on the frames' own scale, as sigma / 255 does
-    // for 8-bit frames in the reference).
+    // for 8-bit frames in the reference). Both are built from engine operations on the sequence, never from its host
+    // storage, so a compiled training plan records them and recomputes them from each step's clip rather than
+    // replaying the clip it was traced on.
     private (Tensor<T> Frames, Tensor<T> NoiseMap) BuildWindows(Tensor<T> sequence)
     {
         int n = sequence.Shape[0], c = sequence.Shape[1], h = sequence.Shape[2], w = sequence.Shape[3];
-        int frameSize = c * h * w, half = CascadeFrames / 2;
-        var windows = new Tensor<T>(new[] { n, CascadeFrames * c, h, w });
-        var source = sequence.Data.Span;
-        var target = windows.Data.Span;
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < CascadeFrames; j++)
-            {
-                int idx = MathHelper.Clamp(i + j - half, 0, n - 1);
-                source.Slice(idx * frameSize, frameSize).CopyTo(target.Slice((i * CascadeFrames + j) * frameSize, frameSize));
-            }
-        }
+        int half = CascadeFrames / 2;
 
-        double sigma = EstimateNoiseLevel(sequence);
-        return (windows, Tensor<T>.CreateDefault(new[] { n, 1, h, w }, NumOps.FromDouble(sigma)));
+        // Frame i's window is frames i-2..i+2, indexes clamped at the ends; the gather order lays the five frames of
+        // each window out consecutively, so the reshape stacks them along the channel axis.
+        var order = new int[n * CascadeFrames];
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < CascadeFrames; j++)
+                order[i * CascadeFrames + j] = MathHelper.Clamp(i + j - half, 0, n - 1);
+        var gathered = Engine.TensorIndexSelect(sequence, new Tensor<int>(order, new[] { order.Length }), 0);
+        var windows = Engine.Reshape(gathered, new[] { n, CascadeFrames * c, h, w });
+
+        var sigma = NoiseSigmaTensor(sequence, h, w);
+        var noiseMap = Engine.TensorBroadcastTo(Engine.Reshape(sigma, new[] { 1, 1, 1, 1 }), new[] { n, 1, h, w });
+        return (windows, noiseMap);
+    }
+
+    // EstimateNoiseLevel as a one-element tensor: the MAD of the 4-neighbour Laplacian over the interior of the first
+    // [H, W] plane, divided by 0.6745 * sqrt(20). The median is the upper one (element count / 2 of the ascending
+    // sort), as TensorKthvalue(count / 2 + 1) gives in LaplacianNoiseSigma.
+    private Tensor<T> NoiseSigmaTensor(Tensor<T> sequence, int h, int w)
+    {
+        if (h < 3 || w < 3) return new Tensor<T>(new[] { 1 });
+
+        var plane = Engine.Reshape(Engine.TensorNarrow(Engine.Reshape(sequence, new[] { sequence.Length }), 0, 0, h * w),
+            new[] { h, w });
+        Tensor<T> Shifted(int dh, int dw) =>
+            Engine.TensorNarrow(Engine.TensorNarrow(plane, 0, 1 + dh, h - 2), 1, 1 + dw, w - 2);
+        var neighbours = Engine.TensorAdd(
+            Engine.TensorAdd(Shifted(-1, 0), Shifted(1, 0)),
+            Engine.TensorAdd(Shifted(0, -1), Shifted(0, 1)));
+        var laplacian = Engine.TensorSubtract(Engine.TensorMultiplyScalar(Shifted(0, 0), NumOps.FromDouble(4.0)), neighbours);
+        var magnitude = Engine.Reshape(Engine.TensorAbs(laplacian), new[] { (h - 2) * (w - 2) });
+        var sorted = Engine.TensorSort(magnitude, 0, false).Values;
+        var median = Engine.TensorNarrow(sorted, 0, magnitude.Length / 2, 1);
+        return Engine.TensorMultiplyScalar(median, NumOps.FromDouble(1.0 / (0.6745 * Math.Sqrt(20.0))));
     }
 
     // FastDVDnet.forward (models.py): the first block denoises the triplets (0,1,2), (1,2,3) and (2,3,4) with shared
