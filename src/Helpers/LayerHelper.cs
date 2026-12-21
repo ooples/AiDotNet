@@ -26258,16 +26258,6 @@ public static partial class LayerHelper<T>
     /// </summary>
     // SegGPT (Wang et al. 2023) backbone — paper-faithful ResNet bottleneck (ViT variants build elsewhere).
 
-        int encoderOutputChannels, int decoderDim, int numClasses,
-        int featureHeight, int featureWidth)
-    {
-        var relu = new ReLUActivation<T>() as IActivationFunction<T>;
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-
-        yield return new ConvolutionalLayer<T>(decoderDim, 1, 1, 0, relu);
-        yield return new ConvolutionalLayer<T>(decoderDim, 3, 1, 1, relu);
-        yield return new ConvolutionalLayer<T>(numClasses, 1, 1, 0, identity);
-    }
 
     #endregion
     #region UniVS Layers
