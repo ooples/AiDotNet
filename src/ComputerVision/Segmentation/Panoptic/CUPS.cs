@@ -39,16 +39,13 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
 /// <b>Reference:</b> Hahn et al., "Scene-Centric Unsupervised Panoptic Segmentation", CVPR 2025.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so the semantic network trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific semantic components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it. The panoptic branch is implemented: in native mode <see cref="TrainPanoptic"/> and
-/// <see cref="SegmentPanoptic"/> run the FPN and Cascade Mask R-CNN head described above on the backbone's stages.
+/// <b>Architecture</b> (visinf/cups, <c>cups/model/Panoptic-Cascade-Mask-R-CNN.yaml</c>): a DINO ResNet-50 (BatchNorm,
+/// every stage trained) on ImageNet-normalized input, a 256-wide FPN over res2-res5 whose 1x1 lateral and 3x3 output
+/// convolutions have no bias and are each followed by BatchNorm, the Panoptic FPN semantic head (128 wide, GN(32),
+/// 1/1/2/3 conv blocks for P2-P5 with bilinear 2x upsampling, a 1x1 predictor and a 4x bilinear upsampling) and the
+/// Cascade Mask R-CNN head (<see cref="CascadeMaskRCNNHead{T}"/>). <see cref="Predict"/> returns the semantic head's
+/// logits at the input resolution; inputs whose sides are not multiples of 32 are zero-padded (detectron2's
+/// <c>size_divisibility</c>) and the outputs cropped back.
 /// </para>
 /// </remarks>
 /// <example>
@@ -61,7 +58,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
 /// var model = new CUPS&lt;double&gt;(architecture);
 /// // Every tunable is now set through the options object; these are the defaults:
 /// var custom = new CUPS&lt;double&gt;(architecture,
-///     options: new CUPSOptions { NumClasses = 27, DropRate = 0.1 });
+///     options: new CUPSOptions { NumClasses = 27, BackboneBlocks = new[] { 3, 4, 6, 3 }, BackboneWidth = 64 });
 ///
 /// // Or load a pre-trained ONNX model for scene understanding
 /// var onnxModel = new CUPS&lt;double&gt;(architecture, "cups.onnx");
@@ -84,28 +81,25 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
     // Only CUPS's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
     // come from PanopticSegmentationBase -> SegmentationModelBase.
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
+    // The backbone, FPN and semantic head (native mode only); their layers are Layers.
+    private CUPSNetwork<T>? _network;
     // Which pseudo classes are things. Starts from the base's stuff-first split and is replaced by the
     // paper's psi_ts rule once FitThingStuffSplit has seen pseudo labels.
     // Not readonly: the fitted thing/stuff split is model state, persisted by the declared-state envelope.
     private bool[] _isThingClass;
-    // The Cascade Mask R-CNN instance head (native mode only) and the FPN that feeds it: four lateral 1x1 and four
-    // output 3x3 convolutions in Layers after the semantic decoder, which ends at _decoderLayerEnd.
+    // The Cascade Mask R-CNN instance head (native mode only), fed by the network's FPN.
     private readonly CascadeMaskRCNNHead<T>? _instanceHead;
-    private int _decoderLayerEnd;
-    private const int FpnLevels = 4;
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
-    private bool _lazyShapesResolved;
     #endregion
 
     #region Properties
     // SupportsTraining, NumClasses, InputHeight, InputWidth, IsOnnxMode, NumStuffClasses and
     // NumThingClasses are all inherited and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
+
+    /// <summary>The backbone, FPN and semantic head.</summary>
+    internal CUPSNetwork<T> Network => _network ?? throw new InvalidOperationException("CUPS has no native network in ONNX mode.");
     #endregion
 
     #region Constructors
@@ -133,18 +127,8 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
-        _dropRate = _options.DropRate;
-        if (_options.ChannelDimensions.Length != 4 || _options.StageDepths.Length != 4)
-            throw new ArgumentException("CUPS requires exactly four encoder stage widths and depths.", nameof(options));
-        if (_options.ChannelDimensions.Any(d => d <= 0)
-            || _options.StageDepths.Any(d => d <= 0)
-            || _options.DecoderDimension <= 0)
-            throw new ArgumentException("CUPS encoder widths, depths, and decoder dimension must be positive.", nameof(options));
-        _channelDims = (int[])_options.ChannelDimensions.Clone();
-        _depths = (int[])_options.StageDepths.Clone();
-        _decoderDim = _options.DecoderDimension;
         _isThingClass = InitialThingClasses();
-        _instanceHead = new CascadeMaskRCNNHead<T>(_numClasses);
+        _instanceHead = new CascadeMaskRCNNHead<T>(_numClasses, _options.FpnChannels, _options.BoxHeadDimension);
         InitializeLayers();
     }
 
@@ -172,10 +156,6 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
-        _dropRate = _options.DropRate;
-        _channelDims = [96, 192, 384, 768];
-        _depths = [2, 2, 6, 2];
-        _decoderDim = _options.DecoderDimension;
         _isThingClass = InitialThingClasses();
         InitializeLayers();
     }
@@ -234,13 +214,17 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
         var random = _trainingRandom ??= _options.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        return TrainWithCustomObjective(batched, semanticLabels, (x, labels) =>
+        // detectron2 pads the image to a multiple of 32 at the bottom and right; boxes keep their coordinates.
+        var padded = PadToDivisor(batched);
+        int paddedHeight = padded.Shape[2], paddedWidth = padded.Shape[3];
+        var paddedMasks = goldMasks.Shape[0] == 0 ? new Tensor<T>(new[] { 0, 1, paddedHeight, paddedWidth }) : PadToDivisor(goldMasks);
+        return TrainWithCustomObjective(padded, semanticLabels, (x, labels) =>
         {
-            var (encoded, taps) = RunBackbone(x);
-            var semantic = SemanticCrossEntropy(Decode(encoded), labels);
+            var pyramid = Network.Pyramid(x);
+            var semantic = SemanticCrossEntropy(Crop(Network.Semantic(pyramid), h, w), labels);
             // An image without instances still trains the RPN and the cascade classifiers on background; the head
             // omits the positive-only box and mask terms.
-            return Engine.TensorAdd(semantic, head.Loss(Fpn(taps), h, w, gold, goldClasses, goldMasks, random));
+            return Engine.TensorAdd(semantic, head.Loss(pyramid, paddedHeight, paddedWidth, gold, goldClasses, paddedMasks, random));
         });
     }
 
@@ -306,47 +290,37 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        features = Decode(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        int h = input.Shape[2], w = input.Shape[3];
+        var logits = Crop(Network.Semantic(Network.Pyramid(PadToDivisor(input))), h, w);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
 
     /// <summary>
-    /// The training forward is the semantic forward. The default walks every layer in order, but the layers after the
-    /// semantic head are the FPN and Cascade Mask R-CNN branches, which read the backbone stages and not the head's
-    /// output: chaining them threw "Expected input depth ..." on the first <c>Train</c> call.
+    /// The training forward is the semantic forward: the FPN and the instance head read the backbone stages, not the
+    /// semantic head's output, so the layer list is not a chain.
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
-    /// <summary>The backbone's output and its stage outputs (finest first) for a batched input.</summary>
-    private (Tensor<T> Encoded, List<Tensor<T>> Stages) RunBackbone(Tensor<T> batched)
-        => Common.FeaturePyramidOps.RunAndTapStages(Layers, 0, _encoderLayerEnd, batched);
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
 
-    /// <summary>The semantic head on the backbone's output.</summary>
-    private Tensor<T> Decode(Tensor<T> encoded)
+    /// <summary>Zero-pads the bottom and right of a <c>[B, C, H, W]</c> tensor to sides that are multiples of 32.</summary>
+    private Tensor<T> PadToDivisor(Tensor<T> x)
     {
-        var features = encoded;
-        for (int i = _encoderLayerEnd; i < _decoderLayerEnd; i++) features = Layers[i].Forward(features);
-        return features;
-    }
-
-    /// <summary>The FPN levels P2-P5 (256 channels, finest first) on the backbone's last four stages.</summary>
-    private List<Tensor<T>> Fpn(List<Tensor<T>> stages)
-    {
-        if (stages.Count < FpnLevels)
-            throw new InvalidOperationException(
-                $"CUPS's Cascade Mask R-CNN reads four backbone stages (strides 4 to 32), but the backbone produced {stages.Count} resolutions.");
-        var lateral = new List<Func<Tensor<T>, Tensor<T>>>(FpnLevels);
-        var output = new List<Func<Tensor<T>, Tensor<T>>>(FpnLevels);
-        for (int i = 0; i < FpnLevels; i++)
+        for (int axis = 2; axis < 4; axis++)
         {
-            lateral.Add(Layers[_decoderLayerEnd + i].Forward);
-            output.Add(Layers[_decoderLayerEnd + FpnLevels + i].Forward);
+            int side = x.Shape[axis], target = (side + CUPSNetwork<T>.Divisor - 1) / CUPSNetwork<T>.Divisor * CUPSNetwork<T>.Divisor;
+            if (target == side) continue;
+            var zeros = x.Shape.ToArray();
+            zeros[axis] = target - side;
+            x = Engine.TensorConcatenate(new[] { x, new Tensor<T>(zeros) }, axis);
         }
-
-        return Common.FeaturePyramidOps.TopDown(stages.Skip(stages.Count - FpnLevels).ToList(), lateral, output);
+        return x;
     }
+
+    /// <summary>The top-left <c>h x w</c> window of a <c>[B, C, H', W']</c> tensor.</summary>
+    private Tensor<T> Crop(Tensor<T> x, int h, int w)
+        => x.Shape[2] == h && x.Shape[3] == w ? x : Engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { x.Shape[0], x.Shape[1], h, w });
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -379,24 +353,29 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
-        {
-            var encoderLayers = LayerHelper<T>.CreateCUPSEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateCUPSDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
-        }
-
-        // The FPN under the Cascade Mask R-CNN: lateral 1x1 and output 3x3 convolutions to 256 channels.
-        _decoderLayerEnd = Layers.Count;
-        var identity = new AiDotNet.ActivationFunctions.IdentityActivation<T>() as IActivationFunction<T>;
-        for (int i = 0; i < FpnLevels; i++) Layers.Add(new ConvolutionalLayer<T>(CascadeMaskRCNNHead<T>.Channels, 1, 1, 0, identity));
-        for (int i = 0; i < FpnLevels; i++) Layers.Add(new ConvolutionalLayer<T>(CascadeMaskRCNNHead<T>.Channels, 3, 1, 1, identity));
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("CUPS builds the paper's Panoptic Cascade Mask R-CNN; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new CUPSNetwork<T>(Engine, layers, Configuration(_options, _channels));
+        _network.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+        _encoderLayerEnd = layers.IndexOf(_network.FirstSemanticLayer);
     }
+
+    /// <summary>The network sizes the options describe.</summary>
+    internal static CUPSConfiguration Configuration(CUPSOptions options, int channels) => new()
+    {
+        InputChannels = channels,
+        BackboneBlocks = (int[])options.BackboneBlocks.Clone(),
+        BackboneWidth = options.BackboneWidth,
+        FpnChannels = options.FpnChannels,
+        SemanticChannels = options.SemanticHeadChannels,
+        BoxHeadDimension = options.BoxHeadDimension,
+        Classes = options.NumClasses,
+    };
 
     /// <inheritdoc />
     protected override void RegisterComponents()
@@ -405,25 +384,9 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
         RegisterParameterComponent("cascade-mask-rcnn", _instanceHead);
     }
 
-    /// <summary>
-    /// Resolves the lazy layers through the real forward: the FPN reads backbone stages rather than its sequential
-    /// predecessor, so the base class's sequential shape walk would size it wrongly.
-    /// </summary>
+    /// <summary>Every layer is sized at construction, and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</summary>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_lazyShapesResolved) return;
-        if (Layers is null || Layers.Count == 0) return;
-        if (!_useNativeMode) { _lazyShapesResolved = true; return; }
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
-        {
-            var (encoded, taps) = RunBackbone(new Tensor<T>(new[] { 1, _channels, _height, _width }));
-            Decode(encoded);
-            if (taps.Count >= FpnLevels) Fpn(taps);
-            _instanceHead?.Materialize();
-        }
-
-        _lazyShapesResolved = true;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -613,13 +576,14 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
             throw new NotSupportedException("CUPS panoptic inference needs the native Cascade Mask R-CNN head; ONNX mode exports the semantic head only.");
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         int h = batched.Shape[2], w = batched.Shape[3], hw = h * w;
+        var padded = PadToDivisor(batched);
+        int paddedHeight = padded.Shape[2], paddedWidth = padded.Shape[3];
         Tensor<T> logits;
-        List<Tensor<T>> taps;
+        List<Tensor<T>> pyramid;
         using (InferenceMode.Enter())
         {
-            var (encoded, stages) = RunBackbone(batched);
-            taps = stages;
-            logits = Engine.Interpolate(Decode(encoded), new[] { h, w }, InterpolateMode.Bilinear, false);
+            pyramid = Network.Pyramid(padded);
+            logits = Crop(Network.Semantic(pyramid), h, w);
         }
 
         int k = logits.Shape[1];
@@ -631,7 +595,14 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
         Tensor<T> detectedScores;
         using (InferenceMode.Enter())
         {
-            (detectedMasks, detectedClasses, detectedScores) = head.Detect(Fpn(taps), h, w);
+            (detectedMasks, detectedClasses, detectedScores) = head.Detect(pyramid, paddedHeight, paddedWidth);
+        }
+
+        if (paddedHeight != h || paddedWidth != w)
+        {
+            int m = detectedMasks.Shape[0];
+            detectedMasks = Engine.Reshape(Engine.TensorSlice(Engine.Reshape(detectedMasks, new[] { m, paddedHeight, paddedWidth }),
+                new[] { 0, 0, 0 }, new[] { m, h, w }), new[] { m, hw });
         }
 
         // Only thing-class detections are instances; stuff comes from the semantic head.

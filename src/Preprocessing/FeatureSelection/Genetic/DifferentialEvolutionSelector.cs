@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -81,6 +87,13 @@ public class DifferentialEvolutionSelector<T> : TransformerBase<T, Matrix<T>, Ma
         _nInputFeatures = data.Columns;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
@@ -162,6 +175,363 @@ public class DifferentialEvolutionSelector<T> : TransformerBase<T, Matrix<T>, Ma
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        int numToSelect = Math.Min(_nFeaturesToSelect, p);
+        int popSize = _populationSize;
+
+        var corr = ArrayPool<double>.Shared.Rent(p);
+        var pop = ArrayPool<double>.Shared.Rent(popSize * p);
+        var fitness = ArrayPool<double>.Shared.Rent(popSize);
+        var popTopK = ArrayPool<int>.Shared.Rent(popSize * numToSelect);
+        var trial = ArrayPool<double>.Shared.Rent(p);
+        var trialTopK = ArrayPool<int>.Shared.Rent(numToSelect);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        var generation = ArrayPool<double>.Shared.Rent(p);
+        var importances = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            bool isDouble = typeof(T) == typeof(double);
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double invN = 1.0 / n;
+
+            // Compute absolute Pearson correlation of each feature with target
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMin = ySpan, yMax = ySpan, yMean = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double v = Unsafe.Add(ref ySpan, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    yMean += v;
+                }
+                if (yMax == yMin)
+                {
+                    Array.Clear(corr, 0, p);
+                }
+                else
+                {
+                    yMean *= invN;
+                    double yMaxAbs = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ady = Math.Abs(Unsafe.Add(ref ySpan, i) - yMean);
+                        if (ady > yMaxAbs) yMaxAbs = ady;
+                    }
+                    double yNorm = 0.0;
+                    if (yMaxAbs > 0.0)
+                    {
+                        double syyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                            syyScaled += ys * ys;
+                        }
+                        yNorm = Math.Sqrt(syyScaled);
+                    }
+                    if (!(yMaxAbs > 0.0) || !(yNorm > 0.0))
+                    {
+                        Array.Clear(corr, 0, p);
+                    }
+                    else
+                    {
+                        ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int j = 0; j < p; j++)
+                        {
+                            double x0 = Unsafe.Add(ref dSpan, j);
+                            double xMin = x0, xMax = x0, xMean = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double v = Unsafe.Add(ref dSpan, i * p + j);
+                                if (v < xMin) xMin = v;
+                                if (v > xMax) xMax = v;
+                                xMean += v;
+                            }
+                            if (xMax == xMin) { corr[j] = 0.0; continue; }
+                            xMean *= invN;
+                            double xMaxAbs = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double adx = Math.Abs(Unsafe.Add(ref dSpan, i * p + j) - xMean);
+                                if (adx > xMaxAbs) xMaxAbs = adx;
+                            }
+                            if (!(xMaxAbs > 0.0)) { corr[j] = 0.0; continue; }
+                            double sxxScaled = 0.0, sxyScaled = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xs = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                                double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                            double denom = Math.Sqrt(sxxScaled) * yNorm;
+                            corr[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                float yMin = ySpan, yMax = ySpan;
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    float v = Unsafe.Add(ref ySpan, i);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                    yMean += v;
+                }
+                if (yMax == yMin)
+                {
+                    Array.Clear(corr, 0, p);
+                }
+                else
+                {
+                    yMean *= invN;
+                    double yMaxAbs = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ady = Math.Abs(Unsafe.Add(ref ySpan, i) - yMean);
+                        if (ady > yMaxAbs) yMaxAbs = ady;
+                    }
+                    double yNorm = 0.0;
+                    if (yMaxAbs > 0.0)
+                    {
+                        double syyScaled = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                            syyScaled += ys * ys;
+                        }
+                        yNorm = Math.Sqrt(syyScaled);
+                    }
+                    if (!(yMaxAbs > 0.0) || !(yNorm > 0.0))
+                    {
+                        Array.Clear(corr, 0, p);
+                    }
+                    else
+                    {
+                        ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                        for (int j = 0; j < p; j++)
+                        {
+                            float x0 = Unsafe.Add(ref dSpan, j);
+                            float xMin = x0, xMax = x0;
+                            double xMean = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                float v = Unsafe.Add(ref dSpan, i * p + j);
+                                if (v < xMin) xMin = v;
+                                if (v > xMax) xMax = v;
+                                xMean += v;
+                            }
+                            if (xMax == xMin) { corr[j] = 0.0; continue; }
+                            xMean *= invN;
+                            double xMaxAbs = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double adx = Math.Abs(Unsafe.Add(ref dSpan, i * p + j) - xMean);
+                                if (adx > xMaxAbs) xMaxAbs = adx;
+                            }
+                            if (!(xMaxAbs > 0.0)) { corr[j] = 0.0; continue; }
+                            double sxxScaled = 0.0, sxyScaled = 0.0;
+                            for (int i = 0; i < n; i++)
+                            {
+                                double xs = (Unsafe.Add(ref dSpan, i * p + j) - xMean) / xMaxAbs;
+                                double ys = (Unsafe.Add(ref ySpan, i) - yMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                            double denom = Math.Sqrt(sxxScaled) * yNorm;
+                            corr[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+                        }
+                    }
+                }
+            }
+
+            // Initialize population in exact RNG order
+            int totalDraws = popSize * p;
+            if (isDouble)
+            {
+                for (int k = 0; k < totalDraws; k++)
+                    pop[k] = rand.NextDouble();
+            }
+            else
+            {
+                for (int k = 0; k < totalDraws; k++)
+                    pop[k] = (float)rand.NextDouble();
+            }
+
+            for (int i = 0; i < popSize; i++)
+            {
+                fitness[i] = EvaluateKeysCpu(pop, i * p, p, corr, numToSelect, idxBuf, popTopK, i * numToSelect);
+            }
+
+            Array.Clear(importances, 0, p);
+            double fFactor = isDouble ? _mutationFactor : (float)_mutationFactor;
+            double cr = _crossoverRate;
+
+            for (int gen = 0; gen < _nGenerations; gen++)
+            {
+                Array.Clear(generation, 0, p);
+                for (int i = 0; i < popSize; i++)
+                {
+                    int a, b, c;
+                    do { a = rand.Next(popSize); } while (a == i);
+                    do { b = rand.Next(popSize); } while (b == i || b == a);
+                    do { c = rand.Next(popSize); } while (c == i || c == a || c == b);
+
+                    int jRand = rand.Next(p);
+                    int offI = i * p;
+                    int offA = a * p;
+                    int offB = b * p;
+                    int offC = c * p;
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        bool cross = rand.NextDouble() < cr || j == jRand;
+                        if (cross)
+                        {
+                            double val = pop[offA + j] + fFactor * (pop[offB + j] - pop[offC + j]);
+                            if (val < 0.0) val = 0.0;
+                            else if (val > 1.0) val = 1.0;
+                            trial[j] = isDouble ? val : (float)val;
+                        }
+                        else
+                        {
+                            trial[j] = pop[offI + j];
+                        }
+                    }
+
+                    double trialFit = EvaluateKeysCpu(trial, 0, p, corr, numToSelect, idxBuf, trialTopK, 0);
+                    int topOff = i * numToSelect;
+                    if (trialFit > fitness[i])
+                    {
+                        Array.Copy(trial, 0, pop, offI, p);
+                        fitness[i] = trialFit;
+                        Array.Copy(trialTopK, 0, popTopK, topOff, numToSelect);
+                    }
+
+                    double fitI = fitness[i];
+                    for (int t = 0; t < numToSelect; t++)
+                        generation[popTopK[topOff + t]] += fitI;
+                }
+
+                for (int j = 0; j < p; j++)
+                    importances[j] += generation[j];
+            }
+
+            int bestIdx = 0;
+            double bestFit = fitness[0];
+            for (int i = 1; i < popSize; i++)
+            {
+                if (fitness[i] > bestFit)
+                {
+                    bestFit = fitness[i];
+                    bestIdx = i;
+                }
+            }
+
+            var selected = new int[numToSelect];
+            Array.Copy(popTopK, bestIdx * numToSelect, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+
+            double largest = 0.0;
+            for (int j = 0; j < p; j++)
+            {
+                if (importances[j] > largest) largest = importances[j];
+            }
+            if (largest > 0.0)
+            {
+                for (int j = 0; j < p; j++)
+                    importances[j] /= largest;
+            }
+
+            var impVec = new Vector<T>(p);
+            var ivSpan = impVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double ivD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref ivD, j) = importances[j];
+            }
+            else
+            {
+                ref float ivF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref ivF, j) = (float)importances[j];
+            }
+            _featureImportances = impVec;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(corr);
+            ArrayPool<double>.Shared.Return(pop);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<int>.Shared.Return(popTopK);
+            ArrayPool<double>.Shared.Return(trial);
+            ArrayPool<int>.Shared.Return(trialTopK);
+            ArrayPool<int>.Shared.Return(idxBuf);
+            ArrayPool<double>.Shared.Return(generation);
+            ArrayPool<double>.Shared.Return(importances);
+        }
+    }
+
+    private static double EvaluateKeysCpu(
+        double[] keys,
+        int keysOffset,
+        int p,
+        double[] corr,
+        int numToSelect,
+        int[] idxBuf,
+        int[] outTopK,
+        int outOffset)
+    {
+        for (int j = 0; j < p; j++)
+            idxBuf[j] = j;
+
+        // Partial selection of top numToSelect keys (descending key, ascending index on ties)
+        for (int s = 0; s < numToSelect; s++)
+        {
+            int bestPos = s;
+            int bestIdx = idxBuf[s];
+            double bestVal = keys[keysOffset + bestIdx];
+            for (int j = s + 1; j < p; j++)
+            {
+                int candIdx = idxBuf[j];
+                double candVal = keys[keysOffset + candIdx];
+                if (candVal > bestVal || (candVal == bestVal && candIdx < bestIdx))
+                {
+                    bestPos = j;
+                    bestIdx = candIdx;
+                    bestVal = candVal;
+                }
+            }
+            if (bestPos != s)
+            {
+                idxBuf[bestPos] = idxBuf[s];
+                idxBuf[s] = bestIdx;
+            }
+            outTopK[outOffset + s] = bestIdx;
+        }
+
+        // Sort top-k indices ascending to match MeanOverMask summation order
+        Array.Sort(outTopK, outOffset, numToSelect);
+        double sum = 0.0;
+        for (int s = 0; s < numToSelect; s++)
+            sum += corr[outTopK[outOffset + s]];
+        return sum / numToSelect;
+    }
+
     // fitness ([1]) of the subset made of the numToSelect largest keys
     private static Tensor<T> Fitness(Tensor<T> keys, Tensor<T> correlation, int numToSelect)
     {
@@ -182,6 +552,25 @@ public class DifferentialEvolutionSelector<T> : TransformerBase<T, Matrix<T>, Ma
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("DifferentialEvolutionSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

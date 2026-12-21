@@ -30,6 +30,18 @@ public class InstructionEditConditioningTests
         return m;
     }
 
+    // A fresh U-Net predicts exactly zero whatever it is conditioned on: its output convolution starts at zero (Ho et
+    // al. 2020, init_scale 0; LDM's zero_module), so before training no conditioning reaches the noise prediction (the two
+    // instructions' guidance contexts differed by 2.24 while every prediction was 0). A seeded perturbation
+    // of every U-Net weight stands in for training, so each conditioning path the sampler wires up is live.
+    private static void PerturbUNet(AiDotNet.Interfaces.INoisePredictor<double> unet)
+    {
+        var parameters = unet.GetParameters();
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
+        for (int i = 0; i < parameters.Length; i++) parameters[i] += 0.02 * (2 * rng.NextDouble() - 1);
+        unet.SetParameters(parameters);
+    }
+
     private static EmuEditOptions EmuOptions(int crossAttentionDim) => new()
     {
         UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
@@ -51,6 +63,7 @@ public class InstructionEditConditioningTests
     {
         await System.Threading.Tasks.Task.Yield();
         var m = new EmuEdit<double>(options: EmuOptions(crossAttentionDim), seed: 3);
+        PerturbUNet(m.NoisePredictor);
         var a = m.EditImage(Image(1), "make the sky red");
         var again = m.EditImage(Image(1), "make the sky red");
         var b = m.EditImage(Image(1), "turn the dog into a cat");
@@ -68,6 +81,7 @@ public class InstructionEditConditioningTests
     {
         await System.Threading.Tasks.Task.Yield();
         var m = new SmartEdit<double>(options: SmartOptions(crossAttentionDim), seed: 3);
+        PerturbUNet(m.NoisePredictor);
         var a = m.EditImage(Image(1), "make the sky red");
         var again = m.EditImage(Image(1), "make the sky red");
         var b = m.EditImage(Image(1), "turn the dog into a cat");
@@ -165,8 +179,10 @@ public class InstructionEditConditioningTests
     }
 
     [Fact(Timeout = 60000)]
-    public void InstructionTokenizer_RejectsATypeItCannotSave()
+    public async System.Threading.Tasks.Task InstructionTokenizer_RejectsATypeItCannotSave()
     {
+        // xUnit enforces Timeout only on async tests; a synchronous [Fact(Timeout)] fails before it runs.
+        await System.Threading.Tasks.Task.Yield();
         var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
         var bpe = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(
             AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
