@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -74,7 +80,18 @@ public class ExponentialDecaySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     {
         int n = data.Rows;
         int p = data.Columns;
+        if (_ewmaMeans is not null && _ewmaMeans.Shape[1] != p + 1)
+            throw new ArgumentException("Feature count must match earlier fits.", nameof(data));
         _nInputFeatures = p;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Initialize if needed: EWMA means and variances of the features and (last column) the target, and the
         // feature-target covariances, all as [1, width] rows
@@ -214,7 +231,216 @@ public class ExponentialDecaySelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         if (_selectedIndices is null)
             throw new InvalidOperationException("ExponentialDecaySelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (_ewmaMeans is null)
+        {
+            _ewmaMeans = new Tensor<T>(new[] { 1, p + 1 });
+            _ewmaVars = new Tensor<T>(new[] { 1, p + 1 });
+            _ewmaCovariances = new Tensor<T>(new[] { 1, p });
+        }
+
+        var ewmaMeans = _ewmaMeans ?? throw new InvalidOperationException("EWMA means have not been initialized.");
+        var ewmaVars = _ewmaVars ?? throw new InvalidOperationException("EWMA variances have not been initialized.");
+        var ewmaCovs = _ewmaCovariances ?? throw new InvalidOperationException("EWMA covariances have not been initialized.");
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] means = ArrayPool<double>.Shared.Rent(p + 1);
+        double[] vars = ArrayPool<double>.Shared.Rent(p + 1);
+        double[] covs = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        double[] scores = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        int[] order = ArrayPool<int>.Shared.Rent(Math.Max(1, p));
+        try
+        {
+            if (isDouble)
+            {
+                ReadOnlySpan<double> mSpan = Unsafe.As<Tensor<double>>(ewmaMeans).AsSpan();
+                ReadOnlySpan<double> vSpan = Unsafe.As<Tensor<double>>(ewmaVars).AsSpan();
+                ReadOnlySpan<double> cSpan = Unsafe.As<Tensor<double>>(ewmaCovs).AsSpan();
+                for (int j = 0; j <= p; j++) { means[j] = mSpan[j]; vars[j] = vSpan[j]; }
+                for (int j = 0; j < p; j++) covs[j] = cSpan[j];
+            }
+            else
+            {
+                ReadOnlySpan<float> mSpan = Unsafe.As<Tensor<float>>(ewmaMeans).AsSpan();
+                ReadOnlySpan<float> vSpan = Unsafe.As<Tensor<float>>(ewmaVars).AsSpan();
+                ReadOnlySpan<float> cSpan = Unsafe.As<Tensor<float>>(ewmaCovs).AsSpan();
+                for (int j = 0; j <= p; j++) { means[j] = mSpan[j]; vars[j] = vSpan[j]; }
+                for (int j = 0; j < p; j++) covs[j] = cSpan[j];
+            }
+
+            double d = _decayFactor;
+            double oneMinusD = 1.0 - d;
+            double dOneMinusD = d * oneMinusD;
+
+            if (isDouble)
+            {
+                ReadOnlySpan<double> xSpan = Unsafe.As<Matrix<double>>(data).AsSpan();
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                ref double xRef = ref MemoryMarshal.GetReference(xSpan);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double yv = ySpan[i];
+                    double dy = yv - means[p];
+                    means[p] = d * means[p] + oneMinusD * yv;
+                    vars[p] = d * vars[p] + dOneMinusD * dy * dy;
+                    double dyScaled = dOneMinusD * dy;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xv = Unsafe.Add(ref xRef, row + j);
+                        double dx = xv - means[j];
+                        means[j] = d * means[j] + oneMinusD * xv;
+                        vars[j] = d * vars[j] + dOneMinusD * dx * dx;
+                        covs[j] = d * covs[j] + dyScaled * dx;
+                    }
+                }
+            }
+            else
+            {
+                ReadOnlySpan<float> xSpan = Unsafe.As<Matrix<float>>(data).AsSpan();
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                ref float xRef = ref MemoryMarshal.GetReference(xSpan);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double yv = ySpan[i];
+                    double dy = yv - means[p];
+                    means[p] = d * means[p] + oneMinusD * yv;
+                    vars[p] = d * vars[p] + dOneMinusD * dy * dy;
+                    double dyScaled = dOneMinusD * dy;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xv = Unsafe.Add(ref xRef, row + j);
+                        double dx = xv - means[j];
+                        means[j] = d * means[j] + oneMinusD * xv;
+                        vars[j] = d * vars[j] + dOneMinusD * dx * dx;
+                        covs[j] = d * covs[j] + dyScaled * dx;
+                    }
+                }
+            }
+
+            if (isDouble)
+            {
+                Span<double> mDst = Unsafe.As<Tensor<double>>(ewmaMeans).AsWritableSpan();
+                Span<double> vDst = Unsafe.As<Tensor<double>>(ewmaVars).AsWritableSpan();
+                Span<double> cDst = Unsafe.As<Tensor<double>>(ewmaCovs).AsWritableSpan();
+                for (int j = 0; j <= p; j++) { mDst[j] = means[j]; vDst[j] = vars[j]; }
+                for (int j = 0; j < p; j++) cDst[j] = covs[j];
+            }
+            else
+            {
+                Span<float> mDst = Unsafe.As<Tensor<float>>(ewmaMeans).AsWritableSpan();
+                Span<float> vDst = Unsafe.As<Tensor<float>>(ewmaVars).AsWritableSpan();
+                Span<float> cDst = Unsafe.As<Tensor<float>>(ewmaCovs).AsWritableSpan();
+                for (int j = 0; j <= p; j++) { mDst[j] = (float)means[j]; vDst[j] = (float)vars[j]; }
+                for (int j = 0; j < p; j++) cDst[j] = (float)covs[j];
+            }
+
+            double decayN = Math.Pow(_decayFactor, n);
+            _effectiveN = decayN * _effectiveN + (1.0 - decayN) / (1.0 - _decayFactor);
+
+            double eps = 1e-10;
+            double yVar = vars[p];
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                if (yVar > eps && vars[j] > eps)
+                    scores[j] = Math.Abs(covs[j] / Math.Sqrt(vars[j] * yVar));
+                else
+                    scores[j] = 0.0;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> dst = Unsafe.As<Vector<double>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = scores[j];
+            }
+            else
+            {
+                Span<float> dst = Unsafe.As<Vector<float>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = (float)scores[j];
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = scores[i2].CompareTo(scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int take = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[take];
+            for (int k = 0; k < take; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _featureScores = scoreVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(vars);
+            ArrayPool<double>.Shared.Return(covs);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

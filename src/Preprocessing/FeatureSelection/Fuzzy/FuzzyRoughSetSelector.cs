@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -70,6 +76,14 @@ public class FuzzyRoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var x = FeatureScoringTensorOps.RangeScaled(FilterStatisticTensorOps.AsTensor(data));
         var classIndex = FilterStatisticTensorOps.ClassIndex(target, out int classCount);
         var classOneHot = FilterStatisticTensorOps.ClassOneHot<T>(classIndex, classCount);
@@ -131,6 +145,261 @@ public class FuzzyRoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int nn = n * n;
+        var scaledCols = ArrayPool<double>.Shared.Rent(p * n);
+        var classId = ArrayPool<int>.Shared.Rent(n);
+        var allSim = ArrayPool<double>.Shared.Rent(nn);
+        var selSim = ArrayPool<double>.Shared.Rent(nn);
+        var single = ArrayPool<double>.Shared.Rent(p);
+        var rowMax = ArrayPool<double>.Shared.Rent(n);
+        var isSelected = ArrayPool<bool>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            bool isDouble = typeof(T) == typeof(double);
+            var dataSpan = data.AsSpan();
+            // Map target values to class IDs using the same normalization as the fallback
+            int[] normalizedClasses = FilterStatisticTensorOps.ClassIndex(target, out _);
+            Array.Copy(normalizedClasses, classId, n);
+
+            // Range-scale each feature column into column-major scaledCols [p, n]
+            for (int j = 0; j < p; j++)
+            {
+                int colOff = j * n;
+                double min = double.PositiveInfinity;
+                double max = double.NegativeInfinity;
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        scaledCols[colOff + i] = v;
+                        if (v < min) min = v;
+                        if (v > max) max = v;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        scaledCols[colOff + i] = v;
+                        if (v < min) min = v;
+                        if (v > max) max = v;
+                    }
+                }
+                double range = max - min;
+                if (double.IsInfinity(range) && !double.IsInfinity(min) && !double.IsInfinity(max))
+                {
+                    for (int i = 0; i < n; i++)
+                        scaledCols[colOff + i] *= 0.5;
+                    min *= 0.5;
+                    max *= 0.5;
+                    range = max - min;
+                }
+                if (range > 1e-10)
+                {
+                    for (int i = 0; i < n; i++)
+                        scaledCols[colOff + i] = (scaledCols[colOff + i] - min) / range;
+                }
+                else
+                {
+                    Array.Clear(scaledCols, colOff, n);
+                }
+            }
+
+            double negInvTwoSigmaSq = -1.0 / (2.0 * _sigma * _sigma);
+            double invN = 1.0 / n;
+
+            for (int i = 0; i < nn; i++)
+            {
+                allSim[i] = 1.0;
+                selSim[i] = 1.0;
+            }
+
+            // Individual feature fuzzy dependencies + all-feature minimum similarity
+            for (int j = 0; j < p; j++)
+            {
+                int colOff = j * n;
+                Array.Clear(rowMax, 0, n);
+                for (int i = 0; i < n; i++)
+                {
+                    double xi = scaledCols[colOff + i];
+                    int ci = classId[i];
+                    int rowI = i * n;
+                    for (int k = i + 1; k < n; k++)
+                    {
+                        if (classId[k] == ci) continue;
+                        double d = xi - scaledCols[colOff + k];
+                        double s = Math.Exp(d * d * negInvTwoSigmaSq);
+                        if (s > rowMax[i]) rowMax[i] = s;
+                        if (s > rowMax[k]) rowMax[k] = s;
+                        int idx1 = rowI + k;
+                        if (s < allSim[idx1])
+                        {
+                            allSim[idx1] = s;
+                            allSim[k * n + i] = s;
+                        }
+                    }
+                }
+                double sumLower = 0.0;
+                for (int i = 0; i < n; i++)
+                    sumLower += 1.0 - rowMax[i];
+                single[j] = sumLower * invN;
+            }
+
+            var depVec = new Vector<T>(p);
+            var dvSpan = depVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dvD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dvSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dvD, j) = single[j];
+            }
+            else
+            {
+                ref float dvF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dvSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dvF, j) = (float)single[j];
+            }
+            _fuzzyDependencies = depVec;
+
+            // Full dependency from allSim
+            Array.Clear(rowMax, 0, n);
+            for (int i = 0; i < n; i++)
+            {
+                int ci = classId[i];
+                int rowI = i * n;
+                for (int k = i + 1; k < n; k++)
+                {
+                    if (classId[k] == ci) continue;
+                    double s = allSim[rowI + k];
+                    if (s > rowMax[i]) rowMax[i] = s;
+                    if (s > rowMax[k]) rowMax[k] = s;
+                }
+            }
+            double fullLowerSum = 0.0;
+            for (int i = 0; i < n; i++)
+                fullLowerSum += 1.0 - rowMax[i];
+            double fullDep = fullLowerSum * invN - 1e-6;
+
+            // Greedy forward selection
+            Array.Clear(isSelected, 0, p);
+            int selectedCount = 0;
+            double current = 0.0;
+            while (selectedCount < _maxFeatures && current < fullDep)
+            {
+                int bestFeature = -1;
+                double bestScore = double.NegativeInfinity;
+
+                for (int j = 0; j < p; j++)
+                {
+                    if (isSelected[j]) continue;
+                    int colOff = j * n;
+                    Array.Clear(rowMax, 0, n);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double xi = scaledCols[colOff + i];
+                        int ci = classId[i];
+                        int rowI = i * n;
+                        for (int k = i + 1; k < n; k++)
+                        {
+                            if (classId[k] == ci) continue;
+                            double d = xi - scaledCols[colOff + k];
+                            double s = Math.Exp(d * d * negInvTwoSigmaSq);
+                            double prev = selSim[rowI + k];
+                            double m = s < prev ? s : prev;
+                            if (m > rowMax[i]) rowMax[i] = m;
+                            if (m > rowMax[k]) rowMax[k] = m;
+                        }
+                    }
+                    double sumLower = 0.0;
+                    for (int i = 0; i < n; i++)
+                        sumLower += 1.0 - rowMax[i];
+                    double dep = sumLower * invN;
+                    if (dep > bestScore)
+                    {
+                        bestScore = dep;
+                        bestFeature = j;
+                    }
+                }
+
+                if (bestFeature < 0 || !(bestScore > current))
+                    break;
+
+                isSelected[bestFeature] = true;
+                selectedCount++;
+                current = bestScore;
+
+                int bestOff = bestFeature * n;
+                for (int i = 0; i < n; i++)
+                {
+                    double xi = scaledCols[bestOff + i];
+                    int ci = classId[i];
+                    int rowI = i * n;
+                    for (int k = i + 1; k < n; k++)
+                    {
+                        if (classId[k] == ci) continue;
+                        double d = xi - scaledCols[bestOff + k];
+                        double s = Math.Exp(d * d * negInvTwoSigmaSq);
+                        int idx1 = rowI + k;
+                        if (s < selSim[idx1])
+                        {
+                            selSim[idx1] = s;
+                            selSim[k * n + i] = s;
+                        }
+                    }
+                }
+            }
+
+            int targetCount = Math.Min(_maxFeatures, p);
+            if (selectedCount < targetCount)
+            {
+                for (int j = 0; j < p; j++)
+                    idxBuf[j] = j;
+                Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = single[b].CompareTo(single[a]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+                for (int r = 0; r < p && selectedCount < targetCount; r++)
+                {
+                    int cand = idxBuf[r];
+                    if (!isSelected[cand])
+                    {
+                        isSelected[cand] = true;
+                        selectedCount++;
+                    }
+                }
+            }
+
+            var selected = new int[selectedCount];
+            int pos = 0;
+            for (int j = 0; j < p; j++)
+            {
+                if (isSelected[j])
+                    selected[pos++] = j;
+            }
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scaledCols);
+            ArrayPool<int>.Shared.Return(classId);
+            ArrayPool<double>.Shared.Return(allSim);
+            ArrayPool<double>.Shared.Return(selSim);
+            ArrayPool<double>.Shared.Return(single);
+            ArrayPool<double>.Shared.Return(rowMax);
+            ArrayPool<bool>.Shared.Return(isSelected);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     // Gaussian similarity exp(-(x_i - x_k)^2 / (2 sigma^2)) of every pair of rows on feature j ([n, n])
     private Tensor<T> FeatureSimilarity(Tensor<T> x, int j)
     {
@@ -168,6 +437,25 @@ public class FuzzyRoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FuzzyRoughSetSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

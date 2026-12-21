@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -112,6 +118,17 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
 
         // Unit-length centred columns of the features and the target (the target is variable p)
@@ -370,7 +387,549 @@ public class OSFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         if (_selectedIndices is null)
             throw new InvalidOperationException("OSFS has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return FeatureSelectionTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int totalVars = p + 1;
+        double[] unitCols = ArrayPool<double>.Shared.Rent(totalVars * n);
+        double[] withTarget = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        double[] factors = ArrayPool<double>.Shared.Rent(_maxConditioningSetSize + 1);
+        double[] colBuf = ArrayPool<double>.Shared.Rent(n);
+        try
+        {
+            double invSqrtN = 1.0 / Math.Sqrt(Math.Max(n, 1));
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            // Build unit-length centred columns (column-major: unitCols[v * n + r])
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double colMin = double.PositiveInfinity;
+                    double colMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        colBuf[r] = v;
+                        if (v < colMin) colMin = v;
+                        if (v > colMax) colMax = v;
+                    }
+                    NormalizeUnitColumn(colBuf, unitCols, j * n, n, colMin, colMax, invSqrtN);
+                }
+
+                double tMin = double.PositiveInfinity;
+                double tMax = double.NegativeInfinity;
+                for (int r = 0; r < n; r++)
+                {
+                    double v = Unsafe.Add(ref tRef, r);
+                    colBuf[r] = v;
+                    if (v < tMin) tMin = v;
+                    if (v > tMax) tMax = v;
+                }
+                NormalizeUnitColumn(colBuf, unitCols, p * n, n, tMin, tMax, invSqrtN);
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double colMin = double.PositiveInfinity;
+                    double colMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        colBuf[r] = v;
+                        if (v < colMin) colMin = v;
+                        if (v > colMax) colMax = v;
+                    }
+                    NormalizeUnitColumn(colBuf, unitCols, j * n, n, colMin, colMax, invSqrtN);
+                }
+
+                double tMin = double.PositiveInfinity;
+                double tMax = double.NegativeInfinity;
+                for (int r = 0; r < n; r++)
+                {
+                    double v = Unsafe.Add(ref tRef, r);
+                    colBuf[r] = v;
+                    if (v < tMin) tMin = v;
+                    if (v > tMax) tMax = v;
+                }
+                NormalizeUnitColumn(colBuf, unitCols, p * n, n, tMin, tMax, invSqrtN);
+            }
+
+            int targetOff = p * n;
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double dot = DotColumns(unitCols, j * n, targetOff, n);
+                    withTarget[j] = dot;
+                    double absDot = Math.Abs(dot);
+                    scores[j] = absDot;
+                    Unsafe.Add(ref sRef, j) = absDot;
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double dot = DotColumns(unitCols, j * n, targetOff, n);
+                    withTarget[j] = dot;
+                    double absDot = Math.Abs(dot);
+                    scores[j] = absDot;
+                    Unsafe.Add(ref sRef, j) = (float)absDot;
+                }
+            }
+            _featureScores = scoreVec;
+
+            int maxSize = _maxConditioningSetSize;
+            for (int k = 0; k <= maxSize; k++)
+                factors[k] = Math.Sqrt(Math.Max(n - 3.0 - k, 0.0));
+
+            double factor0 = factors[0];
+            var bestCandidates = new List<int>();
+            int maxWidth = p + 1;
+            double[]? corrMat = null;
+            int[] vars = ArrayPool<int>.Shared.Rent(maxWidth);
+            int[] membersBuf = ArrayPool<int>.Shared.Rent(maxWidth);
+            int[] othersBuf = ArrayPool<int>.Shared.Rent(maxWidth);
+            int[] combBuf = ArrayPool<int>.Shared.Rent(maxSize);
+            double[] aMat = ArrayPool<double>.Shared.Rent(maxSize * maxSize);
+            double[] bMat = ArrayPool<double>.Shared.Rent(maxSize * 2);
+            double[] xMat = ArrayPool<double>.Shared.Rent(maxSize * 2);
+            try
+            {
+                for (int feature = 0; feature < p; feature++)
+                {
+                    if (FisherPValueScalar(withTarget[feature], factor0) > _alpha)
+                        continue;
+
+                    bestCandidates.Add(feature);
+
+                    int mCount = bestCandidates.Count;
+                    for (int m = 0; m < mCount; m++)
+                        membersBuf[m] = bestCandidates[m];
+
+                    int width = mCount + 1;
+                    int needed = checked(width * width);
+                    if (corrMat is null || corrMat.Length < needed)
+                    {
+                        if (corrMat is not null)
+                        {
+                            ArrayPool<double>.Shared.Return(corrMat);
+                            corrMat = null;
+                        }
+                        corrMat = ArrayPool<double>.Shared.Rent(needed);
+                    }
+                    vars[0] = p;
+                    for (int m = 0; m < mCount; m++)
+                        vars[m + 1] = membersBuf[m];
+
+                    for (int a = 0; a < width; a++)
+                    {
+                        corrMat[a * width + a] = 1.0;
+                        int offA = vars[a] * n;
+                        for (int b = a + 1; b < width; b++)
+                        {
+                            double c = DotColumns(unitCols, offA, vars[b] * n, n);
+                            corrMat[a * width + b] = c;
+                            corrMat[b * width + a] = c;
+                        }
+                    }
+
+                    for (int position = 0; position < mCount; position++)
+                    {
+                        int candidate = membersBuf[position];
+                        int otherCount = 0;
+                        for (int m = 0; m < mCount; m++)
+                        {
+                            if (m != position && bestCandidates.Contains(membersBuf[m]))
+                                othersBuf[otherCount++] = 1 + m;
+                        }
+
+                        if (otherCount > 0 && IsRedundantCpuFast(
+                            corrMat, width, 1 + position, 0, othersBuf, otherCount, factors, maxSize, _alpha,
+                            combBuf, aMat, bMat, xMat))
+                        {
+                            bestCandidates.Remove(candidate);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (corrMat is not null)
+                    ArrayPool<double>.Shared.Return(corrMat);
+                ArrayPool<int>.Shared.Return(vars);
+                ArrayPool<int>.Shared.Return(membersBuf);
+                ArrayPool<int>.Shared.Return(othersBuf);
+                ArrayPool<int>.Shared.Return(combBuf);
+                ArrayPool<double>.Shared.Return(aMat);
+                ArrayPool<double>.Shared.Return(bMat);
+                ArrayPool<double>.Shared.Return(xMat);
+            }
+
+            int keptCount = bestCandidates.Count;
+            int[] kept;
+            if (keptCount > _nFeaturesToSelect)
+            {
+                int[] order = new int[keptCount];
+                for (int i = 0; i < keptCount; i++)
+                    order[i] = i;
+                Array.Sort(order, (a, b) =>
+                {
+                    int cmp = scores[bestCandidates[b]].CompareTo(scores[bestCandidates[a]]);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+                kept = new int[_nFeaturesToSelect];
+                for (int i = 0; i < _nFeaturesToSelect; i++)
+                    kept[i] = bestCandidates[order[i]];
+            }
+            else
+            {
+                kept = bestCandidates.ToArray();
+            }
+
+            Array.Sort(kept);
+            _selectedIndices = kept;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(unitCols);
+            ArrayPool<double>.Shared.Return(withTarget);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(factors);
+            ArrayPool<double>.Shared.Return(colBuf);
+        }
+    }
+
+    private static void NormalizeUnitColumn(
+        double[] colBuf, double[] unitCols, int dstOff, int n, double colMin, double colMax, double invSqrtN)
+    {
+        if (!(colMax > colMin))
+        {
+            Array.Clear(unitCols, dstOff, n);
+            return;
+        }
+
+        double scale = Math.Max(Math.Abs(colMax), Math.Abs(colMin));
+        double sum = 0.0;
+        for (int r = 0; r < n; r++)
+        {
+            double s = colBuf[r] / scale;
+            colBuf[r] = s;
+            sum += s;
+        }
+
+        double mean = sum / n;
+        double normSq = 0.0;
+        for (int r = 0; r < n; r++)
+        {
+            double c = (colBuf[r] - mean) * invSqrtN;
+            colBuf[r] = c;
+            normSq += c * c;
+        }
+
+        double norm = Math.Sqrt(normSq);
+        if (norm > 0.0)
+        {
+            double invNorm = 1.0 / norm;
+            for (int r = 0; r < n; r++)
+                unitCols[dstOff + r] = colBuf[r] * invNorm;
+        }
+        else
+        {
+            Array.Clear(unitCols, dstOff, n);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double DotColumns(double[] unitCols, int offA, int offB, int n)
+    {
+        double sum = 0.0;
+        for (int r = 0; r < n; r++)
+            sum += unitCols[offA + r] * unitCols[offB + r];
+        return sum;
+    }
+
+    private static bool IsRedundantCpuFast(
+        double[] corrMat, int width, int candidate, int targetIndex, int[] others, int otherCount,
+        double[] factors, int maxConditioningSetSize, double alpha,
+        int[] comb, double[] aMat, double[] bMat, double[] xMat)
+    {
+        const double Tolerance = 1.4901161193847656e-8; // sqrt(2^-52)
+        int largest = Math.Min(maxConditioningSetSize, otherCount);
+        double rCandTarg = corrMat[candidate * width + targetIndex];
+
+        for (int size = 1; size <= largest; size++)
+        {
+            for (int i = 0; i < size; i++)
+                comb[i] = i;
+
+            double factor = factors[size];
+            while (true)
+            {
+                if (size == 1)
+                {
+                    int s0 = others[comb[0]];
+                    double rCS = corrMat[candidate * width + s0];
+                    double rTS = corrMat[targetIndex * width + s0];
+                    double r00 = 1.0 - rCS * rCS;
+                    double r11 = 1.0 - rTS * rTS;
+                    if (!(r00 > Tolerance && r11 > Tolerance))
+                        return true;
+                    double r01 = rCandTarg - rCS * rTS;
+                    double partial = r01 / (Math.Sqrt(r00) * Math.Sqrt(r11));
+                    if (FisherPValueScalar(partial, factor) > alpha)
+                        return true;
+                }
+                else
+                {
+                    for (int a = 0; a < size; a++)
+                    {
+                        int sa = others[comb[a]];
+                        int rowA = sa * width;
+                        bMat[a * 2] = corrMat[rowA + candidate];
+                        bMat[a * 2 + 1] = corrMat[rowA + targetIndex];
+                        for (int b = 0; b < size; b++)
+                            aMat[a * size + b] = corrMat[rowA + others[comb[b]]];
+                    }
+
+                    if (SolveSmallSystem2Rhs(aMat, bMat, xMat, size))
+                    {
+                        double dot00 = 0.0;
+                        double dot01 = 0.0;
+                        double dot11 = 0.0;
+                        for (int a = 0; a < size; a++)
+                        {
+                            int sa = others[comb[a]];
+                            double c0 = corrMat[candidate * width + sa];
+                            double c1 = corrMat[targetIndex * width + sa];
+                            double s0 = xMat[a * 2];
+                            double s1 = xMat[a * 2 + 1];
+                            dot00 += c0 * s0;
+                            dot01 += c0 * s1;
+                            dot11 += c1 * s1;
+                        }
+
+                        double r00 = 1.0 - dot00;
+                        double r11 = 1.0 - dot11;
+                        if (!(r00 > Tolerance && r11 > Tolerance))
+                            return true;
+                        double r01 = rCandTarg - dot01;
+                        double partial = r01 / (Math.Sqrt(r00) * Math.Sqrt(r11));
+                        if (FisherPValueScalar(partial, factor) > alpha)
+                            return true;
+                    }
+                }
+
+                int position = size - 1;
+                while (position >= 0 && comb[position] == otherCount - size + position)
+                    position--;
+                if (position < 0)
+                    break;
+
+                comb[position]++;
+                for (int i = position + 1; i < size; i++)
+                    comb[i] = comb[i - 1] + 1;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SolveSmallSystem2Rhs(double[] a, double[] b, double[] x, int n)
+    {
+        for (int col = 0; col < n; col++)
+        {
+            int pivot = col;
+            double maxVal = Math.Abs(a[col * n + col]);
+            for (int row = col + 1; row < n; row++)
+            {
+                double val = Math.Abs(a[row * n + col]);
+                if (val > maxVal)
+                {
+                    maxVal = val;
+                    pivot = row;
+                }
+            }
+
+            if (maxVal == 0.0)
+                return false;
+
+            if (pivot != col)
+            {
+                for (int j = col; j < n; j++)
+                {
+                    double tmp = a[col * n + j];
+                    a[col * n + j] = a[pivot * n + j];
+                    a[pivot * n + j] = tmp;
+                }
+                double tb0 = b[col * 2];
+                double tb1 = b[col * 2 + 1];
+                b[col * 2] = b[pivot * 2];
+                b[col * 2 + 1] = b[pivot * 2 + 1];
+                b[pivot * 2] = tb0;
+                b[pivot * 2 + 1] = tb1;
+            }
+
+            double diag = a[col * n + col];
+            for (int row = col + 1; row < n; row++)
+            {
+                double mult = a[row * n + col] / diag;
+                if (mult == 0.0) continue;
+                for (int j = col + 1; j < n; j++)
+                    a[row * n + j] -= mult * a[col * n + j];
+                b[row * 2] -= mult * b[col * 2];
+                b[row * 2 + 1] -= mult * b[col * 2 + 1];
+            }
+        }
+
+        for (int row = n - 1; row >= 0; row--)
+        {
+            double s0 = b[row * 2];
+            double s1 = b[row * 2 + 1];
+            for (int j = row + 1; j < n; j++)
+            {
+                double aij = a[row * n + j];
+                s0 -= aij * x[j * 2];
+                s1 -= aij * x[j * 2 + 1];
+            }
+            double diag = a[row * n + row];
+            if (diag == 0.0)
+                return false;
+            x[row * 2] = s0 / diag;
+            x[row * 2 + 1] = s1 / diag;
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double FisherPValueScalar(double r, double factor)
+    {
+        if (double.IsNaN(r)) return double.NaN;
+        double clipped = r > 1.0 ? 1.0 : (r < -1.0 ? -1.0 : r);
+        double atanh;
+        if (clipped >= 1.0)
+            atanh = double.PositiveInfinity;
+        else if (clipped <= -1.0)
+            atanh = double.NegativeInfinity;
+        else
+            atanh = 0.5 * Math.Log((1.0 + clipped) / (1.0 - clipped));
+
+        double w = Math.Abs(atanh * factor);
+        if (double.IsPositiveInfinity(w)) return 0.0;
+        if (double.IsNaN(w)) return double.NaN;
+        return ErfcScalar(w * 0.70710678118654752440084436210485);
+    }
+
+    private static double ErfcScalar(double x)
+    {
+        if (x == 0.0) return 1.0;
+        if (x < 0.0) return 2.0 - ErfcScalar(-x);
+        if (x > 27.0) return 0.0;
+
+        if (x < 1.5)
+        {
+            double x2 = x * x;
+            double term = x;
+            double sum = x;
+            for (int n = 1; n <= 60; n++)
+            {
+                term *= -x2 / n;
+                double delta = term / (2 * n + 1);
+                sum += delta;
+                if (Math.Abs(delta) <= Math.Abs(sum) * 1e-16)
+                    break;
+            }
+            return 1.0 - sum * 1.12837916709551257389615890312155;
+        }
+
+        const double Tiny = 1e-30;
+        double b = x * x + 0.5;
+        double c = 1.0 / Tiny;
+        double d = 1.0 / b;
+        double h = d;
+        for (int i = 1; i <= 100; i++)
+        {
+            double an = -i * (i - 0.5);
+            b += 2.0;
+            d = an * d + b;
+            if (Math.Abs(d) < Tiny) d = Tiny;
+            c = b + an / c;
+            if (Math.Abs(c) < Tiny) c = Tiny;
+            d = 1.0 / d;
+            double del = d * c;
+            h *= del;
+            if (Math.Abs(del - 1.0) <= 1e-15)
+                break;
+        }
+        return x * Math.Exp(-x * x) * h * 0.56418958354775628694807945156077;
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

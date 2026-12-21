@@ -52,17 +52,17 @@ public class FusedTrainingSessionStreamedWeightTests
     [Fact]
     public void TrainingAStreamedModel_WithoutAPrecedingPredict_ProbesItsWeights()
     {
-        var architecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 32, 32, 3, 0);
         try
         {
             var input = Seeded(42, 1, 3, 32, 32);
             int[] outputShape;
-            using (var shapeProbe = CreateSmall(architecture))
+            using (var shapeProbe = CreateFusedEligible())
                 outputShape = shapeProbe.Predict(input).Shape.ToArray();
             NeuralNetworkBase<float>.ResetWeightStreamingForTests();
 
-            using var model = CreateSmall(architecture);
+            // OpenVocabSAM derives its CLIP2SAM boxes from each step's masks, so it trains on the eager tape and never
+            // reaches the fused session this test asserts; a static convolutional network does.
+            using var model = CreateFusedEligible();
             // A 1 KB resident budget makes every layer boundary evict, and ForceOff keeps training on the fused
             // session (the path that runs the probe) instead of the optimizer-in-backward streaming path.
             model.ConfigureWeightLifetime(new GpuOffloadOptions { StreamingPoolMaxResidentBytes = 1024L });
@@ -92,6 +92,10 @@ public class FusedTrainingSessionStreamedWeightTests
             NeuralNetworkBase<float>.ResetWeightStreamingForTests();
         }
     }
+
+    private static ConvolutionalNeuralNetwork<float> CreateFusedEligible()
+        => new(new NeuralNetworkArchitecture<float>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Simple, 0, 32, 32, 3, 10));
 
     private static OpenVocabSAM<float> CreateSmall(NeuralNetworkArchitecture<float> architecture)
         => new(architecture, new DeterministicTextEncoder<float>(), options: new OpenVocabSAMOptions

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -67,6 +73,13 @@ public class TFIDFSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixed
         int n = data.Rows;  // Documents
         int p = data.Columns;  // Terms
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
+
         // Compute document frequency for each term
         var x = Tensor<T>.FromMatrix(data);
         // (counted as int: a 0/1 sum in T stops counting at 2048 for Half)
@@ -108,6 +121,125 @@ public class TFIDFSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixed
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+
+        var docFreq = ArrayPool<int>.Shared.Rent(p);
+        var colMax = ArrayPool<double>.Shared.Rent(p);
+        var idf = ArrayPool<double>.Shared.Rent(p);
+        var maxTfidf = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(docFreq, 0, p);
+            for (int j = 0; j < p; j++)
+                colMax[j] = double.NegativeInfinity;
+
+            if (isDouble)
+            {
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, rowOff + j);
+                        if (v > 0.0) docFreq[j]++;
+                        if (v > colMax[j]) colMax[j] = v;
+                    }
+                }
+            }
+            else
+            {
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, rowOff + j);
+                        if (v > 0.0) docFreq[j]++;
+                        if (v > colMax[j]) colMax[j] = v;
+                    }
+                }
+            }
+
+            double invN = 1.0 / n;
+            double np1 = n + 1.0;
+            int positiveCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                double df = docFreq[j] * invN;
+                if (df >= _minDF && df <= _maxDF)
+                {
+                    double idfVal = Math.Log(np1 / (docFreq[j] + 1.0)) + 1.0;
+                    idf[j] = idfVal;
+                    double mt = colMax[j] * idfVal;
+                    if (mt < 0.0) mt = 0.0;
+                    maxTfidf[j] = mt;
+                    if (mt > 0.0) positiveCount++;
+                }
+                else
+                {
+                    idf[j] = 0.0;
+                    maxTfidf[j] = 0.0;
+                }
+            }
+
+            var idfVec = new Vector<T>(p);
+            var mtVec = new Vector<T>(p);
+            var ivSpan = idfVec.AsWritableSpan();
+            var mvSpan = mtVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double ivD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ivSpan));
+                ref double mvD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mvSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref ivD, j) = idf[j];
+                    Unsafe.Add(ref mvD, j) = maxTfidf[j];
+                }
+            }
+            else
+            {
+                ref float ivF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ivSpan));
+                ref float mvF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(mvSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref ivF, j) = (float)idf[j];
+                    Unsafe.Add(ref mvF, j) = (float)maxTfidf[j];
+                }
+            }
+            _idfScores = idfVec;
+            _maxTFIDF = mtVec;
+
+            int nToSelect = Math.Min(_nFeaturesToSelect, p);
+            int k = positiveCount > 0 ? Math.Min(nToSelect, positiveCount) : nToSelect;
+            double[] rankBy = positiveCount > 0 ? maxTfidf : idf;
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = rankBy[b].CompareTo(rankBy[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(docFreq);
+            ArrayPool<double>.Shared.Return(colMax);
+            ArrayPool<double>.Shared.Return(idf);
+            ArrayPool<double>.Shared.Return(maxTfidf);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     public new Matrix<T> FitTransform(Matrix<T> data)
     {
         FitCore(data);
@@ -119,6 +251,25 @@ public class TFIDFSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixed
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("TFIDFSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

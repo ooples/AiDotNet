@@ -92,7 +92,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CUPS_Construction_Succeeds()
     {
-        var model = new CUPS<double>(Arch());
+        var model = new CUPS<double>(Arch(), options: new CUPSOptions { BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32 });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -100,7 +100,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CUPS_Predict_ReturnsOutput()
     {
-        var model = new CUPS<double>(Arch());
+        var model = new CUPS<double>(Arch(), options: new CUPSOptions { BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -109,7 +109,7 @@ public class PanopticMambaEfficientSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task CUPS_Dispose_DoesNotThrow()
     {
-        var model = new CUPS<double>(Arch());
+        var model = new CUPS<double>(Arch(), options: new CUPSOptions { BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

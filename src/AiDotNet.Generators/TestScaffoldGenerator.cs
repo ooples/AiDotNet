@@ -1201,6 +1201,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "MadmomBeatTracker",
                 new WarmupIterationOverride(moreDataLong: 10)
             },
+            // TabDPT reads out the average of its feature tokens since #3117 (the reference's pooled head), and its
+            // first Schedule-Free AdamW update at the paper's 5e-4 overshoots: replaying the generated fixture, the
+            // loss read 1.82 untrained, 2.25 after one update, 0.26 after two and 0.0077 after twelve. The MoreData
+            // cap of two updates (above) lands on that transient (1.08 -> 2.11 in the shard); twelve judge the
+            // settled run.
+            {
+                "TabDPTNetwork",
+                new WarmupIterationOverride(moreDataLong: 12)
+            },
 
             // SeACo / Paraformer uses the GLM sampler from arXiv 2206.08317 section 2.3. Its
             // target-substitution count changes with prediction error, so the real paper objective
@@ -5986,8 +5995,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 constructorExpr = $"new {typeName}<double>({policyArgs})";
             }
-            else if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier")
+            else if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier"
+                     or "SceneGraphSafetyClassifier")
             {
+                // A zero threshold reports every category's score, so the confidence invariants have findings to
+                // check. The scene-graph classifier needs it since #3082: random content is isotropic noise, which
+                // its weapon rule (grey AND coherent elongated edges) correctly no longer flags at 0.6.
                 constructorExpr = $"new {typeName}<double>(threshold: 0.0)";
             }
             else if (model.ClassName is "ImageWatermarker")
@@ -6247,18 +6260,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 && typeName.StartsWith(
                     "AiDotNet.ComputerVision.Segmentation.Referring.", System.StringComparison.Ordinal))
             {
-                // Precision-first and iteration-capping measurements were both performed before
-                // this reduction. The 70.8M-parameter paper-default fixture still overshot on its
-                // first AdamW updates. Exercise the same residual visual encoder -> dense SAM-style
-                // mask decoder through the model's public options at CI-smoke width and depth.
+                // VideoLISA builds the paper's CLIP tower, Phi-3-style LLM with LoRA, text_hidden_fcs and
+                // SAM (3.8B parameters at the paper defaults). Exercise every module through the model's
+                // public options at CI-smoke width and depth.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputFrames: 4, inputDepth: 3, inputHeight: 32, inputWidth: 32, outputSize: 4), " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputDepth: 3, inputHeight: 32, inputWidth: 32, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions { " +
-                    "ChannelDimensions = new[] { 16, 32, 64, 96 }, " +
-                    "EncoderDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 32, " +
-                    "LearningRate = 1e-4, WeightDecay = 1e-4 })";
+                    "NumClasses = 1, ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 2, ClipHeads = 4, ClipIntermediate = 64, " +
+                    "LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, " +
+                    "SamImageSize = 32, SamEncoderDim = 32, SamEncoderDepth = 2, SamEncoderHeads = 4, SamGlobalAttentionBlocks = new[] { 1 }, " +
+                    "SamPromptDimension = 32, SamDecoderMlpDimension = 64, SparseFrames = 3, DenseFrames = 2 })";
             }
             else if (model.ClassName == "YuE" && model.TypeParameterCount == 1
                 && typeName.StartsWith(
@@ -7603,16 +7616,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "DiffCutSegmentation" && model.TypeParameterCount == 1)
             {
-                // DiffCut keeps the Stable-Diffusion U-Net widths and depths as production
-                // defaults. Exercise the same four-stage encoder/decoder topology through its
-                // public options at CI scale so ordinary invariants also fit the CPU runner.
+                // DiffCut builds the SDXL VAE and the SSD-1B U-Net encoder; the fixture keeps the
+                // VAE, both U-Net level kinds and the tapped attention at CI width.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentationOptions { " +
-                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 8 })";
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 })";
             }
             else if (model.ClassName == "SAM2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Segmentation.", System.StringComparison.Ordinal))
@@ -9166,20 +9178,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "PixelLM" && model.TypeParameterCount == 1)
             {
-                // PixelLM retains its paper-default SegFormer-B5 widths [64,128,320,768],
-                // depths [2,2,4,12], and 256-wide decoder in production. Even in FP32 a
-                // generated forward held over 6 GiB and the next invariant made no progress
-                // for 40 seconds. Exercise all four encoder stages and the pixel decoder via
-                // the public architecture controls at CI-smoke scale.
+                // PixelLM builds the paper's CLIP ViT-L/14 tower, LLaVA-7B with LoRA, codebook and
+                // multi-scale pixel decoder. The fixture keeps every module at test width.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
                     "options: " +
                     "new AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions { " +
-                    "NumClasses = 1, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, " +
-                    "StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 16, " +
-                    "OptimizerBatchSize = 1 })";
+                    "NumClasses = 1, OptimizerBatchSize = 1, " +
+                    "ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 })";
             }
             else if (model.ClassName == "PointNetPlusPlus" && model.TypeParameterCount == 1)
             {
@@ -9865,6 +9873,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.LLMTimeOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, HiddenDimension = 64, NumLayers = 2, NumHeads = 4, " +
                     "NumSamples = 2, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "TimeMAE" && model.TypeParameterCount == 1)
+            {
+                // The paper's recipe (Cheng et al., Sec. 4.1.4: embedding 64, 4 heads, Adam at 1e-3, dropout 0.2, now
+                // the options' defaults) without dropout. The invariants fit one sample, where a 0.2 dropout draw per
+                // step is most of the gradient: on this fixture the evaluation loss wandered 0.79, 1.08, 0.55, 1.24
+                // (step 30), 0.35 (step 80). With dropout 0 and everything else the paper's it fell 3.91 -> 0.051
+                // (step 10) -> 0.0005 (step 80), so the model and its optimizer fit; the noise was dropout's.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 512), " +
+                    "new AiDotNet.Models.Options.TimeMAEOptions<double> { DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "Sundial" && model.TypeParameterCount == 1)
             {
@@ -10618,8 +10639,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "optimizer: null, lossFunction: null, " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Interactive.SEEMOptions { " +
                     "NumClasses = 4, ModelSize = AiDotNet.Enums.SEEMModelSize.Tiny, DropRate = 0.0, " +
-                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16, LearningRate = 1e-5, WeightDecay = 0.01 })";
+                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2, " +
+                    "DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, " +
+                    "FeedForwardDimension = 64, LearningRate = 1e-5, WeightDecay = 0.01 })";
+            }
+            else if (model.ClassName == "BiomedParse" && model.TypeParameterCount == 1)
+            {
+                // BiomedParse builds the reference's Focal-L + pixel decoder + SEEM decoder (277.8M parameters)
+                // by default. The generated fixture keeps that network's structure at public-option CI scale.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "optimizer: null, lossFunction: null, " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Medical.BiomedParseOptions { " +
+                    "NumClasses = 4, DropRate = 0.0, " +
+                    "ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2, " +
+                    "DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, " +
+                    "FeedForwardDimension = 64 })";
             }
             else if (model.ClassName == "OneFormer" && model.TypeParameterCount == 1)
             {
@@ -12761,19 +12798,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CUPS" && model.TypeParameterCount == 1)
             {
-                // CUPS retains its paper-scale four-stage 96/192/384/768
-                // encoder, 2/2/6/2 stage depths, 256-wide panoptic decoder
-                // and 133 classes in production. Exercise the complete
-                // hierarchical encoder and semantic/instance reconstruction
-                // topology with bounded public options for optimizer and clone
-                // invariants on a 16 GB runner.
+                // CUPS builds the paper's Panoptic Cascade Mask R-CNN: a ResNet-50, a 256-wide FPN, the
+                // 128-wide Panoptic FPN semantic head and a cascade head with 1024-wide box FCs. The fixture
+                // keeps every module (bottleneck ResNet, FPN, GN semantic head, RPN, three cascade stages,
+                // mask head) and shrinks only widths and block counts.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.CUPSOptions { " +
-                    "NumClasses = 4, DropRate = 0.0, ChannelDimensions = new[] { 16, 32, 64, 128 }, " +
-                    "StageDepths = new[] { 1, 1, 2, 1 }, DecoderDimension = 32 })";
+                    "NumClasses = 4, BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, " +
+                    "FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32 })";
             }
             else if (model.ClassName == "OpenVocabSAM" && model.TypeParameterCount == 1)
             {
@@ -12789,7 +12824,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 16), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAMOptions { " +
-                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
+                    "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
                     "NeckEmbeddingDimension = 32, DecoderDimension = 16, LearningRate = 1e-3, " +
                     "WeightDecay = 0.0 })";
             }
@@ -14910,8 +14945,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             // The image classifiers read a flat vector as a square image and pool 16x16 patches, so
             // the base's 100-value content is smaller than one patch and yields nothing. 32x32 gives
-            // them four patches to score (their constructor pin sets a zero threshold).
-            if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier")
+            // them four patches to score (their constructor pin sets a zero threshold). The scene-graph classifier
+            // finds no region in a 10x10 image either: every category scored 0 for the text, zero and random
+            // contents alike, so the content-sensitivity invariant compared two all-zero reports. At 32x32 the text
+            // strip scores 0.625 on its weapon rule against 0 for the zeros, and the noise 0.094.
+            if (model.ClassName is "ViTImageSafetyClassifier" or "EnsembleImageSafetyClassifier" or "SceneGraphSafetyClassifier")
                 sb.AppendLine("    protected override int ContentSize => 1024;");
 
             // A multimodal guardrail judges text/image and text/audio pairs; a bare content vector
@@ -15639,10 +15677,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (model.ClassName == "OpenVocabSAM")
         {
-            // Four stride-2/4 encoder stages reduce 128x128 to 4x4; the generated
-            // factory uses one mask channel, so train targets must match [1,4,4].
+            // OVSAM scores its one class at the input size: train targets are [1,128,128].
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 128, 128 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4, 4 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 128, 128 };");
         }
         else if (model.ClassName == "DocBank")
         {
@@ -16301,6 +16338,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
                 sb.AppendLine("    protected override int MemorizationTaskIterations => 20;");
                 sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
+                if (model.ClassName == "MedSAM")
+                {
+                    // MedSAM min-max normalizes each image to [0, 1] before the encoder (MedSAM_Inference.py, and
+                    // SamPredictor's SquareMinMax since #3130), so every flat image becomes the same all-zero input by
+                    // design and the constant 0.1 and 0.9 probes cannot differ. As for the document family: rows two
+                    // pixels tall alternate between the level and 1 - level, so the two probes are swapped images.
+                    sb.AppendLine();
+                    sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateDistinctProbe(int[] shape, double level)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine("        var image = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
+                    sb.AppendLine("        int width = shape.Length >= 2 ? shape[shape.Length - 1] : 1;");
+                    sb.AppendLine("        for (int i = 0; i < image.Length; i++)");
+                    sb.AppendLine("            image[i] = NumOps.FromDouble((i / width / 2) % 2 == 0 ? level : 1.0 - level);");
+                    sb.AppendLine("        return image;");
+                    sb.AppendLine("    }");
+                }
             }
             else if (model.ClassName is "MaskAdapter" or "MoG")
             {
@@ -19225,9 +19278,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int TrainingIterations => 2;");
         }
 
-        // DiffCutSegmentation keeps its Stable-Diffusion encoder widths
-        // (320/640/1280/1280) as production defaults. Its generated fixture uses
-        // the same public four-stage topology at bounded widths, while MoreData's
+        // DiffCutSegmentation's fixture runs the VAE, U-Net encoder and recursive cut at
+        // bounded widths, while MoreData's
         // generic 50 + 200 backward passes would still exceed the CPU gate.
         // Compare one update with two so the same extra-training direction is
         // exercised without changing the production model or other test budgets.
@@ -19449,27 +19501,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
         }
 
-
-        if (model.ClassName == "VideoLISA")
-        {
-            // VideoLISA's encoder (CreateVideoLISAEncoderLayers) begins with normalization layers, so a
-            // spatially CONSTANT probe carries no information that survives them: 0.1-everywhere and
-            // 0.9-everywhere normalize to the same tensor and the model necessarily returns the same
-            // mask. That is the normalization behaving correctly, not a collapsed network, but it
-            // fails DifferentInputs_ShouldProduceDifferentOutputs as written. Give each value its own
-            // spatial PATTERN rather than a flat fill — the same approach the audio base already uses
-            // for scale-normalizing front ends — so the two probes stay distinguishable after
-            // normalization and the invariant still catches a genuinely dead network.
-            sb.AppendLine();
-            sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> CreateConstantTensor(int[] shape, double value)");
-            sb.AppendLine("    {");
-            sb.AppendLine("        var tensor = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(shape);");
-            sb.AppendLine("        if (value == 0.0) return tensor;");
-            sb.AppendLine("        for (int i = 0; i < tensor.Length; i++)");
-            sb.AppendLine($"            tensor[i] = {(useFloat ? "(float)" : string.Empty)}System.Math.Sin((i + 1) * (value + 0.5) * 2.0);");
-            sb.AppendLine("        return tensor;");
-            sb.AppendLine("    }");
-        }
 
         if (model.ClassName is "SignatureInformedTransformer" or "GraphAttentionPortfolio")
         {
