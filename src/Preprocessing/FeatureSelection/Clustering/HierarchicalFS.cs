@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -69,6 +75,16 @@ public class HierarchicalFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
 
         if (n < 2)
             throw new ArgumentException("HierarchicalFS requires at least 2 rows to compute variance/correlation.", nameof(data));
+
+        if (p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
 
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
@@ -204,7 +220,272 @@ public class HierarchicalFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IFixe
         if (data.Columns != _nInputFeatures)
             throw new ArgumentException($"Expected {_nInputFeatures} columns but got {data.Columns}.", nameof(data));
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        double[] centeredCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] stds = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        double[] dist = ArrayPool<double>.Shared.Rent(p * p);
+        int[] assignments = ArrayPool<int>.Shared.Rent(p);
+        int[] clusterSizes = ArrayPool<int>.Shared.Rent(p);
+        int[] bestInCluster = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            double invN = 1.0 / n;
+            double dof = n - 1.0;
+            double invDof = 1.0 / dof;
+            var dataSpan = data.AsSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int r = 0; r < n; r++) mean += Unsafe.Add(ref dRef, r * p + j);
+                    mean *= invN;
+                    int colOff = j * n;
+                    double sq = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double c = Unsafe.Add(ref dRef, r * p + j) - mean;
+                        centeredCols[colOff + r] = c;
+                        sq += c * c;
+                    }
+                    double varVal = sq * invDof;
+                    scores[j] = varVal;
+                    stds[j] = Math.Sqrt(varVal) + 1e-10;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int r = 0; r < n; r++) mean += Unsafe.Add(ref dRef, r * p + j);
+                    mean *= invN;
+                    int colOff = j * n;
+                    double sq = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double c = Unsafe.Add(ref dRef, r * p + j) - mean;
+                        centeredCols[colOff + r] = c;
+                        sq += c * c;
+                    }
+                    double varVal = sq * invDof;
+                    scores[j] = varVal;
+                    stds[j] = Math.Sqrt(varVal) + 1e-10;
+                }
+            }
+
+            // Distance matrix: 1 - |corr|, 0 on diagonal
+            for (int a = 0; a < p; a++)
+            {
+                dist[a * p + a] = 0.0;
+                int offA = a * n;
+                double sA = stds[a] * dof;
+                for (int b = a + 1; b < p; b++)
+                {
+                    int offB = b * n;
+                    double dot = 0.0;
+                    for (int r = 0; r < n; r++)
+                        dot += centeredCols[offA + r] * centeredCols[offB + r];
+                    double dVal = 1.0 - Math.Abs(dot / (sA * stds[b]));
+                    dist[a * p + b] = dVal;
+                    dist[b * p + a] = dVal;
+                }
+            }
+
+            // Agglomerative clustering
+            for (int j = 0; j < p; j++)
+            {
+                assignments[j] = j;
+                clusterSizes[j] = 1;
+            }
+
+            int numActive = p;
+            int linkageMode = _linkage == "single" ? 1 : (_linkage == "complete" ? 2 : 0);
+
+            while (numActive > _nFeaturesToSelect)
+            {
+                int merge1 = -1;
+                int merge2 = -1;
+                double minDist = double.MaxValue;
+
+                for (int a = 0; a < p; a++)
+                {
+                    if (clusterSizes[a] == 0) continue;
+                    int rowA = a * p;
+                    for (int b = a + 1; b < p; b++)
+                    {
+                        if (clusterSizes[b] == 0) continue;
+                        double d = dist[rowA + b];
+                        if (d < minDist)
+                        {
+                            minDist = d;
+                            merge1 = a;
+                            merge2 = b;
+                        }
+                    }
+                }
+
+                if (merge1 < 0)
+                    break;
+
+                for (int j = 0; j < p; j++)
+                    if (assignments[j] == merge2) assignments[j] = merge1;
+
+                int size1 = clusterSizes[merge1];
+                int size2 = clusterSizes[merge2];
+                int newSize = size1 + size2;
+                int row1 = merge1 * p;
+                int row2 = merge2 * p;
+
+                if (linkageMode == 0)
+                {
+                    double invNew = 1.0 / newSize;
+                    for (int k = 0; k < p; k++)
+                    {
+                        if (k == merge1 || k == merge2 || clusterSizes[k] == 0) continue;
+                        double nd = (dist[row1 + k] * size1 + dist[row2 + k] * size2) * invNew;
+                        dist[row1 + k] = nd;
+                        dist[k * p + merge1] = nd;
+                    }
+                }
+                else if (linkageMode == 1)
+                {
+                    for (int k = 0; k < p; k++)
+                    {
+                        if (k == merge1 || k == merge2 || clusterSizes[k] == 0) continue;
+                        double d1 = dist[row1 + k];
+                        double d2 = dist[row2 + k];
+                        double nd = d1 < d2 ? d1 : d2;
+                        dist[row1 + k] = nd;
+                        dist[k * p + merge1] = nd;
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < p; k++)
+                    {
+                        if (k == merge1 || k == merge2 || clusterSizes[k] == 0) continue;
+                        double d1 = dist[row1 + k];
+                        double d2 = dist[row2 + k];
+                        double nd = d1 > d2 ? d1 : d2;
+                        dist[row1 + k] = nd;
+                        dist[k * p + merge1] = nd;
+                    }
+                }
+
+                clusterSizes[merge1] = newSize;
+                clusterSizes[merge2] = 0;
+                numActive--;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = scores[j];
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = (float)scores[j];
+            }
+            _featureScores = scoreVec;
+
+            // Pick best feature per active cluster
+            for (int c = 0; c < p; c++) bestInCluster[c] = -1;
+            for (int j = 0; j < p; j++)
+            {
+                int c = assignments[j];
+                int curBest = bestInCluster[c];
+                if (curBest < 0 || scores[j] > scores[curBest])
+                    bestInCluster[c] = j;
+            }
+
+            int selCount = 0;
+            for (int c = 0; c < p; c++)
+                if (bestInCluster[c] >= 0) selCount++;
+
+            var selected = new int[selCount];
+            int pos = 0;
+            for (int c = 0; c < p; c++)
+                if (bestInCluster[c] >= 0) selected[pos++] = bestInCluster[c];
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(centeredCols);
+            ArrayPool<double>.Shared.Return(stds);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<double>.Shared.Return(dist);
+            ArrayPool<int>.Shared.Return(assignments);
+            ArrayPool<int>.Shared.Return(clusterSizes);
+            ArrayPool<int>.Shared.Return(bestInCluster);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

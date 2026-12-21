@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -81,6 +87,16 @@ public class ThompsonSamplingSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -250,7 +266,171 @@ public class ThompsonSamplingSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                 $"Input data has {data.Columns} columns but selector was fitted on {_nInputFeatures} columns.",
                 nameof(data));
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        double[] baseCorr = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double yMean = 0.0, yVar = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                    xMean /= n;
+                    double cov = 0.0, xVar = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                        double dy = Unsafe.Add(ref tRef, r) - yMean;
+                        cov += dx * dy;
+                        xVar += dx * dx;
+                    }
+                    double denom = Math.Sqrt(xVar * yVar);
+                    baseCorr[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0.0;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) yMean += Unsafe.Add(ref tRef, r);
+                yMean /= n;
+                for (int r = 0; r < n; r++) { double dy = Unsafe.Add(ref tRef, r) - yMean; yVar += dy * dy; }
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int r = 0; r < n; r++) xMean += Unsafe.Add(ref dRef, r * p + j);
+                    xMean /= n;
+                    double cov = 0.0, xVar = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                        double dy = Unsafe.Add(ref tRef, r) - yMean;
+                        cov += dx * dy;
+                        xVar += dx * dx;
+                    }
+                    double denom = Math.Sqrt(xVar * yVar);
+                    baseCorr[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0.0;
+                }
+            }
+
+            var alphas = new double[p];
+            var betas = new double[p];
+            for (int j = 0; j < p; j++) { alphas[j] = 1.0; betas[j] = 1.0; }
+
+            for (int iter = 0; iter < _nIterations; iter++)
+            {
+                int bestArm = 0;
+                double bestSample = double.MinValue;
+                for (int j = 0; j < p; j++)
+                {
+                    double s = SampleBeta(alphas[j], betas[j], rand);
+                    if (s > bestSample) { bestSample = s; bestArm = j; }
+                }
+
+                double noise = (rand.NextDouble() - 0.5) * 0.2;
+                double rewardProb = baseCorr[bestArm] + noise;
+                if (rewardProb < 0.0) rewardProb = 0.0;
+                else if (rewardProb > 1.0) rewardProb = 1.0;
+                if (rand.NextDouble() < rewardProb) alphas[bestArm] += 1.0;
+                else betas[bestArm] += 1.0;
+            }
+
+            var postMeans = new double[p];
+            for (int j = 0; j < p; j++)
+                postMeans[j] = alphas[j] / (alphas[j] + betas[j]);
+
+            _alphas = alphas;
+            _betas = betas;
+            _posteriorMeans = postMeans;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = postMeans[b].CompareTo(postMeans[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(baseCorr);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />
