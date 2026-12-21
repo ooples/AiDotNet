@@ -75,7 +75,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Open-Vocabulary Panoptic Segmentation with Text-to-Image Diffusion Models", "https://arxiv.org/abs/2303.04803", Year = 2023, Authors = "Xu et al.")]
-public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
+public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly ODISESegmentationOptions _options;
 
@@ -287,16 +287,45 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         return true;
     }
 
-    /// <summary>The set-prediction loss of one training batch.</summary>
-    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    /// <summary>The set-prediction loss of one training batch (point-sampled, as the reference's criterion).</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionLoss(input, expected, sampled: true);
+
+    /// <summary>
+    /// The set-prediction loss of one batch: over 12544 sampled points (training, drawing from the network's training
+    /// random source), or over every pixel (<paramref name="sampled"/> false: the deterministic value the sampled loss
+    /// estimates, which reads no random source).
+    /// </summary>
+    private Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected, bool sampled)
     {
         var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
         return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
-            network.Mask2Former.TrainingRandom);
+            sampled ? network.Mask2Former.TrainingRandom : null);
     }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget)
+        => proposedTarget;
+
+    /// <summary>
+    /// The objective Train descends: the set-prediction loss of the diffusion classifier (the CLIP image branch joins
+    /// only at inference, as in NVlabs/ODISE), evaluated over every pixel so the value is deterministic; or the
+    /// configured loss when one was given. Without this, the objective read back was the configured fallback loss on
+    /// the CLIP-fused prediction, a different function from the one the optimizer minimizes.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _network is not null && _useNativeMode
+                ? DenseSetPredictionLoss
+                : null,
+            input, target);
+
+    private Tensor<T> DenseSetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionLoss(input, expected, sampled: false);
 
     /// <summary>ODISE trains only its projections, captioner, decoders and heads; the diffusion model and CLIP stay frozen.</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
