@@ -646,7 +646,12 @@ internal sealed class ODISENetwork<T>
             (encoderTaps, latent) = Encode(x);
             decoderTaps = DecoderTaps(latent);
         }
-        _noise ??= Noise();
+        if (_noise is null)
+        {
+            // Cached across calls: owned storage, never the arena scratch a prediction disposes when it returns.
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            _noise = Noise();
+        }
         var noise = _engine.TensorBroadcastTo(_noise, latent.Shape.ToArray());
         var noisy = _engine.TensorAdd(_engine.TensorMultiplyScalar(latent, NumOps.FromDouble(_signalScale)),
             _engine.TensorMultiplyScalar(noise, NumOps.FromDouble(_noiseScale)));

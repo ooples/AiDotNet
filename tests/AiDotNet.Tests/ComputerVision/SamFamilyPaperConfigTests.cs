@@ -416,7 +416,10 @@ public class SamFamilyPaperConfigTests
             Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != trained[i]);
 
             var panoptic = model.SegmentPanoptic(new Tensor<double>(image.ToArray(), new[] { 3, 32, 32 }));
-            Assert.NotNull(panoptic);
+            // The pixel maps cover the input; a randomly initialized model need not detect any segment.
+            Assert.Equal(new[] { 32, 32 }, panoptic.SemanticMap.Shape.ToArray());
+            Assert.Equal(new[] { 32, 32 }, panoptic.InstanceMap.Shape.ToArray());
+            Assert.Equal(new[] { 32, 32 }, panoptic.PanopticMap.Shape.ToArray());
         });
     }
 
