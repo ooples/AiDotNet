@@ -52,10 +52,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// a bi-directional cross-attention early-fusion block before the encoder, and each layer scores its queries against the
 /// fused prompts (<c>VL_Align</c>) instead of a linear class head. Masks come from UNINEXT's CondInst head: a controller
 /// turns each query into the weights of three 1x1 dynamic convolutions run on a mask branch over the encoder's stride-8
-/// to -32 levels with the query's relative coordinates. Differences from the paper: the prompts are one embedding per
-/// class name (or expression), the text encoder's pooled output, rather than BERT's token sequence (without a text
-/// encoder they are a fixed orthogonal set); the denoising queries, the IoU branch and the fusion's attention dropout are
-/// not trained; the mask loss reads every pixel of every query's mask. The ViT-H variant is not supported.
+/// to -32 levels with the query's relative coordinates. An IoU branch per layer scores each box's quality, and objects are
+/// ranked by <c>sqrt(retrieval probability * IoU probability)</c>. Training follows image_joint_r50.yaml: DINO's
+/// contrastive denoising queries (100 positive and negative noised copies of the objects, labelled by the dynamic label
+/// encoder of the pooled prompts), the attention dropout of the fusion block, SimOTA's dynamic-k matching of the decoder
+/// layers (the encoder output keeps the Hungarian matcher) with every term normalized by the matched pairs, and the IoU
+/// branch's BCE loss. Differences from the paper: the prompts are one embedding per class name (or expression), the
+/// text encoder's pooled output, rather than BERT's token sequence, because <c>ITextEncoder</c> yields one embedding per
+/// text (without a text encoder they are a fixed orthogonal set); the mask loss reads every pixel of every matched
+/// query's mask. The ViT-H variant is not supported.
 /// </para>
 /// </remarks>
 /// <example>
@@ -294,8 +299,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             var prompt = Common.TextEmbeddingClassifier.Encode(encoder, new[] { expression });
             var predictions = network.Forward(batched, prompts: Engine.Reshape(prompt, new[] { 1, 1, prompt.Shape[1] }));
             var final = predictions[predictions.Count - 1];
-            // The referred object is the query with the highest retrieval score.
-            var scores = final.ClassLogits.Cast<double>().ToArray();
+            // The referred object is the query with the highest score (retrieval x IoU, UNINEXT_IMG.inference).
+            var scores = Common.MaskDinoNetwork<T>.ClassScores(Engine, final).Cast<double>().ToArray();
             int best = 0;
             for (int q = 1; q < scores.Length; q++) if (scores[q] > scores[best]) best = q;
             int hw = final.Height * final.Width;
@@ -318,7 +323,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// </summary>
     /// <remarks>The prompt heads follow <c>uninext/config.py</c> (<c>LANG_DIM</c> <paramref name="textDim"/>, the text encoder's width, 768 for BERT-base without one;
     /// <c>VL_HIDDEN_DIM</c> 2048 with 8 heads; one fusion layer) and image_joint_r50.yaml (<c>LOOK_FORWARD_TWICE</c>,
-    /// <c>MIXED_SELECTION</c>, <c>STILL_CLS_FOR_ENCODER</c>); the Deformable DETR encoder has no FPN level.</remarks>
+    /// <c>MIXED_SELECTION</c>, <c>STILL_CLS_FOR_ENCODER</c>, <c>USE_IOU_BRANCH</c>, <c>USE_DINO</c> with <c>DN_NUMBER</c> 100
+    /// and <c>DYNAMIC_LABEL_ENC</c>); the Deformable DETR encoder has no FPN level.</remarks>
     internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(UNINEXTOptions options, int height, int width, int channels = 3,
         int? textDim = null)
     {
@@ -329,7 +335,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (configuration is null)
         {
             var paper = Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries, decoderLayers: 6,
-                perLayerBoxHeads: true, denoisingQueries: 0, lookForwardTwice: true, maskBoxInitialization: false);
+                perLayerBoxHeads: true, denoisingQueries: 100, lookForwardTwice: true, maskBoxInitialization: false);
             configuration = paper with
             {
                 Pixel = paper.Pixel with { MaskFeaturePyramid = false },
@@ -406,8 +412,9 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     }
 
     /// <summary>
-    /// Trains with UNINEXT's Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
-    /// output, the initial queries and every decoder layer) when no loss function was given.
+    /// Trains with UNINEXT's set-prediction loss (focal class, focal mask and Dice, box L1 and GIoU and the IoU branch's
+    /// BCE over the encoder output, every decoder layer and the denoising queries, SimOTA-matched) when no loss function
+    /// was given.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
