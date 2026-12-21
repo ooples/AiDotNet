@@ -93,12 +93,6 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </summary>
     private List<Matrix<T>> _interactionMatrices;
 
-    /// <summary>Each outer bag's chosen pairs at the last fit; a diagnostic of the fit, not saved with the model.</summary>
-    private (int F1, int F2)[][] _bagInteractionPairs = Array.Empty<(int F1, int F2)[]>();
-
-    /// <summary>Each outer bag's held-out rows at the last fit; a diagnostic of the fit, not saved with the model.</summary>
-    private int[][] _bagValidationRows = Array.Empty<int[]>();
-
     /// <summary>
     /// The intercept (baseline prediction).
     /// </summary>
@@ -170,9 +164,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <para>
     /// The pairwise interactions are boosted the same way after the main effects, on each pair's grid of at most
     /// <see cref="InteractionBinsPerFeature"/> coarse bins per feature, with trees of four leaves (one cut on one feature,
-    /// then one cut on the other feature in each half). Fitting and prediction share one bin-to-cell map. Each outer bag
-    /// picks its own pairs from its own training rows, so a bag's held-out rows never choose the pairs they then score;
-    /// the model keeps every pair a bag picked, so it can hold up to OuterBags times MaxInteractionBins pairs.
+    /// then one cut on the other feature in each half). Fitting and prediction share one bin-to-cell map. As in
+    /// InterpretML, each outer bag ranks the pairs on its own training rows, the ranks are averaged over the bags, and
+    /// the <see cref="ExplainableBoostingMachineOptions.MaxInteractionBins"/> pairs of best mean rank are boosted in
+    /// every bag.
     /// </para>
     /// <para>
     /// All randomness (feature order, subsamples, the validation splits) comes from one generator seeded by
@@ -217,15 +212,12 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
         // ---- main effects, one boosting run per outer bag -----------------------------------------------------------
         var splits = new (int[] Train, int[] Validation)[bags];
-        _bagValidationRows = new int[bags][];
-        _bagInteractionPairs = Enumerable.Repeat(Array.Empty<(int F1, int F2)>(), bags).ToArray();
         var bagShapes = new double[bags][][];
         var bagIntercepts = new double[bags];
         _outerIterationsRun = 0;
         for (int bag = 0; bag < bags; bag++)
         {
             splits[bag] = SplitRows(n, random);
-            _bagValidationRows[bag] = splits[bag].Validation;
             int rounds;
             (bagShapes[bag], bagIntercepts[bag], rounds) = BoostMainEffects(splits[bag].Train, splits[bag].Validation, bins, numBins, targets, random);
             _outerIterationsRun = Math.Max(_outerIterationsRun, rounds);
@@ -267,29 +259,42 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 RecomputeScores(bagScores[bag], bagIntercepts[bag], bagShapes[bag], bins);
             }
 
-            // Each bag ranks the pairs by the gain of their best four-leaf tree on its own main-effect residuals over
-            // its own training rows (FAST-style) and boosts its own top pairs. A ranking summed over the bags would use
-            // other bags' training rows, which include this bag's held-out rows, so the targets this bag's early
-            // stopping scores would already have chosen the pairs it scores. The model keeps every pair some bag chose;
-            // a bag that did not choose a pair adds zero to its average, as it adds zero for that pair to its own fit.
-            var pairIndex = new Dictionary<(int F1, int F2), int>();
+            // InterpretML 0.7.8 (EBMModel.fit): every bag ranks every pair by its FAST strength on that bag's own
+            // training rows (the interaction detector skips held-out rows), the per-bag ranks are averaged, and the
+            // MaxInteractionBins pairs of lowest mean rank are boosted in every bag.
+            var candidates = new List<(int F1, int F2)>();
+            for (int f1 = 0; f1 < _numFeatures; f1++)
+            {
+                for (int f2 = f1 + 1; f2 < _numFeatures; f2++)
+                {
+                    if (coarseCount[f1] >= 2 && coarseCount[f2] >= 2) candidates.Add((f1, f2));
+                }
+            }
+
+            var bagGains = new double[bags][];
             for (int bag = 0; bag < bags; bag++)
             {
-                var bagPairs = RankPairs(coarse, coarseCount, splits[bag].Train, targets, bagScores[bag]);
-                _bagInteractionPairs[bag] = bagPairs.ToArray();
-                if (bagPairs.Count == 0) continue;
-                var bagPairTerms = BoostPairs(bagPairs, splits[bag].Train, splits[bag].Validation, coarse, coarseCount, targets, bagScores[bag], random);
-                for (int p = 0; p < bagPairs.Count; p++)
+                bagGains[bag] = new double[candidates.Count];
+                if (splits[bag].Train.Length == 0) continue;
+                for (int c = 0; c < candidates.Count; c++)
                 {
-                    if (!pairIndex.TryGetValue(bagPairs[p], out int slot))
-                    {
-                        slot = pairs.Count;
-                        pairIndex.Add(bagPairs[p], slot);
-                        pairs.Add(bagPairs[p]);
-                        pairTerms.Add(new double[coarseCount[bagPairs[p].F1] * coarseCount[bagPairs[p].F2]]);
-                    }
+                    var (f1, f2) = candidates[c];
+                    bagGains[bag][c] = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], splits[bag].Train, targets, bagScores[bag]).Gain;
+                }
+            }
 
-                    for (int c = 0; c < bagPairTerms[p].Length; c++) pairTerms[slot][c] += bagPairTerms[p][c] / bags;
+            foreach (var pair in PoolPairRanks(candidates, bagGains, _options.MaxInteractionBins))
+            {
+                pairs.Add(pair);
+                pairTerms.Add(new double[coarseCount[pair.F1] * coarseCount[pair.F2]]);
+            }
+
+            for (int bag = 0; bag < bags && pairs.Count > 0; bag++)
+            {
+                var bagPairTerms = BoostPairs(pairs, splits[bag].Train, splits[bag].Validation, coarse, coarseCount, targets, bagScores[bag], random);
+                for (int p = 0; p < pairs.Count; p++)
+                {
+                    for (int c = 0; c < bagPairTerms[p].Length; c++) pairTerms[p][c] += bagPairTerms[p][c] / bags;
                 }
             }
         }
@@ -377,34 +382,32 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <summary>
-    /// One bag's pairs: the <see cref="ExplainableBoostingMachineOptions.MaxInteractionBins"/> pairs whose best four-leaf
-    /// tree on the bag's main-effect residuals gains most over the bag's training rows, best first.
+    /// The pairs to boost, as InterpretML 0.7.8 merges its bags' FAST rankings: each bag orders the pairs by strength,
+    /// strongest first (ties: larger feature indices first, Python's reverse tuple sort), a pair's rank in each bag is
+    /// averaged with a running mean, and the <paramref name="count"/> pairs of lowest mean rank are kept (ties: smaller
+    /// feature indices first).
     /// </summary>
-    private List<(int F1, int F2)> RankPairs(int[][] coarse, int[] coarseCount, int[] trainRows, double[] targets, double[] scores)
+    [AiDotNet.Attributes.ScalarKernel("A running mean over permutation-indexed ranks; each bag scatters one rank per pair.")]
+    internal static List<(int F1, int F2)> PoolPairRanks(IReadOnlyList<(int F1, int F2)> candidates, IReadOnlyList<double[]> bagGains, int count)
     {
-        var ranked = new List<((int F1, int F2) Pair, double Gain)>();
-        if (trainRows.Length == 0) return new List<(int F1, int F2)>();
-        for (int f1 = 0; f1 < _numFeatures; f1++)
+        var meanRank = new double[candidates.Count];
+        for (int bag = 0; bag < bagGains.Count; bag++)
         {
-            for (int f2 = f1 + 1; f2 < _numFeatures; f2++)
+            var gains = bagGains[bag];
+            var order = Enumerable.Range(0, candidates.Count)
+                .OrderByDescending(c => gains[c]).ThenByDescending(c => candidates[c].F1).ThenByDescending(c => candidates[c].F2)
+                .ToArray();
+            for (int rank = 0; rank < order.Length; rank++)
             {
-                if (coarseCount[f1] < 2 || coarseCount[f2] < 2) continue;
-                double gain = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], trainRows, targets, scores).Gain;
-                if (gain > 0) ranked.Add(((f1, f2), gain));
+                int c = order[rank];
+                meanRank[c] += (rank - meanRank[c]) / (bag + 1);
             }
         }
 
-        // A stable sort, so equal gains keep the (f1, f2) order on every runtime.
-        return ranked.Select((entry, order) => (entry, order))
-            .OrderByDescending(e => e.entry.Gain).ThenBy(e => e.order)
-            .Take(_options.MaxInteractionBins).Select(e => e.entry.Pair).ToList();
+        return Enumerable.Range(0, candidates.Count)
+            .OrderBy(c => meanRank[c]).ThenBy(c => candidates[c].F1).ThenBy(c => candidates[c].F2)
+            .Take(Math.Max(0, count)).Select(c => candidates[c]).ToList();
     }
-
-    /// <summary>The pairs each outer bag chose at the last fit, in the bag's rank order.</summary>
-    internal IReadOnlyList<(int F1, int F2)[]> BagInteractionPairsForTesting() => _bagInteractionPairs;
-
-    /// <summary>The rows each outer bag held out at the last fit (empty without early stopping).</summary>
-    internal IReadOnlyList<int[]> BagValidationRowsForTesting() => _bagValidationRows;
 
     /// <summary>
     /// One outer bag's pair terms, boosted on top of the bag's main-effect scores (which this updates) and
