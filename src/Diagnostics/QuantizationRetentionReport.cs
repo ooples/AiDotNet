@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -24,6 +25,15 @@ namespace AiDotNet.Diagnostics;
 /// </remarks>
 public sealed class QuantizationRetentionReport
 {
+    private IReadOnlyList<LayerRetentionAttribution> _layerAttributions =
+        Array.AsReadOnly(Array.Empty<LayerRetentionAttribution>());
+
+    private IReadOnlyList<GroupRetentionAttribution> _groupAttributions =
+        Array.AsReadOnly(Array.Empty<GroupRetentionAttribution>());
+
+    private IReadOnlyList<ResidualSpectralSummary> _layerResiduals =
+        Array.AsReadOnly(Array.Empty<ResidualSpectralSummary>());
+
     /// <summary>Gets the model or architecture identifier.</summary>
     public string ModelName { get; init; } = string.Empty;
 
@@ -56,13 +66,31 @@ public sealed class QuantizationRetentionReport
     public double? KlDivergenceNats { get; init; }
 
     /// <summary>Gets per-layer swap-in retention attributions ordered by <see cref="LayerRetentionAttribution.DeltaLoss"/> descending.</summary>
-    public IReadOnlyList<LayerRetentionAttribution> LayerAttributions { get; init; } = Array.Empty<LayerRetentionAttribution>();
+    public IReadOnlyList<LayerRetentionAttribution> LayerAttributions
+    {
+        get => _layerAttributions;
+        init => _layerAttributions = value is null
+            ? Array.AsReadOnly(Array.Empty<LayerRetentionAttribution>())
+            : Array.AsReadOnly(value.ToArray());
+    }
 
     /// <summary>Gets projection-family / layer-group attributions ordered by <see cref="GroupRetentionAttribution.DeltaLoss"/> descending.</summary>
-    public IReadOnlyList<GroupRetentionAttribution> GroupAttributions { get; init; } = Array.Empty<GroupRetentionAttribution>();
+    public IReadOnlyList<GroupRetentionAttribution> GroupAttributions
+    {
+        get => _groupAttributions;
+        init => _groupAttributions = value is null
+            ? Array.AsReadOnly(Array.Empty<GroupRetentionAttribution>())
+            : Array.AsReadOnly(value.ToArray());
+    }
 
     /// <summary>Gets per-layer residual spectral summaries.</summary>
-    public IReadOnlyList<ResidualSpectralSummary> LayerResiduals { get; init; } = Array.Empty<ResidualSpectralSummary>();
+    public IReadOnlyList<ResidualSpectralSummary> LayerResiduals
+    {
+        get => _layerResiduals;
+        init => _layerResiduals = value is null
+            ? Array.AsReadOnly(Array.Empty<ResidualSpectralSummary>())
+            : Array.AsReadOnly(value.ToArray());
+    }
 
     /// <summary>Gets the aggregate residual spectral summary across all quantized layers, or <c>null</c> when unavailable.</summary>
     public ResidualSpectralSummary? OverallResidual { get; init; }
@@ -82,12 +110,12 @@ public sealed class QuantizationRetentionReport
         sb.AppendLine(string.Format(inv, "Quantization Retention Report ({0})", string.IsNullOrEmpty(ModelName) ? "Model" : ModelName));
         sb.AppendLine(string.Format(
             inv,
-            "  Metric: {0} | Samples: {1} | Baseline: {2:G6} | Quantized: {3:G6} | Delta: {4:+G6;-G6;0} | Retention: {5:P2}",
+            "  Metric: {0} | Samples: {1} | Baseline: {2:G6} | Quantized: {3:G6} | Delta: {4} | Retention: {5:P2}",
             string.IsNullOrEmpty(MetricName) ? "N/A" : MetricName,
             EvaluatedSamples,
             BaselineLoss,
             QuantizedLoss,
-            LossDelta,
+            FormatSigned(LossDelta, "G6"),
             RetentionRatio));
 
         if (KlDivergenceNats.HasValue)
@@ -112,12 +140,12 @@ public sealed class QuantizationRetentionReport
             {
                 sb.AppendLine(string.Format(
                     inv,
-                    "    {0} ({1} layers, {2} params): Delta={3:+G5;-G5;0}, SumLayerDelta={4:+G5;-G5;0}, Restored={5:G5}",
+                    "    {0} ({1} layers, {2} params): Delta={3}, SumLayerDelta={4}, Restored={5:G5}",
                     g.GroupName,
                     g.LayerCount,
                     g.ParameterCount,
-                    g.DeltaLoss,
-                    g.SummedLayerDeltaLoss,
+                    FormatSigned(g.DeltaLoss, "G5"),
+                    FormatSigned(g.SummedLayerDeltaLoss, "G5"),
                     g.RestoredLoss));
             }
         }
@@ -131,12 +159,12 @@ public sealed class QuantizationRetentionReport
                 var l = LayerAttributions[i];
                 sb.AppendLine(string.Format(
                     inv,
-                    "    [{0}] {1} ({2}, {3} params): Delta={4:+G5;-G5;0}, Restored={5:G5}",
+                    "    [{0}] {1} ({2}, {3} params): Delta={4}, Restored={5:G5}",
                     l.LayerIndex,
                     l.LayerName,
                     l.GroupName,
                     l.ParameterCount,
-                    l.DeltaLoss,
+                    FormatSigned(l.DeltaLoss, "G5"),
                     l.RestoredLoss));
             }
         }
@@ -147,6 +175,13 @@ public sealed class QuantizationRetentionReport
         }
 
         return sb.ToString();
+    }
+
+    private static string FormatSigned(double value, string format)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        string formatted = value.ToString(format, inv);
+        return value > 0.0 && !double.IsNaN(value) ? "+" + formatted : formatted;
     }
 }
 
@@ -217,6 +252,9 @@ public sealed class GroupRetentionAttribution
 /// </remarks>
 public sealed class ResidualSpectralSummary
 {
+    private IReadOnlyDictionary<int, double> _topSingularValueEnergyFractions =
+        new ReadOnlyDictionary<int, double>(new Dictionary<int, double>());
+
     /// <summary>Gets the zero-based layer index, or <c>-1</c> for an aggregate or standalone matrix.</summary>
     public int LayerIndex { get; init; } = -1;
 
@@ -242,5 +280,21 @@ public sealed class ResidualSpectralSummary
     /// Gets the cumulative squared-singular-value energy fractions captured by the top <c>k</c>
     /// singular values for <c>k in {1, 4, 16, 64}</c>.
     /// </summary>
-    public IReadOnlyDictionary<int, double> TopSingularValueEnergyFractions { get; init; } = new Dictionary<int, double>();
+    public IReadOnlyDictionary<int, double> TopSingularValueEnergyFractions
+    {
+        get => _topSingularValueEnergyFractions;
+        init
+        {
+            var copy = new Dictionary<int, double>();
+            if (value is not null)
+            {
+                foreach (var kvp in value)
+                {
+                    copy[kvp.Key] = kvp.Value;
+                }
+            }
+
+            _topSingularValueEnergyFractions = new ReadOnlyDictionary<int, double>(copy);
+        }
+    }
 }

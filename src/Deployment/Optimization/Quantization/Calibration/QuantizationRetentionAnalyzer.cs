@@ -87,33 +87,28 @@ internal static class QuantizationRetentionAnalyzer<T>
                 int limit = Math.Min(Math.Max(1, config.NumCalibrationSamples), MaxDiagnosticSamples);
                 foreach (var sample in evaluationSamples.Take(limit))
                 {
-                    try
+                    var outArr = TransformQuantizationHelper.FlattenOutput<T, TOutput>(baselineModel.Predict(sample));
+                    if (outArr.Length > 0)
                     {
-                        var outArr = TransformQuantizationHelper.FlattenOutput<T, TOutput>(baselineModel.Predict(sample));
-                        if (outArr.Length > 0)
-                        {
-                            samples.Add(sample);
-                            baselineOutputs.Add(outArr);
-                        }
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
-                    {
-                        break;
+                        samples.Add(sample);
+                        baselineOutputs.Add(outArr);
                     }
                 }
             }
 
             if (samples.Count > 0)
             {
-                metricName = topK > 0 ? "KL" : "MSE";
+                bool useKl = topK > 0 && baselineOutputs.All(o => o.Length >= 2);
+                int effectiveTopK = useKl ? topK : 0;
+                metricName = useKl ? "KL" : "MSE";
                 baselineLoss = 0.0;
-                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, topK, out double measuredKl);
-                if (!double.IsNaN(measuredKl) && !double.IsInfinity(measuredKl))
+                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, effectiveTopK, out double measuredKl);
+                if (useKl && !double.IsNaN(measuredKl) && !double.IsInfinity(measuredKl))
                 {
                     klNats = measuredKl;
                 }
 
-                evaluateParams = candidate => EvaluateOutputDivergence(quantizedModel, candidate, samples, baselineOutputs, topK, out _);
+                evaluateParams = candidate => EvaluateOutputDivergence(quantizedModel, candidate, samples, baselineOutputs, effectiveTopK, out _);
             }
             else
             {
@@ -226,7 +221,7 @@ internal static class QuantizationRetentionAnalyzer<T>
 
             double sliceRefSq = 0.0;
             double sliceErrSq = 0.0;
-            int end = slice.Offset + slice.Count;
+            int end = slice.Offset + matCount;
             for (int i = slice.Offset; i < end; i++)
             {
                 double rv = baseDoubles[i];
@@ -401,7 +396,7 @@ internal static class QuantizationRetentionAnalyzer<T>
         }
 
         double[] singularValues = ComputeSingularValuesDescending(weightedErr, rows, columns);
-        double eRank = ComputeEffectiveRank(singularValues);
+        double eRank = ComputeEffectiveRank(singularValues, Math.Min(rows, columns), totalWeightedEnergy);
 
         double cumEnergy = 0.0;
         int nextIdx = 0;
@@ -799,6 +794,20 @@ internal static class QuantizationRetentionAnalyzer<T>
             return new[] { Math.Sqrt(Math.Max(0.0, gram[0])) };
         }
 
+        double scale = 0.0;
+        for (int i = 0; i < gram.Length; i++)
+        {
+            double av = Math.Abs(gram[i]);
+            if (av > scale) scale = av;
+        }
+
+        if (scale <= 0.0)
+        {
+            return new double[n];
+        }
+
+        double tol = 1e-15 * scale;
+
         // Cyclic Jacobi eigendecomposition of symmetric n x n matrix.
         int maxSweeps = 50;
         for (int sweep = 0; sweep < maxSweeps; sweep++)
@@ -814,7 +823,7 @@ internal static class QuantizationRetentionAnalyzer<T>
                 }
             }
 
-            if (maxOff <= 1e-15) break;
+            if (maxOff <= tol) break;
 
             for (int p = 0; p < n - 1; p++)
             {
@@ -822,7 +831,7 @@ internal static class QuantizationRetentionAnalyzer<T>
                 for (int q = p + 1; q < n; q++)
                 {
                     double apq = gram[pOff + q];
-                    if (Math.Abs(apq) <= 1e-15) continue;
+                    if (Math.Abs(apq) <= tol) continue;
 
                     double app = gram[pOff + p];
                     double aqq = gram[q * n + q];
@@ -865,13 +874,26 @@ internal static class QuantizationRetentionAnalyzer<T>
         return sv;
     }
 
-    private static double ComputeEffectiveRank(double[] singularValues)
+    private static double ComputeEffectiveRank(double[] singularValues, int fullRankDimension, double totalEnergy)
     {
         double sum = 0.0;
+        double capturedEnergy = 0.0;
         for (int i = 0; i < singularValues.Length; i++)
         {
-            if (singularValues[i] > 0.0) sum += singularValues[i];
+            double s = singularValues[i];
+            if (s > 0.0)
+            {
+                sum += s;
+                capturedEnergy += s * s;
+            }
         }
+
+        int remainingDims = Math.Max(0, fullRankDimension - singularValues.Length);
+        double tailEnergy = remainingDims > 0 ? Math.Max(0.0, totalEnergy - capturedEnergy) : 0.0;
+        double tailSv = remainingDims > 0 && tailEnergy > 1e-30
+            ? Math.Sqrt(tailEnergy / remainingDims)
+            : 0.0;
+        sum += remainingDims * tailSv;
 
         if (sum <= 1e-30) return 0.0;
 
@@ -885,6 +907,15 @@ internal static class QuantizationRetentionAnalyzer<T>
             if (p > 1e-30)
             {
                 entropy -= p * Math.Log(p);
+            }
+        }
+
+        if (remainingDims > 0 && tailSv > 0.0)
+        {
+            double pTail = tailSv * invSum;
+            if (pTail > 1e-30)
+            {
+                entropy -= remainingDims * pTail * Math.Log(pTail);
             }
         }
 

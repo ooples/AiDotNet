@@ -273,4 +273,106 @@ public class QuantizationRetentionDiagnosticsTests
         Assert.Equal("q_proj", QuantizationRetentionAnalyzer<double>.InferGroupName("layers.15.self_attn.q_proj", LayerCategory.Attention));
         Assert.Equal("Attention", QuantizationRetentionAnalyzer<double>.InferGroupName("", LayerCategory.Attention));
     }
+
+    [Fact]
+    public void FormatSummary_FormatsNumericSignedDeltasAndFreezesCollections()
+    {
+        var layers = new List<LayerRetentionAttribution>
+        {
+            new LayerRetentionAttribution
+            {
+                LayerIndex = 0,
+                LayerName = "Dense_0",
+                GroupName = "Dense",
+                ParameterCount = 16,
+                RestoredLoss = 1.5,
+                DeltaLoss = 0.75,
+                RelativeContribution = 0.6
+            }
+        };
+        var groups = new List<GroupRetentionAttribution>
+        {
+            new GroupRetentionAttribution
+            {
+                GroupName = "Dense",
+                LayerCount = 1,
+                ParameterCount = 16,
+                RestoredLoss = 1.5,
+                DeltaLoss = 0.75,
+                SummedLayerDeltaLoss = 0.75,
+                RelativeContribution = 0.6
+            }
+        };
+        var energy = new Dictionary<int, double> { [1] = 0.5, [4] = 1.0 };
+        var residuals = new List<ResidualSpectralSummary>
+        {
+            new ResidualSpectralSummary
+            {
+                LayerIndex = 0,
+                LayerName = "Dense_0",
+                Rows = 4,
+                Columns = 4,
+                RelativeFrobeniusError = 0.1,
+                RelativeHessianError = 0.1,
+                EffectiveRank = 2.0,
+                TopSingularValueEnergyFractions = energy
+            }
+        };
+
+        var report = new QuantizationRetentionReport
+        {
+            ModelName = "TestNet",
+            EvaluatedSamples = 4,
+            MetricName = "MSE",
+            BaselineLoss = 1.0,
+            QuantizedLoss = 2.25,
+            RetentionRatio = 1.0 / 2.25,
+            LayerAttributions = layers,
+            GroupAttributions = groups,
+            LayerResiduals = residuals
+        };
+
+        // Mutating caller-owned collections must not affect the immutable report snapshot.
+        layers.Clear();
+        groups.Clear();
+        residuals.Clear();
+        energy[1] = 0.0;
+
+        Assert.Single(report.LayerAttributions);
+        Assert.Single(report.GroupAttributions);
+        Assert.Single(report.LayerResiduals);
+        Assert.Equal(0.5, report.LayerResiduals[0].TopSingularValueEnergyFractions[1]);
+        Assert.Throws<NotSupportedException>(() => ((IList<LayerRetentionAttribution>)report.LayerAttributions).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<int, double>)report.LayerResiduals[0].TopSingularValueEnergyFractions).Clear());
+
+        string summary = report.FormatSummary();
+        Assert.Contains("Delta: +1.25", summary, StringComparison.Ordinal);
+        Assert.Contains("Delta=+0.75", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("+G6", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("+G5", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnalyzeResidualMatrix_TinyScaleRankOneAndLargeFullRank_ProduceAccurateEffectiveRank()
+    {
+        // Tiny-magnitude rank-1 residual [[1e-8, 0], [1e-8, 0]] tests scale-relative Jacobi convergence.
+        var tinyRef = new double[] { 1e-8, 0.0, 1e-8, 0.0 };
+        var tinyQ = new double[] { 0.0, 0.0, 0.0, 0.0 };
+        var tinySummary = QuantizationRetentionAnalyzer<double>.AnalyzeResidualMatrix(tinyRef, tinyQ, 2, 2);
+        Assert.InRange(tinySummary.EffectiveRank, 1.0 - 1e-6, 1.0 + 1e-6);
+        Assert.InRange(tinySummary.TopSingularValueEnergyFractions[1], 1.0 - 1e-6, 1.0 + 1e-6);
+
+        // 129x129 identity residual exceeds ExactGramLimit (128); full-spectrum tail estimate preserves eRank = 129.
+        const int dim = 129;
+        var bigRef = new double[dim * dim];
+        var bigQ = new double[dim * dim];
+        for (int i = 0; i < dim; i++)
+        {
+            bigRef[i * dim + i] = 1.0;
+        }
+
+        var bigSummary = QuantizationRetentionAnalyzer<double>.AnalyzeResidualMatrix(bigRef, bigQ, dim, dim);
+        Assert.InRange(bigSummary.EffectiveRank, 129.0 - 1e-3, 129.0 + 1e-3);
+        Assert.InRange(bigSummary.TopSingularValueEnergyFractions[64], 64.0 / 129.0 - 1e-3, 64.0 / 129.0 + 1e-3);
+    }
 }
