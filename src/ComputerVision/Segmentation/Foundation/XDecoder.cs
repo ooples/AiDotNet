@@ -213,8 +213,8 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     /// The paper configuration (<c>segvlp_focalt_lang.yaml</c>): Tiny is the official FocalNet-T (<c>focal_dw</c>, 96,
     /// depths 2-2-6-2, focal levels and windows 3, overlapped convolutional embedding, post-norm, layer scale, scaling
     /// modulator) on the shared FocalNet; Base and Large keep Swin-B (128, 2-2-18-2, window 12) and Swin-L (192,
-    /// 2-2-18-2, window 12); the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. FocalNet's
-    /// stochastic depth (<c>DROP_PATH_RATE</c> 0.3) is not applied.
+    /// 2-2-18-2, window 12); the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
+    /// stochastic depth is <paramref name="dropPath"/> (<c>DROP_PATH_RATE</c> 0.3, <see cref="XDecoderOptions.DropRate"/>).
     /// </summary>
     internal static XDecoderConfiguration PaperConfiguration(XDecoderModelSize size, int classes, int queries,
         int height, int width, int channels = 3, double dropPath = 0.3)
@@ -223,7 +223,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         {
             XDecoderModelSize.Base => Common.MultiScaleBackboneConfiguration.Swin(128, new[] { 2, 2, 18, 2 }, new[] { 4, 8, 16, 32 }, 12, height, width, dropPath, channels),
             XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
-            _ => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.SeemTiny() with { InputChannels = channels }),
+            _ => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.SeemTiny() with { InputChannels = channels, DropPathRate = dropPath }),
         };
         return new XDecoderConfiguration { Backbone = backbone, Classes = classes, Queries = queries };
     }
