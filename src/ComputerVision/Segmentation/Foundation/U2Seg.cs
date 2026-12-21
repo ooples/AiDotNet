@@ -51,8 +51,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// cascade's RPN, three stage and mask losses to the semantic loss (weighted 0.5, Base-Panoptic-FPN) when the target
 /// carries instances: <c>[NumClasses + 2, H, W]</c>, the semantic one-hot planes followed by a per-pixel instance id
 /// plane (0 = none) and a per-pixel instance class plane (in <c>[0, 800)</c>). A <c>[NumClasses, H, W]</c> target, or a
-/// configuration without the instance branch, trains the semantic head alone. The library's RPN scores anchors with a
-/// two-way softmax where detectron2 uses one sigmoid logit per anchor.
+/// configuration without the instance branch, trains the semantic head alone. The RPN scores each anchor with one
+/// sigmoid logit (binary cross-entropy), as detectron2's <c>StandardRPNHead</c>.
 /// </para>
 /// </remarks>
 /// <example>
@@ -381,7 +381,7 @@ internal sealed record U2SegConfiguration
     public long BatchNormStatistics() => Backbone.BatchNormStatistics() + 2L * 8 * FpnDim;
 
     /// <summary>
-    /// The Cascade Mask R-CNN branch: the RPN (3x3 conv, 2-way objectness and 4 deltas for 3 anchors), three cascade
+    /// The Cascade Mask R-CNN branch: the RPN (3x3 conv, one objectness logit and 4 deltas for each of 3 anchors), three cascade
     /// stages (two 1024 FCs over 7x7x256 RoIs, <c>K + 1</c> classes, class-agnostic deltas) and the mask head (four 3x3
     /// convs, a 2x2 deconvolution, a per-class 1x1 predictor).
     /// </summary>
@@ -389,7 +389,7 @@ internal sealed record U2SegConfiguration
     {
         if (InstanceClasses == 0) return 0;
         long f = FpnDim, k = InstanceClasses;
-        long rpn = 9 * f * f + f + f * 6 + 6 + f * 12 + 12;
+        long rpn = 9 * f * f + f + f * 3 + 3 + f * 12 + 12;
         long stage = 49 * f * 1024 + 1024 + 1024L * 1024 + 1024 + 1024 * (k + 1) + (k + 1) + 1024 * 4 + 4;
         long mask = 4 * (9 * f * 256 + 256) + (256L * 256 * 4 + 256) + 256 * k + k;
         return rpn + 3 * stage + mask;

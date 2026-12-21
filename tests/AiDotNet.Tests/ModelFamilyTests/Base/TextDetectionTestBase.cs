@@ -187,7 +187,10 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// update never reaches cannot pass this. A loss that only shrinks also cannot pass, because H-mean is
     /// measured on the decoded detections at the model's configured threshold, not on the loss.
     /// </summary>
-    [ScaledFact(300000)]
+    // EAST and DBNet take 160 updates (see the generator). EAST's full VGG16 stem measured 2.2-3.9 s per update on
+    // this fixture and 0.5-1.6 s per H-mean evaluation (32 of them), the same at 8fc2a895ee as at this head, so a run
+    // that needs most of its budget takes 6-7 minutes. It stops at H-mean 1.0 (from step 120 on), which passed in 4m02s.
+    [ScaledFact(600000)]
     public async Task TrainTextDetections_OverfitsOneImage_ToFullHMean()
     {
         await Task.Yield();

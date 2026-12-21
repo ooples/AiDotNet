@@ -264,7 +264,7 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     {
         var model = new CUPS<double>(Architecture(3, 32, 3), options: new CUPSOptions
         {
-            NumClasses = 3, ChannelDimensions = new[] { 8, 8, 8, 8 }, StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 8,
+            NumClasses = 3, BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32,
         });
         var semantic = T(new[] { 2, 3 }, 0, 0, 1, 1, 2, 2);
         var instances = T(new[] { 1, 2, 3 }, 0, 0, 1, 0, 1, 1);
@@ -286,7 +286,7 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     {
         var model = new CUPS<double>(Architecture(3, 32, 3), options: new CUPSOptions
         {
-            NumClasses = 3, ChannelDimensions = new[] { 8, 8, 8, 8 }, StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 8,
+            NumClasses = 3, BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32,
         });
         // Instance 1 covers labels 1, 1, 2 (majority 1); instance 2 covers label 2; the -1 pixel is ignored.
         var semantic = T(new[] { 2, 3 }, 0, 1, 1, -1, 2, 2);
@@ -548,7 +548,7 @@ public class PanopticVideoFewShotSegmentationReferenceTests
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
             inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), options: new CUPSOptions
         {
-            NumClasses = 3, ChannelDimensions = new[] { 8, 8, 8, 8 }, StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 8,
+            NumClasses = 3, BackboneBlocks = new[] { 1, 1, 1, 1 }, BackboneWidth = 8, FpnChannels = 16, SemanticHeadChannels = 32, BoxHeadDimension = 32,
         });
         // One mask over 5500 pixels: 2500 of class 1, then 3000 of class 2, so its class is 2. As a Half matrix
         // product both counts stopped at 2048, tied, and the argmax took class 1.

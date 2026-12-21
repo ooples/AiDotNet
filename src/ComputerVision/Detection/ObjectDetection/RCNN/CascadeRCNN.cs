@@ -86,8 +86,9 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), outputChannels: 256);
 
         // Region Proposal Network
-        // The RPN head's 3x3 conv keeps the pyramid's width, as in FasterRCNN and MaskRCNN.
-        _rpn = new RPN<T>(256, 256);
+        // The RPN head's 3x3 conv keeps the pyramid's width, as in FasterRCNN and MaskRCNN; its objectness is one sigmoid
+        // logit per anchor, as in the detectron2 and mmdetection cascade configs (StandardRPNHead, use_sigmoid).
+        _rpn = new RPN<T>(256, 256, null, null, null, objectnessLogits: 1);
 
         // RoI feature extraction
         _roiAlign = new RoIAlign<T>(roiOutputSize, samplingRatio: 2);

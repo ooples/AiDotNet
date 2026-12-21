@@ -23,6 +23,10 @@ internal enum SamEncoderKind
     /// <summary>EdgeSAM's RepViT (chongzhou96/EdgeSAM <c>rep_vit.RepViT</c> with <c>fuse=True</c>), or RepViT-SAM's
     /// (THU-MIG/RepViT <c>sam/repvit_sam/modeling/repvit.py</c>), as <see cref="RepViTConfiguration"/> selects.</summary>
     RepViT,
+
+    /// <summary>Open-Vocabulary SAM's frozen CLIP ResNet and SAM2CLIP transformer neck (HarborYuan/ovsam
+    /// <c>OpenCLIPBackbone</c> + <c>MultiLayerTransformerNeck</c>).</summary>
+    OvSamClip,
 }
 
 /// <summary>TinyViT's stage widths, depths, heads and windows (MobileSAM's <c>build_sam_vit_t</c> defaults).</summary>
@@ -212,6 +216,97 @@ internal abstract class SamImageEncoder<T>
     /// <summary>[B, C, H, W] → [B, H, W, C].</summary>
     protected Tensor<T> ChannelsLast(Tensor<T> x) => Engine.TensorPermute(x, new[] { 0, 2, 3, 1 });
 
+    /// <summary>A SAM ViT block (windowed or global attention with decomposed relative positions, then the MLP) on a
+    /// <c>[B, g, g, D]</c> grid; the SAM ViT encoder and OVSAM's SAM2CLIP neck run the same block.</summary>
+    protected Tensor<T> RunViTBlock(SamViTImageEncoder<T>.EncoderBlock block, Tensor<T> x)
+    {
+        int b = x.Shape[0], g = x.Shape[1], d = x.Shape[3];
+        var h = Rows(block.Norm1, x);
+        int padded = g, size = g;
+        if (block.Window > 0)
+        {
+            size = block.Window;
+            padded = (g + size - 1) / size * size;
+            if (padded > g)
+            {
+                h = Engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, g, padded - g, d }) }, 2);
+                h = Engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, padded - g, padded, d }) }, 1);
+            }
+            int n = padded / size;
+            h = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(h, new[] { b, n, size, n, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
+                new[] { b * n * n, size, size, d });
+        }
+        h = ViTAttend(block, h);
+        if (block.Window > 0)
+        {
+            int n = padded / size;
+            h = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(h, new[] { b, n, n, size, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
+                new[] { b, padded, padded, d });
+            if (padded > g) h = Engine.TensorSlice(h, new[] { 0, 0, 0, 0 }, new[] { b, g, g, d });
+        }
+        x = Engine.TensorAdd(x, h);
+        return Engine.TensorAdd(x, Rows(block.Mlp2, Gelu(Rows(block.Mlp1, Rows(block.Norm2, x)))));
+    }
+
+    /// <summary>Multi-head attention over a <c>[N, S, S, D]</c> grid with decomposed relative positions.</summary>
+    private Tensor<T> ViTAttend(SamViTImageEncoder<T>.EncoderBlock block, Tensor<T> x)
+    {
+        // The attention width is the projection's (it equals the embedding width until structured pruning narrows the
+        // heads).
+        var projected = Rows(block.Qkv, x);
+        int n = x.Shape[0], s = x.Shape[1], inner = projected.Shape[3] / 3, heads = Configuration.EncoderHeads, hd = inner / heads, tokens = s * s;
+        var qkv = Engine.Reshape(projected, new[] { n, tokens, 3, heads, hd });
+        qkv = Engine.Reshape(Engine.TensorPermute(qkv, new[] { 2, 0, 3, 1, 4 }), new[] { 3, n * heads, tokens, hd });
+        Tensor<T> Part(int i) => Engine.Reshape(Engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, n * heads, tokens, hd }),
+            new[] { n * heads, tokens, hd });
+        var q = Part(0);
+        var k = Part(1);
+        var v = Part(2);
+        var scores = Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
+        if (block.RelativeHeight is not null && block.RelativeWidth is not null)
+            scores = Engine.TensorAdd(scores, ViTRelativeBias(block.RelativeHeight, block.RelativeWidth, q, n * heads, s, hd));
+        var context = Engine.BatchMatMul(Engine.Softmax(scores, axis: 2), v);                                 // [N·h, T, hd]
+        context = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(context, new[] { n, heads, s, s, hd }), new[] { 0, 2, 3, 1, 4 }),
+            new[] { n, s, s, inner });
+        return Rows(block.Projection, context);
+    }
+
+    /// <summary>The decomposed relative-position terms (MViTv2) <c>[N·h, T, T]</c>: rel_h[b, i, j, k] = q[b, i, j]·R_h[i, k],
+    /// rel_w likewise.</summary>
+    private Tensor<T> ViTRelativeBias(BiasFreeLinearLayer<T> heightTable, BiasFreeLinearLayer<T> widthTable, Tensor<T> q, int batch, int s, int hd)
+    {
+        int tokens = s * s;
+        var rh = ViTRelativeTable(heightTable, s, hd);                                                          // [S, S, hd]
+        var rw = ViTRelativeTable(widthTable, s, hd);
+        var qGrid = Engine.Reshape(q, new[] { batch, s, s, hd });
+        var relH = Engine.BatchMatMul(
+            Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 1, 0, 2, 3 }), new[] { s, batch * s, hd }),
+            Engine.TensorPermute(rh, new[] { 0, 2, 1 }));                                                     // [i, b·j, k_h]
+        relH = Engine.TensorPermute(Engine.Reshape(relH, new[] { s, batch, s, s }), new[] { 1, 0, 2, 3 });   // [b, i, j, k_h]
+        var relW = Engine.BatchMatMul(
+            Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 2, 0, 1, 3 }), new[] { s, batch * s, hd }),
+            Engine.TensorPermute(rw, new[] { 0, 2, 1 }));                                                     // [w, b·i, k_w]
+        relW = Engine.TensorPermute(Engine.Reshape(relW, new[] { s, batch, s, s }), new[] { 1, 2, 0, 3 });   // [b, i, j, k_w]
+        var full = new[] { batch, s, s, s, s };
+        var bias = Engine.TensorAdd(
+            Engine.TensorBroadcastTo(Engine.Reshape(relH, new[] { batch, s, s, s, 1 }), full),
+            Engine.TensorBroadcastTo(Engine.Reshape(relW, new[] { batch, s, s, 1, s }), full));
+        return Engine.Reshape(bias, new[] { batch, tokens, tokens });
+    }
+
+    /// <summary>The official <c>get_rel_pos</c> for equal query and key sizes: row <c>q − k + S − 1</c> of the table, as
+    /// <c>[S, S, hd]</c> (a constant selection of the learned rows, so gradients reach the table).</summary>
+    private Tensor<T> ViTRelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
+    {
+        var table = Engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
+        int rows = 2 * s - 1;
+        var ones = new double[s * s * rows];
+        for (int q = 0; q < s; q++)
+            for (int k = 0; k < s; k++) ones[(q * s + k) * rows + q - k + s - 1] = 1.0;
+        var select = new Tensor<double>(ones, new[] { s * s, rows }).Cast<T>();
+        return Engine.Reshape(Engine.TensorMatMul(select, table), new[] { s, s, hd });
+    }
+
     // ------------------------------------------------------------------ the neck every encoder ends in
 
     private ConvolutionalLayer<T>? _neckConv1, _neckConv2;
@@ -325,7 +420,7 @@ internal sealed partial class SamViTImageEncoder<T> : SamImageEncoder<T>
         Tensor<T>? first = null;
         foreach (var block in Blocks)
         {
-            x = Run(block, x);
+            x = RunViTBlock(block, x);
             if (early && first is null && block.Window == 0) first = ChannelsFirst(x);
         }
         if (early && first is null) throw new InvalidOperationException("HQ-SAM reads the first global-attention block; the encoder has none.");
@@ -345,95 +440,6 @@ internal sealed partial class SamViTImageEncoder<T> : SamImageEncoder<T>
         var planes = Engine.TensorPermute(Engine.Reshape(grid, new[] { 1, p, p, d }), new[] { 0, 3, 1, 2 });
         var resized = SpatialResampling.Apply(Engine, planes, SpatialResampling.Bicubic(p, g), SpatialResampling.Bicubic(p, g));
         return ChannelsLast(resized);
-    }
-
-    private Tensor<T> Run(EncoderBlock block, Tensor<T> x)
-    {
-        int b = x.Shape[0], g = x.Shape[1], d = x.Shape[3];
-        var h = Rows(block.Norm1, x);
-        int padded = g, size = g;
-        if (block.Window > 0)
-        {
-            size = block.Window;
-            padded = (g + size - 1) / size * size;
-            if (padded > g)
-            {
-                h = Engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, g, padded - g, d }) }, 2);
-                h = Engine.TensorConcatenate(new[] { h, new Tensor<T>(new[] { b, padded - g, padded, d }) }, 1);
-            }
-            int n = padded / size;
-            h = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(h, new[] { b, n, size, n, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
-                new[] { b * n * n, size, size, d });
-        }
-        h = Attend(block, h);
-        if (block.Window > 0)
-        {
-            int n = padded / size;
-            h = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(h, new[] { b, n, n, size, size, d }), new[] { 0, 1, 3, 2, 4, 5 }),
-                new[] { b, padded, padded, d });
-            if (padded > g) h = Engine.TensorSlice(h, new[] { 0, 0, 0, 0 }, new[] { b, g, g, d });
-        }
-        x = Engine.TensorAdd(x, h);
-        return Engine.TensorAdd(x, Rows(block.Mlp2, Gelu(Rows(block.Mlp1, Rows(block.Norm2, x)))));
-    }
-
-    /// <summary>Multi-head attention over a <c>[N, S, S, D]</c> grid with decomposed relative positions.</summary>
-    private Tensor<T> Attend(EncoderBlock block, Tensor<T> x)
-    {
-        // The attention width is the projection's (it equals the embedding width until structured pruning narrows the
-        // heads).
-        var projected = Rows(block.Qkv, x);
-        int n = x.Shape[0], s = x.Shape[1], inner = projected.Shape[3] / 3, heads = Configuration.EncoderHeads, hd = inner / heads, tokens = s * s;
-        var qkv = Engine.Reshape(projected, new[] { n, tokens, 3, heads, hd });
-        qkv = Engine.Reshape(Engine.TensorPermute(qkv, new[] { 2, 0, 3, 1, 4 }), new[] { 3, n * heads, tokens, hd });
-        Tensor<T> Part(int i) => Engine.Reshape(Engine.TensorSlice(qkv, new[] { i, 0, 0, 0 }, new[] { 1, n * heads, tokens, hd }),
-            new[] { n * heads, tokens, hd });
-        var q = Part(0);
-        var k = Part(1);
-        var v = Part(2);
-        var scores = Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(hd)));
-        if (block.RelativeHeight is not null && block.RelativeWidth is not null)
-            scores = Engine.TensorAdd(scores, RelativeBias(block.RelativeHeight, block.RelativeWidth, q, n * heads, s, hd));
-        var context = Engine.BatchMatMul(Engine.Softmax(scores, axis: 2), v);                                 // [N·h, T, hd]
-        context = Engine.Reshape(Engine.TensorPermute(Engine.Reshape(context, new[] { n, heads, s, s, hd }), new[] { 0, 2, 3, 1, 4 }),
-            new[] { n, s, s, inner });
-        return Rows(block.Projection, context);
-    }
-
-    /// <summary>The decomposed relative-position terms (MViTv2) <c>[N·h, T, T]</c>: rel_h[b, i, j, k] = q[b, i, j]·R_h[i, k],
-    /// rel_w likewise.</summary>
-    private Tensor<T> RelativeBias(BiasFreeLinearLayer<T> heightTable, BiasFreeLinearLayer<T> widthTable, Tensor<T> q, int batch, int s, int hd)
-    {
-        int tokens = s * s;
-        var rh = RelativeTable(heightTable, s, hd);                                                          // [S, S, hd]
-        var rw = RelativeTable(widthTable, s, hd);
-        var qGrid = Engine.Reshape(q, new[] { batch, s, s, hd });
-        var relH = Engine.BatchMatMul(
-            Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 1, 0, 2, 3 }), new[] { s, batch * s, hd }),
-            Engine.TensorPermute(rh, new[] { 0, 2, 1 }));                                                     // [i, b·j, k_h]
-        relH = Engine.TensorPermute(Engine.Reshape(relH, new[] { s, batch, s, s }), new[] { 1, 0, 2, 3 });   // [b, i, j, k_h]
-        var relW = Engine.BatchMatMul(
-            Engine.Reshape(Engine.TensorPermute(qGrid, new[] { 2, 0, 1, 3 }), new[] { s, batch * s, hd }),
-            Engine.TensorPermute(rw, new[] { 0, 2, 1 }));                                                     // [w, b·i, k_w]
-        relW = Engine.TensorPermute(Engine.Reshape(relW, new[] { s, batch, s, s }), new[] { 1, 2, 0, 3 });   // [b, i, j, k_w]
-        var full = new[] { batch, s, s, s, s };
-        var bias = Engine.TensorAdd(
-            Engine.TensorBroadcastTo(Engine.Reshape(relH, new[] { batch, s, s, s, 1 }), full),
-            Engine.TensorBroadcastTo(Engine.Reshape(relW, new[] { batch, s, s, 1, s }), full));
-        return Engine.Reshape(bias, new[] { batch, tokens, tokens });
-    }
-
-    /// <summary>The official <c>get_rel_pos</c> for equal query and key sizes: row <c>q − k + S − 1</c> of the table, as
-    /// <c>[S, S, hd]</c> (a constant selection of the learned rows, so gradients reach the table).</summary>
-    private Tensor<T> RelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
-    {
-        var table = Engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
-        int rows = 2 * s - 1;
-        var ones = new double[s * s * rows];
-        for (int q = 0; q < s; q++)
-            for (int k = 0; k < s; k++) ones[(q * s + k) * rows + q - k + s - 1] = 1.0;
-        var select = new Tensor<double>(ones, new[] { s * s, rows }).Cast<T>();
-        return Engine.Reshape(Engine.TensorMatMul(select, table), new[] { s, s, hd });
     }
 
     public override void Load(TorchTensorSource source)

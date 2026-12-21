@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -59,6 +65,13 @@ public class CorrelationFilter<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, n, p);
+            return;
+        }
+
         // Compute population variances and standard deviations (1 for a constant column)
         var centered = FilterStatisticTensorOps.CenterColumns(Tensor<T>.FromMatrix(data));
         var variances = SelectorTensorOps.ColumnMeanOfSquares(centered, n);
@@ -108,6 +121,150 @@ public class CorrelationFilter<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+        double invN = 1.0 / n;
+
+        var centeredCols = ArrayPool<double>.Shared.Rent(p * n);
+        var variances = ArrayPool<double>.Shared.Rent(p);
+        var invStds = ArrayPool<double>.Shared.Rent(p);
+        var toDrop = ArrayPool<bool>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(toDrop, 0, p);
+            var dataSpan = data.AsSpan();
+
+            for (int j = 0; j < p; j++)
+            {
+                int colOff = j * n;
+                double mean = 0.0;
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        centeredCols[colOff + i] = v;
+                        mean += v;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        centeredCols[colOff + i] = v;
+                        mean += v;
+                    }
+                }
+
+                mean *= invN;
+                double sumSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double c = centeredCols[colOff + i] - mean;
+                    centeredCols[colOff + i] = c;
+                    sumSq += c * c;
+                }
+                double varJ = sumSq * invN;
+                variances[j] = varJ;
+                double stdJ = Math.Sqrt(varJ);
+                invStds[j] = stdJ < eps ? 1.0 : 1.0 / stdJ;
+            }
+
+            var corrMat = new Matrix<T>(p, p);
+            var cSpan = corrMat.AsWritableSpan();
+
+            if (isDouble)
+            {
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cSpan));
+                for (int i = 0; i < p; i++)
+                {
+                    Unsafe.Add(ref cRef, i * p + i) = 1.0;
+                    int offI = i * n;
+                    double invSi = invStds[i];
+                    for (int j = i + 1; j < p; j++)
+                    {
+                        int offJ = j * n;
+                        double dot = 0.0;
+                        for (int r = 0; r < n; r++)
+                            dot += centeredCols[offI + r] * centeredCols[offJ + r];
+                        double corr = (dot * invN) * invSi * invStds[j];
+                        Unsafe.Add(ref cRef, i * p + j) = corr;
+                        Unsafe.Add(ref cRef, j * p + i) = corr;
+
+                        if (Math.Abs(corr) > _threshold && !toDrop[i] && !toDrop[j])
+                        {
+                            if (_strategy == KeepStrategy.KeepFirst || variances[i] >= variances[j])
+                                toDrop[j] = true;
+                            else
+                                toDrop[i] = true;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cSpan));
+                for (int i = 0; i < p; i++)
+                {
+                    Unsafe.Add(ref cRef, i * p + i) = 1.0f;
+                    int offI = i * n;
+                    double invSi = invStds[i];
+                    for (int j = i + 1; j < p; j++)
+                    {
+                        int offJ = j * n;
+                        double dot = 0.0;
+                        for (int r = 0; r < n; r++)
+                            dot += centeredCols[offI + r] * centeredCols[offJ + r];
+                        double corr = (dot * invN) * invSi * invStds[j];
+                        float corrF = (float)corr;
+                        Unsafe.Add(ref cRef, i * p + j) = corrF;
+                        Unsafe.Add(ref cRef, j * p + i) = corrF;
+
+                        if (Math.Abs(corr) > _threshold && !toDrop[i] && !toDrop[j])
+                        {
+                            if (_strategy == KeepStrategy.KeepFirst || variances[i] >= variances[j])
+                                toDrop[j] = true;
+                            else
+                                toDrop[i] = true;
+                        }
+                    }
+                }
+            }
+
+            _correlationMatrix = corrMat;
+
+            int keepCount = 0;
+            for (int i = 0; i < p; i++)
+                if (!toDrop[i]) keepCount++;
+
+            if (keepCount == 0)
+            {
+                _selectedIndices = new[] { 0 };
+            }
+            else
+            {
+                var selected = new int[keepCount];
+                int pos = 0;
+                for (int i = 0; i < p; i++)
+                    if (!toDrop[i]) selected[pos++] = i;
+                _selectedIndices = selected;
+            }
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(centeredCols);
+            ArrayPool<double>.Shared.Return(variances);
+            ArrayPool<double>.Shared.Return(invStds);
+            ArrayPool<bool>.Shared.Return(toDrop);
+        }
+    }
+
     public new Matrix<T> FitTransform(Matrix<T> data)
     {
         FitCore(data);
@@ -119,6 +276,25 @@ public class CorrelationFilter<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("CorrelationFilter has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

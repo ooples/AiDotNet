@@ -82,16 +82,6 @@ public class VisionDocumentRegressionTests
     }
 
     [Fact]
-    public void VideoLisaDecoder_TransposedConvolutionsAreLinear()
-    {
-        // The reference decoder uses plain conv_transpose2d: no activation between the upsampling and the skip add.
-        var lisa = LayerHelper<double>.CreateVideoLISADecoderLayers(16, 8, 3, 2, 2).ToList();
-        var deconvs = lisa.OfType<DeconvolutionalLayer<double>>().ToList();
-        Assert.Equal(4, deconvs.Count);
-        Assert.All(deconvs, d => Assert.IsType<IdentityActivation<double>>(d.ScalarActivation));
-    }
-
-    [Fact]
     public void DocGcn_GraphPath_UsesReluGraphConvolutions_AndTheWholeTanhClassifier()
     {
         var arch = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,

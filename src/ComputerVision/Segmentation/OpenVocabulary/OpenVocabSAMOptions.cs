@@ -15,6 +15,8 @@ public class OpenVocabSAMOptions : TextQueriedSegmentationOptions
     {
         NumClasses = 1;
         DropRate = 0;
+        // OVSAMHead's logit scale: exp of the float32 buffer 4.6052 (about 100.003), as cosine × exp(logit_scale).
+        Temperature = Math.Exp(-(double)4.6052f);
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

@@ -294,7 +294,8 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            network.TrainingRandom);
     }
 
     /// <inheritdoc />
@@ -538,6 +539,7 @@ internal sealed class XDecoderNetwork<T>
                 nameof(classEmbeddings));
         _engine = engine;
         Configuration = configuration;
+        TrainingRandom = random;
         int d = configuration.Hidden;
         if (d % configuration.Heads != 0 || d % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.", nameof(configuration));
@@ -582,6 +584,10 @@ internal sealed class XDecoderNetwork<T>
     }
 
     public XDecoderConfiguration Configuration { get; }
+
+    /// <summary>The model's seeded generator (it first initializes the backbone), which draws the set-prediction loss's
+    /// sampled mask points.</summary>
+    internal Random TrainingRandom { get; }
 
     public Common.Mask2FormerDecoderSpec Spec { get; }
 

@@ -31,8 +31,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
 /// </remarks>
 internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
 {
-    /// <summary>FPN width (Lin et al. 2017).</summary>
-    internal const int Channels = 256;
+    /// <summary>FPN width (Lin et al. 2017) and the input width of the RPN, the box and the mask heads.</summary>
+    private readonly int _channels;
 
     /// <summary>Strides of the FPN levels P2-P5 the RoIs are pooled from.</summary>
     internal static readonly int[] Strides = { 4, 8, 16, 32 };
@@ -55,18 +55,21 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
     private readonly TwoStageDetectionLoss<T> _loss;
     private readonly NMS<T> _nms = new();
 
-    internal CascadeMaskRCNNHead(int numClasses)
+    internal CascadeMaskRCNNHead(int numClasses, int channels = 256, int boxHeadDimension = 1024)
     {
         if (numClasses < 1) throw new ArgumentOutOfRangeException(nameof(numClasses));
+        if (channels < 1) throw new ArgumentOutOfRangeException(nameof(channels));
+        if (boxHeadDimension < 1) throw new ArgumentOutOfRangeException(nameof(boxHeadDimension));
         _numClasses = numClasses;
-        _rpn = new RPN<T>(Channels, Channels);
+        _channels = channels;
+        _rpn = new RPN<T>(_channels, _channels, null, null, null, objectnessLogits: 1); // detectron2 StandardRPNHead
         _boxAlign = new RoIAlign<T>(BoxRoiSize, samplingRatio: 2);
-        _maskHead = new MaskHead<T>(Channels, numClasses, MaskResolution);
+        _maskHead = new MaskHead<T>(_channels, numClasses, MaskResolution);
         _maskAlign = new RoIAlign<T>(_maskHead.RoiSize, samplingRatio: 2);
         _maskTargetAlign = new RoIAlign<T>(MaskResolution, samplingRatio: 2);
         _stages = new CascadeStage<T>[NumStages];
         for (int i = 0; i < NumStages; i++)
-            _stages[i] = new CascadeStage<T>(Channels * BoxRoiSize * BoxRoiSize, 1024, numClasses + 1);
+            _stages[i] = new CascadeStage<T>(channels * BoxRoiSize * BoxRoiSize, boxHeadDimension, numClasses + 1);
         _loss = new TwoStageDetectionLoss<T>(numClasses, NumStages, CascadeRCNN<T>.ReferenceLossOptions(NumStages));
         Materialize();
     }
@@ -80,10 +83,10 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using (InferenceMode.Enter())
         {
-            _rpn.Forward(new Tensor<T>(new[] { 1, Channels, 2, 2 }));
-            var roiFeatures = new Tensor<T>(new[] { 1, Channels * BoxRoiSize * BoxRoiSize });
+            _rpn.Forward(new Tensor<T>(new[] { 1, _channels, 2, 2 }));
+            var roiFeatures = new Tensor<T>(new[] { 1, _channels * BoxRoiSize * BoxRoiSize });
             for (int i = 0; i < NumStages; i++) _stages[i].Forward(roiFeatures);
-            _maskHead.Forward(new Tensor<T>(new[] { 1, Channels, _maskHead.RoiSize, _maskHead.RoiSize }));
+            _maskHead.Forward(new Tensor<T>(new[] { 1, _channels, _maskHead.RoiSize, _maskHead.RoiSize }));
         }
     }
 
