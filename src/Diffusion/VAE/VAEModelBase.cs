@@ -27,7 +27,7 @@ namespace AiDotNet.Diffusion.VAE;
 /// They are essential for efficient latent diffusion models like Stable Diffusion.
 /// </para>
 /// </remarks>
-public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
+public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
@@ -661,14 +661,19 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
     private (Tensor<T>[] Parameters, Dictionary<Tensor<T>, Tensor<T>> Gradients, T Loss) TapeGradients(
         Tensor<T> input,
         Tensor<T> target,
-        ILossFunction<T> lossFunction)
+        ILossFunction<T> lossFunction,
+        bool trainingObjective = false)
     {
         using var tape = new GradientTape<T>();
-        // The gradient of lossFunction(Predict(input), target), as IGradientComputable.ComputeGradients documents: the
-        // posterior mean decoded, no KL term. Train's objective decodes a fresh posterior sample, so taking it here made
-        // the result a random function of the weights (0.0101 against a central difference of 0.0263 on one weight)
-        // and advanced the model's generator from a call that must leave the model unchanged.
-        var loss = lossFunction.ComputeTapeLoss(Decode(Encode(input, sampleMode: false)), target);
+        // By default the gradient of lossFunction(Predict(input), target), as IGradientComputable.ComputeGradients
+        // documents: the posterior mean decoded, no KL term. Train's objective decodes a fresh posterior sample, so
+        // taking it there made the result a random function of the weights (0.0101 against a central difference of
+        // 0.0263 on one weight) and advanced the model's generator from a call that must leave the model unchanged.
+        // The training objective (Train's: sampled posterior plus KL) is asked for explicitly, through
+        // ITrainingObjectiveGradientComputable.
+        var loss = trainingObjective
+            ? TrainingLoss(ForwardForTraining(input), target, lossFunction)
+            : lossFunction.ComputeTapeLoss(Decode(Encode(input, sampleMode: false)), target);
 
         EnsureComponentsRegistered();
         var parameters = _parameterRegistry.GetParameterStateChunks()
@@ -1121,7 +1126,30 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape,
         // ApplyGradients use. A chunk that is a detached copy gets zeros: the tape cannot reach it. This
         // replaces a three-sample SPSA estimate, the path every VAE took because none sets
         // SupportsExactGradients.
-        var (_, tapeGradients, _) = TapeGradients(input, target, effectiveLossFunction);
+        return FlattenInParameterOrder(TapeGradients(input, target, effectiveLossFunction).Gradients);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The objective <see cref="Train"/> steps on: the reparameterized posterior sample decoded, plus KLWeight times the
+    /// KL divergence, so the log-variance weights receive a gradient. The sample is drawn from the model's generator.
+    /// </remarks>
+    Vector<T> ITrainingObjectiveGradientComputable<T>.ComputeTrainingObjectiveGradients(
+        Tensor<T> input, Tensor<T> target, ILossFunction<T> lossFunction)
+    {
+        ThrowIfDisposed();
+        if (input == null)
+            throw new ArgumentNullException(nameof(input));
+        if (target == null)
+            throw new ArgumentNullException(nameof(target));
+        if (lossFunction == null)
+            throw new ArgumentNullException(nameof(lossFunction));
+
+        return FlattenInParameterOrder(TapeGradients(input, target, lossFunction, trainingObjective: true).Gradients);
+    }
+
+    private Vector<T> FlattenInParameterOrder(Dictionary<Tensor<T>, Tensor<T>> tapeGradients)
+    {
         var flat = new List<T>();
         foreach (var chunk in _parameterRegistry.GetParameterStateChunks())
         {
