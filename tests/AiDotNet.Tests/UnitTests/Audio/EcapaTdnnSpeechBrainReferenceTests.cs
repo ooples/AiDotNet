@@ -127,6 +127,6 @@ public class EcapaTdnnSpeechBrainReferenceTests
         backbone.BindTo(legacy);
         var embedding = backbone.Forward(new Tensor<double>(new[] { 1, Mels, Frames })).ToArray();
         Assert.Equal(12, embedding.Length);
-        Assert.All(embedding, v => Assert.True(double.IsFinite(v)));
+        Assert.All(embedding, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
     }
 }
