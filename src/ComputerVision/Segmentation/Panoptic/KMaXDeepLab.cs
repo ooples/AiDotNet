@@ -989,7 +989,7 @@ internal sealed class KMaXPixelDecoder<T>
             return (conv, norm);
         }
 
-        AxialAttention Axial(int input, int key, int value)
+        AxialAttention Axial(int key, int value)
         {
             const int h = KMaXPixelDecoderShape.Heads;
             return new AxialAttention(
@@ -1020,8 +1020,8 @@ internal sealed class KMaXPixelDecoder<T>
                 int middle;
                 if (shape.IsAxial(s))
                 {
-                    block.Height = Axial(f0, c, 2 * c);
-                    block.Width = Axial(2 * c, c, 2 * c);
+                    block.Height = Axial(c, 2 * c);
+                    block.Width = Axial(c, 2 * c);
                     middle = 2 * c;
                 }
                 else

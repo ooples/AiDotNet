@@ -187,7 +187,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
         // An override (reduced widths for tests) replaces the paper configuration; the options still apply on top.
         var configuration = _options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _channels);
         var image = configuration.Image with { Classes = _numClasses };
-        if (_options.ChannelDimensions is { } widths || _options.StageDepths is not null)
+        if (_options.ChannelDimensions is not null || _options.StageDepths is not null)
         {
             var channels = _options.ChannelDimensions?.ToArray() ?? new[] { 96, 192, 384, 768 };
             var depths = _options.StageDepths?.ToArray() ?? new[] { 2, 2, 6, 2 };

@@ -131,7 +131,33 @@ public class ODISESegmentationOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when an architecture setting
+    /// cannot build the network (a non-positive width, depth or size; a missing multiplier array or fewer than two
+    /// levels; a width that does not split into its attention heads; an image side the strides do not divide).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (ImageSize <= 0 || VaeBaseChannels <= 0 || UNetBaseChannels <= 0 || UNetAttentionHeads <= 0 || ContextDimension <= 0
+            || ClipImageSize <= 0 || ClipPatchSize <= 0 || ClipHiddenDimension <= 0 || ClipLayers <= 0 || ClipHeads <= 0
+            || ClipIntermediateDimension <= 0 || ClipEmbeddingDimension <= 0 || ProjectionDimension <= 0 || HiddenDimension <= 0
+            || NumQueries <= 0 || DecoderLayers <= 0 || DecoderFeedForwardDimension <= 0 || PixelDecoderLayers <= 0
+            || PixelDecoderFeedForwardDimension <= 0)
+            throw new ArgumentException("Every ODISE width, depth, head count and size must be positive.");
+        if (VaeChannelMultipliers is null || VaeChannelMultipliers.Length < 2 || VaeChannelMultipliers.Any(m => m <= 0))
+            throw new ArgumentException("VaeChannelMultipliers needs at least two positive levels.", nameof(VaeChannelMultipliers));
+        if (UNetChannelMultipliers is null || UNetChannelMultipliers.Length < 2 || UNetChannelMultipliers.Any(m => m <= 0))
+            throw new ArgumentException("UNetChannelMultipliers needs at least two positive levels.", nameof(UNetChannelMultipliers));
+        if (DiffusionTimestep < 0 || DiffusionTimestep > 999)
+            throw new ArgumentException("DiffusionTimestep must lie in [0, 999].", nameof(DiffusionTimestep));
+        if (ClipImageSize % ClipPatchSize != 0)
+            throw new ArgumentException("ClipImageSize must divide by ClipPatchSize.", nameof(ClipPatchSize));
+        if (ClipHiddenDimension % ClipHeads != 0)
+            throw new ArgumentException("ClipHiddenDimension must divide into ClipHeads heads.", nameof(ClipHeads));
+        if (UNetChannelMultipliers.Any(m => UNetBaseChannels * m % UNetAttentionHeads != 0))
+            throw new ArgumentException("Every U-Net level width must divide into UNetAttentionHeads heads.", nameof(UNetAttentionHeads));
+        long stride = (1L << (VaeChannelMultipliers.Length - 1)) << (UNetChannelMultipliers.Length - 1);
+        if (stride > int.MaxValue || ImageSize % stride != 0)
+            throw new ArgumentException("ImageSize must divide by the VAE stride times the U-Net stride.", nameof(ImageSize));
+    }
 }

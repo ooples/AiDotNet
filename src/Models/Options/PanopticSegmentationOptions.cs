@@ -46,6 +46,7 @@ public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> During training the model randomly ignores this fraction of
     /// its own internal signals, which stops it leaning too hard on any one of them.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("EoMT's official DINOv2 encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<>))]
     public double DropRate { get; set; }
 
     /// <summary>

@@ -55,12 +55,19 @@ public class SemanticDecodeHeadReferenceTests
         var before = model.Predict(input).ToArray();
         Assert.Equal(classes * size * size, before.Length);
         Assert.All(before, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        // The learned tensors only: BatchNorm's running statistics also move in a training forward, so a predictions
+        // change alone does not show the optimizer stepped.
+        var weightsBefore = TrainableValues(model);
         model.Train(input, OneHotTarget(classes, size));
+        Assert.NotEqual(weightsBefore, TrainableValues(model));
         var after = model.Predict(input).ToArray();
         Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.NotEqual(before, after);
         Assert.All(model.GetParameters().ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
     }
+
+    private static double[] TrainableValues(NeuralNetworkBase<double> model)
+        => AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.Layers, -1).SelectMany(p => p.ToArray()).ToArray();
 
     // ---------------------------------------------------------------- SegFormer
 
