@@ -71,6 +71,7 @@ internal static class QuantizationRetentionAnalyzer<T>
         double baselineLoss;
         double quantizedLoss;
         double? klNats = null;
+        string? coverageError = null;
         Func<double[], double> evaluateParams;
 
         if (lossEvaluator is not null)
@@ -82,11 +83,13 @@ internal static class QuantizationRetentionAnalyzer<T>
         }
         else
         {
+            int attemptedSamples = 0;
             if (evaluationSamples is not null)
             {
                 int limit = Math.Min(Math.Max(1, config.NumCalibrationSamples), MaxDiagnosticSamples);
                 foreach (var sample in evaluationSamples.Take(limit))
                 {
+                    attemptedSamples++;
                     var outArr = TransformQuantizationHelper.FlattenOutput<T, TOutput>(baselineModel.Predict(sample));
                     if (outArr.Length > 0)
                     {
@@ -102,7 +105,17 @@ internal static class QuantizationRetentionAnalyzer<T>
                 int effectiveTopK = useKl ? topK : 0;
                 metricName = useKl ? "KL" : "MSE";
                 baselineLoss = 0.0;
-                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, effectiveTopK, out double measuredKl);
+                var incomparable = new List<int>();
+                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, effectiveTopK, out double measuredKl, incomparable);
+
+                // Every swap-in is scored on the samples the quantized model was scored on, so the deltas compare
+                // like with like and EvaluatedSamples is the number that contributed.
+                for (int i = incomparable.Count - 1; i >= 0; i--)
+                {
+                    samples.RemoveAt(incomparable[i]);
+                    baselineOutputs.RemoveAt(incomparable[i]);
+                }
+
                 if (useKl && !double.IsNaN(measuredKl) && !double.IsInfinity(measuredKl))
                 {
                     klNats = measuredKl;
@@ -116,6 +129,12 @@ internal static class QuantizationRetentionAnalyzer<T>
                 baselineLoss = 0.0;
                 quantizedLoss = ComputeRelativeWeightMse(baseDoubles, quantDoubles, totalParams);
                 evaluateParams = candidate => ComputeRelativeWeightMse(baseDoubles, candidate, totalParams);
+            }
+
+            if (samples.Count < attemptedSamples)
+            {
+                coverageError = $"Partial coverage: {samples.Count} of {attemptedSamples} evaluation samples gave a finite, "
+                    + "shape-matched comparison; the rest are excluded from every score.";
             }
         }
 
@@ -277,7 +296,8 @@ internal static class QuantizationRetentionAnalyzer<T>
             LayerAttributions = layerAttributions,
             GroupAttributions = groupAttributions,
             LayerResiduals = layerResiduals,
-            OverallResidual = overallResidual
+            OverallResidual = overallResidual,
+            Error = coverageError
         };
     }
 
@@ -522,13 +542,19 @@ internal static class QuantizationRetentionAnalyzer<T>
         }
     }
 
+    /// <summary>
+    /// Mean divergence of a candidate's outputs from the baseline's. With <paramref name="incomparable"/>, the indices of
+    /// samples without a finite loss are collected there and the mean covers the others; without it, one such sample
+    /// makes the result NaN, because a mean over a different subset is not comparable with the quantized loss.
+    /// </summary>
     private static double EvaluateOutputDivergence<TInput, TOutput>(
         IFullModel<T, TInput, TOutput> templateModel,
         double[] candidateDoubles,
         List<TInput> samples,
         List<double[]> baselineOutputs,
         int topK,
-        out double averageKlNats)
+        out double averageKlNats,
+        List<int>? incomparable = null)
     {
         IFullModel<T, TInput, TOutput>? swapped = null;
         averageKlNats = double.NaN;
@@ -544,13 +570,21 @@ internal static class QuantizationRetentionAnalyzer<T>
             {
                 var studentOut = TransformQuantizationHelper.FlattenOutput<T, TOutput>(swapped.Predict(samples[i]));
                 double loss = TransformQuantizationHelper.OutputLoss(baselineOutputs[i], studentOut, topK);
-                if (!double.IsNaN(loss) && !double.IsInfinity(loss))
+                if (studentOut.Length != baselineOutputs[i].Length || double.IsNaN(loss) || double.IsInfinity(loss))
                 {
-                    totalLoss += loss;
-                    validCount++;
+                    if (incomparable is null)
+                    {
+                        return double.NaN;
+                    }
+
+                    incomparable.Add(i);
+                    continue;
                 }
 
-                if (topK > 0 && baselineOutputs[i].Length >= 2 && studentOut.Length == baselineOutputs[i].Length)
+                totalLoss += loss;
+                validCount++;
+
+                if (topK > 0 && baselineOutputs[i].Length >= 2)
                 {
                     double kl = ComputeSoftmaxKl(baselineOutputs[i], studentOut);
                     if (!double.IsNaN(kl) && !double.IsInfinity(kl))
@@ -561,7 +595,7 @@ internal static class QuantizationRetentionAnalyzer<T>
                 }
             }
 
-            if (klCount > 0)
+            if (klCount > 0 && klCount == validCount)
             {
                 averageKlNats = totalKl / klCount;
             }
