@@ -1364,9 +1364,22 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             _instanceMean = mean;
             _instanceStd = std;
             int batch = mean.Shape[0];
-            var series = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(),
-                new[] { batch, input.Length / (batch * NumFeatures), NumFeatures });
-            return Engine.Reshape(Engine.TensorDivide(Engine.TensorSubtract(series, mean), std), (int[])input._shape.Clone());
+            var contiguous = input.IsContiguous ? input : input.Contiguous();
+            int perInstance = input.Length / batch;
+            int steps = (perInstance + NumFeatures - 1) / NumFeatures;
+            if (steps * NumFeatures != perInstance)
+            {
+                // One instance whose trailing time step is partial (the base helper's single-instance case): element i
+                // still belongs to feature i % NumFeatures. Pad the step with zeros so the series reshapes to whole
+                // steps, normalize, and keep the first perInstance values; the padding never reaches the output.
+                var padding = new Tensor<T>(new[] { steps * NumFeatures - perInstance });
+                contiguous = Engine.TensorConcatenate(new[] { Engine.Reshape(contiguous, new[] { input.Length }), padding }, 0);
+            }
+            var series = Engine.Reshape(contiguous, new[] { batch, steps, NumFeatures });
+            var normalized = Engine.TensorDivide(Engine.TensorSubtract(series, mean), std);
+            if (steps * NumFeatures != perInstance)
+                normalized = Engine.TensorNarrow(Engine.Reshape(normalized, new[] { steps * NumFeatures }), 0, 0, perInstance);
+            return Engine.Reshape(normalized, (int[])input._shape.Clone());
         }
 
         if (_instanceMean is null || _instanceStd is null)
