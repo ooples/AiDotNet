@@ -530,9 +530,6 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>Training steps the overfit test may take before it must reach <see cref="OverfitMapFloor"/>.</summary>
     protected virtual int OverfitStepBudget => 100;
 
-    /// <summary>Square input side length used by the single-image overfit test. Default 64; YoloV9 uses 128 so P5 is 4x4.</summary>
-    protected virtual int OverfitInputSize => 64;
-
     /// <summary>The mAP at IoU 0.5 the overfit test requires after training.</summary>
     protected virtual double OverfitMapFloor => 0.99;
 
@@ -555,18 +552,15 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // No TensorArena: an arena returns nothing until it is disposed, so one held across a hundred training steps
         // keeps every step's tensors. Measured on Cascade R-CNN: 1.2 GB more live heap per step inside an arena (26 GB
         // by step 20, then OutOfMemory), against a flat ~3.9 GB without one.
-        var fixtureOptions = ObjectDetectionPositiveFixture<T>.CreateOptions();
-        int size = OverfitInputSize;
-        if (size != 64)
-            fixtureOptions.InputSize = new[] { size, size };
-        using var detector = CreatePositiveObjectDetector(fixtureOptions);
+        using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
+        const int size = 64;
 
         // Two solid rectangles on a dark background, each in a colour of its own, so the class is visible in the
-        // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58) at 64px (scaled with size).
-        int s = size / 64;
-        var objects = new[] { (Class: 0, Left: 6 * s, Top: 8 * s, Right: 26 * s, Bottom: 30 * s), (Class: 1, Left: 34 * s, Top: 30 * s, Right: 58 * s, Bottom: 58 * s) };
+        // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58). Detect reads [0, 255] pixels
+        // and normalizes them; TrainDetections reads network input, the same image in [0, 1].
+        var objects = new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
         var pixels = new Tensor<T>(new[] { 1, 3, size, size });
         var network = new Tensor<T>(new[] { 1, 3, size, size });
         foreach (var o in objects)
