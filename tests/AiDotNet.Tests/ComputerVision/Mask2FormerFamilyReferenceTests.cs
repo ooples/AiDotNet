@@ -565,14 +565,18 @@ public class Mask2FormerFamilyReferenceTests
     {
         // microsoft/X-Decoder segvlp_focalt_lang.yaml counted module by module: TransformerEncoderPixelDecoder at 512
         // (6 encoder layers, FFN 2048) 31,456,256; the decoder (101 queries, 9 layers, hidden 512) 38,730,240;
-        // class_embed + logit_scale 262,145; the 12-layer language encoder (not built) 63,428,096. With Swin-T in place
-        // of FocalNet-T the built network is 97,969,339 and the whole model 161.4M.
+        // class_embed + logit_scale 262,145; the 12-layer language encoder (not built) 63,428,096. The backbone is the
+        // official focal_dw.py FocalNet-T (96, depths 2-2-6-2, levels 3, conv embedding, layer scale) with its four output
+        // norms: sum(p.numel()) of the official FocalNet(...) built with segvlp_focalt_lang.yaml's settings is 29,922,288.
+        // The built network is
+        // 100,370,929 and the whole model 163.8M.
         var c = XDecoder<double>.PaperConfiguration(XDecoderModelSize.Tiny, 133, 101, 512, 512);
-        Assert.Equal(27_520_698, c.Backbone.ParameterCount());
+        Assert.Equal(MultiScaleBackboneKind.FocalNet, c.Backbone.Kind);
+        Assert.Equal(29_922_288, c.Backbone.ParameterCount());
         Assert.Equal(31_456_256, c.PixelDecoderParameterCount());
         Assert.Equal(38_730_240, c.DecoderSpec.ParameterCount());
         Assert.Equal(262_145, c.ClassifierParameterCount());
-        Assert.Equal(97_969_339, c.ParameterCount());
+        Assert.Equal(100_370_929, c.ParameterCount());
         Assert.Equal(63_428_096, c.LanguageEncoderParameterCount());
     }
 
