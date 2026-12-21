@@ -386,11 +386,11 @@ public class Mask2FormerFamilyReferenceTests
     {
         // U2Seg publishes no parameter count. Its u2seg_R50_800.yaml network, counted module by module from detectron2's
         // definitions (torchvision R50 trunk 23,508,032; FPN with bias-free convs + BN; SemSegFPNHead 128 wide with GN;
-        // 28 semantic classes), is 28,481,884; the Cascade Mask R-CNN branch for 800 classes is 47,585,441 with the
-        // library RPN's two-way objectness (detectron2's one-logit objectness is 771 fewer).
+        // 28 semantic classes), is 28,481,884; the Cascade Mask R-CNN branch for 800 classes (StandardRPNHead with one
+        // objectness logit per anchor, CascadeROIHeads, MaskRCNNConvUpsampleHead) is 47,584,670.
         var c = U2Seg<double>.PaperConfiguration(28);
         Assert.Equal(28_481_884, c.DenseParameterCount());
-        Assert.Equal(47_585_441, c.InstanceParameterCount());
+        Assert.Equal(47_584_670, c.InstanceParameterCount());
     }
 
     [Fact]
