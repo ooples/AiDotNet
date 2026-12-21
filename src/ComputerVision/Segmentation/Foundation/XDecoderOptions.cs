@@ -41,7 +41,18 @@ public class XDecoderOptions : PanopticSegmentationOptions, AiDotNet.Models.ICon
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;
+        ClassNames = other.ClassNames?.ToArray();
     }
+
+    /// <summary>
+    /// Gets or sets the class names a supplied text encoder embeds (one per class, in class order), or null for
+    /// "class 0" to "class N-1". Unused without a text encoder.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> X-Decoder recognizes classes by comparing each object with the text embedding of
+    /// its class name, so naming the classes ("person", "car", ...) is what makes the model open-vocabulary.</para>
+    /// </remarks>
+    public string[]? ClassNames { get; set; }
 
     /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
     internal XDecoderConfiguration? ArchitectureOverride { get; set; }
@@ -83,6 +94,9 @@ public class XDecoderOptions : PanopticSegmentationOptions, AiDotNet.Models.ICon
             throw new ArgumentOutOfRangeException(
                 nameof(NumStuffClasses), "NumStuffClasses must be between 1 and NumClasses-1.");
         }
+
+        if (ClassNames is not null && ClassNames.Length != NumClasses)
+            throw new ArgumentException($"ClassNames has {ClassNames.Length} names but NumClasses is {NumClasses}.", nameof(ClassNames));
     }
 
     /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
