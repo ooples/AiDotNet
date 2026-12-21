@@ -318,7 +318,7 @@ public class ParameterManifestTests
             () => 0, () => new Vector<double>(0), _ => { }));
 
         var error = Assert.Throws<InvalidOperationException>(() =>
-            registry.SetParameters(new Vector<double>(0)));
+            registry.SetParameters(new Vector<double>(new[] { 1d })));
 
         Assert.Contains("at most one resizable", error.Message, StringComparison.Ordinal);
     }
@@ -979,7 +979,9 @@ public class ParameterManifestTests
             "VectorAutoRegressionModel<T>::_coefficients", StringComparison.Ordinal));
         Assert.Contains(stableIds, id => id.Contains(
             "VARMAModel<T>::_maCoefficients", StringComparison.Ordinal));
-        Assert.Equal(6, stableIds.Length);
+        Assert.Contains(stableIds, id => id.Contains(
+            "VARMAModel<T>::_innovationCovariance", StringComparison.Ordinal));
+        Assert.Equal(7, stableIds.Length);
         Assert.Equal(model.ParameterCount, model.GetParameters().Length);
     }
 
