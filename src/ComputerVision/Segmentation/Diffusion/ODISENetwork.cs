@@ -688,12 +688,18 @@ internal sealed class ODISENetwork<T>
     /// <c>[B, N, K + 1]</c>: <c>logit_scale</c> times the cosine similarity of the pooled mask embedding to the projected
     /// class embeddings, then to the null embedding.
     /// </summary>
-    public IReadOnlyList<Mask2FormerPrediction<T>> Forward(Tensor<T> images)
+    /// <param name="images">Images in [0, 1] <c>[B, 3, H, W]</c>.</param>
+    /// <param name="classEmbeddings">Text embeddings <c>[K, TextDim]</c> of the categories to classify against (ODISE's
+    /// open-vocabulary inference), or null for <see cref="ClassEmbeddings"/>.</param>
+    public IReadOnlyList<Mask2FormerPrediction<T>> Forward(Tensor<T> images, Tensor<T>? classEmbeddings = null)
     {
+        var categories = classEmbeddings ?? ClassEmbeddings;
+        if (categories.Rank != 2 || categories.Shape[1] != Configuration.TextDim)
+            throw new ArgumentException($"The class embeddings must be [K, {Configuration.TextDim}].", nameof(classEmbeddings));
         var (maskFeatures, levels) = Mask2Former.Encode(images);
         int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], hw = maskFeatures.Shape[2] * maskFeatures.Shape[3];
         var pixels = _engine.TensorPermute(_engine.Reshape(maskFeatures, new[] { b, d, hw }), new[] { 0, 2, 1 }); // [B, HW, D]
-        var text = TextProjection.Forward(_engine.TensorConcatenate(new[] { ClassEmbeddings, Values(NullEmbedding) }, 0));
+        var text = TextProjection.Forward(_engine.TensorConcatenate(new[] { categories, Values(NullEmbedding) }, 0));
         var normalizedText = _engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(text, 1));            // [D, K + 1]
         var scale = _engine.TensorExp(Values(LogitScale));
         return Mask2Former.Decode(maskFeatures, levels).Select(prediction => Classify(prediction, pixels, normalizedText, scale)).ToList();

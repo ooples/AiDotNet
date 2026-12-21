@@ -1,4 +1,3 @@
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
@@ -16,7 +15,6 @@ public class ODISEOptions : SegmentationModelOptions
     {
         NumClasses = 133;
         DropRate = 0.1;
-        ModelSize = ODISEModelSize.Base;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -33,7 +31,6 @@ public class ODISEOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
-        ModelSize = other.ModelSize;
         ClassNames = other.ClassNames?.ToArray();
         InVocabularyClassNames = other.InVocabularyClassNames?.ToArray();
         Temperature = other.Temperature;
@@ -46,26 +43,15 @@ public class ODISEOptions : SegmentationModelOptions
         FeedForwardDimension = other.FeedForwardDimension;
         ObjectMaskThreshold = other.ObjectMaskThreshold;
         OverlapThreshold = other.OverlapThreshold;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
-    /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>ODISEModelSize.Base</c>.
+    /// The whole network configuration (diffusion backbone, captioner, projections and Mask2Former), replacing the
+    /// paper's that the other options describe; the text width and class count still come from the text encoder and
+    /// <see cref="SegmentationModelOptions.NumClasses"/>. Internal: for reduced test-width networks.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Most of these models were published in several sizes that
-    /// trade accuracy against speed and memory. Picking a variant selects the widths and
-    /// depths the paper reports for it; it is not a hint, it changes the network that gets
-    /// built.
-    /// </para>
-    /// <para>
-    /// Declared here rather than on <see cref="SegmentationModelOptions"/> because each
-    /// model names its own variants with its own enum, so there is no shared type to
-    /// declare.
-    /// </para>
-    /// </remarks>
-    public ODISEModelSize ModelSize { get; set; }
+    internal AiDotNet.ComputerVision.Segmentation.Diffusion.ODISEConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>
     /// Gets or sets the names of the closed-set classes, in class-index order (stuff classes first). When null,
