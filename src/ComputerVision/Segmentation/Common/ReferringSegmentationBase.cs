@@ -58,13 +58,23 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
     // The [SEG]-token projection: LISA's text_hidden_fcs (Linear, ReLU, Linear), which maps the token's hidden state
     // into the mask decoder's prompt space. VideoLISA, OMG-LLaVA and PixelLM project their segmentation tokens the
     // same way before their decoders.
-    private readonly NeuralNetworks.Layers.DenseLayer<T> _segProjectionHidden;
-    private readonly NeuralNetworks.Layers.DenseLayer<T> _segProjectionOutput;
+    // Null when the model's own network supplies the paper's projection (see UsesSharedSegProjection).
+    private readonly NeuralNetworks.Layers.DenseLayer<T>? _segProjectionHidden;
+    private readonly NeuralNetworks.Layers.DenseLayer<T>? _segProjectionOutput;
+
+    /// <summary>
+    /// Whether <see cref="ClassifyPixels"/> needs the shared segmentation-token projection. A model whose native
+    /// network already carries the paper's own projection (its <c>text_hidden_fcs</c> on the LLM's segmentation token)
+    /// and never scores pixel embeddings here returns false, so no second, unused copy is built or counted. Read once
+    /// by the base constructor, after the native/ONNX mode is known; it must not depend on the derived type's fields.
+    /// </summary>
+    protected virtual bool UsesSharedSegProjection => true;
 
     // Built eagerly at the known text width: a lazy layer materialized inside the first training step would change the
     // parameter set under a compiled training plan.
-    private static (NeuralNetworks.Layers.DenseLayer<T> Hidden, NeuralNetworks.Layers.DenseLayer<T> Output) CreateSegProjection(int width)
+    private (NeuralNetworks.Layers.DenseLayer<T>? Hidden, NeuralNetworks.Layers.DenseLayer<T>? Output) CreateSegProjection(int width)
     {
+        if (!UsesSharedSegProjection) return (null, null);
         var hidden = new NeuralNetworks.Layers.DenseLayer<T>(width, new ActivationFunctions.ReLUActivation<T>() as IActivationFunction<T>);
         var output = new NeuralNetworks.Layers.DenseLayer<T>(width);
         foreach (var layer in new[] { hidden, output })
@@ -101,6 +111,10 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
         _maxTextLength = maxTextLength;
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         (_logitScale, _maskThreshold, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+        // The options seed has to be in force before the projection draws its seeds. Assigned only by the
+        // derived constructor, after this draw, it found a layer already built and was only kept for later wiring,
+        // so it reached neither the projection nor the layers built after it: two models with one seed differed.
+        Options = options;
         (_segProjectionHidden, _segProjectionOutput) = CreateSegProjection(textEncoder.TextEmbeddingDimension);
     }
 
@@ -124,6 +138,10 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
         {
             _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
             (_logitScale, _maskThreshold, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+            // The options seed has to be in force before the projection draws its seeds. Assigned only by the
+            // derived constructor, after this draw, it found a layer already built and was only kept for later wiring,
+            // so it reached neither the projection nor the layers built after it: two models with one seed differed.
+            Options = options;
             (_segProjectionHidden, _segProjectionOutput) = CreateSegProjection(textEncoder.TextEmbeddingDimension);
         }
         catch
@@ -161,6 +179,8 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
     protected Tensor<T> ClassifyPixels(Tensor<T> pixelEmbeddings)
     {
         var queries = _queryEmbeddings ?? _vocabularyEmbeddings;
+        if (_segProjectionHidden is null || _segProjectionOutput is null)
+            throw new InvalidOperationException($"{GetType().Name} segments through its own network's segmentation-token projection, not the shared text-query head.");
         var projected = _segProjectionOutput.Forward(_segProjectionHidden.Forward(queries));
         return TextEmbeddingClassifier.DotProductMasks(pixelEmbeddings, projected);
     }
@@ -212,6 +232,46 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
 
         return BuildResult(Engine, NumOps, logits, _maskThreshold, expression);
     }
+
+    /// <summary>
+    /// Whether the dropout of the model's own network is active (LISA's and PixelLM's LoRA dropout, which a
+    /// restored <see cref="NeuralNetworkBase{T}.SetTrainingMode"/> leaves on). Models without such a network
+    /// report false and ignore writes.
+    /// </summary>
+    private protected virtual bool NetworkDropoutActive
+    {
+        get => false;
+        set { }
+    }
+
+    /// <summary>
+    /// Runs a native expression forward in inference: activation caching off and the network's dropout off,
+    /// the dropout mode restored afterwards even when the forward throws.
+    /// </summary>
+    private protected TResult InferNative<TResult>(Func<TResult> forward)
+    {
+        if (forward is null) throw new ArgumentNullException(nameof(forward));
+        bool dropout = NetworkDropoutActive;
+        NetworkDropoutActive = false;
+        try
+        {
+            using (AiDotNet.NeuralNetworks.Layers.InferenceMode.Enter())
+            {
+                return forward();
+            }
+        }
+        finally
+        {
+            NetworkDropoutActive = dropout;
+        }
+    }
+
+    /// <summary>
+    /// The image <c>[1, C, H, W]</c> a single-image expression call reads: batch zero of a batch, as
+    /// <see cref="SegmentationTensorOps.EnsureUnbatched{T}"/> selects it on the Predict path.
+    /// </summary>
+    private protected Tensor<T> SingleImageBatch(Tensor<T> image)
+        => AddBatchDimension(SegmentationTensorOps.EnsureUnbatched(image));
 
     /// <summary>
     /// Turns expression logits <c>[1, H, W]</c> into the mask, confidence, box and response.

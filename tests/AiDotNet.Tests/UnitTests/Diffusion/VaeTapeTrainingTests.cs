@@ -107,6 +107,70 @@ public class VaeTapeTrainingTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task TrainingObjectiveGradients_ReachTheLogVarianceWeights_WhichThePredictionGradientCannot()
+    {
+        // Streaming training steps a VAE on ComputeTrainingObjectiveGradients: Train's objective, the sampled posterior
+        // decoded plus the KL term. The log-variance conv only enters through those, so its gradient is zero under the
+        // prediction loss (the posterior mean decoded) and non-zero under the training objective.
+        await Task.Yield();
+        var vae = SmallVae(seed: 5);
+        var image = Image(4);
+        _ = vae.Predict(image);
+
+        // The default StandardVAE is diffusers' AutoencoderKL: quant_conv maps the encoder's 2L channels to 2L moments,
+        // and DiagonalGaussianDistribution reads channels L..2L-1 as the log-variance. Those output rows of quant_conv's
+        // weight [2L, 2L, 1, 1] and bias [2L] are located in the flat vector by tensor identity.
+        const int latent = 4;
+        const System.Reflection.BindingFlags Private =
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var quantConv = typeof(StandardVAE<double>).GetField("_klQuantConv", Private)?.GetValue(vae)
+            ?? throw new InvalidOperationException("StandardVAE has no _klQuantConv.");
+        var named = (System.Collections.Generic.IEnumerable<(string Name, Tensor<double> Tensor)>?)quantConv.GetType()
+            .GetMethod("NamedTensors")?.Invoke(quantConv, new object[] { "" })
+            ?? throw new InvalidOperationException("quant_conv exposes no named tensors.");
+        var quantTensors = named.ToDictionary(t => t.Name.TrimStart('.'), t => t.Tensor);
+        var weight = quantTensors["weight"];
+        var bias = quantTensors["bias"];
+        Assert.Equal(2 * latent * 2 * latent, weight.Length);
+        Assert.Equal(2 * latent, bias.Length);
+
+        var ranges = new System.Collections.Generic.List<(int Start, int Length)>();
+        int offset = 0;
+        foreach (var chunk in vae.GetParameterStateChunks())
+        {
+            if (ReferenceEquals(chunk.Tensor, weight)) ranges.Add((offset + latent * 2 * latent, latent * 2 * latent));
+            if (ReferenceEquals(chunk.Tensor, bias)) ranges.Add((offset + latent, latent));
+            offset += chunk.Tensor.Length;
+        }
+
+        Assert.Equal(2, ranges.Count);
+
+        var prediction = vae.ComputeGradients(image, image);
+        var again = vae.ComputeGradients(image, image);
+        var objective = ((AiDotNet.Interfaces.ITrainingObjectiveGradientComputable<double>)vae)
+            .ComputeTrainingObjectiveGradients(image, image, vae.DefaultLossFunction);
+        Assert.Equal(offset, objective.Length);
+        Assert.Equal(prediction.Length, objective.Length);
+
+        double predictionNorm = 0.0, objectiveNorm = 0.0;
+        int length = 0;
+        foreach (var (start, count) in ranges)
+        {
+            length += count;
+            for (int i = start; i < start + count; i++)
+            {
+                predictionNorm += prediction[i] * prediction[i];
+                objectiveNorm += objective[i] * objective[i];
+            }
+        }
+
+        for (int i = 0; i < prediction.Length; i++) Assert.Equal(prediction[i], again[i]);
+        Assert.Equal(0.0, predictionNorm);
+        Assert.True(objectiveNorm > 0.0,
+            $"The training-objective gradient of the {length} log-variance weights is zero; the KL term did not reach them.");
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Train_UsesTheConfiguredLearningRate()
     {
         await Task.Yield();

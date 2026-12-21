@@ -15,7 +15,8 @@ public class CUPSOptions : SegmentationModelOptions
     {
         // CUPS clusters 27 pseudo classes (Hahn et al. 2025, Sec. 4: "By default, CUPS uses 27 pseudo classes").
         NumClasses = 27;
-        DropRate = 0.1;
+        // The Panoptic Cascade Mask R-CNN has no dropout.
+        DropRate = 0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -32,23 +33,47 @@ public class CUPSOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
-        ChannelDimensions = (int[])other.ChannelDimensions.Clone();
-        StageDepths = (int[])other.StageDepths.Clone();
-        DecoderDimension = other.DecoderDimension;
+        BackboneBlocks = (int[])other.BackboneBlocks.Clone();
+        BackboneWidth = other.BackboneWidth;
+        FpnChannels = other.FpnChannels;
+        SemanticHeadChannels = other.SemanticHeadChannels;
+        BoxHeadDimension = other.BoxHeadDimension;
         ThingStuffThreshold = other.ThingStuffThreshold;
         InstanceScoreThreshold = other.InstanceScoreThreshold;
         OverlapThreshold = other.OverlapThreshold;
         StuffAreaThreshold = other.StuffAreaThreshold;
     }
 
-    /// <summary>Feature widths for the four hierarchical encoder stages.</summary>
-    public int[] ChannelDimensions { get; set; } = [96, 192, 384, 768];
+    /// <summary>
+    /// Gets or sets the bottleneck blocks of the four ResNet stages. Default: 3, 4, 6, 3 (the DINO ResNet-50 CUPS
+    /// trains, visinf/cups <c>MODEL.RESNETS.DEPTH 50</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> CUPS's backbone is a ResNet-50 pre-trained with DINO. Fewer blocks give a smaller,
+    /// faster network that is no longer the paper's.</para>
+    /// </remarks>
+    public int[] BackboneBlocks { get; set; } = [3, 4, 6, 3];
 
-    /// <summary>Block counts for the four hierarchical encoder stages.</summary>
-    public int[] StageDepths { get; set; } = [2, 2, 6, 2];
+    /// <summary>
+    /// Gets or sets the ResNet stem width; the four stages are 1, 1, 2 and 4 times as wide inside their bottlenecks
+    /// and four times that at their outputs. Default: 64 (ResNet-50: res2-res5 have 256, 512, 1024 and 2048 channels).
+    /// </summary>
+    public int BackboneWidth { get; set; } = 64;
 
-    /// <summary>Feature width used by the panoptic decoder.</summary>
-    public int DecoderDimension { get; set; } = 256;
+    /// <summary>Gets or sets the FPN width shared by the semantic and instance heads. Default: 256 (detectron2).</summary>
+    public int FpnChannels { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets the width of the Panoptic FPN semantic head. Default: 128 (detectron2 <c>SEM_SEG_HEAD.CONVS_DIM</c>).
+    /// </summary>
+    /// <remarks>The head's group norm has 32 groups, so the width must be a multiple of 32.</remarks>
+    public int SemanticHeadChannels { get; set; } = 128;
+
+    /// <summary>
+    /// Gets or sets the hidden width of each cascade stage's two-FC box head. Default: 1024 (detectron2
+    /// <c>ROI_BOX_HEAD.FC_DIM</c>).
+    /// </summary>
+    public int BoxHeadDimension { get; set; } = 1024;
 
     /// <summary>
     /// Gets or sets <c>psi_ts</c>: a pseudo class is a thing when the share of its pixels inside instance pseudo
@@ -112,6 +137,13 @@ public class CUPSOptions : SegmentationModelOptions
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (BackboneBlocks is null || BackboneBlocks.Length != 4 || BackboneBlocks.Any(b => b < 1))
+            throw new ArgumentException("BackboneBlocks must hold four positive block counts.", nameof(BackboneBlocks));
+        if (BackboneWidth < 1) throw new ArgumentOutOfRangeException(nameof(BackboneWidth), "BackboneWidth must be positive.");
+        if (FpnChannels < 1) throw new ArgumentOutOfRangeException(nameof(FpnChannels), "FpnChannels must be positive.");
+        if (SemanticHeadChannels < 32 || SemanticHeadChannels % 32 != 0)
+            throw new ArgumentOutOfRangeException(nameof(SemanticHeadChannels), "SemanticHeadChannels must be a positive multiple of 32.");
+        if (BoxHeadDimension < 1) throw new ArgumentOutOfRangeException(nameof(BoxHeadDimension), "BoxHeadDimension must be positive.");
         RequireFraction(ThingStuffThreshold, nameof(ThingStuffThreshold));
         RequireFraction(InstanceScoreThreshold, nameof(InstanceScoreThreshold));
         RequireFraction(OverlapThreshold, nameof(OverlapThreshold));
