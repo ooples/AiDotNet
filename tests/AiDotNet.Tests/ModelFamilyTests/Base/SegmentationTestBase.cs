@@ -29,14 +29,44 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     protected override Tensor<T> CreateRandomTargetTensor(int[] shape, Random rng)
     {
         // Rank-3+ [C, H, W(, ...)] class-map target: one-hot along the class (first) axis.
+        // Assign a dominant class per 32x32 coarse tile (with 25% diverse secondary pixels) so:
+        //  1) every class is represented (finite logit optimum, no overflow), and
+        //  2) /32-stride encoders (59/69 segmentation models) predicting on H/32 x W/32 grids have a
+        //     learnable Bayes ceiling (~0.56 nats instead of uniform ln(C) = 1.386 nats on 32x32).
         if (shape.Length >= 3 && shape[0] > 1)
         {
             int classes = shape[0];
-            int spatial = 1;
-            for (int d = 1; d < shape.Length; d++) spatial *= shape[d];
+            int height = shape[1];
+            int width = shape[2];
+            int extra = 1;
+            for (int d = 3; d < shape.Length; d++) extra *= shape[d];
+            int spatial = height * width * extra;
             var t = new Tensor<T>(shape);
-            for (int p = 0; p < spatial; p++)
-                t[rng.Next(0, classes) * spatial + p] = NumOps.One;
+
+            int tilesH = Math.Max(1, (height + 31) / 32);
+            int tilesW = Math.Max(1, (width + 31) / 32);
+            var tileClass = new int[tilesH, tilesW];
+            for (int th = 0; th < tilesH; th++)
+                for (int tw = 0; tw < tilesW; tw++)
+                    tileClass[th, tw] = rng.Next(0, classes);
+
+            for (int h = 0; h < height; h++)
+            {
+                int th = h / 32;
+                for (int w = 0; w < width; w++)
+                {
+                    int tw = w / 32;
+                    int dominant = tileClass[th, tw];
+                    for (int e = 0; e < extra; e++)
+                    {
+                        int p = ((h * width) + w) * extra + e;
+                        int cls = ((h & 1) == 0 && (w & 1) == 0)
+                            ? (dominant + 1 + ((h + w + e) % (classes - 1))) % classes
+                            : dominant;
+                        t[cls * spatial + p] = NumOps.One;
+                    }
+                }
+            }
             return t;
         }
         return base.CreateRandomTargetTensor(shape, rng);
