@@ -3055,7 +3055,6 @@ override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.ForwardForTraini
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM21<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM21<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.SupportsPointPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.SupportsBoxPrompts.get -> bool
@@ -14952,7 +14951,6 @@ AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.MaxDetections.get 
 AiDotNet.ComputerVision.Segmentation.Efficient.FastSAMOptions.MaxDetections.set -> void
 AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.Segment(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.SupportsMaskPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
@@ -14961,15 +14959,10 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
-override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv8Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv8Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
-override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
-override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
-override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
-override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg<T>.TrainInstances(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationTrainingTarget<T>!>!>! targets) -> void
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.StepsPerEpoch.get -> int
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26SegOptions.StepsPerEpoch.set -> void
@@ -17112,31 +17105,26 @@ AiDotNet.ComputerVision.Segmentation.Medical.MedSAMOptions.BoxShift.get -> int
 AiDotNet.ComputerVision.Segmentation.Medical.MedSAMOptions.BoxShift.set -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM<T>.SupportsMaskPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
-override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
@@ -29438,7 +29426,6 @@ override AiDotNet.ComputerVision.Segmentation.Mamba.VMamba<T>.RebindLayerAliases
 override AiDotNet.ComputerVision.Segmentation.Mamba.VMamba<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Mamba.VMamba<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
 override AiDotNet.ComputerVision.Segmentation.Efficient.PIDNet<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
-override AiDotNet.ComputerVision.Segmentation.Efficient.PIDNet<T>.SupportsFusedCompiledTraining.get -> bool
 AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>
 AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>.ChannelwiseDiceLoss(double epsilon = 1E-07, bool averageChannels = false, int? spatialDimensions = null, int? ignoreIndex = null) -> void
 override AiDotNet.LossFunctions.ChannelwiseDiceLoss<T>.CalculateLoss(AiDotNet.Tensors.LinearAlgebra.Vector<T>! predicted, AiDotNet.Tensors.LinearAlgebra.Vector<T>! actual) -> T
@@ -29784,7 +29771,6 @@ override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.AddNoise(AiD
 override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
 override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Diffusion.Schedulers.UniPCMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
-override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.Finance.Portfolio.SignatureInformedTransformer<T>.TryGetArchitectureInputShape() -> int[]?
 override AiDotNet.Audio.MusicGen.MusicGenModel<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 override AiDotNet.Finance.Risk.TabNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
@@ -29891,21 +29877,18 @@ override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.GetNamedLayerA
 override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsBoxPrompts.get -> bool
-override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsMaskPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Interactive.SEEM<T>.SupportsPointPrompts.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.ResolveLazyLayerShapes() -> void
-override AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLazyLayerShapes() -> void
-override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.Diffusion.ThreeD.PointEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.ThreeD.ShapEModel<T>.DecodeFromLatent(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! latent) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetNoisePredictor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, int inputChannels = 4, int? outputChannels = null, int baseChannels = 320, int[]? channelMultipliers = null, int numResBlocks = 2, int[]? attentionResolutions = null, int contextDim = 768, int numHeads = 8, int inputHeight = 64, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? encoderBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? middleBlocks = null, System.Collections.Generic.List<AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.UNetBlock!>? decoderBlocks = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null, int[]? transformerLayersPerBlock = null, int addEmbeddingInputDim = 0, int encoderHidDim = 0, int[]? attentionContextDims = null, int classEmbeddingInputDim = 0, bool concatenateClassEmbedding = false, int numClassEmbeds = 0, int classLabel = 0, bool[]? onlyCrossAttention = null) -> void
@@ -30045,10 +30028,6 @@ override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SED<T>.PrepareTrain
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SED<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SED<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SED<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
-override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSeg<T>.SupportsFusedCompiledTraining.get -> bool
-override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.MaskAdapter<T>.SupportsFusedCompiledTraining.get -> bool
-override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SAN<T>.SupportsFusedCompiledTraining.get -> bool
-override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SED<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.MaskAdapter<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SAN<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
