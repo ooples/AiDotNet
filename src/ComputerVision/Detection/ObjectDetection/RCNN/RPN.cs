@@ -250,22 +250,7 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
 
         for (int b = 0; b < batch; b++)
         {
-            // Objectness scores: the sigmoid of a one-logit head, else the softmax's object probability
-            var scores = new double[numAnchors];
-            for (int i = 0; i < numAnchors; i++)
-            {
-                if (objectness.Shape[2] == 1)
-                {
-                    scores[i] = 1.0 / (1.0 + Math.Exp(-_numOps.ToDouble(objectness[b, i, 0])));
-                    continue;
-                }
-
-                double notObj = _numOps.ToDouble(objectness[b, i, 0]);
-                double obj = _numOps.ToDouble(objectness[b, i, 1]);
-                double maxVal = Math.Max(notObj, obj);
-                double sumExp = Math.Exp(notObj - maxVal) + Math.Exp(obj - maxVal);
-                scores[i] = Math.Exp(obj - maxVal) / sumExp;
-            }
+            var scores = ObjectnessScores(objectness, b, numAnchors);
 
             var groups = levelAnchorCounts ?? new[] { numAnchors };
             if (groups.Sum() != numAnchors)
@@ -398,6 +383,30 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
         _conv.ReadParameters(reader);
         _clsHead.ReadParameters(reader);
         _regHead.ReadParameters(reader);
+    }
+
+    /// <summary>Image <paramref name="b"/>'s objectness probabilities: the sigmoid of a one-logit head, else the softmax's
+    /// "object" probability.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Host scores of the anchors before the top-k and NMS.")]
+    private double[] ObjectnessScores(Tensor<T> objectness, int b, int numAnchors)
+    {
+        var scores = new double[numAnchors];
+        for (int i = 0; i < numAnchors; i++)
+        {
+            if (objectness.Shape[2] == 1)
+            {
+                scores[i] = 1.0 / (1.0 + Math.Exp(-_numOps.ToDouble(objectness[b, i, 0])));
+                continue;
+            }
+
+            double notObj = _numOps.ToDouble(objectness[b, i, 0]);
+            double obj = _numOps.ToDouble(objectness[b, i, 1]);
+            double maxVal = Math.Max(notObj, obj);
+            double sumExp = Math.Exp(notObj - maxVal) + Math.Exp(obj - maxVal);
+            scores[i] = Math.Exp(obj - maxVal) / sumExp;
+        }
+
+        return scores;
     }
 
     internal static Tensor<T> ReshapeRPNOutput(Tensor<T> x, int batch, int height, int width, int outputDim)
