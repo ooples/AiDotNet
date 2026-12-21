@@ -59,7 +59,7 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
     {
         if (numClasses < 1) throw new ArgumentOutOfRangeException(nameof(numClasses));
         _numClasses = numClasses;
-        _rpn = new RPN<T>(Channels, Channels);
+        _rpn = new RPN<T>(Channels, Channels, null, null, null, objectnessLogits: 1); // detectron2 StandardRPNHead
         _boxAlign = new RoIAlign<T>(BoxRoiSize, samplingRatio: 2);
         _maskHead = new MaskHead<T>(Channels, numClasses, MaskResolution);
         _maskAlign = new RoIAlign<T>(_maskHead.RoiSize, samplingRatio: 2);

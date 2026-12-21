@@ -599,9 +599,8 @@ public class MaskQueryTransformerArchitectureTests
 
     // ---- Mask DINO criterion, point sampling and denoising (tools/reference-data/maskdino_loss_reference.py) ----
 
-    private static JsonElement LossFixture()
+    private static JsonElement LossFixture(string name = "maskdino_loss_reference.json")
     {
-        const string name = "maskdino_loss_reference.json";
         string relative = Path.Combine("ComputerVision", "ReferenceData", name);
         string path = Path.Combine(AppContext.BaseDirectory, relative);
         if (!File.Exists(path))
@@ -711,6 +710,47 @@ public class MaskQueryTransformerArchitectureTests
             var grad = grads[leaves[l].Tensor];
             for (int i = 0; i < leaves[l].Grad.Length; i++)
                 Assert.True(Math.Abs(leaves[l].Grad[i] - grad[i]) < 1e-9, $"leaf {l} grad[{i}]: {leaves[l].Grad[i]} vs {grad[i]}");
+        }
+    }
+
+    // ---- Mask2Former criterion with point sampling (tools/reference-data/mask2former_loss_reference.py) ----
+
+    [Fact]
+    public void Mask2FormerCriterion_WithPointSampling_MatchesTheReferenceLossAndGradients()
+    {
+        var k = LossFixture("mask2former_loss_reference.json");
+        int batch = k.GetProperty("batch").GetInt32(), classes = k.GetProperty("classes").GetInt32();
+        int queries = k.GetProperty("queries").GetInt32();
+        int height = k.GetProperty("height").GetInt32(), width = k.GetProperty("width").GetInt32();
+        var draws = new Queue<double>(Values(k.GetProperty("point_draws")));
+        var points = new MaskPointSamplingSettings(k.GetProperty("points").GetInt32(), k.GetProperty("oversample_ratio").GetDouble(),
+            k.GetProperty("importance_sample_ratio").GetDouble());
+        var classLogits = new Tensor<double>(new[] { batch, queries, classes + 1 },
+            new Vector<double>(Values(k.GetProperty("class_logits").GetProperty("value"))));
+        var maskLogits = new Tensor<double>(new[] { batch, queries, height * width },
+            new Vector<double>(Values(k.GetProperty("mask_logits").GetProperty("value"))));
+        var gtClasses = k.GetProperty("gt_classes").EnumerateArray().Select(Integers).ToArray();
+        var gtMasks = k.GetProperty("gt_masks").EnumerateArray().Select(Values).ToArray();
+        var segments = Enumerable.Range(0, batch).Select(i => new MaskSetPredictionLoss.Segments<double>(
+            new Tensor<double>(new[] { gtClasses[i].Length, height * width }, new Vector<double>(gtMasks[i])), gtClasses[i])).ToArray();
+
+        Tensor<double> loss;
+        Dictionary<Tensor<double>, Tensor<double>> grads;
+        using (var tape = new GradientTape<double>())
+        {
+            loss = MaskSetPredictionLoss.Mask2Former(classLogits, maskLogits, segments, points, height, width, draws.Dequeue);
+            grads = tape.ComputeGradients(loss, sources: new[] { classLogits, maskLogits });
+        }
+
+        Assert.Empty(draws);
+        double expected = k.GetProperty("loss").GetDouble();
+        Assert.True(Math.Abs(expected - loss[0]) < 1e-9 * Math.Max(1, Math.Abs(expected)), $"{expected} vs {loss[0]}");
+        foreach (var (leaf, key) in new[] { (classLogits, "class_logits"), (maskLogits, "mask_logits") })
+        {
+            var reference = Values(k.GetProperty(key).GetProperty("grad"));
+            var grad = grads[leaf];
+            for (int i = 0; i < reference.Length; i++)
+                Assert.True(Math.Abs(reference[i] - grad[i]) < 1e-9, $"{key} grad[{i}]: {reference[i]} vs {grad[i]}");
         }
     }
 
