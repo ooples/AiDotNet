@@ -373,7 +373,19 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
             Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
+        // Layout 1 is this native network (with the pixel decoder's registered encoder). A checkpoint without the entry
+        // was saved by the earlier sequential layer chain, whose values do not map onto this network: refuse it rather
+        // than restore layers the forward never reads.
+        DeclaredState.DeclareLayoutVersion("Mask2Former.$nativeNetwork", NativeLayoutVersion, saved =>
+        {
+            if (saved < NativeLayoutVersion)
+                throw new InvalidDataException(
+                    $"This Mask2Former checkpoint uses layout version {saved} (the sequential layer chain of earlier releases); "
+                    + $"this release reads layout {NativeLayoutVersion} (the native Mask2Former network). Retrain or re-export it.");
+        });
     }
+
+    private const int NativeLayoutVersion = 1;
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
     protected override void RegisterComponents()

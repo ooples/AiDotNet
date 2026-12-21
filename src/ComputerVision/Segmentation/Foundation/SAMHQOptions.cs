@@ -19,7 +19,7 @@ public class SAMHQOptions : SegmentationModelOptions
     public SAMHQOptions()
     {
         NumClasses = 1;
-        DropRate = 0.1;
+        DropRate = 0;       // SAM's ViT encoder and HQ-SAM's mask decoder apply no dropout
         ModelSize = SAMHQModelSize.ViTLarge;
     }
 
@@ -97,7 +97,7 @@ public class SAMHQOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 1 (HQ-SAM predicts class-agnostic masks for a
-    /// prompt), when <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or an encoder or loss
+    /// prompt), when <see cref="SegmentationModelOptions.DropRate"/> is not 0 (HQ-SAM has no dropout), or an encoder or loss
     /// setting is out of range.
     /// </exception>
     public void Validate()
@@ -105,6 +105,8 @@ public class SAMHQOptions : SegmentationModelOptions
         if (NumClasses != 1)
             throw new ArgumentException("HQ-SAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("HQ-SAM's encoder and decoder apply no dropout: DropRate must be 0.", nameof(DropRate));
         if (EncoderDim is <= 0 || EncoderDepth is <= 0 || EncoderHeads is <= 0)
             throw new ArgumentException("EncoderDim, EncoderDepth and EncoderHeads must be positive.");
         if (GlobalAttentionBlocks is { Length: 0 })
