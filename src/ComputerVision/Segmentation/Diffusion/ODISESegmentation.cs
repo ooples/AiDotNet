@@ -294,7 +294,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            network.Mask2Former.TrainingRandom);
     }
 
     /// <summary>ODISE trains only its projections, captioner, decoders and heads; the diffusion model and CLIP stay frozen.</summary>
@@ -362,7 +363,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             classes = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { configuration.TextDim, _numClasses }));
         }
         var layers = new List<LayerBase<T>>();
-        _network = new ODISENetwork<T>(Engine, layers, configuration, classes);
+        _network = new ODISENetwork<T>(Engine, layers, configuration, classes, random);
         _network.Initialize();
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
