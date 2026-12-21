@@ -298,10 +298,11 @@ public static class ConcertoCrossModalObjective<T>
 
     /// <summary>
     /// The host half of the objective for one sample: which patch every point falls in, the weight of each point in its
-    /// patch's mean, and the normalised image features. None of it depends on the point features.
+    /// patch's mean, and the normalised image features. None of it depends on the point features. A point added to pad each
+    /// of <paramref name="clouds"/> clouds to <paramref name="pointCapacity"/> joins the points no patch sees, with no weight.
     /// </summary>
     internal static ConcertoStagedMatches<T> Stage(Tensor<T> pointCoordinates, IReadOnlyList<ConcertoPairedView<T>> views,
-        double depthToleranceMeters)
+        double depthToleranceMeters, int clouds, int pointCapacity)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int numPoints = pointCoordinates.Shape[0];
@@ -326,8 +327,9 @@ public static class ConcertoCrossModalObjective<T>
             for (int i = 0; i < numPoints; i++) share[i] = 1.0 / occupied[v][patchOf[v][i]];
             var weights = new double[patchCount];
             for (int p = 0; p < patchCount; p++) weights[p] = occupied[v][p] > 0 ? 1.0 / matched : 0.0;
-            staged.Add(new ConcertoStagedView<T>(patchCount, PointCloudLeaves.Rows(patchOf[v]),
-                PointCloudLeaves.Column<T>(share, numPoints),
+            staged.Add(new ConcertoStagedView<T>(patchCount,
+                PointCloudLeaves.Rows(PointCloudLeaves.PadPoints(patchOf[v], clouds, pointCapacity, 1, patchCount)),
+                PointCloudLeaves.Column<T>(PointCloudLeaves.PadPoints(share, clouds, pointCapacity, 1, 0.0), clouds * pointCapacity),
                 PointCloudLeaves.Values<T>(new double[(patchCount + 1) * width], new[] { patchCount + 1, width }),
                 PointCloudLeaves.Copy(NormalizeRows(
                     Engine.TensorSlice(views[v].ImagePatchFeatures, new[] { 0, 0 }, new[] { patchCount, width }),

@@ -8,14 +8,21 @@ namespace AiDotNet.ComputerVision.Segmentation.PointCloud;
 /// <remarks>
 /// <para>
 /// A new vector takes each size with an eighth of headroom, rounded up to a quarter-power-of-two step, and never above the
-/// size's own limit (every point in a voxel of its own). A batch reuses the smallest vector it fits, unless that one is
-/// more than <see cref="MaxWaste"/> times its size and few vectors exist yet.
+/// size's own limit (every point in a voxel of its own). It also covers every kept vector of comparable size that the
+/// batch outgrew in some dimension, so batches that vary around one size settle on one vector. A batch reuses the smallest
+/// vector it fits, unless that one is more than <see cref="MaxWaste"/> times its size and few vectors exist yet.
 /// </para>
 /// <para>
 /// A closure objective whose structure changes more than <c>ClosureObjectiveState.MaxEarlyFailures</c> times in its first
-/// steps stops being cached. The third vector of an input shape is therefore grown to twice the largest size seen, so
-/// only a batch that outgrows even that adds a fourth. As many vectors are kept as the trainer keeps plans
+/// steps stops being cached. The third vector of a key is therefore grown to one and a half times the largest sizes
+/// kept, so only a batch that outgrows even that adds a fourth. As many vectors are kept as the trainer keeps plans
 /// (<see cref="MaxBuckets"/>), least recently used dropped first.
+/// </para>
+/// <para>
+/// Memory bound: rounding a size of at least <see cref="MinimumRows"/> multiplies it by at most 1.41 (an eighth of
+/// headroom, then less than a quarter for the step). The first two vectors of a key therefore hold at most 1.41 times, and
+/// a grown one at most 2.11 times, the largest sizes among the batches seen, and never more rows than padded points. The
+/// backbone's memory is linear in its rows, so that is also the bound on a step's.
 /// </para>
 /// </remarks>
 internal sealed class PointCloudBuckets
@@ -43,9 +50,12 @@ internal sealed class PointCloudBuckets
     /// <param name="key">What else fixes the plan's shapes (point and cloud counts); vectors are shared only within one key.</param>
     /// <param name="need">The batch's sizes.</param>
     /// <param name="limit">The largest value each size can take for this key.</param>
-    internal int[] Select(int[] key, int[] need, int[] limit)
+    /// <param name="perFirst">When the first size bounds the others (points per cloud): how many times it each can be.</param>
+    internal int[] Select(int[] key, int[] need, int[] limit, int[]? perFirst = null)
     {
         if (need.Length != limit.Length) throw new ArgumentException("Every size needs a limit.", nameof(limit));
+        if (perFirst is not null && need.Length != perFirst.Length)
+            throw new ArgumentException("Every size needs a multiple of the first.", nameof(perFirst));
         int same = 0, best = -1;
         long bestTotal = long.MaxValue;
         for (int i = 0; i < _buckets.Count; i++)
@@ -71,18 +81,22 @@ internal sealed class PointCloudBuckets
         Misses++;
         var created = new int[need.Length];
         for (int d = 0; d < need.Length; d++) created[d] = Round(need[d]);
-        if (same >= BucketsBeforeGrowth)
+        bool grows = same >= BucketsBeforeGrowth;
+        foreach (var (bucketKey, capacity) in _buckets)
         {
-            foreach (var (bucketKey, capacity) in _buckets)
-            {
-                if (capacity.Length != need.Length || !bucketKey.SequenceEqual(key)) continue;
-                for (int d = 0; d < created.Length; d++) created[d] = Math.Max(created[d], capacity[d]);
-            }
-
-            for (int d = 0; d < created.Length; d++) created[d] = (int)Math.Min(int.MaxValue, 2L * created[d]);
+            if (capacity.Length != need.Length || !bucketKey.SequenceEqual(key)) continue;
+            if (!grows && Total(capacity) > MaxWaste * Total(need)) continue;
+            for (int d = 0; d < created.Length; d++) created[d] = Math.Max(created[d], capacity[d]);
         }
 
-        for (int d = 0; d < created.Length; d++) created[d] = Math.Max(need[d], Math.Min(created[d], limit[d]));
+        for (int d = 0; d < created.Length; d++)
+        {
+            long size = grows ? created[d] + (created[d] + 1L) / 2 : created[d];
+            size = Math.Min(size, limit[d]);
+            if (d > 0 && perFirst is not null) size = Math.Min(size, (long)perFirst[d] * created[0]);
+            created[d] = (int)Math.Max(need[d], size);
+        }
+
         _buckets.Insert(0, ((int[])key.Clone(), created));
         if (_buckets.Count > MaxBuckets) _buckets.RemoveAt(_buckets.Count - 1);
         return created;
