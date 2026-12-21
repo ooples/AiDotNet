@@ -21,10 +21,10 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 /// <para>
 /// The continuous system is discretized (bilinear by default, as in the paper; zero-order hold on request),
 /// and the length-L convolution kernel <c>K = (C B', C A' B', ..., C A'^(L-1) B')</c> is computed from the
-/// discretized A' and B' with the Krylov squaring trick of the reference implementation. The input is then
-/// convolved causally with K. This is the dense evaluation of the S4 kernel (the reference
+/// discretized A' and B' by repeated squaring. The input is then convolved causally with K through the FFT, in
+/// O(H L log L), as the reference <c>FFTConv</c> does. This is the dense evaluation of the S4 kernel (the reference
 /// <c>SSMKernelDense</c>/<c>SSMKernelReal</c>): it computes the same kernel as the paper's Cauchy/FFT
-/// algorithm, at O(H N^3 log L) cost instead of O(H (N + L) log(N + L)).
+/// algorithm, at O(H (N^3 log L + N L)) cost instead of O(H (N + L) log(N + L)).
 /// </para>
 /// <para>
 /// The block then applies GELU and the output linear map of the reference <c>S4Block</c>
@@ -430,12 +430,9 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 
         var kernel = ComputeKernel(seqLen);                                              // [H, L]
 
-        // Causal convolution y_t = sum_{j <= t} K_j u_{t-j}: a depthwise cross-correlation with the reversed
-        // kernel over an input padded by L-1 on the left; the first L outputs are the causal ones.
+        // Causal convolution y_t = sum_{j <= t} K_j u_{t-j}.
         var u = Engine.TensorPermute(Engine.Reshape(input, [batch, seqLen, _modelDimension]), [0, 2, 1]); // [B, H, L]
-        var filter = Engine.Reshape(Engine.TensorFlip(kernel, [1]), [_modelDimension, 1, seqLen]);
-        var convolved = Engine.DepthwiseConv1D(u, filter, stride: 1, padding: seqLen - 1);              // [B, H, 2L-1]
-        var y = Engine.TensorNarrow(convolved, 2, 0, seqLen);
+        var y = CausalConvolution(u, Engine.Reshape(kernel, [1, _modelDimension, seqLen]));
         y = Engine.TensorAdd(y, Engine.TensorMultiply(u, Engine.Reshape(_skip, [1, _modelDimension, 1])));
         y = Engine.TensorPermute(y, [0, 2, 1]);                                                         // [B, L, H]
 
@@ -452,6 +449,33 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         var output = Engine.TensorMultiply(value, Engine.TensorSigmoid(gate));
 
         return Engine.Reshape(output, (int[])input._shape.Clone());
+    }
+
+    // Convolution over the last axis as a product of spectra. Zero-padding both sides to a power of two of at least 2L - 1
+    // keeps the circular convolution of the transform from wrapping into the first L outputs.
+    private Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
+    {
+        int length = signal.Shape[2];
+        int size = 2;
+        while (size < 2 * length - 1) size *= 2;
+        int bins = size / 2 + 1;
+
+        (Tensor<T> Real, Tensor<T> Imaginary) Spectrum(Tensor<T> x)
+        {
+            var spectrum = Engine.RFFT(Engine.TensorConstantPad(x, [0, size - length], NumOps.Zero)); // interleaved
+            var pairs = Engine.Reshape(spectrum, [x.Shape[0], x.Shape[1], bins, 2]);
+            return (Engine.TensorNarrow(pairs, 3, 0, 1), Engine.TensorNarrow(pairs, 3, 1, 1));
+        }
+
+        var (signalReal, signalImaginary) = Spectrum(signal);
+        var (kernelReal, kernelImaginary) = Spectrum(kernel);
+        var real = Engine.TensorSubtract(Engine.TensorMultiply(signalReal, kernelReal),
+            Engine.TensorMultiply(signalImaginary, kernelImaginary));
+        var imaginary = Engine.TensorAdd(Engine.TensorMultiply(signalReal, kernelImaginary),
+            Engine.TensorMultiply(signalImaginary, kernelReal));
+        var product = Engine.Reshape(Engine.TensorConcatenate([real, imaginary], axis: 3),
+            [signal.Shape[0], signal.Shape[1], 2 * bins]);
+        return Engine.IRFFT(product, length);
     }
 
     /// <summary>
@@ -473,20 +497,31 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
             ? DiscretizeZeroOrderHold(a, b, step)
             : DiscretizeBilinear(a, b, step);
 
-        // Krylov matrix (B', A'B', A'^2 B', ...) by repeated squaring, as the reference krylov().
-        var krylov = discreteB;                                                          // [H, N, l]
+        // K[i m + j] = (C A'^(i m)) (A'^j B'): m columns and ceil(L / m) rows, each doubled with the same repeated squaring
+        // as the reference krylov(), instead of its N x L matrix of every A'^l B'.
+        int columns = 1;
+        while (columns * columns < length) columns *= 2;
+        int rows = (length + columns - 1) / columns;
+
         var power = discreteA;
-        while (krylov.Shape[2] < length)
+        var right = discreteB;                                                           // [H, N, m]
+        for (int have = 1; have < columns; have *= 2)
         {
-            int have = krylov.Shape[2];
-            int take = Math.Min(have, length - have);
-            var next = Engine.BatchMatMul(power, take == have ? krylov : Engine.TensorNarrow(krylov, 2, 0, take));
-            krylov = Engine.TensorConcatenate([krylov, next], axis: 2);
-            if (krylov.Shape[2] < length) power = Engine.BatchMatMul(power, power);
+            right = Engine.TensorConcatenate([right, Engine.BatchMatMul(power, right)], axis: 2);
+            if (2 * have < columns || rows > 1) power = Engine.BatchMatMul(power, power);
         }
 
-        var c = Engine.Reshape(_outputMatrix, [h, n, 1]);
-        return Engine.ReduceSum(Engine.TensorMultiply(krylov, c), [1], keepDims: false); // [H, L]
+        var left = Engine.Reshape(_outputMatrix, [h, 1, n]);                             // [H, rows, N]
+        for (int have = 1; have < rows; have *= 2)
+        {
+            int take = Math.Min(have, rows - have);
+            var next = Engine.BatchMatMul(take == have ? left : Engine.TensorNarrow(left, 1, 0, take), power);
+            left = Engine.TensorConcatenate([left, next], axis: 1);
+            if (2 * have < rows) power = Engine.BatchMatMul(power, power);
+        }
+
+        var kernel = Engine.Reshape(Engine.BatchMatMul(left, right), [h, rows * columns]);
+        return rows * columns == length ? kernel : Engine.TensorNarrow(kernel, 1, 0, length); // [H, L]
     }
 
     private Tensor<T> BatchedIdentity(int n)
@@ -520,6 +555,9 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         int h = _modelDimension, n = _stateDimension;
         var symmetric = Engine.TensorMultiplyScalar(
             Engine.TensorAdd(_normalA, Engine.TensorPermute(_normalA, [0, 2, 1])), NumOps.FromDouble(0.5));
+        // A Cholesky factor of the negated part proves that no eigenvalue is positive, far cheaper than the eigenvalues.
+        var (_, failures) = LinalgDispatch<T>.CholeskyEx(Engine.TensorNegate(symmetric));
+        if (Array.TrueForAll(failures.ToArray(), failure => failure == 0)) return;
         var (eigenvalues, _) = LinalgDispatch<T>.Eigh(symmetric);                                 // [H, N]
         var largest = Engine.ReduceMax(eigenvalues, [1], keepDims: true, out _);                  // [H, 1]
         if (!NumOps.GreaterThan(Engine.TensorMaxValue(largest), NumOps.Zero)) return;
