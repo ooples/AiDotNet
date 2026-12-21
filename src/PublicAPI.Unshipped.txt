@@ -26112,7 +26112,6 @@ override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3<T>.G
 override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3<T>.GetProbabilityMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>.ResetState() -> void
 override AiDotNet.ComputerVision.Segmentation.PointCloud.PointTransformerV3Encoder<T>.SupportsTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
@@ -26122,7 +26121,6 @@ override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.GetGeneratedA
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.GetProbabilityMap(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.ComputerVision.Segmentation.PointCloud.Sonata<T>.SupportsFusedCompiledTraining.get -> bool
 static AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurves.Get(AiDotNet.Enums.PointSerializationOrder order) -> AiDotNet.ComputerVision.Segmentation.PointCloud.ISpaceFillingCurve!
 static AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurves.Hilbert.get -> AiDotNet.ComputerVision.Segmentation.PointCloud.ISpaceFillingCurve!
 static AiDotNet.ComputerVision.Segmentation.PointCloud.SpaceFillingCurves.HilbertTransposed.get -> AiDotNet.ComputerVision.Segmentation.PointCloud.ISpaceFillingCurve!
@@ -29350,7 +29348,6 @@ override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.CopyGenerat
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.PointCloud.Models.PointNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 override AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Video.Restoration.VRT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
