@@ -29993,3 +29993,11 @@ override AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.RegisterStat
 *REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEDecoderLayers(int[]! channelDims, int decoderDim, int numClasses) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.XDecoder(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>.MixedQueryTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions? options) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
