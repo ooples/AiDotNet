@@ -42,14 +42,14 @@ public class ArenaLifetimeModelStateTests
     [Fact(Timeout = 120000)]
     public Task OpenVocabularySegmenter_ConstructedInsideAnArena_TrainsAfterReset()
         => AssertTrainsAfterArenaReset(
-            () => new SAN<float>(ImageArchitecture(), new DeterministicTextEncoder<float>(), options: new SANOptions { NumClasses = 4 }),
+            () => new SAN<float>(ImageArchitecture(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.San(4)),
             new[] { 3, 64, 64 });
 
     [Fact(Timeout = 120000)]
     public Task ReferringSegmenter_ConstructedInsideAnArena_TrainsAfterReset()
         => AssertTrainsAfterArenaReset(
             () => new LISA<double>(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
-                NetworkComplexity.Deep, 0, 32, 32, 3, 0), new DeterministicTextEncoder<double>()), new[] { 1, 3, 32, 32 });
+                NetworkComplexity.Deep, 0, 32, 32, 3, 0), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(1)), new[] { 1, 3, 32, 32 });
 
     [Fact(Timeout = 120000)]
     public Task DeepFilterNet_FirstForwardInsideAnArena_TrainsAfterReset()

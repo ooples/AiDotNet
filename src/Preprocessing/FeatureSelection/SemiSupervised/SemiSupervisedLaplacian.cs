@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -75,6 +81,17 @@ public class SemiSupervisedLaplacian<T> : TransformerBase<T, Matrix<T>, Matrix<T
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, isLabeled, n, p);
+            return;
+        }
+
         int nLabeled = isLabeled.Count(l => l);
 
         var engine = Engine;
@@ -181,7 +198,298 @@ public class SemiSupervisedLaplacian<T> : TransformerBase<T, Matrix<T>, Matrix<T
         if (_selectedIndices is null)
             throw new InvalidOperationException("SemiSupervisedLaplacian has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, bool[] isLabeled, int n, int p)
+    {
+        double[] xMat = ArrayPool<double>.Shared.Rent(n * p);
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] dist = ArrayPool<double>.Shared.Rent(n * n);
+        double[] wMat = ArrayPool<double>.Shared.Rent(n * n);
+        double[] degrees = ArrayPool<double>.Shared.Rent(n);
+        double[] colCentered = ArrayPool<double>.Shared.Rent(n);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] rowOrder = ArrayPool<int>.Shared.Rent(n);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n * p; i++) xMat[i] = Unsafe.Add(ref dRef, i);
+                for (int r = 0; r < n; r++) yVals[r] = Unsafe.Add(ref tRef, r);
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n * p; i++) xMat[i] = Unsafe.Add(ref dRef, i);
+                for (int r = 0; r < n; r++) yVals[r] = Unsafe.Add(ref tRef, r);
+            }
+
+            Array.Clear(wMat, 0, n * n);
+            int k = Math.Min(_nNeighbors, n - 1);
+            if (k > 0)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    dist[i * n + i] = double.PositiveInfinity;
+                    int offI = i * p;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        int offJ = j * p;
+                        double sq = 0.0;
+                        for (int c = 0; c < p; c++)
+                        {
+                            double d = xMat[offI + c] - xMat[offJ + c];
+                            sq += d * d;
+                        }
+                        double eucl = Math.Sqrt(sq);
+                        dist[i * n + j] = eucl;
+                        dist[j * n + i] = eucl;
+                    }
+                }
+
+                // Process rows in ascending order i = 0..n-1 so higher-indexed row overwrites symmetrically
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * n;
+                    for (int j = 0; j < n; j++) rowOrder[j] = j;
+                    Array.Sort(rowOrder, 0, n, Comparer<int>.Create((a, b) =>
+                    {
+                        int cmp = dist[rowOff + a].CompareTo(dist[rowOff + b]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    }));
+
+                    double sigma = dist[rowOff + rowOrder[k - 1]] + 1e-10;
+                    double denom = 2.0 * sigma * sigma;
+                    for (int m = 0; m < k; m++)
+                    {
+                        int nb = rowOrder[m];
+                        double d = dist[rowOff + nb];
+                        double wt = Math.Exp(-(d * d) / denom);
+                        wMat[rowOff + nb] = wt;
+                        wMat[nb * n + i] = wt;
+                    }
+                }
+            }
+
+            double totalDegree = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double deg = 0.0;
+                int rowOff = i * n;
+                for (int j = 0; j < n; j++) deg += wMat[rowOff + j];
+                degrees[i] = deg;
+                totalDegree += deg;
+            }
+
+            // Labeled target stats
+            int nLabeled = 0;
+            double yLabMean = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                if (isLabeled[r]) { nLabeled++; yLabMean += yVals[r]; }
+            }
+            if (nLabeled > 0) yLabMean /= nLabeled;
+            double yLabVar = 0.0;
+            double yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                if (isLabeled[r])
+                {
+                    double dy = yVals[r] - yLabMean;
+                    yLabVar += dy * dy;
+                    double ady = Math.Abs(dy);
+                    if (ady > yMaxAbs) yMaxAbs = ady;
+                }
+            }
+            double yNormScaled = 0.0;
+            if (yMaxAbs > 0.0)
+            {
+                double syyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    if (isLabeled[r])
+                    {
+                        double ys = (yVals[r] - yLabMean) / yMaxAbs;
+                        syyScaled += ys * ys;
+                    }
+                }
+                yNormScaled = Math.Sqrt(syyScaled);
+            }
+
+            double invTotalDeg = 1.0 / (totalDegree + 1e-10);
+            for (int j = 0; j < p; j++)
+            {
+                // Unsupervised Laplacian score
+                double fBarNum = 0.0;
+                for (int r = 0; r < n; r++) fBarNum += xMat[r * p + j] * degrees[r];
+                double fBar = fBarNum * invTotalDeg;
+
+                double fDf = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double c = xMat[r * p + j] - fBar;
+                    colCentered[r] = c;
+                    fDf += c * c * degrees[r];
+                }
+
+                double lapScore = 0.0;
+                if (fDf >= 1e-10)
+                {
+                    double fWf = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double cr = colCentered[r];
+                        int wOff = r * n;
+                        double sumW = 0.0;
+                        for (int c = 0; c < n; c++)
+                        {
+                            double wrc = wMat[wOff + c];
+                            if (wrc != 0.0) sumW += wrc * colCentered[c];
+                        }
+                        fWf += cr * sumW;
+                    }
+                    lapScore = (fDf - fWf) / fDf;
+                }
+
+                // Supervised score on labeled rows
+                double supScore = 0.0;
+                if (nLabeled > 0 && yLabVar > 1e-10 && yMaxAbs > 0.0 && yNormScaled > 0.0)
+                {
+                    double xLabMean = 0.0;
+                    for (int r = 0; r < n; r++) if (isLabeled[r]) xLabMean += xMat[r * p + j];
+                    xLabMean /= nLabeled;
+                    double xLabVar = 0.0;
+                    double xMaxAbs = 0.0;
+                    for (int r = 0; r < n; r++)
+                    {
+                        if (isLabeled[r])
+                        {
+                            double dx = xMat[r * p + j] - xLabMean;
+                            xLabVar += dx * dx;
+                            double adx = Math.Abs(dx);
+                            if (adx > xMaxAbs) xMaxAbs = adx;
+                        }
+                    }
+                    if (xLabVar > 1e-10 && xMaxAbs > 0.0)
+                    {
+                        double sxxScaled = 0.0, sxyScaled = 0.0;
+                        for (int r = 0; r < n; r++)
+                        {
+                            if (isLabeled[r])
+                            {
+                                double xs = (xMat[r * p + j] - xLabMean) / xMaxAbs;
+                                double ys = (yVals[r] - yLabMean) / yMaxAbs;
+                                sxxScaled += xs * xs;
+                                sxyScaled += xs * ys;
+                            }
+                        }
+                        double denom = Math.Sqrt(sxxScaled) * yNormScaled;
+                        if (denom > 0.0) supScore = Math.Abs(sxyScaled / denom);
+                    }
+                }
+
+                scores[j] = supScore * _alpha + (1.0 - lapScore) * (1.0 - _alpha);
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = scores[j];
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref sRef, j) = (float)scores[j];
+            }
+            _featureScores = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = new int[p];
+            for (int j = 0; j < p; j++) order[j] = j;
+            Array.Sort(order, (a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            var selected = new int[numToSelect];
+            Array.Copy(order, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xMat);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(dist);
+            ArrayPool<double>.Shared.Return(wMat);
+            ArrayPool<double>.Shared.Return(degrees);
+            ArrayPool<double>.Shared.Return(colCentered);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(rowOrder);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

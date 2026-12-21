@@ -127,7 +127,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffCutSegmentation_Construction_Succeeds()
     {
-        var model = new DiffCutSegmentation<double>(Arch());
+        var model = new DiffCutSegmentation<double>(Arch(), options: new DiffCutSegmentationOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         Assert.NotNull(model);
         Assert.False(model.SupportsTraining);
         Assert.Throws<NotSupportedException>(
@@ -137,7 +137,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffCutSegmentation_Predict_ReturnsOutput()
     {
-        var model = new DiffCutSegmentation<double>(Arch());
+        var model = new DiffCutSegmentation<double>(Arch(), options: new DiffCutSegmentationOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -146,7 +146,7 @@ public class VideoDiffusionSegmentationIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DiffCutSegmentation_Dispose_DoesNotThrow()
     {
-        var model = new DiffCutSegmentation<double>(Arch());
+        var model = new DiffCutSegmentation<double>(Arch(), options: new DiffCutSegmentationOptions { ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

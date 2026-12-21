@@ -51,6 +51,13 @@ internal sealed record SamConfiguration
     /// <summary>The RepViT encoder's blocks (<see cref="SamEncoderKind.RepViT"/>).</summary>
     public RepViTConfiguration RepViT { get; init; } = new();
 
+    /// <summary>Open-Vocabulary SAM's CLIP backbone and SAM2CLIP neck (<see cref="SamEncoderKind.OvSamClip"/>).</summary>
+    public AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OvSamEncoderConfiguration OvSam { get; init; } = new();
+
+    /// <summary>Whether the decoder has SAM's IoU token and IoU head. Open-Vocabulary SAM's decoder (<c>with_iou=False</c>)
+    /// has neither: its first output token is the label token instead.</summary>
+    public bool IouPrediction { get; init; } = true;
+
     /// <summary>The prompt encoder and mask decoder variant (SAM's by default).</summary>
     public SamDecoderStyle DecoderStyle { get; init; } = SamDecoderStyle.Sam;
 
@@ -156,6 +163,7 @@ internal sealed class SamNetwork<T>
             SamEncoderKind.ViT or SamEncoderKind.PlainViT => new SamViTImageEncoder<T>(engine, Own, c),
             SamEncoderKind.TinyViT => new TinyViTImageEncoder<T>(engine, Own, c),
             SamEncoderKind.RepViT => new RepViTImageEncoder<T>(engine, Own, c),
+            SamEncoderKind.OvSamClip => new AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OvSamImageEncoder<T>(engine, Own, c),
             _ => throw new NotSupportedException($"Image encoder {c.Encoder} is not supported."),
         };
 
@@ -193,8 +201,11 @@ internal sealed class SamNetwork<T>
         Upscale2 = new TransposedConvolution2x2<T>(engine, Own, p / 4, p / 8);
         for (int i = 0; i < c.MaskTokens; i++) Hypernetworks.Add(new[] { Linear(p), Linear(p), Linear(p / 8) });
         var iou = new List<DenseLayer<T>>();
-        for (int i = 0; i < c.IouDepth - 1; i++) iou.Add(Linear(c.IouHidden));
-        iou.Add(Linear(c.MaskTokens));
+        if (c.IouPrediction)
+        {
+            for (int i = 0; i < c.IouDepth - 1; i++) iou.Add(Linear(c.IouHidden));
+            iou.Add(Linear(c.MaskTokens));
+        }
         IouHead = iou.ToArray();
         if (c.HighQuality)
         {
@@ -622,6 +633,17 @@ internal sealed class SamNetwork<T>
     public (Tensor<T> Logits, Tensor<T> Iou) DecodeMasks(Tensor<T> embedding, Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask,
         Tensor<T>? sparseValidity = null, bool allMasks = false)
     {
+        var (logits, iou, _) = DecodeMasksAndTokens(embedding, positional, sparse, dense, multimask, sparseValidity, allMasks);
+        return (logits, iou);
+    }
+
+    /// <summary>
+    /// <see cref="DecodeMasks"/>, also returning the two-way transformer's output tokens <c>[N, 1 + masks + prompts, p]</c>
+    /// (the first is the IoU token, or Open-Vocabulary SAM's label token). Without an IoU head the IoU predictions are 0.
+    /// </summary>
+    public (Tensor<T> Logits, Tensor<T> Iou, Tensor<T> Tokens) DecodeMasksAndTokens(Tensor<T> embedding, Tensor<T> positional, Tensor<T> sparse,
+        Tensor<T> dense, bool multimask, Tensor<T>? sparseValidity = null, bool allMasks = false)
+    {
         var c = Configuration;
         int n = sparse.Shape[0], p = c.PromptDim, g = c.Grid, hw = g * g, m = c.MaskTokens;
         if (sparseValidity is not null && (sparseValidity.Rank != 2 || sparseValidity.Shape[0] != n || sparseValidity.Shape[1] != sparse.Shape[1]))
@@ -711,10 +733,15 @@ internal sealed class SamNetwork<T>
             iou = IouHead[i].Forward(iou);
             if (i < IouHead.Length - 1) iou = Activation(iou);
         }
-        if (hq is not null && hqFeatures is not null) return HighQualityMasks(hq, hqFeatures, queries, up, masks, iou, multimask);
+        if (IouHead.Length == 0) iou = new Tensor<T>(new[] { n, m });
+        if (hq is not null && hqFeatures is not null)
+        {
+            var (hqLogits, hqIou) = HighQualityMasks(hq, hqFeatures, queries, up, masks, iou, multimask);
+            return (hqLogits, hqIou, queries);
+        }
         int first = multimask && !allMasks ? 1 : 0, count = allMasks ? m : multimask ? m - 1 : 1;
         return (_engine.TensorSlice(masks, new[] { 0, first, 0, 0 }, new[] { n, count, side, side }),
-            _engine.TensorSlice(iou, new[] { 0, first }, new[] { n, count }));
+            _engine.TensorSlice(iou, new[] { 0, first }, new[] { n, count }), queries);
     }
 
     /// <summary>
@@ -869,7 +896,7 @@ internal sealed class SamNetwork<T>
             Conv(MaskConv3, "prompt_encoder.mask_downscaling.6", new[] { p, c.MaskInChannels, 1, 1 });
         }
 
-        Values(IouToken, "mask_decoder.iou_token.weight", new[] { 1, p });
+        Values(IouToken, c.IouPrediction ? "mask_decoder.iou_token.weight" : "mask_decoder.label_token.weight", new[] { 1, p });
         Values(MaskTokenTable, "mask_decoder.mask_tokens.weight", new[] { c.MaskTokens, p });
         for (int i = 0; i < TwoWayBlocks.Count; i++)
         {
@@ -979,8 +1006,16 @@ internal sealed class SamNetwork<T>
                 return values;
             }
             if (name.Contains("pos_embed") || name.Contains("rel_pos") || name.Contains("attention_biases")) return values;
+            if (shape.Length == 1 && (name.EndsWith(".weight", StringComparison.Ordinal) || name.EndsWith(".running_var", StringComparison.Ordinal)))
+            {
+                // Any other one-dimensional weight is a normalization's scale (OVSAM's CLIP BatchNorms, bn1..bn3).
+                Fill(1.0);
+                return values;
+            }
+            if (shape.Length == 1 && name.EndsWith(".running_mean", StringComparison.Ordinal)) return values;
             if (name.Contains("embed.weight") || name.Contains("embeddings.") || name.Contains("embeddings.weight") || name.Contains("invalid_points")
-                || name.Contains(".iou_token.") || name.Contains(".mask_tokens.") || name.Contains(".hf_token.") || name.Contains("gaussian_matrix"))
+                || name.Contains(".iou_token.") || name.Contains(".label_token.") || name.Contains(".mask_tokens.") || name.Contains(".hf_token.")
+                || name.Contains("gaussian_matrix"))
             {
                 for (int i = 0; i < count; i++) values[i] = Normal();
                 return values;

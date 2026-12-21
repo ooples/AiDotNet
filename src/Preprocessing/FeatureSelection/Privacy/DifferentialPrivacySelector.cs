@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -117,6 +123,17 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
 
         int numToSelect = Math.Min(_nFeaturesToSelect, p);
         _noiseScale = NoiseScaleFor(_epsilon, numToSelect, n, _featureBound, _targetBound);
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            _selectedIndices = FitCpuFast(data, target, n, p, numToSelect, _noiseScale, rand);
+            IsFitted = true;
+            return;
+        }
+
         _selectedIndices = PrivateTopK(data, target, numToSelect, _noiseScale, _featureBound, _targetBound, rand);
 
         IsFitted = true;
@@ -208,7 +225,174 @@ public class DifferentialPrivacySelector<T> : TransformerBase<T, Matrix<T>, Matr
         if (_selectedIndices is null)
             throw new InvalidOperationException("DifferentialPrivacySelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private int[] FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p, int k, double scale, Random rand)
+    {
+        if (p == 0 || k == 0)
+            return Array.Empty<int>();
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] yClip = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        double[] sumX = ArrayPool<double>.Shared.Rent(p);
+        double[] sumXY = ArrayPool<double>.Shared.Rent(p);
+        double[] noisy = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            double yBound = _targetBound;
+            double negYBound = -yBound;
+            double xBound = _featureBound;
+            double negXBound = -xBound;
+
+            double sumY = 0.0;
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    double yv = ySpan[i];
+                    if (yv < negYBound) yv = negYBound;
+                    else if (yv > yBound) yv = yBound;
+                    yClip[i] = yv;
+                    sumY += yv;
+                }
+            }
+            else
+            {
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    double yv = ySpan[i];
+                    if (yv < negYBound) yv = negYBound;
+                    else if (yv > yBound) yv = yBound;
+                    yClip[i] = yv;
+                    sumY += yv;
+                }
+            }
+
+            Array.Clear(sumX, 0, p);
+            Array.Clear(sumXY, 0, p);
+
+            if (isDouble)
+            {
+                ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+                ref double srcRef = ref MemoryMarshal.GetReference(src);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double yi = yClip[i];
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xv = Unsafe.Add(ref srcRef, row + j);
+                        if (xv < negXBound) xv = negXBound;
+                        else if (xv > xBound) xv = xBound;
+                        sumX[j] += xv;
+                        sumXY[j] += xv * yi;
+                    }
+                }
+            }
+            else
+            {
+                ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+                ref float srcRef = ref MemoryMarshal.GetReference(src);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double yi = yClip[i];
+                    for (int j = 0; j < p; j++)
+                    {
+                        double xv = Unsafe.Add(ref srcRef, row + j);
+                        if (xv < negXBound) xv = negXBound;
+                        else if (xv > xBound) xv = xBound;
+                        sumX[j] += xv;
+                        sumXY[j] += xv * yi;
+                    }
+                }
+            }
+
+            double invN = n > 0 ? 1.0 / n : 0.0;
+            double meanY = sumY * invN;
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                double utility = Math.Abs(sumXY[j] * invN - (sumX[j] * invN) * meanY);
+                double gumbel = -Math.Log(-Math.Log(rand.NextDouble()));
+                noisy[j] = utility + scale * gumbel;
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = noisy[i2].CompareTo(noisy[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            var selected = new int[k];
+            for (int idx = 0; idx < k; idx++) selected[idx] = order[idx];
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yClip);
+            ArrayPool<double>.Shared.Return(sumX);
+            ArrayPool<double>.Shared.Return(sumXY);
+            ArrayPool<double>.Shared.Return(noisy);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

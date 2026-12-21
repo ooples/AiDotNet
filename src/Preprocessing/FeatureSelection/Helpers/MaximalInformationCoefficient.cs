@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing.FeatureSelection.Helpers;
@@ -50,6 +55,14 @@ internal static class MaximalInformationCoefficient
         int p = x.Shape[1];
         if (p == 0)
             return new Tensor<T>(new[] { 0 });
+
+        if (engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ScoresCpuFast<T>(x, y, n, p, alpha, c);
+        }
 
         var yColumn = engine.Reshape(y, new[] { n });
         var yOrder = PreprocessingTensorOps.StableOrder(yColumn, descending: false);
@@ -341,5 +354,339 @@ internal static class MaximalInformationCoefficient
         var safeTotal = engine.TensorMax(total, one);
         var logRatio = engine.TensorSubtract(engine.TensorLog(engine.TensorMax(counts, one)), engine.TensorLog(safeTotal));
         return engine.TensorNegate(engine.TensorMultiply(engine.TensorDivide(counts, safeTotal), logRatio));
+    }
+
+    private static Tensor<T> ScoresCpuFast<T>(Tensor<T> x, Tensor<T> y, int n, int p, double alpha, double c)
+    {
+        var result = new Tensor<T>(new[] { p });
+        if (n == 0)
+            return result;
+
+        bool isDouble = typeof(T) == typeof(double);
+        double budget = alpha > 0.0 && alpha <= 1.0 ? Math.Max(Math.Pow(n, alpha), 4.0) : Math.Min(alpha, n);
+        int rows = Math.Max((int)Math.Floor(budget / 2.0), 2) - 1;
+
+        double[] logTable = ArrayPool<double>.Shared.Rent(n + 1);
+        double[] colVals = ArrayPool<double>.Shared.Rent(n);
+        int[] yOrder = ArrayPool<int>.Shared.Rent(n);
+        int[] yGroups = ArrayPool<int>.Shared.Rent(n);
+        int[] xOrder = ArrayPool<int>.Shared.Rent(n);
+        int[] xGroups = ArrayPool<int>.Shared.Rent(n);
+        int[] temp = ArrayPool<int>.Shared.Rent(n);
+        int[] qMap = ArrayPool<int>.Shared.Rent(n);
+        int[] qMapped = ArrayPool<int>.Shared.Rent(n);
+        int[] tilde = ArrayPool<int>.Shared.Rent(n);
+        int[] pMap = ArrayPool<int>.Shared.Rent(n);
+        int[] pMap2 = ArrayPool<int>.Shared.Rent(n);
+        try
+        {
+            logTable[0] = 0.0;
+            for (int k = 1; k <= n; k++)
+                logTable[k] = Math.Log(k);
+
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ys = Unsafe.As<Tensor<double>>(y).AsSpan();
+                for (int i = 0; i < n; i++) { colVals[i] = ys[i]; yOrder[i] = i; }
+            }
+            else
+            {
+                ReadOnlySpan<float> ys = Unsafe.As<Tensor<float>>(y).AsSpan();
+                for (int i = 0; i < n; i++) { colVals[i] = ys[i]; yOrder[i] = i; }
+            }
+            SortAndBuildTieGroups(colVals, yOrder, yGroups, n);
+
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Tensor<double>>(x).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Tensor<float>>(x).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            Span<double> dstD = isDouble ? Unsafe.As<Tensor<double>>(result).AsWritableSpan() : default;
+            Span<float> dstF = !isDouble ? Unsafe.As<Tensor<float>>(result).AsWritableSpan() : default;
+
+            for (int j = 0; j < p; j++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    colVals[i] = isDouble ? Unsafe.Add(ref xRefD, i * p + j) : Unsafe.Add(ref xRefF, i * p + j);
+                    xOrder[i] = i;
+                }
+                SortAndBuildTieGroups(colVals, xOrder, xGroups, n);
+
+                double bestMic = 0.0;
+                for (int ri = 0; ri < rows; ri++)
+                {
+                    int yParts = ri + 2;
+                    int columnsMax = (int)Math.Floor(budget / yParts) - 1;
+                    if (columnsMax < 1) continue;
+                    int clumps = Math.Max((int)(c * (columnsMax + 1)), 1);
+
+                    // x vs y
+                    int qCount = EquipartitionYAxisFast(yGroups, n, yParts, qMap);
+                    for (int k = 0; k < n; k++) temp[yOrder[k]] = qMap[k];
+                    for (int k = 0; k < n; k++) qMapped[k] = temp[xOrder[k]];
+                    int pCount = GetSuperclumpsPartitionFast(xGroups, n, clumps, qMapped, tilde, pMap, pMap2, out int[] activePMap);
+                    double s1 = OptimizeXAxisMaxFast(n, qMapped, qCount, activePMap, pCount, columnsMax + 1, logTable);
+                    if (s1 > bestMic) bestMic = s1;
+
+                    // y vs x
+                    qCount = EquipartitionYAxisFast(xGroups, n, yParts, qMap);
+                    for (int k = 0; k < n; k++) temp[xOrder[k]] = qMap[k];
+                    for (int k = 0; k < n; k++) qMapped[k] = temp[yOrder[k]];
+                    pCount = GetSuperclumpsPartitionFast(yGroups, n, clumps, qMapped, tilde, pMap, pMap2, out activePMap);
+                    double s2 = OptimizeXAxisMaxFast(n, qMapped, qCount, activePMap, pCount, columnsMax + 1, logTable);
+                    if (s2 > bestMic) bestMic = s2;
+                }
+
+                if (isDouble) dstD[j] = bestMic;
+                else dstF[j] = (float)bestMic;
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(logTable);
+            ArrayPool<double>.Shared.Return(colVals);
+            ArrayPool<int>.Shared.Return(yOrder);
+            ArrayPool<int>.Shared.Return(yGroups);
+            ArrayPool<int>.Shared.Return(xOrder);
+            ArrayPool<int>.Shared.Return(xGroups);
+            ArrayPool<int>.Shared.Return(temp);
+            ArrayPool<int>.Shared.Return(qMap);
+            ArrayPool<int>.Shared.Return(qMapped);
+            ArrayPool<int>.Shared.Return(tilde);
+            ArrayPool<int>.Shared.Return(pMap);
+            ArrayPool<int>.Shared.Return(pMap2);
+        }
+
+        return result;
+    }
+
+    private static void SortAndBuildTieGroups(double[] vals, int[] order, int[] groups, int n)
+    {
+        Array.Sort(order, 0, n, Comparer<int>.Create((a, b) =>
+        {
+            int cmp = vals[a].CompareTo(vals[b]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }));
+        groups[0] = 0;
+        double prev = vals[order[0]];
+        for (int i = 1; i < n; i++)
+        {
+            double cur = vals[order[i]];
+            groups[i] = cur == prev ? groups[i - 1] : i;
+            prev = cur;
+        }
+    }
+
+    private static int EquipartitionYAxisFast(int[] groups, int n, int y, int[] map)
+    {
+        double rowSize = (double)n / y;
+        int i = 0;
+        int h = 0;
+        int current = 0;
+        while (i < n)
+        {
+            int s = 1;
+            int g0 = groups[i];
+            for (int j = i + 1; j < n && groups[j] == g0; j++)
+                s++;
+
+            double withRun = Math.Abs((double)h + s - rowSize);
+            double without = Math.Abs((double)h - rowSize);
+            if (h != 0 && withRun >= without)
+            {
+                current++;
+                h = 0;
+                rowSize = (double)(n - i) / (y - current);
+            }
+
+            for (int j = 0; j < s; j++)
+                map[i + j] = current;
+            i += s;
+            h += s;
+        }
+
+        return current + 1;
+    }
+
+    private static int GetSuperclumpsPartitionFast(
+        int[] xGroups, int n, int maxClumps, int[] qMap,
+        int[] tilde, int[] pMap, int[] pMap2, out int[] activeMap)
+    {
+        Array.Copy(qMap, 0, tilde, 0, n);
+        int label = -1;
+        int i = 0;
+        while (i < n)
+        {
+            int s = 1;
+            bool mixed = false;
+            int gx = xGroups[i];
+            int ti = tilde[i];
+            for (int j = i + 1; j < n && xGroups[j] == gx; j++)
+            {
+                if (ti != tilde[j]) mixed = true;
+                s++;
+            }
+            if (s > 1 && mixed)
+            {
+                for (int j = 0; j < s; j++) tilde[i + j] = label;
+                label--;
+            }
+            i += s;
+        }
+
+        int clump = 0;
+        pMap[0] = 0;
+        for (int j = 1; j < n; j++)
+        {
+            if (tilde[j] != tilde[j - 1]) clump++;
+            pMap[j] = clump;
+        }
+
+        int pCount = clump + 1;
+        if (pCount > maxClumps)
+        {
+            pCount = EquipartitionYAxisFast(pMap, n, maxClumps, pMap2);
+            activeMap = pMap2;
+        }
+        else
+        {
+            activeMap = pMap;
+        }
+        return pCount;
+    }
+
+    private static double OptimizeXAxisMaxFast(
+        int n, int[] qMap, int q, int[] pMap, int p, int maxColumns, double[] logTable)
+    {
+        int width = maxColumns - 1;
+        if (width <= 0 || p <= 1 || q <= 1)
+            return 0.0;
+
+        int qp = q * p;
+        int pp = p * p;
+        int[] cumhist = ArrayPool<int>.Shared.Rent(qp);
+        int[] cum = ArrayPool<int>.Shared.Rent(p);
+        double[] hp2q = ArrayPool<double>.Shared.Rent(pp);
+        double[] level = ArrayPool<double>.Shared.Rent(p);
+        double[] nextLevel = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(cumhist, 0, qp);
+            Array.Clear(cum, 0, p);
+            for (int k = 0; k < n; k++)
+                cumhist[qMap[k] * p + pMap[k]]++;
+
+            for (int r = 0; r < q; r++)
+            {
+                int rowOff = r * p;
+                int running = 0;
+                for (int t = 0; t < p; t++)
+                {
+                    running += cumhist[rowOff + t];
+                    cumhist[rowOff + t] = running;
+                    cum[t] += running;
+                }
+            }
+
+            double logN = logTable[n];
+            double invN = 1.0 / n;
+            double hq = 0.0;
+            for (int r = 0; r < q; r++)
+            {
+                int rt = cumhist[r * p + (p - 1)];
+                if (rt > 0) hq -= (rt * invN) * (logTable[rt] - logN);
+            }
+
+            // Compute level 2 and hp2q[s, t] for s <= t in one pass
+            for (int t = 0; t < p; t++)
+            {
+                int cT = cum[t];
+                double invCT = cT > 0 ? 1.0 / cT : 1.0;
+                double logCT = cT > 0 ? logTable[cT] : 0.0;
+                double bestT = double.NegativeInfinity;
+
+                for (int s = 0; s <= t; s++)
+                {
+                    int cS = cum[s];
+                    int cDiff = cT - cS;
+                    double hp3 = 0.0;
+                    if (cS > 0) hp3 -= (cS * invCT) * (logTable[cS] - logCT);
+                    if (cDiff > 0) hp3 -= (cDiff * invCT) * (logTable[cDiff] - logCT);
+
+                    double invCDiff = cDiff > 0 ? 1.0 / cDiff : 1.0;
+                    double logCDiff = cDiff > 0 ? logTable[cDiff] : 0.0;
+
+                    double hp3qVal = 0.0;
+                    double hp2qVal = 0.0;
+                    for (int r = 0; r < q; r++)
+                    {
+                        int rowOff = r * p;
+                        int aS = cumhist[rowOff + s];
+                        int aT = cumhist[rowOff + t];
+                        int diff = aT - aS;
+                        if (aS > 0) hp3qVal -= (aS * invCT) * (logTable[aS] - logCT);
+                        if (diff > 0)
+                        {
+                            double logDiff = logTable[diff];
+                            hp3qVal -= (diff * invCT) * (logDiff - logCT);
+                            hp2qVal -= (diff * invCDiff) * (logDiff - logCDiff);
+                        }
+                    }
+
+                    hp2q[s * p + t] = hp2qVal;
+                    double val = hp3 - hp3qVal;
+                    if (val > bestT) bestT = val;
+                }
+
+                level[t] = hq + bestT;
+            }
+
+            double logQ = logTable[q];
+            double bestNorm = level[p - 1] / (logTable[2] < logQ ? logTable[2] : logQ);
+            double lastVal = level[p - 1];
+
+            int lastLevel = Math.Min(maxColumns, p);
+            for (int l = 3; l <= lastLevel; l++)
+            {
+                int first = l - 2;
+                for (int t = first; t < p; t++)
+                {
+                    int cT = cum[t];
+                    double invCT = 1.0 / cT;
+                    double bestT = double.NegativeInfinity;
+                    for (int s = first; s <= t; s++)
+                    {
+                        int cS = cum[s];
+                        double cand = (cS * invCT) * (level[s] - hq) - ((cT - cS) * invCT) * hp2q[s * p + t];
+                        if (cand > bestT) bestT = cand;
+                    }
+                    nextLevel[t] = hq + bestT;
+                }
+
+                for (int t = first; t < p; t++) level[t] = nextLevel[t];
+                lastVal = level[p - 1];
+                double normDen = logTable[l] < logQ ? logTable[l] : logQ;
+                double sc = lastVal / normDen;
+                if (sc > bestNorm) bestNorm = sc;
+            }
+
+            for (int l = lastLevel + 1; l <= maxColumns; l++)
+            {
+                double normDen = logTable[l] < logQ ? logTable[l] : logQ;
+                double sc = lastVal / normDen;
+                if (sc > bestNorm) bestNorm = sc;
+            }
+
+            return bestNorm;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(cumhist);
+            ArrayPool<int>.Shared.Return(cum);
+            ArrayPool<double>.Shared.Return(hp2q);
+            ArrayPool<double>.Shared.Return(level);
+            ArrayPool<double>.Shared.Return(nextLevel);
+        }
     }
 }
