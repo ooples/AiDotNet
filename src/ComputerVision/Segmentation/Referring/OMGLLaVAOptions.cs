@@ -133,12 +133,20 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), when
+    /// <see cref="SegBackboneDepths"/> is not four positive stage depths, or when a size, width or depth is not positive.
     /// </exception>
     public void Validate()
     {
         ValidateSegmentationCore();
         ValidateTextQuerySettings();
         ValidateMaskThreshold();
+        if (SegBackboneDepths is null || SegBackboneDepths.Length != 4 || SegBackboneDepths.Any(depth => depth <= 0))
+            throw new ArgumentException("Specify exactly four positive backbone stage depths.", nameof(SegBackboneDepths));
+        if (ImageSize <= 0 || SegBackboneWidth <= 0 || SegHiddenDimension <= 0 || SegQueries <= 0 || SegDecoderLayers <= 0
+            || SegFeedForwardDimension <= 0 || SegPixelDecoderLayers <= 0 || SegPixelDecoderFeedForwardDimension <= 0
+            || PerceptionClasses <= 0 || LlmVocabSize <= 0 || LlmHidden <= 0 || LlmLayers <= 0 || LlmHeads <= 0
+            || LlmKeyValueHeads <= 0 || LlmIntermediate <= 0)
+            throw new ArgumentException("Every OMG-LLaVA size, width, depth and head count must be positive.");
     }
 }

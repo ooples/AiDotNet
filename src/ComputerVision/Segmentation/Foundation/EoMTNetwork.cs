@@ -211,6 +211,8 @@ internal sealed class EoMTNetwork<T>
 
         var predictions = new List<EoMTPrediction<T>>();
         int firstQueryBlock = c.Depth - c.QueryBlocks;
+        // One fallback source for the whole pass, so the query blocks do not each replay the same draws.
+        Random maskRandom = random ?? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0);
         for (int i = 0; i < Blocks.Count; i++)
         {
             if (i == firstQueryBlock)
@@ -220,7 +222,7 @@ internal sealed class EoMTNetwork<T>
             {
                 var prediction = Predict(Rows(FinalNorm, x), gh, gw);
                 predictions.Add(prediction);
-                blocked = AttentionMask(prediction.MaskLogits, x.Shape[1], gh, gw, maskProbabilities[i - firstQueryBlock], random ?? new Random(0));
+                blocked = AttentionMask(prediction.MaskLogits, x.Shape[1], gh, gw, maskProbabilities[i - firstQueryBlock], maskRandom);
             }
             x = Run(Blocks[i], x, blocked);
         }
