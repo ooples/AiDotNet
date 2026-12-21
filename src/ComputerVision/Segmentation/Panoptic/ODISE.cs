@@ -118,6 +118,9 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>, ITrainingObj
     private readonly IVisualEncoder<T> _clipImageEncoder;
     // Native layers end with the learnable diffusion-classifier logit scale; the decoder ends before it.
     private int _headLayerEnd;
+    // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
+    // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
+    private readonly ILossFunction<T>? _lossFunction;
     // True when no loss function was given: training uses Mask2Former's Hungarian set-prediction loss.
     private readonly bool _usesSetPredictionLoss;
     private readonly int _numQueries;
@@ -172,6 +175,7 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>, ITrainingObj
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
         _hasUserSuppliedOptimizer = optimizer is not null;
+        _lossFunction = lossFunction;
         _usesSetPredictionLoss = lossFunction is null;
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         _clipImageEncoder = clipImageEncoder ?? throw new ArgumentNullException(nameof(clipImageEncoder));
