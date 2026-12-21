@@ -40,12 +40,19 @@ public class MaskQueryTransformerArchitectureTests
     // includes the denoising label embedding label_enc (80 x 256).
     private const long MaskDinoR50Official = 52_111_124;
 
-    // UNINEXT's visual network at R50 (900 queries, 6 decoder layers, per-layer box heads), 80 classes.
-    private const long UninextR50Visual = 48_248_748;
+    // UNINEXT image_joint_r50 without its BERT tower, 80 classes: MasterBin-IIAU/UNINEXT's DDETRSegmUniDN counts
+    // 57,522,016 (backbone 23,508,032, input_proj 5,639,168, VL fusion 6,303,744, encoder 7,693,056, decoder 9,472,256,
+    // six VL_Align 1,185,804, seven box MLPs 928,284, controller 175,017, CondInst mask head 1,922,376, ...) less the
+    // IoU branch (1,542) and the two FeatureResizers (197,376 each: transformer.resizer only scales a zeroed tensor, and
+    // the denoising label encoder is not trained here).
+    private const long UninextR50Visual = 57_125_722;
 
     // MQ-Former with its default Swin-B (window 12) and Mask DINO's segmentation encoder and decoder (with its denoising
-    // label embedding, 133 x 256) plus 100 learnable queries, 133 classes (no CLIP text tower).
-    private const long MqFormerSwinB = 112_685_841;
+    // label embedding, 133 x 256) plus 100 learnable queries; its text-space class head (class_embed 256 x 512 into
+    // CLIP-B's text space, bias-free, and logit_scale) replaces Mask DINO's 133-way linear head:
+    // 112,685,841 - (256 * 133 + 133) + (256 * 512 + 1). MQ-Former releases no code, so the count is Mask DINO's
+    // reference count with that head (the frozen CLIP text tower excluded).
+    private const long MqFormerSwinB = 112_782_733;
 
     // UniVS R50: Mask2Former R50 with 200 queries (HuggingFace Mask2FormerForUniversalSegmentation), 80 classes.
     private const long UniVsR50 = 44_074_577;
@@ -86,6 +93,18 @@ public class MaskQueryTransformerArchitectureTests
         => new(TinyPixel(backbone, 1), DecoderLayers: 2, DecoderFeedForward: 32, DecoderHeads: 4, DecoderPoints: 2,
             SelectedQueries: selected, LearnableQueries: learnable, Classes: Classes, PerLayerBoxHeads: perLayerBoxHeads,
             DenoisingQueries: perLayerBoxHeads ? 0 : 4, LookForwardTwice: !perLayerBoxHeads, MaskBoxInitialization: !perLayerBoxHeads);
+
+    /// <summary>A tiny UNINEXT: width 32 (CondInst's mask branch narrows to D / 32), 16-wide prompts, 4 fusion heads.</summary>
+    private static MaskDinoNetworkConfiguration TinyUninext(int textDim = 16)
+    {
+        var tiny = TinyMaskDino(TinyResNet(), 6, 0, true);
+        return tiny with
+        {
+            Pixel = tiny.Pixel with { Dim = 32, MaskFeaturePyramid = false },
+            LookForwardTwice = true,
+            Uninext = new UninextHeadConfiguration(textDim, 32, 4),
+        };
+    }
 
     private static Tensor<double> Image(int seed)
     {
@@ -181,20 +200,248 @@ public class MaskQueryTransformerArchitectureTests
     [Fact]
     public void UNINEXT_TinyConfiguration_CountShapeAndTraining()
     {
-        var configuration = TinyMaskDino(TinyResNet(), 6, 0, true);
+        var configuration = TinyUninext();
         var model = new UNINEXT<double>(Arch(), options: new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7 });
         AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
     }
 
     [Fact]
+    public void UNINEXT_TextEncoderPrompts_TrainAndSegmentFromExpression()
+    {
+        var configuration = TinyUninext();
+        var encoder = new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16);
+        var model = new UNINEXT<double>(Arch(), encoder, null, null, new UNINEXTOptions
+        {
+            NumClasses = Classes, ClassNames = new[] { "left", "right", "bottom" }, ArchitectureOverride = configuration, Seed = 7,
+        });
+        Assert.Equal(Classes, encoder.EncodeCount);
+        AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
+
+        var image = Image(5);
+        var first = model.SegmentFromExpression(image, "the object on the left");
+        var second = model.SegmentFromExpression(image, "the band along the bottom");
+        Assert.Equal(new[] { 1, Size, Size }, first.Masks.Shape.ToArray());
+        Assert.Equal("the object on the left", first.TextResponse);
+        Assert.True(first.Masks.ToArray().Zip(second.Masks.ToArray(), (a, b) => a != b).Any() || first.Confidence != second.Confidence,
+            "The referred mask ignored the expression.");
+        Assert.Equal(first.Masks.ToArray(), model.SegmentFromExpression(image, "the object on the left").Masks.ToArray());
+    }
+
+    [Fact]
+    public void UNINEXT_SegmentFromExpression_NeedsATextEncoder()
+    {
+        var model = new UNINEXT<double>(Arch(), options: new UNINEXTOptions { NumClasses = Classes, ArchitectureOverride = TinyUninext(), Seed = 7 });
+        Assert.Throws<InvalidOperationException>(() => model.SegmentFromExpression(Image(5), "anything"));
+    }
+
+    // ---- UNINEXT components against MasterBin-IIAU/UNINEXT (tools/reference-data/uninext_reference.py) ----
+
+    private static JsonElement UninextFixture()
+    {
+        const string name = "uninext_reference.json";
+        string relative = Path.Combine("ComputerVision", "ReferenceData", name);
+        string path = Path.Combine(AppContext.BaseDirectory, relative);
+        if (!File.Exists(path))
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+            path = Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+        }
+        return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
+    }
+
+    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+    private static Tensor<double> Values(JsonElement e, params int[] shape) => new(shape, new Vector<double>(Values(e)));
+
+    /// <summary>Writes a torch <c>weight [out, in]</c> (and bias) into a dense layer, bias-free layers included.</summary>
+    private static void LoadLinear(DenseLayer<double> layer, int inputs, int outputs, double[] weight, double[]? bias)
+    {
+        using (new NoGradScope<double>())
+            layer.Forward(new Tensor<double>(new[] { 1, inputs }));
+        var w = layer.GetWeights();
+        for (int o = 0; o < outputs; o++)
+            for (int i = 0; i < inputs; i++) w[i * outputs + o] = weight[o * inputs + i];
+        AiDotNetEngine.Current.InvalidatePersistentTensor(w);
+        if (bias is null) return;
+        var b = layer.GetBiases();
+        for (int o = 0; o < outputs; o++) b[o] = bias[o];
+        AiDotNetEngine.Current.InvalidatePersistentTensor(b);
+    }
+
+    private static void AssertClose(double[] expected, Tensor<double> actual, double tolerance, string what)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance * Math.Max(1, Math.Abs(expected[i])), $"{what}[{i}]: {expected[i]} vs {actual[i]}");
+    }
+
+    [Fact]
+    public void UninextFusionBlock_MatchesTheReferenceBiAttentionBlock()
+    {
+        var f = UninextFixture().GetProperty("fusion");
+        int b = f.GetProperty("batch").GetInt32(), s = f.GetProperty("visual_tokens").GetInt32(), dv = f.GetProperty("visual_dim").GetInt32();
+        int l = f.GetProperty("text_tokens").GetInt32(), dl = f.GetProperty("text_dim").GetInt32(), e = f.GetProperty("embed_dim").GetInt32();
+        var w = f.GetProperty("weights");
+        double[] W(string name) => Values(w.GetProperty(name));
+        var engine = AiDotNetEngine.Current;
+        var block = new BiAttentionFusionBlock<double>(engine, new List<LayerBase<double>>(), dv, dl, e, f.GetProperty("heads").GetInt32());
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.LayerNorm(engine, block.VisualNorm, W("layer_norm_v.weight"), W("layer_norm_v.bias"));
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.LayerNorm(engine, block.TextNorm, W("layer_norm_l.weight"), W("layer_norm_l.bias"));
+        LoadLinear(block.VisualQuery, dv, e, W("attn.v_proj.weight"), W("attn.v_proj.bias"));
+        LoadLinear(block.TextKey, dl, e, W("attn.l_proj.weight"), W("attn.l_proj.bias"));
+        LoadLinear(block.VisualValue, dv, e, W("attn.values_v_proj.weight"), W("attn.values_v_proj.bias"));
+        LoadLinear(block.TextValue, dl, e, W("attn.values_l_proj.weight"), W("attn.values_l_proj.bias"));
+        LoadLinear(block.VisualOutput, e, dv, W("attn.out_v_proj.weight"), W("attn.out_v_proj.bias"));
+        LoadLinear(block.TextOutput, e, dl, W("attn.out_l_proj.weight"), W("attn.out_l_proj.bias"));
+        LoadLinear(block.VisualScale, 1, dv, W("gamma_v"), null);
+        LoadLinear(block.TextScale, 1, dl, W("gamma_l"), null);
+        using (new NoGradScope<double>())
+        {
+            var (visual, text) = block.Forward(Values(f.GetProperty("visual"), b, s, dv), Values(f.GetProperty("text"), b, l, dl));
+            AssertClose(Values(f.GetProperty("fused_visual")), visual, 1e-10, "fused visual");
+            AssertClose(Values(f.GetProperty("fused_text")), text, 1e-10, "fused text");
+        }
+
+        Assert.Equal(6_303_744, BiAttentionFusionBlock<double>.ParameterCount(256, 768, 2048));
+    }
+
+    [Fact]
+    public void UninextRetrievalHead_MatchesTheReferenceVlAlign()
+    {
+        var f = UninextFixture().GetProperty("retrieval");
+        int n = f.GetProperty("queries_count").GetInt32(), d = f.GetProperty("dim").GetInt32(), dl = f.GetProperty("text_dim").GetInt32();
+        var queries = Values(f.GetProperty("queries"));
+        int b = queries.Length / (n * d), l = Values(f.GetProperty("prompts")).Length / (b * dl);
+        var w = f.GetProperty("weights");
+        double[] W(string name) => Values(w.GetProperty(name));
+        var head = new PromptRetrievalHead<double>(AiDotNetEngine.Current, new List<ILayer<double>>(), d, dl);
+        LoadLinear(head.TextProjection, dl, d, W("dot_product_projection_text.weight"), W("dot_product_projection_text.bias"));
+        LoadLinear(head.PromptBias, dl, 1, W("bias_lang"), W("bias0"));
+        LoadLinear(head.LogScale, 1, 1, W("log_scale"), null);
+        using (new NoGradScope<double>())
+            AssertClose(Values(f.GetProperty("logits")), head.Forward(Values(f.GetProperty("queries"), b, n, d), Values(f.GetProperty("prompts"), b, l, dl)),
+                1e-10, "retrieval logits");
+        Assert.Equal(197_634, PromptRetrievalHead<double>.ParameterCount(256, 768));
+    }
+
+    [Fact]
+    public void UninextCondInstMaskHead_MatchesTheReferenceDynamicMaskHead()
+    {
+        var f = UninextFixture().GetProperty("condinst");
+        int dim = f.GetProperty("dim").GetInt32(), q = f.GetProperty("queries").GetInt32(), image = f.GetProperty("image").GetInt32();
+        var w = f.GetProperty("weights");
+        var head = new CondInstMaskHead<double>(AiDotNetEngine.Current, new List<LayerBase<double>>(), dim);
+        foreach (var (conv, name) in new[] { (head.Lay3, "lay3"), (head.Lay4, "lay4"), (head.Lay5, "jia_dcn"), (head.Lay1, "lay1"), (head.Lay2, "lay2") })
+            conv.SetParameters(new Vector<double>(Values(w.GetProperty(name + ".weight")).Concat(Values(w.GetProperty(name + ".bias"))).ToArray()));
+        int b = Values(f.GetProperty("centers")).Length / (q * 2);
+        using (new NoGradScope<double>())
+        {
+            var features = head.Features(Values(f.GetProperty("stride32"), b, dim, image / 32, image / 32),
+                Values(f.GetProperty("stride16"), b, dim, image / 16, image / 16), Values(f.GetProperty("stride8"), b, dim, image / 8, image / 8));
+            AssertClose(Values(f.GetProperty("features")), features, 1e-10, "mask-branch features");
+            var parameters = Values(f.GetProperty("parameters"));
+            var masks = head.Masks(features, new Tensor<double>(new[] { b, q, parameters.Length / (b * q) }, new Vector<double>(parameters)),
+                Values(f.GetProperty("centers"), b, q, 2), image, image);
+            Assert.Equal(new[] { b, q, f.GetProperty("mask_height").GetInt32(), f.GetProperty("mask_width").GetInt32() }, masks.Shape.ToArray());
+            AssertClose(Values(f.GetProperty("masks")), masks, 1e-9, "dynamic masks");
+        }
+
+        Assert.Equal(169, CondInstMaskHead<double>.DynamicParameterCount(256));
+        Assert.Equal(1_922_376, CondInstMaskHead<double>.ParameterCount(256));
+    }
+
+    [Fact]
     public void MixedQueryTransformer_TinySwinConfiguration_CountShapeAndTraining()
     {
-        var configuration = TinyMaskDino(TinySwin(), 4, 2, false);
-        var model = new MixedQueryTransformer<double>(Arch(), options: new MixedQueryTransformerOptions
+        var options = new MixedQueryTransformerOptions
         {
-            NumClasses = Classes, ArchitectureOverride = configuration, Seed = 7,
-        });
+            NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinySwin(), 4, 2, false) with { TextDim = 12 }, Seed = 7,
+        };
+        var model = new MixedQueryTransformer<double>(Arch(), options: options);
+        var configuration = MixedQueryTransformer<double>.CreateConfiguration(options, Size, Size);
+        Assert.Equal(12, configuration.TextDim);
         AssertCountShapeAndTraining(model, configuration.ParameterCount() + configuration.BatchNormStatistics());
+    }
+
+    private static MixedQueryTransformer<double> TinyMqFormer(AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>? encoder, string[]? names)
+    {
+        var options = new MixedQueryTransformerOptions
+        {
+            NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false), Seed = 7, ClassNames = names,
+        };
+        return encoder is null
+            ? new MixedQueryTransformer<double>(Arch(), options: options)
+            : new MixedQueryTransformer<double>(Arch(), encoder, null, null, options);
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_ClassifiesQueriesAgainstTheLabelTextEmbeddings()
+    {
+        var encoder = new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10);
+        var names = new[] { "person", "a person wearing a red shirt", "sky" };
+        using var model = TinyMqFormer(encoder, names);
+        var network = model.Network ?? throw new InvalidOperationException("native network expected");
+        var head = network.TextClassifier ?? throw new InvalidOperationException("text-space head expected");
+
+        // The labels are encoded as given (no template, no background column); the text space is the encoder's width.
+        Assert.Equal(10, network.Configuration.TextDim);
+        Assert.Equal(new[] { 10, Classes }, head.ClassEmbeddings.Shape.ToArray());
+        var table = head.ClassEmbeddings.ToArray();
+        for (int col = 0; col < Classes; col++)
+        {
+            var raw = encoder.EncodeText(names[col]).ToArray();
+            double norm = Math.Sqrt(raw.Sum(x => x * x));
+            for (int j = 0; j < 10; j++) Assert.Equal(raw[j] / norm, table[j * Classes + col], 12);
+        }
+
+        // exp(logit_scale) * cos(q @ class_embed, t_c), computed independently.
+        const int n = 4, d = 16;
+        var random = new Random(9);
+        var q = new Tensor<double>(new[] { 2, n, d });
+        for (int i = 0; i < q.Length; i++) q[i] = random.NextDouble() * 2 - 1;
+        head.LogitScale.SetParameters(new Vector<double>(new[] { -0.3 }));
+        var expected = Mask2FormerFamilyReferenceTests.ReferenceTextSpaceLogits(q.ToArray(), 2 * n, d,
+            head.Projection.GetWeights().ToArray(), 10, table, Classes, -0.3);
+        var actual = head.Logits(q).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 10);
+
+        // The linear class head is gone: class_embed [16, 10] and logit_scale replace it.
+        var configuration = MixedQueryTransformer<double>.CreateConfiguration(new MixedQueryTransformerOptions
+        { NumClasses = Classes, ArchitectureOverride = TinyMaskDino(TinyResNet(), 4, 2, false) }, Size, Size, 3, 10);
+        Assert.Equal(16L * 10 + 1, configuration.ClassHeadParameterCount());
+        Assert.Equal(configuration.ParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_RenamingTheLabels_ChangesThePrediction()
+    {
+        using var a = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10), new[] { "person", "car", "sky" });
+        using var b = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(10), new[] { "person", "bus", "sky" });
+        Assert.Equal(a.GetParameters().ToArray(), b.GetParameters().ToArray());
+        Assert.NotEqual(a.Predict(Image(2)).ToArray(), b.Predict(Image(2)).ToArray());
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_LabelEmbeddings_SurviveSerializationAndClone()
+    {
+        using var model = TinyMqFormer(new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(512), new[] { "person", "car", "sky" });
+        var image = Image(4);
+        var embeddings = (model.Network?.TextClassifier ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray();
+        var prediction = model.Predict(image).ToArray();
+
+        // Without an encoder the model holds the fixed table (CLIP-B's 512 wide) until the saved embeddings replace it.
+        using var restored = TinyMqFormer(null, null);
+        var restoredHead = restored.Network?.TextClassifier ?? throw new InvalidOperationException();
+        Assert.NotEqual(embeddings, restoredHead.ClassEmbeddings.ToArray());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(embeddings, restoredHead.ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<MixedQueryTransformer<double>>(model.Clone());
+        Assert.Equal(embeddings, (clone.Network?.TextClassifier ?? throw new InvalidOperationException()).ClassEmbeddings.ToArray());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
     }
 
     [Fact]
@@ -307,8 +554,6 @@ public class MaskQueryTransformerArchitectureTests
         }
         return JsonDocument.Parse(File.ReadAllText(path)).RootElement;
     }
-
-    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
     private static int[] Integers(JsonElement e) => e.EnumerateArray().Select(v => v.GetInt32()).ToArray();
 

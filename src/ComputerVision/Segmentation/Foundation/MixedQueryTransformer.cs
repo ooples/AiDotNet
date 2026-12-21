@@ -43,10 +43,16 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// hyperparameters follow Mask DINO): a Swin-B image encoder by default (Swin-L or ResNet-50 selectable); a segmentation
 /// encoder that is Mask DINO's 6-layer multi-scale deformable encoder with a stride-4 FPN; and a decoder over mixed
 /// queries, 300 conditional queries selected from the encoder's highest-scoring region proposals plus 100 learnable
-/// queries, refined with their boxes by 9 deformable decoder layers that predict class, box and dot-product mask. The
-/// paper scores classes against CLIP text embeddings of the label names; this library has no CLIP text tower in this
-/// model, so the class head is a linear layer over <c>NumClasses</c>. The synthetic mask/caption augmentation is a
-/// training-data method and is not part of the model.
+/// queries, refined with their boxes by 9 deformable decoder layers that predict class, box and dot-product mask. As in
+/// the paper, every label is text: the class head projects each query into the CLIP text space and scores it against the
+/// text embeddings of the labels (<see cref="MixedQueryTransformerOptions.ClassNames"/>, encoded as given -- the paper
+/// names no prompt template), with sigmoid focal-loss classification and no background embedding (unmatched queries are
+/// negatives of every class). The paper states only "the dot-product between the class embedding and text embedding"
+/// and releases no code, so the head's form is taken from the open-vocabulary Mask DINO it follows (OpenSeeD, the same
+/// head as X-Decoder): a bias-free <c>class_embed</c> from the 256-wide queries into the 512-wide CLIP-B text space,
+/// both sides L2-normalized, times <c>exp(logit_scale)</c> with <c>logit_scale</c> learned from 1. The CLIP text tower
+/// is supplied by the <c>textEncoder</c> constructor (frozen, not counted); without one the label embeddings are a fixed
+/// orthonormal set. The synthetic mask/caption augmentation is a training-data method and is not part of the model.
 /// </para>
 /// </remarks>
 /// <example>
@@ -98,6 +104,9 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
     private readonly ILossFunction<T>? _lossFunction;
+    // The frozen CLIP text encoder that embeds the labels; null uses the fixed table. Retained so the clone plan replays
+    // the text-encoder constructor.
+    private readonly AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>? _textEncoder;
     private bool _usesSetPredictionLoss => _lossFunction is null;
 
     #endregion
@@ -108,6 +117,9 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
     internal MixedQueryTransformerModelSize ModelSize => _modelSize;
+
+    /// <summary>The native network, or null for custom layers or ONNX.</summary>
+    internal Common.MaskDinoNetwork<T>? Network => _network;
 
     #endregion
 
@@ -131,18 +143,42 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// and then melded via cross-attention for improved multi-dataset performance.
     /// </para>
     /// </remarks>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one.
+#pragma warning disable RS0027
     public MixedQueryTransformer(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         MixedQueryTransformerOptions? options = null)
-        : this(options ?? new MixedQueryTransformerOptions(), architecture, optimizer, lossFunction)
+        : this(options ?? new MixedQueryTransformerOptions(), architecture, null, optimizer, lossFunction)
+    {
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Initializes MixedQueryTransformer in native (trainable) mode with the CLIP text encoder that embeds the labels, as
+    /// MQ-Former scores every query against the text embeddings of <see cref="MixedQueryTransformerOptions.ClassNames"/>.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="textEncoder">The frozen CLIP text encoder; its width is the text space.</param>
+    /// <param name="optimizer">Gradient-based optimizer (null: AdamW).</param>
+    /// <param name="lossFunction">Loss function (null: the set-prediction loss).</param>
+    /// <param name="options">Optional model options; <see cref="MixedQueryTransformerOptions.ClassNames"/> names the classes.</param>
+    public MixedQueryTransformer(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        MixedQueryTransformerOptions? options)
+        : this(options ?? new MixedQueryTransformerOptions(), architecture,
+               textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)), optimizer, lossFunction)
     {
     }
 
     private MixedQueryTransformer(
         MixedQueryTransformerOptions options,
         NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>? textEncoder,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         ILossFunction<T>? lossFunction)
 
@@ -160,7 +196,8 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         _modelSize = options.ModelSize;
 
         _lossFunction = lossFunction;
-        _configuration = CreateConfiguration(options, _height, _width, _channels);
+        _textEncoder = textEncoder;
+        _configuration = CreateConfiguration(options, _height, _width, _channels, textEncoder?.TextEmbeddingDimension);
         InitializeLayers();
     }
 
@@ -193,6 +230,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public MixedQueryTransformer(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -200,6 +238,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         : this(options ?? new MixedQueryTransformerOptions(), architecture, onnxModelPath)
     {
     }
+#pragma warning restore RS0027
 
     private MixedQueryTransformer(
         MixedQueryTransformerOptions options,
@@ -248,9 +287,11 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <summary>
     /// MQ-Former's network for <paramref name="options"/> (Wang et al. 2024, Sec. 4.1; hyperparameters follow Mask DINO):
     /// the Swin-B (default), Swin-L or R50 image encoder, Mask DINO's segmentation encoder and the mixed-query decoder
-    /// (300 conditional queries selected from the encoder's proposals plus 100 learnable queries, 9 layers).
+    /// (300 conditional queries selected from the encoder's proposals plus 100 learnable queries, 9 layers), and the
+    /// text-space class head in <paramref name="textDim"/> (the text encoder's width; CLIP-B's 512 by default).
     /// </summary>
-    internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(MixedQueryTransformerOptions options, int height, int width, int channels = 3)
+    internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(MixedQueryTransformerOptions options, int height, int width,
+        int channels = 3, int? textDim = null)
     {
         if (options.NumLearnableQueries < 0) throw new ArgumentException("NumLearnableQueries must not be negative.", nameof(options));
         var backbone = options.ModelSize switch
@@ -261,8 +302,15 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         };
         var configuration = options.ArchitectureOverride
             ?? Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries, options.NumLearnableQueries);
-        return configuration with { Classes = options.NumClasses };
+        return configuration with
+        {
+            Classes = options.NumClasses,
+            TextDim = textDim ?? (configuration.TextDim > 0 ? configuration.TextDim : ClipBaseTextDim),
+        };
     }
+
+    /// <summary>CLIP-B's text embedding width, the paper's default text encoder.</summary>
+    private const int ClipBaseTextDim = 512;
 
     /// <inheritdoc />
     /// <remarks>
@@ -422,11 +470,22 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
             return;
         }
 
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        // The CLIP text embeddings of the labels as given (no prompt template, no background embedding).
+        var classEmbeddings = Common.TextEmbeddingClassifier.ClassEmbeddingColumns(_textEncoder, _options.ClassNames,
+            _configuration.Classes, "{0}", null, _configuration.TextDim, random);
         var layers = new List<LayerBase<T>>();
-        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random, classEmbeddings);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
+    }
+
+    /// <summary>The label embeddings are model state: a text encoder's output is not re-derivable without the encoder.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        Common.TextSpaceClassifierHead<T>.DeclareState(state, "MixedQueryTransformer.ClassEmbeddings", () => _network?.TextClassifier);
     }
 
     // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
