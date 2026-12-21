@@ -188,7 +188,8 @@ internal sealed class ODISENetwork<T>
 
     internal sealed record UNetBlock(DiffusionResBlock<T> Res, UNetTransformer2DLayer<T>? Transformer, LayerBase<T>? Resample);
 
-    public ODISENetwork(IEngine engine, List<LayerBase<T>> layers, ODISEConfiguration configuration, Tensor<T> classEmbeddings)
+    public ODISENetwork(IEngine engine, List<LayerBase<T>> layers, ODISEConfiguration configuration, Tensor<T> classEmbeddings,
+        Random? trainingRandom = null)
     {
         Validate(configuration);
         _engine = engine;
@@ -322,7 +323,8 @@ internal sealed class ODISENetwork<T>
                 channels != p ? Gn(p) : null));
 
         // Mask2Former on the four 512-wide strides, then ODISE's heads.
-        Mask2Former = new Mask2FormerNetwork<T>(engine, layers, c.Decoder, new Backbone(this, c.Decoder.Backbone.Channels.ToArray()));
+        Mask2Former = new Mask2FormerNetwork<T>(engine, layers, c.Decoder, new Backbone(this, c.Decoder.Backbone.Channels.ToArray()),
+            trainingRandom);
         int d = c.Decoder.Dim;
         PoolNorm = Own(new LayerNormalizationLayer<T>(d));
         PoolProjection = Own(new DenseLayer<T>(d, identity));

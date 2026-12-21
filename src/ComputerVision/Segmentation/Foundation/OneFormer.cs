@@ -422,7 +422,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : AddLeadingBatchDimension(expected);
         return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched, OneFormerTask.Semantic), target,
-            _numClasses, _options.IgnoreIndex);
+            _numClasses, _options.IgnoreIndex, network.Image.TrainingRandom);
     }
 
     /// <inheritdoc />
