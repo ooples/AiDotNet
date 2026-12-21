@@ -337,15 +337,8 @@ public class UnreadOptionsRatchetTests
     /// <c>MatryoshkaEmbeddingTests</c> had been failing on exactly that. Both are fixed; the tests
     /// pass.
     /// </para>
-    /// <para>
-    /// 3 -> 6: three shipped-API read-only/alias properties remain unread after #3048 rebuilt
-    /// <c>GANDALFBase</c> onto paper-faithful GFLU stages (removing the old oblivious-tree code
-    /// that read <c>GANDALFOptions.NumLeaves</c> and <c>GANDALFOptions.NumInternalNodes</c>) and
-    /// <c>TabNetOptions.HiddenDimension</c> (a backward-compatibility alias for <c>FeatureDimension</c>).
-    /// All three are in <c>PublicAPI.Shipped.txt</c> and cannot be deleted without a breaking change.
-    /// </para>
     /// </remarks>
-    private const int UnreadBaseline = 6;
+    private const int UnreadBaseline = 3;
 
     /// <summary>
     /// Zero. A ratchet with headroom is a ratchet that drifts; the constructor ratchets carry
