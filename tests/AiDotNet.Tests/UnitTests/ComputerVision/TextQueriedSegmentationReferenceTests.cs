@@ -216,10 +216,16 @@ public class TextQueriedSegmentationReferenceTests
         // cosine and no temperature (Lai et al. 2024; #3162), so models that differ only in Temperature agree. Two
         // models with one seed must also start from the same weights.
         var encoder = new DeterministicTextEncoder<double>(8);
-        using var sharp = new LISA<double>(Arch(), encoder,
-            options: new LISAOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
-        using var soft = new LISA<double>(Arch(), encoder,
-            options: new LISAOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.02 });
+        var sharpOptions = AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(3);
+        sharpOptions.DropRate = 0.0;
+        sharpOptions.Seed = 11;
+        sharpOptions.Temperature = 0.01;
+        var softOptions = AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(3);
+        softOptions.DropRate = 0.0;
+        softOptions.Seed = 11;
+        softOptions.Temperature = 0.02;
+        using var sharp = new LISA<double>(Arch(), encoder, options: sharpOptions);
+        using var soft = new LISA<double>(Arch(), encoder, options: softOptions);
         var image = new Tensor<double>(new[] { 3, 64, 64 });
         var rng = RandomHelper.CreateSeededRandom(5);
         for (int i = 0; i < image.Length; i++) image[i] = rng.NextDouble();
