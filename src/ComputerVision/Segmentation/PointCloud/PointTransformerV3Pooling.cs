@@ -38,6 +38,38 @@ internal sealed class PointTransformerV3Pooling<T>
     internal PointCloudLevel<T> Forward(PointCloudLevel<T> level, IReadOnlyList<ISpaceFillingCurve> curves,
         bool shuffleOrders, bool training)
     {
+        var pooled = Pool(level, curves, shuffleOrders, training);
+        var cluster = pooled.PoolingInverse ?? throw new InvalidOperationException("Missing pooling cluster map.");
+        var engine = _ctx.Engine;
+        var features = engine.ScatterMax(_projection.Forward(level.Features), PtOps.Indices(cluster), out _, 0, pooled.Count);
+        pooled.Features = engine.TensorGELU(_norm.Forward(features, training));
+        return pooled;
+    }
+
+    /// <summary>
+    /// The feature half of <see cref="Forward"/> on padded levels: <paramref name="x"/> has the finer level's rows and
+    /// the result <paramref name="coarse"/>'s.
+    /// </summary>
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> coarse, Tensor<T> x)
+    {
+        var engine = _ctx.Engine;
+        var projected = _projection.Forward(x);
+        int channels = projected.Shape[1];
+        var source = engine.TensorConcatenate(new[]
+        {
+            projected, engine.TensorBroadcastTo(coarse.ZeroRow(channels), new[] { coarse.Rows + 1, channels })
+        }, 0);
+        var cells = PaddedPointCloudOps.CellMaximum(engine, source, coarse.Cells, coarse.Rows + 1);
+        var features = engine.TensorSlice(cells, new[] { 0, 0 }, new[] { coarse.Rows, channels });
+        return engine.TensorGELU(_norm.ForwardPadded(features, coarse));
+    }
+
+    /// <summary>
+    /// The geometry of the pooled level, including this step's order shuffle. Its features are still the finer level's.
+    /// </summary>
+    internal PointCloudLevel<T> Pool(PointCloudLevel<T> level, IReadOnlyList<ISpaceFillingCurve> curves,
+        bool shuffleOrders, bool training)
+    {
         int stride = _stride;
         int shift = PointSerialization.BitLength(stride) - 1;
         int depth = level.Serialization.Depth;
@@ -82,18 +114,13 @@ internal sealed class PointTransformerV3Pooling<T>
             grid[c * 3 + 2] = coarse[head * 3 + 2];
         }
 
-        var engine = _ctx.Engine;
-        var projected = _projection.Forward(level.Features);
-        var features = engine.ScatterMax(projected, PtOps.Indices(cluster), out _, 0, pooled);
-        features = engine.TensorGELU(_norm.Forward(features, training));
-
         int newDepth = _revision == PointTransformerV3Revision.M1Base
             ? depth - shift
             : PointSerialization.DepthFor(grid);
         var serialization = PointSerialization.Serialize(grid, batch, newDepth, curves);
         if (shuffleOrders && training) serialization = serialization.Permute(Shuffle(curves.Count));
 
-        return new PointCloudLevel<T>(features, SegmentMean(level.Coordinates, cluster, pooled),
+        return new PointCloudLevel<T>(level.Features, SegmentMean(level.Coordinates, cluster, pooled),
             SegmentMean(level.OriginCoordinates, cluster, pooled), grid, batch, level.BatchCount, serialization)
         {
             Parent = level,
@@ -157,6 +184,16 @@ internal sealed class PointTransformerV3Unpooling<T>
         var up = engine.TensorGELU(_norm.Forward(_projection.Forward(coarse.Features), training));
         var skip = engine.TensorGELU(_skipNorm.Forward(_skipProjection.Forward(parent.Features), training));
         return engine.TensorAdd(skip, engine.TensorIndexSelect(up, PtOps.Indices(inverse), 0));
+    }
+
+    /// <summary>The same unpooling between padded levels.</summary>
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> coarse, Tensor<T> coarseFeatures,
+        PaddedPointCloudLevel<T> parent, Tensor<T> parentFeatures)
+    {
+        var engine = _ctx.Engine;
+        var up = engine.TensorGELU(_norm.ForwardPadded(_projection.Forward(coarseFeatures), coarse));
+        var skip = engine.TensorGELU(_skipNorm.ForwardPadded(_skipProjection.Forward(parentFeatures), parent));
+        return engine.TensorAdd(skip, engine.TensorIndexSelect(up, coarse.ParentCells, 0));
     }
 
     private static PtNorm<T> MakeNorm(PtContext<T> ctx, int channels, PointTransformerV3Revision revision, string name)
