@@ -26,6 +26,10 @@ internal enum MultiScaleBackboneKind
     /// <summary>A DiNAT (dilated neighborhood attention transformer) with a LayerNorm on every stage output (OneFormer's
     /// <c>D2DiNAT</c>).</summary>
     DiNAT,
+
+    /// <summary>The shared <see cref="FocalNetBackbone{T}"/> (X-Decoder's <c>D2FocalNet</c>), configured by
+    /// <see cref="MultiScaleBackboneConfiguration.FocalConfiguration"/>.</summary>
+    FocalNet,
 }
 
 /// <summary>
@@ -131,6 +135,20 @@ internal sealed record MultiScaleBackboneConfiguration
         DropPathRate = dropPathRate,
     };
 
+    /// <summary>FocalNet's configuration, read when <see cref="Kind"/> is <see cref="MultiScaleBackboneKind.FocalNet"/>.</summary>
+    public FocalNetConfiguration? FocalConfiguration { get; init; }
+
+    /// <summary>A FocalNet backbone (<see cref="FocalNetBackbone{T}"/>), its stage widths and depths taken from
+    /// <paramref name="focal"/>.</summary>
+    public static MultiScaleBackboneConfiguration Focal(FocalNetConfiguration focal) => new()
+    {
+        Kind = MultiScaleBackboneKind.FocalNet,
+        FocalConfiguration = focal ?? throw new ArgumentNullException(nameof(focal)),
+        InputChannels = focal.InputChannels,
+        Depths = focal.Depths,
+        Widths = Enumerable.Range(0, 4).Select(focal.StageChannels).ToArray(),
+    };
+
     /// <summary>A ConvNeXt trunk (ConvNeXt-B: 128, ConvNeXt-L: 192; depths 3-3-27-3).</summary>
     public static MultiScaleBackboneConfiguration ConvNeXt(int width, int[] depths, int inputChannels = 3) => new()
     {
@@ -165,6 +183,8 @@ internal sealed record MultiScaleBackboneConfiguration
     /// <summary>The backbone's parameter count, mirroring the construction (no classifier head).</summary>
     public long ParameterCount()
     {
+        if (Kind == MultiScaleBackboneKind.FocalNet)
+            return (FocalConfiguration ?? throw new InvalidOperationException("A FocalNet backbone needs its configuration.")).ParameterCount();
         if (Kind == MultiScaleBackboneKind.ConvNeXt)
         {
             long c0 = Widths[0];
@@ -242,8 +262,31 @@ internal static class MultiScaleBackbones
             MultiScaleBackboneKind.ResNet => new ResNetMultiScaleBackbone<T>(engine, layers, c, random),
             MultiScaleBackboneKind.ConvNeXt => new ConvNeXtMultiScaleBackbone<T>(engine, layers, c),
             MultiScaleBackboneKind.DiNAT => new DiNATMultiScaleBackbone<T>(engine, layers, c, random),
+            MultiScaleBackboneKind.FocalNet => new FocalNetMultiScaleBackbone<T>(engine, layers, c, random),
             _ => new SwinMultiScaleBackbone<T>(engine, layers, c),
         };
+}
+
+/// <summary>The shared <see cref="FocalNetBackbone{T}"/> as a res2..res5 backbone; its layers join the owner's list.</summary>
+internal sealed class FocalNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
+{
+    public FocalNetMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
+    {
+        var focal = c.FocalConfiguration ?? throw new ArgumentException("A FocalNet backbone needs its configuration.", nameof(c));
+        LayerBase<T> Own(LayerBase<T> layer)
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        Network = new FocalNetBackbone<T>(engine, Own, focal, random);
+        Channels = c.Channels;
+    }
+
+    public FocalNetBackbone<T> Network { get; }
+
+    public IReadOnlyList<int> Channels { get; }
+
+    public List<Tensor<T>> Forward(Tensor<T> image) => Network.Forward(image);
 }
 
 /// <summary>
