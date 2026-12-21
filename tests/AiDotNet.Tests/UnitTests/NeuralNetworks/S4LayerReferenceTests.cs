@@ -188,6 +188,43 @@ public class S4LayerReferenceTests
         Assert.All(dt, v => Assert.InRange(v, 0.001, 0.1));
     }
 
+    [Theory]
+    [InlineData(S4Discretization.Bilinear)]
+    [InlineData(S4Discretization.ZOH)]
+    public void StepConstraint_KeepsTheLongKernelBounded(S4Discretization discretization)
+    {
+        const int length = 1024, width = 2, order = 8;
+        var layer = new S4Layer<double>(length, width, order, S4HippoMethod.LegS, discretization, dtMin: 0.1, dtMax: 0.1);
+
+        // The initialization is stable, so the constraint must not touch it.
+        var initial = layer.NormalA.ToArray();
+        layer.ConstrainParametersAfterOptimizerStep();
+        Assert.Equal(initial, layer.NormalA.ToArray());
+
+        // An update that pushes the state matrix's spectrum into the right half plane.
+        var unstable = (double[])initial.Clone();
+        for (int h = 0; h < width; h++)
+            for (int i = 0; i < order; i++)
+                unstable[(((h * order) + i) * order) + i] += 5.0;
+        Load(layer.NormalA, unstable);
+        Load(layer.LowRankP ?? throw new InvalidOperationException("P is missing."), new double[width * order]);
+        Assert.Contains(layer.ComputeKernel(length).ToArray(), v => !(Math.Abs(v) < 1e6));
+
+        layer.ConstrainParametersAfterOptimizerStep();
+
+        // ||A'|| <= 1, so |K_k| <= ||C|| ||B'||, and ||B'|| <= dt ||B|| for a dissipative A.
+        var b = layer.InputMatrix.ToArray();
+        var c = layer.OutputMatrix.ToArray();
+        var kernel = layer.ComputeKernel(length).ToArray();
+        for (int h = 0; h < width; h++)
+        {
+            double bNorm = Math.Sqrt(Enumerable.Range(h * order, order).Sum(i => b[i] * b[i]));
+            double cNorm = Math.Sqrt(Enumerable.Range(h * order, order).Sum(i => c[i] * c[i]));
+            for (int k = 0; k < length; k++)
+                Assert.InRange(Math.Abs(kernel[(h * length) + k]), 0.0, (0.1 * bNorm * cNorm) + 1e-6);
+        }
+    }
+
     [Fact]
     public void StateSpaceMaxLearningRate_CapsOnlyAPBAndStep()
     {

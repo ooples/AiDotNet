@@ -42,13 +42,6 @@ public class UniVSTests : SegmentationTestBase
     protected override int MoreDataShortIterations => 10;
     protected override int MoreDataLongIterations => 40;
 
-    // UniVS uses a 24.7M-parameter ResNet-50 backbone with a 5-step linear warmup into Adam (1e-4).
-    // ResolveConformanceTrainingIterations caps >20M-param models at 3 steps, which samples mid-warmup
-    // during Adam's initial transient (untrained 1.4768 -> step 3 1.6791), while the 25-step memorization
-    // probe passes easily. 15 steps clear the warmup and transient while keeping the strict trained <= untrained
-    // invariant unchanged.
-    protected override int? MeasuredTransientRecoveryBudget => 15;
-
     // Measured in isolation, this class costs ~4 minutes, and the memorization probe alone is 84 s
     // of it at the base default of 100 iterations — over 45 % of its 180 s budget with the runner
     // otherwise idle. That leaves no headroom: in the serial shard, where one testhost accumulates
