@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -91,6 +97,16 @@ public class ARDSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
 
         _nInputFeatures = data.Columns;
         int numToSelect = Math.Min(_nFeaturesToSelect, data.Columns);
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, data.Rows, data.Columns, numToSelect);
+            return;
+        }
+
         var X = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
 
@@ -214,7 +230,232 @@ public class ARDSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
             throw new ArgumentException(
                 $"Expected {_nInputFeatures} columns but got {data.Columns}.", nameof(data));
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p, int numToSelect)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+        double alphaThresh = _alphaThreshold;
+        double tol = _tolerance;
+
+        double[] xBuf = ArrayPool<double>.Shared.Rent(n * p);
+        double[] yBuf = ArrayPool<double>.Shared.Rent(n);
+        double[] xtxDiag = ArrayPool<double>.Shared.Rent(p);
+        double[] xty = ArrayPool<double>.Shared.Rent(p);
+        double[] alphas = ArrayPool<double>.Shared.Rent(p);
+        double[] coeffs = ArrayPool<double>.Shared.Rent(p);
+        double[] absCoeffs = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            if (isDouble)
+            {
+                Unsafe.As<Matrix<double>>(data).AsSpan().CopyTo(xBuf.AsSpan(0, n * p));
+                Unsafe.As<Vector<double>>(target).AsSpan().CopyTo(yBuf.AsSpan(0, n));
+            }
+            else
+            {
+                ReadOnlySpan<float> xs = Unsafe.As<Matrix<float>>(data).AsSpan();
+                ReadOnlySpan<float> ys = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n * p; i++) xBuf[i] = xs[i];
+                for (int i = 0; i < n; i++) yBuf[i] = ys[i];
+            }
+
+            Array.Clear(xtxDiag, 0, p);
+            Array.Clear(xty, 0, p);
+            for (int i = 0; i < n; i++)
+            {
+                int row = i * p;
+                double yi = yBuf[i];
+                for (int j = 0; j < p; j++)
+                {
+                    double xij = xBuf[row + j];
+                    xtxDiag[j] += xij * xij;
+                    xty[j] += xij * yi;
+                }
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                alphas[j] = 1.0;
+                coeffs[j] = 0.0;
+            }
+            double beta = 1.0;
+
+            for (int iter = 0; iter < _maxIterations; iter++)
+            {
+                double gammaSum = 0.0;
+                double maxChange = 0.0;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double oldA = alphas[j];
+                    double bx = beta * xtxDiag[j];
+                    double denom = oldA + bx;
+                    double sigma;
+                    double gamma;
+                    if (denom > eps)
+                    {
+                        sigma = 1.0 / denom;
+                        gamma = bx * sigma;
+                    }
+                    else
+                    {
+                        sigma = 1e10;
+                        gamma = 1.0 - oldA * sigma;
+                    }
+
+                    double w = sigma * xty[j] * beta;
+                    coeffs[j] = w;
+                    gammaSum += gamma;
+
+                    double w2 = w * w;
+                    double newA = (w2 > eps && gamma > eps) ? gamma / w2 : alphaThresh;
+                    alphas[j] = newA;
+
+                    double change = Math.Abs(newA - oldA) / (Math.Abs(oldA) + eps);
+                    if (change > maxChange) maxChange = change;
+                }
+
+                double resSumSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double pred = 0.0;
+                    for (int j = 0; j < p; j++)
+                        pred += xBuf[row + j] * coeffs[j];
+                    double r = yBuf[i] - pred;
+                    resSumSq += r * r;
+                }
+
+                double newBeta = (n - gammaSum) / (resSumSq + eps);
+                beta = newBeta > eps ? newBeta : eps;
+
+                if (maxChange < tol)
+                    break;
+            }
+
+            var alphaVec = new Vector<T>(p);
+            var coeffVec = new Vector<T>(p);
+            int relevantCount = 0;
+            if (isDouble)
+            {
+                Span<double> aDst = Unsafe.As<Vector<double>>(alphaVec).AsWritableSpan();
+                Span<double> cDst = Unsafe.As<Vector<double>>(coeffVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    aDst[j] = alphas[j];
+                    cDst[j] = coeffs[j];
+                    absCoeffs[j] = Math.Abs(coeffs[j]);
+                    if (alphas[j] < alphaThresh) relevantCount++;
+                }
+            }
+            else
+            {
+                Span<float> aDst = Unsafe.As<Vector<float>>(alphaVec).AsWritableSpan();
+                Span<float> cDst = Unsafe.As<Vector<float>>(coeffVec).AsWritableSpan();
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    aDst[j] = (float)alphas[j];
+                    cDst[j] = (float)coeffs[j];
+                    absCoeffs[j] = Math.Abs(coeffs[j]);
+                    if (alphas[j] < alphaThresh) relevantCount++;
+                }
+            }
+
+            if (relevantCount >= numToSelect)
+            {
+                Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = alphas[i1].CompareTo(alphas[i2]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+            }
+            else
+            {
+                Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = absCoeffs[i2].CompareTo(absCoeffs[i1]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+            }
+
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _alphas = alphaVec;
+            _coefficients = coeffVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xBuf);
+            ArrayPool<double>.Shared.Return(yBuf);
+            ArrayPool<double>.Shared.Return(xtxDiag);
+            ArrayPool<double>.Shared.Return(xty);
+            ArrayPool<double>.Shared.Return(alphas);
+            ArrayPool<double>.Shared.Return(coeffs);
+            ArrayPool<double>.Shared.Return(absCoeffs);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

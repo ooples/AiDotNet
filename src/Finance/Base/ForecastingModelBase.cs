@@ -494,6 +494,41 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// <c>(input - mean) / std</c> on the tape, with statistics computed elsewhere (detached, as the RevIN reference
+    /// takes them): the forward of <see cref="NormalizePerInstanceFeatureOnTape"/> for given statistics, for every layout
+    /// it accepts, including one flat instance whose trailing time step is partial.
+    /// </summary>
+    /// <param name="input">The history, [batch, steps, features], [steps, features] or flat.</param>
+    /// <param name="mean">The [batch, 1, features] means.</param>
+    /// <param name="std">The [batch, 1, features] standard deviations.</param>
+    /// <returns>The normalized tensor, in the input's shape, connected to <paramref name="input"/> on the tape.</returns>
+    private protected Tensor<T> NormalizeByInstanceFeatureStatistics(Tensor<T> input, Tensor<T> mean, Tensor<T> std)
+    {
+        int batchSize = mean.Shape[0];
+        int numFeatures = mean.Shape[mean.Rank - 1];
+        int rowWidth = batchSize * numFeatures;
+        int length = input.Length;
+        if (rowWidth <= 0)
+            throw new ArgumentException("The statistics describe no feature.", nameof(mean));
+        // Element i of an instance belongs to feature i % numFeatures; a partial trailing step (one instance only, as
+        // NormalizePerInstanceFeatureOnTape allows) is zero-padded to a whole step and the padding is dropped again.
+        int padding = batchSize == 1 ? (numFeatures - length % numFeatures) % numFeatures : 0;
+        if (batchSize != 1 && length % rowWidth != 0)
+            throw new ArgumentException(
+                $"The input has {length} values, which is not a whole number of steps for {batchSize} instances of {numFeatures} features.",
+                nameof(input));
+        var flat = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { length });
+        if (padding > 0)
+            flat = Engine.TensorConcatenate(new[] { flat, new Tensor<T>(new[] { padding }) }, 0);
+        int padded = length + padding;
+        var series = Engine.Reshape(flat, new[] { batchSize, padded / rowWidth, numFeatures });
+        var normalized = Engine.Reshape(Engine.TensorDivide(Engine.TensorSubtract(series, mean), std), new[] { padded });
+        if (padding > 0)
+            normalized = Engine.TensorNarrow(normalized, 0, 0, length).Contiguous();
+        return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
     /// RevIN reverse for <see cref="NormalizePerInstanceFeatureOnTape"/>: <c>output * std + mean</c>, with each batch
     /// row and feature restored by its own statistics.
     /// </summary>

@@ -46,7 +46,7 @@ public abstract class TextQueriedSegmentationOptions : SegmentationModelOptions
     }
 
     /// <summary>
-    /// Returns <see cref="ClassNames"/>, or "class 0" ... "class N-1" when it is not set.
+    /// Returns a copy of <see cref="ClassNames"/> (so later edits to the array cannot drift from encoded embeddings), or "class 0" ... "class N-1" when it is not set.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// <see cref="ClassNames"/> is set but its length is not <see cref="SegmentationModelOptions.NumClasses"/>.
@@ -59,7 +59,7 @@ public abstract class TextQueriedSegmentationOptions : SegmentationModelOptions
             throw new ArgumentException(
                 $"{GetType().Name}.{nameof(ClassNames)} has {ClassNames.Length} names but {nameof(NumClasses)} is {NumClasses}.",
                 OptionsParameterName);
-        return ClassNames;
+        return (string[])ClassNames.Clone();
     }
 
     /// <summary>

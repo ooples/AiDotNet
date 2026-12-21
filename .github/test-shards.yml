@@ -448,6 +448,10 @@ shard:
   - name: ModelFamily - Generated Layers C
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.C
   # SPLIT FROM "D-F", which was the largest shard in the suite at 4,443 tests and was
@@ -460,12 +464,20 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     timeout: 60
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.D
   - name: ModelFamily - Generated Layers E
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     timeout: 60
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.E
   - name: ModelFamily - Generated Layers F
