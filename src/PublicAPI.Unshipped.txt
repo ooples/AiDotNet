@@ -1,4 +1,8 @@
 #nullable enable
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumInternalNodes.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumLeaves.get -> int
+*REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.set -> void
 *REMOVED*AiDotNet.LossFunctions.CTCLoss<T>.CTCLoss(int numClasses = 29, int blankIndex = 0, bool inputsAreLogProbs = true) -> void
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.get -> bool
 AiDotNet.Interpretability.CounterfactualExplanation<T>.IsValid.set -> void
