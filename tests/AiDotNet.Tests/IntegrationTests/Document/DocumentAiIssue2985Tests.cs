@@ -370,6 +370,7 @@ public class DocumentAiIssue2985Tests
     [Fact(Timeout = 120000)]
     public async Task DocBank_Predict_MatchesTorchResNetWithReLUs()
     {
+        await Task.Yield();
         using var model = DocBankWithKnownWeights();
         using var page = DocBankPage();
         var y = model.Predict(page);
@@ -381,6 +382,7 @@ public class DocumentAiIssue2985Tests
     [Fact(Timeout = 120000)]
     public async Task DocBank_EncodeDocumentAndSegmentationMask_RunTheSameNetworkAsPredict()
     {
+        await Task.Yield();
         // EncodeDocument, SegmentPage and GetSegmentationMask went through the base Forward, which reshapes the
         // [C, H, W] maps for a sequence model and threw "Expected input depth 64, but got 1".
         using var model = DocBankWithKnownWeights();
@@ -399,6 +401,7 @@ public class DocumentAiIssue2985Tests
     [Fact(Timeout = 120000)]
     public async Task DiT_EncoderBlocks_AreResidual()
     {
+        await Task.Yield();
         // DiT (Li et al. 2022) is BEiT: pre-norm layers x + Attn(LN(x)), x + MLP(LN(x)) (transformers BeitLayer).
         // With every encoder layer's weights at zero each layer is the identity, so the class logits still read the
         // page. The old stack (MHA -> LN -> Dense -> Dense -> LN, no skip) gave identical logits for every page.

@@ -66,6 +66,7 @@ public class VideoArchitectureIssue3092Tests
     [Fact(Timeout = 120000)]
     public async Task FastDVDNet_DenoiseFrame_MatchesOfficialFastDVDnet()
     {
+        await Task.Yield();
         // Reference: m-tassano/fastdvdnet models.py (FastDVDnet, DenBlock, InputCvBlock, DownBlock, UpBlock,
         // OutputCvBlock) rebuilt in torch 2.16.0 float64 with chs_lyr0 = 4, eval mode, the same sine parameters in
         // module order, and model(cat(frames, 1), full((1, 1, 8, 8), 25 / 255)).
@@ -89,6 +90,7 @@ public class VideoArchitectureIssue3092Tests
     [Fact(Timeout = 120000)]
     public async Task FastDVDNet_ZeroWeights_ReturnsTheCenterFrame()
     {
+        await Task.Yield();
         // Each denoising block subtracts its (here zero) output from its center input, so the cascade returns frame 2.
         using var m = new FastDVDNet<double>(Arch(8), new FastDVDNetOptions { NumFeatures = 4 });
         m.SetTrainingMode(false);
@@ -102,6 +104,7 @@ public class VideoArchitectureIssue3092Tests
     [Fact(Timeout = 120000)]
     public async Task BasicVSRPlusPlus_Upsampler_IsMmagicsWithTheBilinearResidual()
     {
+        await Task.Yield();
         // mmagic basicvsr_plusplus_net.py upsample(): upconv1 (mid -> 4 mid), upconv2 (mid -> 4 * 64), conv_hr
         // (64 -> 64), conv_last (64 -> 3), plus img_upsample(lq) = Upsample(scale_factor=4, mode="bilinear",
         // align_corners=False). With every weight zero the output is that bilinear upscale. Reference values:

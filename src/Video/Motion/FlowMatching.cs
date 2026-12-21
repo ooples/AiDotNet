@@ -255,8 +255,15 @@ internal static class FlowMatching<T>
 /// <c>Linear(2C, 8C) -&gt; GELU -&gt; Linear(8C, C)</c> MLP over <c>[source, message]</c> followed by a second LayerNorm;
 /// the result is added to the source.
 /// </summary>
-internal sealed class MatchingTransformerLayer<T>
+internal sealed class MatchingTransformerLayer<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static IEngine Engine => AiDotNetEngine.Current;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
@@ -330,8 +337,21 @@ internal sealed class MatchingTransformerLayer<T>
 /// followed by a cross-attention layer with feed-forward. Both frames are processed together, frame 0 attending to
 /// frame 1 and frame 1 to frame 0, and each block reads the previous block's updated pair.
 /// </summary>
-internal sealed class MatchingFeatureTransformer<T>
+internal sealed class MatchingFeatureTransformer<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+    {
+        foreach (var (self, cross) in _blocks)
+        {
+            self.RebindLayerAliases(previousLayers, replacementLayers);
+            cross.RebindLayerAliases(previousLayers, replacementLayers);
+        }
+    }
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private readonly List<(MatchingTransformerLayer<T> Self, MatchingTransformerLayer<T> Cross)> _blocks = [];
@@ -375,5 +395,19 @@ internal sealed class MatchingFeatureTransformer<T>
         return (
             Engine.Reshape(Engine.TensorPermute(out0, [0, 2, 1]).Contiguous(), [b, c, h, w]),
             Engine.Reshape(Engine.TensorPermute(out1, [0, 2, 1]).Contiguous(), [b, c, h, w]));
+    }
+}
+
+/// <summary>
+/// A model's list of layer-holding helper blocks that rebinds each block's layer references when a deserialize or
+/// clone replaces the model's layers (a plain list of helpers is invisible to the generated rebinding).
+/// </summary>
+internal sealed class LayerAliasOwnerList<TOwner, T> : List<TOwner>, ILayerAliasOwner<T>
+    where TOwner : ILayerAliasOwner<T>
+{
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+    {
+        foreach (var block in this) block.RebindLayerAliases(previousLayers, replacementLayers);
     }
 }
