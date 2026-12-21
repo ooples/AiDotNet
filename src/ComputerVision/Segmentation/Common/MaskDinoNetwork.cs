@@ -14,9 +14,10 @@ internal sealed class MaskDinoPrediction<T>
     private readonly Tensor<T>? _maskLogits;
 
     internal MaskDinoPrediction(Tensor<T> classLogits, Tensor<T>? maskLogits, Tensor<T> boxes, int height, int width,
-        MaskDinoPrediction<T>? denoising = null, bool classAgnostic = false)
+        MaskDinoPrediction<T>? denoising = null, bool classAgnostic = false, Tensor<T>? iouLogits = null)
     {
         ClassLogits = classLogits;
+        IouLogits = iouLogits;
         _maskLogits = maskLogits;
         Boxes = boxes;
         Height = height;
@@ -37,6 +38,11 @@ internal sealed class MaskDinoPrediction<T>
     internal MaskDinoPrediction<T>? Denoising { get; }
 
     internal Tensor<T> ClassLogits { get; }
+
+    /// <summary>UNINEXT's IoU branch (<c>pred_boxious</c>, <c>[B, N, 1]</c> logits of each box's IoU with its object), or
+    /// null.</summary>
+    internal Tensor<T>? IouLogits { get; }
+
     internal Tensor<T> MaskLogits => _maskLogits ?? throw new InvalidOperationException("This prediction has no masks.");
     internal Tensor<T> Boxes { get; }
     internal int Height { get; }
@@ -59,7 +65,9 @@ internal sealed class MaskDinoPrediction<T>
 /// <param name="PerLayerBoxHeads">Deformable DETR's box refinement with one box head per layer plus the encoder's
 /// (UNINEXT) instead of one shared box head (Mask DINO's <c>dec_layer_share</c>-free <c>_bbox_embed</c>).</param>
 /// <param name="DenoisingQueries">Mask DINO's mask denoising (<c>DN: "seg"</c>, <c>DN_NUM</c> 100): the budget of
-/// denoising queries per training step, and the <c>label_enc</c> embedding it reads; 0 for none.</param>
+/// denoising queries per training step, and the <c>label_enc</c> embedding it reads; 0 for none. With
+/// <see cref="Uninext"/> it is <c>DN_NUMBER</c> (100): DINO's contrastive denoising with positive and negative copies of
+/// every object and the dynamic label encoder (<see cref="MaskDinoDenoising.CreateContrastive"/>).</param>
 /// <param name="LookForwardTwice">DINO's look-forward-twice box prediction (<c>MaskDINODecoder.pred_box</c>): each layer's
 /// box refines the previous layer's undetached box from the normalized output, while the next layer's reference is the
 /// detached refinement of the raw output. Without it the predicted box is that detached-input refinement (Deformable
@@ -117,7 +125,9 @@ internal sealed record MaskDinoNetworkConfiguration(
     /// heads, the learnable query tables, the denoising label embedding and the decoder layers.</summary>
     /// <remarks>With <see cref="Uninext"/>: enc_output + LN, the encoder's one-logit class head, the CondInst controller,
     /// ref_point_head, the box heads, the mixed-selection content table, one retrieval head per layer, the early-fusion
-    /// block and the CondInst mask branch (no decoder LN and no mask MLP).</remarks>
+    /// block, the CondInst mask branch, the transformer's prompt resizer, the IoU branch (one <c>nn.Linear(D, 1)</c> per
+    /// layer) and, with denoising, the dynamic label encoder (a second resizer) instead of <c>label_enc</c> (no decoder LN
+    /// and no mask MLP).</remarks>
     internal long DecoderParameterCount()
     {
         long d = Dim;
@@ -127,7 +137,9 @@ internal sealed record MaskDinoNetworkConfiguration(
             long p = CondInstMaskHead<double>.DynamicParameterCount(Dim);
             total += (d + 1) + 2 * (d * d + d) + (d * p + p) + (long)SelectedQueries * d
                 + DecoderLayers * PromptRetrievalHead<double>.ParameterCount(Dim, u.TextDim)
-                + BiAttentionFusionBlock<double>.ParameterCount(Dim, u.TextDim, u.FusionDim) + CondInstMaskHead<double>.ParameterCount(Dim);
+                + BiAttentionFusionBlock<double>.ParameterCount(Dim, u.TextDim, u.FusionDim) + CondInstMaskHead<double>.ParameterCount(Dim)
+                + UninextHeadConfiguration.ResizerParameterCount(u.TextDim, Dim) * (DenoisingQueries > 0 ? 2 : 1)
+                + (u.IouBranch ? DecoderLayers * (d + 1) : 0);
         }
         else
         {
@@ -136,7 +148,7 @@ internal sealed record MaskDinoNetworkConfiguration(
 
         total += BoxHeads * (2 * (d * d + d) + 4 * d + 4);
         total += LearnableQueries * (d + 4L);
-        if (DenoisingQueries > 0) total += (long)Classes * d;
+        if (DenoisingQueries > 0 && Uninext is null) total += (long)Classes * d;
         return total + DecoderLayers * DecoderLayerParameterCount();
     }
 
@@ -160,7 +172,14 @@ internal sealed record MaskDinoNetworkConfiguration(
 /// <param name="TextDim">The prompt embedding width (<c>LANG_DIM</c>, BERT-base's 768).</param>
 /// <param name="FusionDim">The fusion attention width (<c>VL_HIDDEN_DIM</c>, 2048).</param>
 /// <param name="FusionHeads">The fusion attention heads (8).</param>
-internal sealed record UninextHeadConfiguration(int TextDim, int FusionDim, int FusionHeads);
+/// <param name="IouBranch">The IoU branch parallel to the retrieval head (<c>USE_IOU_BRANCH</c>, on in image_joint_r50):
+/// per layer an <c>nn.Linear(D, 1)</c> predicting each box's IoU with its object, scoring <c>sqrt(p * sigmoid(iou))</c>.</param>
+/// <param name="FusionDropout">The fusion block's attention dropout (<c>VLFuse</c>'s 0.1), applied in training.</param>
+internal sealed record UninextHeadConfiguration(int TextDim, int FusionDim, int FusionHeads, bool IouBranch = true, double FusionDropout = 0.1)
+{
+    /// <summary>One <c>FeatureResizer</c> (<c>Dl -> D</c> linear and a LayerNorm).</summary>
+    internal static long ResizerParameterCount(int textDim, int dim) => (long)textDim * dim + dim + 2L * dim;
+}
 
 /// <summary>
 /// Mask DINO's network (backbone, MaskDINOEncoder, MaskDINODecoder). The decoder's heads are standard layers held in the
@@ -280,7 +299,15 @@ internal sealed class MaskDinoNetwork<T>
 
     private int LabelEmbeddingIndex => LearnStart + (Configuration.LearnableQueries > 0 ? 2 : 0);
 
-    private int MixedTargetIndex => LabelEmbeddingIndex + (Configuration.DenoisingQueries > 0 ? 1 : 0);
+    // label_enc (Mask DINO) or UNINEXT's dynamic label encoder (a FeatureResizer: linear and LayerNorm).
+    private int DenoisingLayerCount => Configuration.DenoisingQueries > 0 ? (IsUninext ? 2 : 1) : 0;
+
+    private int MixedTargetIndex => LabelEmbeddingIndex + DenoisingLayerCount;
+
+    // UNINEXT: the transformer's prompt resizer (linear and LayerNorm), then one IoU head per decoder layer.
+    private int TargetResizerIndex => MixedTargetIndex + 1;
+
+    private int IouStart => TargetResizerIndex + 2;
 
     /// <summary>The text-space class head (its projection is the decoder's <c>class_embed</c>), or null for the linear head.</summary>
     public TextSpaceClassifierHead<T>? TextClassifier { get; }
@@ -300,7 +327,7 @@ internal sealed class MaskDinoNetwork<T>
             yield return _heads[LearnStart + 1];
         }
 
-        if (Configuration.DenoisingQueries > 0) yield return _heads[LabelEmbeddingIndex];
+        if (Configuration.DenoisingQueries > 0 && !IsUninext) yield return _heads[LabelEmbeddingIndex];
         if (IsUninext) yield return _heads[MixedTargetIndex];
     }
 
@@ -377,7 +404,7 @@ internal sealed class MaskDinoNetwork<T>
             tables.Add((LearnStart + 1, c.LearnableQueries));
         }
 
-        if (c.DenoisingQueries > 0) tables.Add((LabelEmbeddingIndex, c.Classes));
+        if (c.DenoisingQueries > 0 && c.Uninext is null) tables.Add((LabelEmbeddingIndex, c.Classes));
         if (c.Uninext is not null)
         {
             // tgt_embed falls under DeformableTransformer._reset_parameters' Xavier-uniform.
@@ -399,6 +426,25 @@ internal sealed class MaskDinoNetwork<T>
             AiDotNet.Helpers.SeededNoiseTensors.WriteStandardNormalPairs(weights.AsWritableSpan(), random, 1.0);
             weights.IncrementVersion();
             _engine.InvalidatePersistentTensor(weights);
+        }
+
+        if (c.Uninext is { } heads)
+        {
+            // FeatureResizer: nn.Linear's default and LayerNorm at 1 and 0 (the transformer's is built after its
+            // _reset_parameters). The IoU heads are _get_clones of one nn.Linear(D, 1) with the focal prior bias.
+            if (c.DenoisingQueries > 0) Uniform(LabelEmbeddingIndex, heads.TextDim, d);
+            Uniform(TargetResizerIndex, heads.TextDim, d);
+            if (heads.IouBranch)
+            {
+                double bound = 1.0 / Math.Sqrt(d), prior = -Math.Log((1 - 0.01) / 0.01);
+                var shared = Enumerable.Range(0, d).Select(_ => (random.NextDouble() * 2 - 1) * bound).ToArray();
+                for (int l = 0; l < c.DecoderLayers; l++)
+                {
+                    int next = 0;
+                    AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, (DenseLayer<T>)_heads[IouStart + l], d, 1,
+                        () => shared[next++], () => prior);
+                }
+            }
         }
     }
 
@@ -429,9 +475,27 @@ internal sealed class MaskDinoNetwork<T>
             yield return new DenseLayer<T>(4, biasMode: Enums.BiasMode.Never);               // query_embed (unsigmoided boxes)
         }
 
-        if (c.DenoisingQueries > 0) yield return new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never); // label_enc
-        if (uninext) yield return new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never);       // tgt_embed (mixed selection)
+        if (c.DenoisingQueries > 0 && !uninext) yield return new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never); // label_enc
+        if (c.DenoisingQueries > 0 && uninext)
+        {
+            yield return new DenseLayer<T>(d);                                                // DDETRSegmUniDN.resizer (dynamic label_enc)
+            yield return new LayerNormalizationLayer<T>(d, 1e-12);
+        }
+
+        if (c.Uninext is { } heads)
+        {
+            yield return new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never);                // tgt_embed (mixed selection)
+            yield return new DenseLayer<T>(d);                                                // transformer.resizer (ref_feat)
+            yield return new LayerNormalizationLayer<T>(d, 1e-12);
+            if (heads.IouBranch)
+                for (int l = 0; l < c.DecoderLayers; l++) yield return new DenseLayer<T>(1);  // iou_head
+        }
     }
+
+    /// <summary><c>FeatureResizer</c> (eval-mode dropout) of the token-averaged prompts <c>[B, L, Dl]</c>
+    /// (<c>agg_lang_feat</c>; every prompt token is valid): <c>[B, 1, D]</c>.</summary>
+    private Tensor<T> ResizePooledPrompts(int index, Tensor<T> prompts)
+        => Rows(_heads[index + 1], Rows(_heads[index], _engine.ReduceMean(prompts, new[] { 1 }, true)));
 
     /// <summary>Backbone and pixel decoder: the mask features <c>[B, D, H/4, W/4]</c> and the encoder levels, coarsest first.</summary>
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Encode(Tensor<T> image)
@@ -440,9 +504,11 @@ internal sealed class MaskDinoNetwork<T>
     /// <summary>
     /// Backbone and pixel decoder with UNINEXT's early fusion: the prompt embeddings <paramref name="prompts"/>
     /// <c>[B, L, Dl]</c> and the projected levels update each other before the first encoder layer; returns the fused
-    /// prompts with the features (the prompts unchanged when the network has no fusion block).
+    /// prompts with the features (the prompts unchanged when the network has no fusion block). With
+    /// <paramref name="dropout"/> (training) the fusion's attention dropout draws its masks from it.
     /// </summary>
-    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels, Tensor<T>? Prompts) Encode(Tensor<T> image, Tensor<T>? prompts)
+    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels, Tensor<T>? Prompts) Encode(Tensor<T> image, Tensor<T>? prompts,
+        Random? dropout = null)
     {
         var fusion = Fusion;
         if (fusion is null || prompts is null)
@@ -454,7 +520,7 @@ internal sealed class MaskDinoNetwork<T>
         var fused = prompts;
         var (maskFeatures, levels) = PixelDecoder.Forward(Backbone.Forward(image), source =>
         {
-            var (visual, text) = fusion.Forward(source, prompts);
+            var (visual, text) = fusion.Forward(source, prompts, dropout, Configuration.Uninext?.FusionDropout ?? 0);
             fused = text;
             return visual;
         });
@@ -482,10 +548,13 @@ internal sealed class MaskDinoNetwork<T>
     /// <c>[B, L, Dl]</c>) are required: the classes are the retrieval scores against them (<c>[B, N, L]</c>), the
     /// encoder output covers every token with one object score and no masks, and only the last layer has masks unless
     /// <paramref name="encoderOutput"/> (training) asks for all; the CondInst coordinates are in pixels of the
-    /// <paramref name="imageHeight"/> x <paramref name="imageWidth"/> image (default: 8 times the stride-8 level).
+    /// <paramref name="imageHeight"/> x <paramref name="imageWidth"/> image (default: 8 times the stride-8 level). UNINEXT's
+    /// denoising queries all carry the dynamic label encoding of the token-averaged prompts before fusion
+    /// (<paramref name="denoisingPrompts"/>, default <paramref name="prompts"/>), and its denoising part has no masks.
     /// </remarks>
     public IReadOnlyList<MaskDinoPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
-        bool encoderOutput = false, MaskDinoDenoising? denoising = null, Tensor<T>? prompts = null, int imageHeight = 0, int imageWidth = 0)
+        bool encoderOutput = false, MaskDinoDenoising? denoising = null, Tensor<T>? prompts = null, int imageHeight = 0, int imageWidth = 0,
+        Tensor<T>? denoisingPrompts = null)
     {
         var engine = _engine;
         var c = Configuration;
@@ -579,12 +648,32 @@ internal sealed class MaskDinoNetwork<T>
             if (c.DenoisingQueries == 0) throw new InvalidOperationException("This decoder has no denoising label embedding.");
             if (denoising.Batch != b) throw new ArgumentException("The denoising groups were built for another batch size.", nameof(denoising));
             pad = denoising.PadSize;
-            var oneHot = new Tensor<double>(denoising.LabelOneHot(c.Classes), new[] { b, pad, c.Classes }).Cast<T>();
-            contents.Insert(0, Rows(_heads[LabelEmbeddingIndex], oneHot));
+            if (uninext)
+            {
+                // DDETRSegmUniDN (DYNAMIC_LABEL_ENC): label_enc[known_bid], the image's resized pooled prompts; padding is zero.
+                var source = denoisingPrompts ?? prompts ?? throw new ArgumentNullException(nameof(prompts));
+                var label = engine.TensorBroadcastTo(ResizePooledPrompts(LabelEmbeddingIndex, source), new[] { b, pad, d });
+                var valid = new Tensor<double>(denoising.SlotValidity(), new[] { b, pad, 1 }).Cast<T>();
+                contents.Insert(0, engine.TensorMultiply(label, engine.TensorBroadcastTo(valid, new[] { b, pad, d })));
+            }
+            else
+            {
+                var oneHot = new Tensor<double>(denoising.LabelOneHot(c.Classes), new[] { b, pad, c.Classes }).Cast<T>();
+                contents.Insert(0, Rows(_heads[LabelEmbeddingIndex], oneHot));
+            }
+
             boxes.Insert(0, new Tensor<double>(denoising.UnsigmoidBoxes, new[] { b, pad, 4 }).Cast<T>());
         }
 
         var target = contents.Count == 1 ? contents[0] : engine.TensorConcatenate(contents.ToArray(), 1);
+        if (uninext && prompts is not null)
+        {
+            // STILL_TGT_FOR_BOTH: tgt + 0.0 * ref_feat, the resized pooled fused prompts (kept in the graph as the reference).
+            var refFeat = ResizePooledPrompts(TargetResizerIndex, prompts);
+            target = engine.TensorAdd(target, engine.TensorMultiplyScalar(engine.TensorBroadcastTo(refFeat, target.Shape.ToArray()),
+                MathHelper.GetNumericOperations<T>().Zero));
+        }
+
         var reference = engine.TensorSigmoid(boxes.Count == 1 ? boxes[0] : engine.TensorConcatenate(boxes.ToArray(), 1));
         int queries = target.Shape[1];
         if (denoising is not null) attend = denoising.AttendMask(c.DecoderHeads, queries);
@@ -627,7 +716,21 @@ internal sealed class MaskDinoNetwork<T>
             {
                 // The layer's input reference (inter_references[l - 1], undetached) places its CondInst coordinates.
                 bool masks = encoderOutput || l == c.DecoderLayers - 1;
-                predictions.Add(UninextHeads(l, hs, predicted, previous, prompts, masks ? maskBranch : null, imageHeight, imageWidth));
+                if (pad > 0)
+                {
+                    // dn_post_process: the denoising part (classes and boxes; no masks, no IoU) precedes the matching part.
+                    int matching = queries - pad;
+                    Tensor<T> Part(Tensor<T> x, int start, int count)
+                        => engine.TensorSlice(x, new[] { 0, start, 0 }, new[] { b, count, x.Shape[2] });
+                    var known = new MaskDinoPrediction<T>(_retrieval[l].Forward(Part(hs, 0, pad), prompts ?? throw new ArgumentNullException(nameof(prompts))),
+                        null, Part(predicted, 0, pad), 0, 0);
+                    predictions.Add(UninextHeads(l, Part(hs, pad, matching), Part(predicted, pad, matching), Part(previous, pad, matching), prompts,
+                        masks ? maskBranch : null, imageHeight, imageWidth, known));
+                }
+                else
+                {
+                    predictions.Add(UninextHeads(l, hs, predicted, previous, prompts, masks ? maskBranch : null, imageHeight, imageWidth));
+                }
             }
             else
             {
@@ -660,20 +763,22 @@ internal sealed class MaskDinoNetwork<T>
     /// layer's reference centres.
     /// </summary>
     private MaskDinoPrediction<T> UninextHeads(int layer, Tensor<T> hs, Tensor<T> boxes, Tensor<T> reference, Tensor<T>? prompts,
-        Tensor<T>? maskBranch, int imageHeight, int imageWidth)
+        Tensor<T>? maskBranch, int imageHeight, int imageWidth, MaskDinoPrediction<T>? denoising = null)
     {
         var engine = _engine;
         var classLogits = _retrieval[layer].Forward(hs, prompts ?? throw new ArgumentNullException(nameof(prompts)));
+        var iou = Configuration.Uninext is { IouBranch: true } ? Rows(_heads[IouStart + layer], hs) : null;     // [B, N, 1]
         var maskHead = MaskHead ?? throw new InvalidOperationException("The network has no CondInst mask branch.");
         int b = hs.Shape[0], n = hs.Shape[1];
         int factor = CondInstMaskHead<T>.FeatureStride / CondInstMaskHead<T>.OutputStride;
         if (maskBranch is null)
-            return new MaskDinoPrediction<T>(classLogits, null, boxes, 0, 0);
+            return new MaskDinoPrediction<T>(classLogits, null, boxes, 0, 0, denoising, iouLogits: iou);
         int height = maskBranch.Shape[2] * factor, width = maskBranch.Shape[3] * factor;
         var parameters = Rows(_heads[5], Rows(_heads[4], Rows(_heads[3], hs)));                       // [B, N, P]
         var centers = engine.TensorSlice(reference, new[] { 0, 0, 0 }, new[] { b, n, 2 });
         var masks = maskHead.Masks(maskBranch, parameters, centers, imageHeight, imageWidth);           // [B, N, h, w]
-        return new MaskDinoPrediction<T>(classLogits, engine.Reshape(masks, new[] { b, n, height * width }), boxes, height, width);
+        return new MaskDinoPrediction<T>(classLogits, engine.Reshape(masks, new[] { b, n, height * width }), boxes, height, width, denoising,
+            iouLogits: iou);
     }
 
     private MaskDinoPrediction<T> Heads(Tensor<T> normalized, Tensor<T> boxes, Tensor<T> pixel, int height, int width)
@@ -751,7 +856,17 @@ internal sealed class MaskDinoNetwork<T>
     public static Tensor<T> SemanticInference(IEngine engine, MaskDinoPrediction<T> prediction, int height, int width)
     {
         var masks = Mask2FormerTransformerDecoder.ResizeMasks(prediction.MaskLogits, prediction.Height, prediction.Width, height, width);
-        return MaskClassificationOps.SemanticLogScores(engine.TensorSigmoid(prediction.ClassLogits), engine.TensorSigmoid(masks), height, width);
+        return MaskClassificationOps.SemanticLogScores(ClassScores(engine, prediction), engine.TensorSigmoid(masks), height, width);
+    }
+
+    /// <summary>The class probabilities <c>[B, N, K]</c>: <c>sigmoid(c)</c>, or with UNINEXT's IoU branch
+    /// <c>sqrt(sigmoid(c) sigmoid(iou))</c> (<c>UNINEXT_IMG.inference</c>'s "cls x iou").</summary>
+    internal static Tensor<T> ClassScores(IEngine engine, MaskDinoPrediction<T> prediction)
+    {
+        var probabilities = engine.TensorSigmoid(prediction.ClassLogits);
+        if (prediction.IouLogits is not { } iou) return probabilities;
+        return engine.TensorSqrt(engine.TensorMultiply(probabilities,
+            engine.TensorBroadcastTo(engine.TensorSigmoid(iou), probabilities.Shape.ToArray())));
     }
 
     /// <summary>
@@ -935,6 +1050,90 @@ internal sealed class MaskDinoDenoising
 
         return new MaskDinoDenoising(batch, groups, singlePad, labels.Select(l => l.Length).ToArray(), slotLabels, slotBoxes);
     }
+
+    /// <summary>
+    /// DINO's contrastive denoising as UNINEXT builds it (<c>DDETRSegmUniDN.prepare_for_cdn</c>, <c>DN_NUMBER</c> 100,
+    /// <c>BOX_NOISE_SCALE</c> 1.0, <c>DYNAMIC_LABEL_ENC</c>): <c>2 * dn_number // (2 * max objects)</c> groups (at least
+    /// one), each holding a positive and a negative copy of every object (<see cref="SinglePad"/> is twice the largest
+    /// object count). The labels are not flipped (the dynamic label encoding carries no class). Every copy's corners
+    /// (x1, y1, x2, y2) move by <c>sign * r * (w / 2, h / 2, w / 2, h / 2) * scale</c> with <c>r</c> in [0, 1) for
+    /// positives and [1, 2) for negatives, are clamped to [0, 1] and turned back to (cx, cy, w, h). Only the positive
+    /// copies are supervised (<see cref="Pairs"/>).
+    /// </summary>
+    /// <param name="labels">Each image's object classes.</param>
+    /// <param name="boxes">Each image's normalized (cx, cy, w, h) boxes, <c>[M * 4]</c>.</param>
+    /// <param name="denoisingNumber"><c>DN_NUMBER</c>.</param>
+    /// <param name="boxNoiseScale"><c>BOX_NOISE_SCALE</c>.</param>
+    /// <param name="uniform">Uniform draws in [0, 1) (<c>torch.rand_like</c>), four per copy after all the signs.</param>
+    /// <param name="integer">Integer draws in [0, n) (<c>torch.randint_like</c>), four signs per copy, drawn first.</param>
+    [AiDotNet.Attributes.ScalarKernel("Host construction of the contrastive denoising queries from the ground truth.")]
+    internal static MaskDinoDenoising? CreateContrastive(IReadOnlyList<int[]> labels, IReadOnlyList<double[]> boxes, int denoisingNumber,
+        double boxNoiseScale, Func<double> uniform, Func<int, int> integer)
+    {
+        int batch = labels.Count;
+        int single = batch == 0 ? 0 : labels.Max(l => l.Length);
+        if (single == 0 || denoisingNumber <= 0) return null;
+        int groups = Math.Max(1, 2 * denoisingNumber / (2 * single));
+
+        // known_bboxs = boxes.repeat(2 * dn_number, 1): copy c (even positive, odd negative) of the concatenated objects.
+        int total = labels.Sum(l => l.Length), copies = 2 * groups, known = copies * total;
+        var image = new int[known];
+        var index = new int[known];
+        var knownLabels = new int[known];
+        var knownBoxes = new double[known * 4];
+        for (int c = 0, e = 0; c < copies; c++)
+            for (int b = 0; b < batch; b++)
+                for (int t = 0; t < labels[b].Length; t++, e++)
+                {
+                    image[e] = b;
+                    index[e] = t;
+                    knownLabels[e] = labels[b][t];
+                    Array.Copy(boxes[b], t * 4, knownBoxes, e * 4, 4);
+                }
+
+        if (boxNoiseScale > 0)
+        {
+            var sign = new double[known * 4];
+            for (int j = 0; j < sign.Length; j++) sign[j] = integer(2) * 2.0 - 1.0;
+            var part = new double[known * 4];
+            for (int j = 0; j < part.Length; j++) part[j] = uniform();
+            var noised = new double[known * 4];
+            for (int e = 0; e < known; e++)
+            {
+                bool negative = (e / total) % 2 == 1;
+                double cx = knownBoxes[e * 4], cy = knownBoxes[e * 4 + 1], w = knownBoxes[e * 4 + 2], h = knownBoxes[e * 4 + 3];
+                double[] corner = { cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2 };
+                double[] diff = { w / 2, h / 2, w / 2, h / 2 };
+                for (int j = 0; j < 4; j++)
+                {
+                    double r = (part[e * 4 + j] + (negative ? 1.0 : 0.0)) * sign[e * 4 + j];
+                    corner[j] = Math.Min(1.0, Math.Max(0.0, corner[j] + r * diff[j] * boxNoiseScale));
+                }
+
+                noised[e * 4] = (corner[0] + corner[2]) / 2;
+                noised[e * 4 + 1] = (corner[1] + corner[3]) / 2;
+                noised[e * 4 + 2] = corner[2] - corner[0];
+                noised[e * 4 + 3] = corner[3] - corner[1];
+            }
+
+            knownBoxes = noised;
+        }
+
+        int pad = copies * single;
+        var slotLabels = Enumerable.Repeat(-1, batch * pad).ToArray();
+        var slotBoxes = new double[batch * pad * 4];
+        for (int e = 0; e < known; e++)
+        {
+            int slot = image[e] * pad + (e / total) * single + index[e];
+            slotLabels[slot] = knownLabels[e];
+            for (int j = 0; j < 4; j++) slotBoxes[slot * 4 + j] = DetrEmbeddings.InverseSigmoid(knownBoxes[e * 4 + j]);
+        }
+
+        return new MaskDinoDenoising(batch, groups, 2 * single, labels.Select(l => l.Length).ToArray(), slotLabels, slotBoxes);
+    }
+
+    /// <summary>1 for every slot holding a copy, 0 for padding, <c>[batch * padSize]</c>.</summary>
+    internal double[] SlotValidity() => Labels.Select(l => l >= 0 ? 1.0 : 0.0).ToArray();
 
     /// <summary>The one-hot label of every slot, <c>[batch * padSize * classes]</c> (padding rows are zero, so the
     /// embedding gives the reference's zero padding query).</summary>
