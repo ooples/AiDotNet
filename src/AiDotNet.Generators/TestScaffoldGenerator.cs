@@ -637,6 +637,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// Prototypical networks (Snell et al. 2017) take the ways from the labels: one prototype per class present.
     /// P>M>F (Hu et al. 2022) is a prototypical classifier over a pre-trained backbone, so it takes them the same way.
     /// NPBML (Raymond et al. 2024) sizes its permutation-invariant classifier from the support labels.
+    /// Meta-Baseline (Chen et al. 2021), FEAT (Ye et al. 2020) and DeepEMD (Zhang et al. 2020) score queries against
+    /// class prototypes of the support embeddings, one per class present. On the scalar-per-row base their embedding is
+    /// one wide, where the normalization each applies is constant (an L2-normalized scalar is its sign; FEAT's layer
+    /// norm over one value is its shift), so every class scored alike, the gradient was zero and MetaTrain left the
+    /// meta-model where it was.
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> ClassifierMetaLearnersWithoutClassCount =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -644,6 +649,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "ProtoNetsAlgorithm",
             "PMFAlgorithm",
             "NPBMLAlgorithm",
+            "MetaBaselineAlgorithm",
+            "FEATAlgorithm",
+            "DeepEMDAlgorithm",
         };
 
     /// <summary>
