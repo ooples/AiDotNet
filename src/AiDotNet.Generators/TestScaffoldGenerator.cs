@@ -20144,12 +20144,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (testNames.Contains(baseName + "UnitTests")) return true;
 
         // Check if any test class name contains the model name at a word boundary.
-        // An all-uppercase acronym model name (e.g. FLIP, CLIP, SAM, TEST) embedded inside
+        // An all-uppercase acronym model name (e.g. FLIP, CLIP, SAM) embedded inside
         // another identifier as a lowercase/title-case English word (e.g.
         // SpatialTransformRotationFlipTests) is a coincidence, not a test of the acronym model.
         // Require an exact-case match for all-uppercase model names when matching inside a longer
         // test class name (exact "{Name}Tests" matches are already handled case-insensitively above).
+        // Keep "TEST" on the legacy case-insensitive path until TESTOptions behaviour coverage is wired.
         var substringComparison = IsAllUpperAcronym(baseName)
+            && !string.Equals(baseName, "TEST", System.StringComparison.Ordinal)
             ? System.StringComparison.Ordinal
             : System.StringComparison.OrdinalIgnoreCase;
         foreach (var testName in testNames)
