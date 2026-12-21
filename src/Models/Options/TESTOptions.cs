@@ -62,19 +62,22 @@ public class TESTOptions<T> : TimeSeriesRegressionOptions<T>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
     /// <summary>
-    /// Gets or sets the text embedding dimension from the language model.
+    /// Gets or sets the text embedding dimension from the language model: the width of the encoder's patch embeddings
+    /// and of the text prototypes they are aligned to.
     /// </summary>
     /// <value>Defaults to 768 (BERT-base dimension).</value>
     public int TextEmbeddingDimension { get; set; } = 768;
 
     /// <summary>
-    /// Gets or sets the number of text prototypes for alignment.
+    /// Gets or sets the number of text prototypes for alignment: the rows of the prototype bank, and the features of
+    /// the text-prototype-aligned contrast.
     /// </summary>
     /// <value>Defaults to 64.</value>
     public int NumPrototypes { get; set; } = 64;
 
     /// <summary>
-    /// Gets or sets the weight for text-alignment contrastive loss.
+    /// Gets or sets the weight of the text-prototype-aligned contrast (Sun et al. 2023, Eq. 3), averaged over the
+    /// prototypes, in the training loss next to the forecast loss. Zero trains on the forecast loss alone.
     /// </summary>
     /// <value>Defaults to 0.1.</value>
     public double AlignmentWeight { get; set; } = 0.1;
