@@ -262,6 +262,58 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
         InitializeLayerWeights(tensor, tensor.Shape[0], tensor.Shape[1]);
     }
 
+    // The official parallel_stabilized_simple divides by (max(|n~ q|, exp(-m)) + eps) with eps 1e-6, on the states
+    // stabilized by the running maximum m of the log decay. In the unstabilized form the engine's scan computes, that
+    // is max(|n q|, 1) + eps exp(m), so the scan's output h is the reference's times (N~ + eps) / N~, where
+    // N~ = max(|n~ q|, exp(-m)). Without it the output differed from the reference by up to 1.6e-7.
+    private const double NormalizerEpsilon = 1e-6;
+
+    /// <summary>
+    /// Scales the scan's hidden state <c>[batch, seq, model]</c> by <c>N~ / (N~ + eps)</c> per head and step, with the
+    /// stabilizer recurrence m_t = max(m_{t-1} + log f_t, log i_t) and the stabilized normalizer
+    /// n~_t = exp(m_{t-1} + log f_t - m_t) n~_{t-1} + exp(log i_t - m_t) k_t / sqrt(d_head) (Beck et al. 2024, eq. 15-17).
+    /// </summary>
+    private Tensor<T> ApplyNormalizerEpsilon(Tensor<T> hidden, Tensor<T> q, Tensor<T> k, Tensor<T> inputLogit,
+        Tensor<T> forgetGate, int batchSize, int seqLen)
+    {
+        var q4 = Engine.Reshape(q, new[] { batchSize, seqLen, _numHeads, _headDimension });
+        var k4 = Engine.TensorMultiplyScalar(Engine.Reshape(k, new[] { batchSize, seqLen, _numHeads, _headDimension }),
+            NumOps.FromDouble(1.0 / Math.Sqrt(_headDimension)));
+        var logForget = Engine.TensorLog(forgetGate);
+        var eps = NumOps.FromDouble(NormalizerEpsilon);
+        var factors = new Tensor<T>[seqLen];
+        Tensor<T>? m = null, n = null;
+        for (int t = 0; t < seqLen; t++)
+        {
+            var li = Engine.Reshape(Engine.TensorNarrow(inputLogit, 1, t, 1), new[] { batchSize, _numHeads });
+            var kt = Engine.Reshape(Engine.TensorNarrow(k4, 1, t, 1), new[] { batchSize, _numHeads, _headDimension });
+            var qt = Engine.Reshape(Engine.TensorNarrow(q4, 1, t, 1), new[] { batchSize, _numHeads, _headDimension });
+            if (m is null || n is null)
+            {
+                m = li;
+                n = kt;
+            }
+            else
+            {
+                var decayed = Engine.TensorAdd(m,
+                    Engine.Reshape(Engine.TensorNarrow(logForget, 1, t, 1), new[] { batchSize, _numHeads }));
+                var next = Engine.TensorMax(decayed, li);
+                var keep = Engine.Reshape(Engine.TensorExp(Engine.TensorSubtract(decayed, next)), new[] { batchSize, _numHeads, 1 });
+                var add = Engine.Reshape(Engine.TensorExp(Engine.TensorSubtract(li, next)), new[] { batchSize, _numHeads, 1 });
+                n = Engine.TensorAdd(Engine.TensorMultiply(n, Engine.TensorBroadcastTo(keep, n._shape)),
+                    Engine.TensorMultiply(kt, Engine.TensorBroadcastTo(add, kt._shape)));
+                m = next;
+            }
+            var nq = Engine.TensorAbs(Engine.ReduceSum(Engine.TensorMultiply(n, qt), new[] { 2 }, keepDims: false));
+            var normalizer = Engine.TensorMax(nq, Engine.TensorExp(Engine.TensorNegate(m)));
+            factors[t] = Engine.TensorDivide(normalizer, Engine.TensorAddScalar(normalizer, eps));
+        }
+        var factor = Engine.Reshape(Engine.TensorStack(factors, 1), new[] { batchSize, seqLen, _numHeads, 1 });
+        var perHead = Engine.Reshape(hidden, new[] { batchSize, seqLen, _numHeads, _headDimension });
+        return Engine.Reshape(Engine.TensorMultiply(perHead, Engine.TensorBroadcastTo(factor, perHead._shape)),
+            new[] { batchSize, seqLen, _modelDimension });
+    }
+
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
@@ -304,6 +356,7 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
         // official kernels bound the stabilized states at exp(-m_t), which is the same as bounding these at 1.
         var hidden = Engine.XLstmScanForward(q, k, v, Engine.TensorExp(HeadGate(inputLogits)),
             HeadGate(forget), HeadGate(outputGate), _numHeads);
+        hidden = ApplyNormalizerEpsilon(hidden, q, k, HeadGate(inputLogits), HeadGate(forget), batchSize, seqLen);
         var output = Engine.Reshape(Engine.TensorAdd(Engine.TensorMatMul(
             Engine.Reshape(hidden, new[] { batchSize * seqLen, modelDim }), _outputProjectionWeights),
             Engine.Reshape(_outputProjectionBias, new[] { 1, modelDim })), new[] { batchSize, seqLen, modelDim });
