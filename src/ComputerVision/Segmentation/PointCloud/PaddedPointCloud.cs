@@ -94,14 +94,17 @@ internal sealed class PointCloudBlockDraws
 internal sealed class PaddedPointCloud<T>
 {
     private readonly StagedPointCloud<T> _staged;
+    private readonly int _pointCapacity;
     private readonly Dictionary<int, Tensor<int>> _pointRows = new();
 
     /// <param name="staged">The batch.</param>
     /// <param name="capacities">At least <see cref="StagedPointCloud{T}.Sizes"/>, from <paramref name="offset"/> on.</param>
     /// <param name="offset">Where this cloud's capacities start.</param>
-    internal PaddedPointCloud(StagedPointCloud<T> staged, int[] capacities, int offset = 0)
+    /// <param name="pointCapacity">Points per cloud that <see cref="PointRows"/> pads to; zero keeps the real count.</param>
+    internal PaddedPointCloud(StagedPointCloud<T> staged, int[] capacities, int offset = 0, int pointCapacity = 0)
     {
         _staged = staged;
+        _pointCapacity = pointCapacity;
         Levels = new PaddedPointCloudLevel<T>[staged.Levels.Count];
         for (int s = 0; s < Levels.Length; s++)
             Levels[s] = new PaddedPointCloudLevel<T>(staged.Levels[s], capacities[offset + s * 2],
@@ -138,10 +141,19 @@ internal sealed class PaddedPointCloud<T>
 
     internal (Tensor<T>? Attention, Tensor<T>? Mlp)[][] DecoderDraws { get; }
 
-    /// <summary>For every input point, its row on level <paramref name="level"/>.</summary>
+    /// <summary>For every input point, its row on level <paramref name="level"/>. A padded point takes row 0, a real one, so
+    /// that what the head computes for it is finite; every loss gives it no weight.</summary>
     internal Tensor<int> PointRows(int level)
     {
-        if (_pointRows.TryGetValue(level, out var cached)) return cached;
+        if (!_pointRows.TryGetValue(level, out var rows))
+            _pointRows[level] = rows = PointCloudLeaves.Rows(
+                PointCloudLeaves.PadPoints(RealPointRows(level), _staged.BatchCount, _pointCapacity, 1, 0));
+        return rows;
+    }
+
+    /// <summary><see cref="PointRows"/> without padded points.</summary>
+    internal int[] RealPointRows(int level)
+    {
         var rows = new int[_staged.Points];
         for (int i = 0; i < rows.Length; i++) rows[i] = _staged.VoxelInverse is { } voxel ? voxel[i] : i;
         for (int s = 1; s <= level; s++)
@@ -151,7 +163,7 @@ internal sealed class PaddedPointCloud<T>
             for (int i = 0; i < rows.Length; i++) rows[i] = inverse[rows[i]];
         }
 
-        return _pointRows[level] = PointCloudLeaves.Rows(rows);
+        return rows;
     }
 
     private (Tensor<T>?, Tensor<T>?)[][] Pad(PointCloudBlockDraws[][] draws)
@@ -405,6 +417,34 @@ internal static class PointCloudLeaves
         var values = source.ToArray();
         Array.Copy(values, padded, values.Length);
         return new Tensor<T>(padded, new[] { rows, channels });
+    }
+
+    /// <summary>
+    /// Extends each of <paramref name="clouds"/> equally long runs of <paramref name="values"/> to
+    /// <paramref name="capacity"/> points of <paramref name="width"/> values. A capacity of zero leaves them as they are.
+    /// </summary>
+    internal static TValue[] PadPoints<TValue>(TValue[] values, int clouds, int capacity, int width, TValue fill)
+    {
+        int run = values.Length / Math.Max(1, clouds);
+        int padded = capacity * width;
+        if (capacity == 0 || run == padded) return values;
+        if (run > padded) throw new ArgumentException("The capacity is below the point count.", nameof(capacity));
+        var result = new TValue[clouds * padded];
+        for (int c = 0; c < clouds; c++)
+        {
+            Array.Copy(values, c * run, result, c * padded, run);
+            for (int i = run; i < padded; i++) result[c * padded + i] = fill;
+        }
+
+        return result;
+    }
+
+    /// <summary><see cref="PadPoints{TValue}(TValue[], int, int, int, TValue)"/> of a tensor, as one of <paramref name="shape"/>
+    /// that nothing else holds.</summary>
+    internal static Tensor<T> PadPoints<T>(Tensor<T> source, int clouds, int capacity, int width, T fill, int[] shape)
+    {
+        using var arena = TensorArena.Suspend();
+        return new Tensor<T>(PadPoints(source.ToArray(), clouds, capacity, width, fill), shape);
     }
 
     /// <summary>A copy of <paramref name="source"/> that nothing else holds.</summary>

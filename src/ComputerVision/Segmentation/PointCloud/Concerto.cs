@@ -100,7 +100,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     private protected override bool StagesCompiledTrainingStep => true;
 
     /// <inheritdoc />
-    private protected override IDisposable? StageCompiledTrainingStep(Tensor<T> input) => Encoder?.StageTrainingStep(input);
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
 
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;
@@ -424,15 +425,24 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
         ValidatePointCount(cross.Points, sample);
         ValidateViewCount(sample);
 
-        var sizes = intra.Sizes();
-        var limits = intra.SizeLimits(pointsPerCloud);
+        int clouds = intra.BatchCount;
+        var sizes = new[] { pointsPerCloud }.Concat(intra.Sizes()).ToArray();
+        var limits = Enumerable.Repeat(int.MaxValue, sizes.Length).ToArray();
         // Both forwards see the same voxels and differ only in their shuffles and drop paths.
-        var capacities = PretrainingBuckets.Select(new[] { intra.BatchCount, pointsPerCloud }, sizes, limits);
-        var intraCloud = new PaddedPointCloud<T>(intra, capacities);
-        var crossCloud = new PaddedPointCloud<T>(cross, capacities);
-        var teacherProbabilities = ConcertoIntraModalObjective<T>.StageTeacher(teacherLogits, center);
+        var capacities = PretrainingBuckets.Select(new[] { clouds }, sizes, limits,
+            new[] { 1 }.Concat(intra.SizeLimits(1)).ToArray());
+        int pointCapacity = capacities[0];
+        var intraCloud = new PaddedPointCloud<T>(intra, capacities, offset: 1, pointCapacity);
+        var crossCloud = new PaddedPointCloud<T>(cross, capacities, offset: 1, pointCapacity);
+        // A padded point has no teacher probabilities and no weight in either objective's mean.
+        int teacherWidth = teacherLogits.Shape[^1];
+        var teacherProbabilities = PointCloudLeaves.PadPoints(ConcertoIntraModalObjective<T>.StageTeacher(teacherLogits, center),
+            clouds, pointCapacity, teacherWidth, NumOps.Zero, new[] { clouds * pointCapacity, teacherWidth });
+        var pointWeights = PointCloudLeaves.Values<T>(PointCloudLeaves.PadPoints(
+            Enumerable.Repeat(1.0 / intra.Points, intra.Points).ToArray(), clouds, pointCapacity, 1, 0.0),
+            new[] { clouds * pointCapacity, 1 });
         var matches = ConcertoCrossModalObjective<T>.Stage(sample.PointCoordinates, sample.Views,
-            _options.VisibilityDepthToleranceMeters);
+            _options.VisibilityDepthToleranceMeters, clouds, pointCapacity);
         T intraModalWeight = NumOps.FromDouble(_options.IntraModalLossWeight);
         T crossModalWeight = NumOps.FromDouble(_options.CrossModalLossWeight);
 
@@ -440,7 +450,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
         {
             var studentIntra = PointFeatures(encoder, intraCloud, intraSteps);
             var loss = Engine.TensorMultiplyScalar(Engine.Reshape(
-                ConcertoIntraModalObjective<T>.CrossEntropy(studentIntra, teacherProbabilities), new[] { 1 }), intraModalWeight);
+                ConcertoIntraModalObjective<T>.CrossEntropy(studentIntra, teacherProbabilities, pointWeights), new[] { 1 }), intraModalWeight);
             if (matches.Views.Count == 0) return loss;
             var studentCross = PointFeatures(encoder, crossCloud, crossSteps);
             return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(

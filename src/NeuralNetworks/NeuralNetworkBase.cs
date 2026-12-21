@@ -20355,14 +20355,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// them, as tensors of a bucketed shape, until the result is disposed. Null when this model cannot (custom layers),
     /// which leaves the step on the eager tape.
     /// </summary>
-    private protected virtual IDisposable? StageCompiledTrainingStep(Tensor<T> input) => null;
+    private protected virtual Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => null;
 
     /// <summary>The tensors a staged step trains: those its objective reaches.</summary>
     private protected virtual IReadOnlyList<Tensor<T>> StagedStepParameters() => CollectModelTrainableTensors();
 
     // The staged step in progress. It outlives a declined fused attempt, so the eager tape runs the same structure and
     // draws instead of taking the generator's next ones.
-    private IDisposable? _stagedTrainingStep;
+    private Training.StagedTrainingStep<T>? _stagedTrainingStep;
 
     // The optimizer whose staged step the fused path last declined: staging every later step would only cost its padding.
     private object? _stagingDeclinedFor;
@@ -20685,10 +20686,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
             }
 
-            _stagedTrainingStep = StageCompiledTrainingStep(input);
-            if (_stagedTrainingStep is null)
+            var staged = StageCompiledTrainingStep(input, expected);
+            _stagedTrainingStep = staged;
+            if (staged is null)
                 return EmitFusedMissAndFallback("the model's layers cannot compute their structure before the step");
-            Func<Tensor<T>> stagedObjective = () => stepLossFn(stepForward(input), expected);
+            Tensor<T> stagedInput = staged.Input, stagedTarget = staged.Expected;
+            Func<Tensor<T>> stagedObjective = () => stepLossFn(stepForward(stagedInput), stagedTarget);
             var placeholder = new Tensor<T>(new[] { 1 });
             var stagedParameters = StagedStepParameters();
             request = new Training.FusedTrainingStepRequest<T>
@@ -20759,7 +20762,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (outcome == Training.FusedStepOutcome.Declined)
         {
-            if (_stagedTrainingStep is not null) _stagingDeclinedFor = resolvedOptimizer;
+            if (_stagedTrainingStep is not null)
+            {
+                _stagingDeclinedFor = resolvedOptimizer;
+                _stagedTrainingStep.UseRealShape();
+            }
+
             return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
         }
 
@@ -20767,6 +20775,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // says nothing about the model) and throws for anything else, since the plan's optimizer moments cannot
         // move to the eager optimizer. What stays here is the one recovery only a network has: streaming on OOM.
         var fallbackEx = FusedSession.LastFallbackException;
+        _stagedTrainingStep?.UseRealShape();
         if (FusedSession.DropAfterCommittedFailure() == Training.CommittedFailureKind.DeviceOutOfMemory)
         {
             StreamingTraining = StreamingTrainingMode.ForceOn;

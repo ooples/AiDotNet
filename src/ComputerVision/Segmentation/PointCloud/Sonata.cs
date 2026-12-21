@@ -147,7 +147,8 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     private protected override bool StagesCompiledTrainingStep => true;
 
     /// <inheritdoc />
-    private protected override IDisposable? StageCompiledTrainingStep(Tensor<T> input) => Encoder?.StageTrainingStep(input);
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
 
     /// <inheritdoc />
     /// <remarks>Without the mask token: no point is masked in supervised training, and a plan would decay it.</remarks>
@@ -254,10 +255,11 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
                     if (compiles)
                     {
                         // The same objective with everything the host decides computed up front, on a compiled plan.
-                        var staged = StageStudentObjective(batch, settings, objectives);
+                        var staged = StageStudentObjective(batch, settings, objectives, out string? unmatched);
                         MarkTrainMutationStarted();
                         loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                            ReachedStudentParameters, staged, opt, modelGradientClip: _options.GradientClip);
+                            ReachedStudentParameters, staged, opt, modelGradientClip: _options.GradientClip,
+                            graphBreakReason: unmatched);
                     }
                     else
                     {
@@ -482,7 +484,10 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     /// first, then local ones, as the eager objective runs them), the matches and their centred targets are computed here and
     /// padded to a bucket's capacities, so every scene of a bucket is the same graph over other tensors.
     /// </summary>
-    private Func<Tensor<T>> StageStudentObjective(StepBatch batch, StepSettings settings, Objectives objectives)
+    /// <param name="unmatched">Set when all masked or all local views have no match, so that their loss is absent. Its head
+    /// is then not trained this step: neither its weights nor its optimizer state change, as in the eager step.</param>
+    private Func<Tensor<T>> StageStudentObjective(StepBatch batch, StepSettings settings, Objectives objectives,
+        out string? unmatched)
     {
         var student = RequireEncoder();
         int width = _options.InputChannels;
@@ -534,6 +539,8 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
         if (branches.Count == 0)
             throw new InvalidOperationException(
                 "No points of the views matched within MatchMaxRadius; use larger scenes or a larger radius.");
+        unmatched = branches.Count < (masked is null ? 0 : 1) + (local is null ? 0 : 1)
+            ? "all masked or all local views of this scene are without a match" : null;
         return () =>
         {
             var sum = BranchLoss(student, branches[0]);
@@ -544,8 +551,6 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
 
     // One student forward and its loss terms. A pairing without matches keeps its place with zero weights while the other
     // one has some; a branch without any is left out, as the eager objective leaves it out.
-    // One difference remains: that branch's head then has a zero gradient on the plan, so the optimizer still applies its
-    // moments and weight decay to it, where the eager step does not touch it.
     private void AddBranch(List<StagedBranch> branches, StagedPointCloud<T> staged, PaddedPointCloud<T> cloud,
         SonataPrototypeHead<T>? head, Tensor<T> teacherScores, StepBatch batch, List<(int[] PairedView, double Weight)> pairings,
         StepSettings settings, Objectives objectives)

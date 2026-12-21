@@ -282,7 +282,7 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         {
             var features = ForwardPadded(staged.Cloud);
             var finest = _encoderOnly ? UpCastPadded(staged.Cloud, features, features.Length - 1) : DecodePadded(staged.Cloud, features);
-            return Engine.Reshape(Engine.TensorIndexSelect(finest, staged.Cloud.PointRows(0), 0), staged.OutputShape);
+            return Engine.Reshape(Engine.TensorIndexSelect(finest, staged.OutputRows, 0), staged.OutputShape);
         }
 
         var (level, leading, points, voxelInverse) = PrepareInput(input, IsTrainingMode);
@@ -301,15 +301,72 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     /// capacities, so that the forward is one fixed graph a compiled plan can replay. Until the result is disposed, every
     /// training forward of this layer is a forward of <paramref name="input"/>.
     /// </summary>
-    internal IDisposable StageTrainingStep(Tensor<T> input)
+    /// <remarks>
+    /// The point count is padded as well when <paramref name="loss"/> is the point clouds' cross-entropy, whose mean counts
+    /// labelled points only: a padded point has no label. Any other loss may read every row it is given, so its steps keep
+    /// their point count, which is then part of the bucket's key.
+    /// </remarks>
+    internal AiDotNet.Training.StagedTrainingStep<T> StageTrainingStep(Tensor<T> input, Tensor<T> expected,
+        ILossFunction<T> loss, int classes)
     {
         var (staged, leading, points) = StageInput(input);
-        var capacities = StepBuckets.Select(new[] { staged.BatchCount, points }, staged.Sizes(), staged.SizeLimits(points));
+        int clouds = staged.BatchCount;
+        int targetWidth = PaddableTargetWidth(expected, loss, leading, points, classes);
+        bool pads = targetWidth > 0;
+        var limits = new int[staged.Levels.Count * 2 + 1];
+        for (int d = 0; d < limits.Length; d++) limits[d] = int.MaxValue;
+        if (!pads) limits[0] = points;
+        var capacities = StepBuckets.Select(new[] { clouds, pads ? 0 : points }, Prepend(points, staged.Sizes()), limits,
+            Prepend(1, staged.SizeLimits(1)));
+        int capacity = capacities[0];
+        var cloud = new PaddedPointCloud<T>(staged, capacities, offset: 1, pointCapacity: capacity);
+        var stagedInput = PointCloudLeaves.PadPoints(input, clouds, capacity, InputWidthChannels, NumOps.Zero,
+            PointShape(leading, capacity, InputWidthChannels));
+        var target = expected;
+        if (pads)
+        {
+            var shape = expected.Shape.ToArray();
+            shape[leading.Length] = capacity;
+            // A class index outside the classes, or a row without any mass, is an unlabelled point.
+            bool indices = targetWidth == 1 && classes > 1;
+            target = PointCloudLeaves.PadPoints(expected, clouds, capacity, targetWidth,
+                indices ? NumOps.FromDouble(-1) : NumOps.Zero, shape);
+        }
+
+        return new StagedStep(this, cloud, stagedInput, target, PointShape(leading, capacity, OutputChannels),
+            PointShape(leading, points, OutputChannels));
+    }
+
+    // Values per point of a target whose padded points the loss leaves out, or 0 when it cannot be padded.
+    private static int PaddableTargetWidth(Tensor<T> expected, ILossFunction<T> loss, int[] leading, int points, int classes)
+    {
+        int rank = leading.Length + 2;
+        if (loss.GetType() != typeof(AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>)
+            || loss is not AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T> { ClassAxis: { } axis }
+            || (axis != -1 && axis != rank - 1))
+            return 0;
+        if ((expected.Rank != rank && expected.Rank != rank - 1) || expected.Shape[leading.Length] != points) return 0;
+        for (int i = 0; i < leading.Length; i++)
+            if (expected.Shape[i] != leading[i]) return 0;
+        int width = expected.Rank == rank ? expected.Shape[rank - 1] : 1;
+        return width == classes || width == 1 ? width : 0;
+    }
+
+    private static int[] Prepend(int first, int[] rest)
+    {
+        var all = new int[rest.Length + 1];
+        all[0] = first;
+        rest.CopyTo(all, 1);
+        return all;
+    }
+
+    private static int[] PointShape(int[] leading, int points, int channels)
+    {
         var shape = new int[leading.Length + 2];
-        Array.Copy(leading, shape, leading.Length);
+        leading.CopyTo(shape, 0);
         shape[leading.Length] = points;
-        shape[leading.Length + 1] = OutputChannels;
-        return new StagedStep(this, new PaddedPointCloud<T>(staged, capacities), shape);
+        shape[leading.Length + 1] = channels;
+        return shape;
     }
 
     /// <summary>The buckets of <see cref="StageTrainingStep"/>, with their hit and miss counts.</summary>
@@ -317,25 +374,39 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
 
     private StagedStep? _stagedStep;
 
-    private sealed class StagedStep : IDisposable
+    private sealed class StagedStep : AiDotNet.Training.StagedTrainingStep<T>
     {
         private readonly PointTransformerV3Encoder<T> _owner;
         private readonly StagedStep? _previous;
+        private readonly int[] _realShape;
 
-        internal StagedStep(PointTransformerV3Encoder<T> owner, PaddedPointCloud<T> cloud, int[] outputShape)
+        internal StagedStep(PointTransformerV3Encoder<T> owner, PaddedPointCloud<T> cloud, Tensor<T> input, Tensor<T> expected,
+            int[] outputShape, int[] realShape)
+            : base(input, expected)
         {
             _owner = owner;
+            _realShape = realShape;
             Cloud = cloud;
             OutputShape = outputShape;
+            OutputRows = cloud.PointRows(0);
             _previous = owner._stagedStep;
             owner._stagedStep = this;
         }
 
         internal PaddedPointCloud<T> Cloud { get; }
 
-        internal int[] OutputShape { get; }
+        internal int[] OutputShape { get; private set; }
 
-        public void Dispose()
+        /// <summary>The finest level's row of every output point.</summary>
+        internal Tensor<int> OutputRows { get; private set; }
+
+        internal override void UseRealShape()
+        {
+            OutputShape = _realShape;
+            OutputRows = PointCloudLeaves.Rows(Cloud.RealPointRows(0));
+        }
+
+        public override void Dispose()
         {
             if (ReferenceEquals(_owner._stagedStep, this)) _owner._stagedStep = _previous;
         }
