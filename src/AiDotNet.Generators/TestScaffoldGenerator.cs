@@ -12117,6 +12117,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
                     "DropoutRate = 0.0, FreezeBackbone = true })";
             }
+            else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
+            {
+                // The options default to a 512-step context and 768-wide text embeddings (BERT-base). Same patch
+                // encoder -> prototype bank -> forecast head and alignment loss at the scale of its siblings here.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 64, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TESTOptions<double> { " +
+                    "ContextLength = 64, ForecastHorizon = 16, PatchLength = 8, HiddenDimension = 32, " +
+                    "TextEmbeddingDimension = 32, NumPrototypes = 8, NumLayers = 1, NumHeads = 2, " +
+                    "DropoutRate = 0.0, Seed = 42 })";
+            }
             else if (model.ClassName == "TimeLLM" && model.TypeParameterCount == 1)
             {
                 // The full 768-wide generated fixture reproducibly overshoots
@@ -20157,9 +20171,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // SpatialTransformRotationFlipTests) is a coincidence, not a test of the acronym model.
         // Require an exact-case match for all-uppercase model names when matching inside a longer
         // test class name (exact "{Name}Tests" matches are already handled case-insensitively above).
-        // Keep "TEST" on the legacy case-insensitive path until TESTOptions behaviour coverage is wired.
         var substringComparison = IsAllUpperAcronym(baseName)
-            && !string.Equals(baseName, "TEST", System.StringComparison.Ordinal)
             ? System.StringComparison.Ordinal
             : System.StringComparison.OrdinalIgnoreCase;
         foreach (var testName in testNames)
@@ -23175,6 +23187,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimeLLM's generated fixture uses the public-options smoke scale
             // above; keep its input contract aligned with ContextLength=64.
             "TimeLLM" => 64,
+            // TEST's generated fixture uses ContextLength=64 and ForecastHorizon=16.
+            "TEST" => 64,
             // MOMENT's paper context is 512, but the generated test builds it at
             // CI-smoke scale (see the MOMENT constructor special-case in
             // EmitGeneratedTestClass): the ~385M-param Base default OOM-kills the
@@ -23297,6 +23311,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "GPT4TS" => "8",
             // TimeLLM's generated fixture uses ForecastHorizon=16.
             "TimeLLM" => "16",
+            "TEST" => "16",
             // MOMENT forecast head outputs [B, ForecastHorizon]. The generated test
             // builds it at CI-smoke scale (ForecastHorizon=16) to avoid the ~385M-param
             // Base default's OOM; keep OutputShape in lockstep with that reduced horizon.
