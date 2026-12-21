@@ -156,16 +156,18 @@ public static class ConcertoIntraModalObjective<T>
             engine.TensorDivideScalar(centered, NumOps.FromDouble(teacherTemperature)), axis: -1));
     }
 
-    /// <summary>The student side of <see cref="ComputeTapeLoss"/> against <see cref="StageTeacher"/>'s probabilities.</summary>
-    internal static Tensor<T> CrossEntropy(Tensor<T> studentLogits, Tensor<T> teacherProbabilities,
+    /// <summary>
+    /// The student side of <see cref="ComputeTapeLoss"/> against <see cref="StageTeacher"/>'s probabilities, summed over the
+    /// points with <paramref name="pointWeights"/> (<c>[points, 1]</c>: one over the point count, zero for a padded point).
+    /// </summary>
+    internal static Tensor<T> CrossEntropy(Tensor<T> studentLogits, Tensor<T> teacherProbabilities, Tensor<T> pointWeights,
         double studentTemperature = 0.1)
     {
         var engine = Engine;
         var logStudent = engine.TensorLogSoftmax(
             engine.TensorDivideScalar(studentLogits, NumOps.FromDouble(studentTemperature)), axis: -1);
-        var perPoint = engine.ReduceSum(engine.TensorMultiply(teacherProbabilities, logStudent),
-            new[] { studentLogits.Shape.Length - 1 }, keepDims: false);
-        return engine.TensorNegate(engine.ReduceMean(perPoint, new[] { 0 }, keepDims: false));
+        var perPoint = engine.ReduceSum(engine.TensorMultiply(teacherProbabilities, logStudent), new[] { 1 }, keepDims: true);
+        return engine.TensorNegate(engine.ReduceSum(engine.TensorMultiply(perPoint, pointWeights), new[] { 0, 1 }, keepDims: false));
     }
 
     /// <summary>

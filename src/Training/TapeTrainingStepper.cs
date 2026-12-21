@@ -233,7 +233,8 @@ internal sealed class TapeTrainingStepper<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients,
         double modelGradientClip,
-        out T loss)
+        out T loss,
+        string? graphBreakReason = null)
     {
         loss = NumOps.Zero;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
@@ -256,11 +257,14 @@ internal sealed class TapeTrainingStepper<T>
             return false;
 
         var placeholder = new Tensor<T>(new[] { 1 });
-        var request = new FusedTrainingStepRequest<T>
+        FusedTrainingStepRequest<T> Request(string? breakReason) => new()
         {
             Layers = Array.Empty<ITrainableLayer<T>>(),
             Input = placeholder,
             Target = placeholder,
+            GraphBreakReason = breakReason,
+            ClosureGraphBreakPolicy = breakReason is null
+                ? ClosureGraphBreakPolicy.Disallow : ClosureGraphBreakPolicy.UseConfiguredOptimizer,
             // The eager fallback and any verification evaluate the same closure.
             Forward = _ => objective(),
             ComputeLoss = (value, _) => value,
@@ -272,6 +276,8 @@ internal sealed class TapeTrainingStepper<T>
             ClosureObjective = objective,
         };
 
+        var request = Request(null);
+        if (graphBreakReason is not null && LaneFor(request).Session.IsCommitted) request = Request(graphBreakReason);
         if (!TryFusedStep(request, out loss))
         {
             EagerStepCount++;
@@ -423,6 +429,9 @@ internal sealed class TapeTrainingStepper<T>
     /// The objective step with the parameters read AFTER the objective has run, for models whose lazy layers allocate
     /// their weights on the first forward.
     /// </summary>
+    /// <param name="graphBreakReason">Why this one step should not add a compiled plan, or null. Once a plan holds the
+    /// optimizer's state, such a step takes its gradients from the eager tape and that same optimizer applies them; a
+    /// tensor the objective did not reach is left alone, with its moments and its decay.</param>
     public static T EagerObjectiveStep(
         Func<IReadOnlyList<Tensor<T>>> parameters,
         Func<Tensor<T>> objective,
@@ -430,7 +439,8 @@ internal sealed class TapeTrainingStepper<T>
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients = null,
         double modelGradientClip = 0.0,
         Action? beforeUpdate = null,
-        bool applyOptimizerRegularization = true)
+        bool applyOptimizerRegularization = true,
+        string? graphBreakReason = null)
     {
         Guard.NotNull(parameters);
         var owner = ResolveOwner(null, parameters, objective, onGradients, beforeUpdate)
@@ -443,7 +453,8 @@ internal sealed class TapeTrainingStepper<T>
             onGradients,
             modelGradientClip,
             beforeUpdate,
-            applyOptimizerRegularization);
+            applyOptimizerRegularization,
+            graphBreakReason);
     }
 
     private static T EagerObjectiveStepCore(
@@ -454,7 +465,8 @@ internal sealed class TapeTrainingStepper<T>
         Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients,
         double modelGradientClip,
         Action? beforeUpdate,
-        bool applyOptimizerRegularization)
+        bool applyOptimizerRegularization,
+        string? graphBreakReason = null)
     {
         Guard.NotNull(parameters);
         Guard.NotNull(objective);
@@ -467,7 +479,7 @@ internal sealed class TapeTrainingStepper<T>
         if (beforeUpdate is null
             && (applyOptimizerRegularization || FusedTrainingSession<T>.OptimizerRegularizationOf(optimizer) is null)
             && ForOwner(optimizer).TryClosureObjectiveStep(parameters, objective, optimizer, onGradients,
-                modelGradientClip, out T compiledLoss))
+                modelGradientClip, out T compiledLoss, graphBreakReason))
             return compiledLoss;
 
         var placeholder = new Tensor<T>(new[] { 1 });
