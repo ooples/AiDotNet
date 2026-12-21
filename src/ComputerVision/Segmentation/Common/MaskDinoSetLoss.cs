@@ -21,9 +21,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <param name="CostGIoU">Matching weight of the negative-GIoU cost.</param>
 /// <param name="Points">The point sampling of the mask terms (uniform shared points for the matching cost, importance-
 /// sampled points for the loss), or null for every pixel at the mask-logit resolution.</param>
+/// <param name="SimOta">UNINEXT's <c>MODEL.OTA</c>: the decoder layers are matched by SimOTA's dynamic-k assignment
+/// (<see cref="SimOtaMatcher"/>) instead of the Hungarian matcher (the class-agnostic encoder output keeps the
+/// Hungarian matcher), and every term is normalized by the prediction's number of matched pairs.</param>
+/// <param name="IouWeight">Weight of the IoU branch's loss (BCE of each matched query's IoU logit against its detached box
+/// IoU, averaged over the matched pairs); UNINEXT's <c>loss_boxiou</c> is outside the weight dict, so 1.</param>
 internal sealed record MaskDinoLossWeights(
     double ClassWeight, double MaskWeight, double DiceWeight, double BoxWeight, double GIoUWeight, bool FocalMaskLoss,
-    double CostClass, double CostMask, double CostDice, double CostBox, double CostGIoU, MaskPointSamplingSettings? Points = null)
+    double CostClass, double CostMask, double CostDice, double CostBox, double CostGIoU, MaskPointSamplingSettings? Points = null,
+    bool SimOta = false, double IouWeight = 0)
 {
     /// <summary>
     /// Mask DINO's (IDEA-Research/MaskDINO <c>maskdino/config.py</c>: CLASS_WEIGHT 4.0, MASK_WEIGHT 5.0, DICE_WEIGHT 5.0,
@@ -36,10 +42,12 @@ internal sealed record MaskDinoLossWeights(
 
     /// <summary>
     /// UNINEXT's (MasterBin-IIAU/UNINEXT <c>projects/UNINEXT/uninext/config.py</c>: CLASS_WEIGHT 2.0, MASK_WEIGHT 2.0
-    /// with a sigmoid focal mask loss, DICE_WEIGHT 5.0, L1_WEIGHT 5.0, GIOU_WEIGHT 2.0; matching costs class 2, box 5,
-    /// GIoU 2 and no mask cost).
+    /// with a sigmoid focal mask loss, DICE_WEIGHT 5.0, L1_WEIGHT 5.0, GIOU_WEIGHT 2.0; the Hungarian costs class 2, box 5,
+    /// GIoU 2 and no mask cost for the encoder output) with image_joint_r50.yaml's <c>OTA</c> matching of the decoder
+    /// layers and <c>USE_IOU_BRANCH</c>'s IoU loss.
     /// </summary>
-    internal static MaskDinoLossWeights Uninext { get; } = new(2.0, 2.0, 5.0, 5.0, 2.0, true, 2.0, 0.0, 0.0, 5.0, 2.0);
+    internal static MaskDinoLossWeights Uninext { get; } = new(2.0, 2.0, 5.0, 5.0, 2.0, true, 2.0, 0.0, 0.0, 5.0, 2.0,
+        SimOta: true, IouWeight: 1.0);
 }
 
 /// <summary>
@@ -69,6 +77,9 @@ internal static class MaskDinoSetLoss
     private const double FocalAlpha = 0.25;
     private const double FocalGamma = 2.0;
 
+    /// <summary>UNINEXT's <c>BOX_NOISE_SCALE</c>.</summary>
+    private const double UninextBoxNoiseScale = 1.0;
+
     /// <summary>
     /// The training loss of <paramref name="network"/> on <paramref name="image"/>: the denoising groups (when the
     /// network has a denoising budget) and the sampled mask points are drawn from
@@ -79,17 +90,19 @@ internal static class MaskDinoSetLoss
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
         MaskDinoLossWeights weights, Tensor<T>? prompts = null)
     {
-        var (maskFeatures, levels, fused) = network.Encode(image, prompts);
         var random = network.TrainingRandom;
+        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random);
         var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
         var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
         var c = network.Configuration;
-        var denoising = c.DenoisingQueries > 0
-            ? MaskDinoDenoising.Create(truth.Segments.Select(s => s.Classes).ToArray(), truth.Boxes, c.Classes, c.DenoisingQueries,
-                MaskDinoDenoising.DefaultNoiseScale, random.NextDouble, random.Next)
-            : null;
-        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3]), truth, weights,
-            denoising, random.NextDouble);
+        var labels = truth.Segments.Select(s => s.Classes).ToArray();
+        var denoising = c.DenoisingQueries <= 0 ? null
+            : c.Uninext is not null
+                ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
+                : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
+                    random.NextDouble, random.Next);
+        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts), truth,
+            weights, denoising, random.NextDouble);
     }
 
     /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>; the
@@ -166,7 +179,8 @@ internal static class MaskDinoSetLoss
         bool hasMasks = prediction.HasMasks;
         int hw = hasMasks ? prediction.MaskLogits.Shape[2] : 0;
         var points = hasMasks ? w.Points : null;
-        Tensor<T>? classLoss = null, maskLoss = null, diceLoss = null, l1Loss = null, giouLoss = null;
+        Tensor<T>? classLoss = null, maskLoss = null, diceLoss = null, l1Loss = null, giouLoss = null, iouLoss = null;
+        int pairTotal = 0;
         var sampledRows = new List<Tensor<T>>();
         var sampledTruth = new List<double>();
         for (int i = 0; i < b; i++)
@@ -187,7 +201,12 @@ internal static class MaskDinoSetLoss
             {
                 // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)).
                 var shared = points is null ? null : MaskPointSampling.UniformCoordinates(points.Points, Uniform(uniform));
-                if (m > 0)
+                if (m > 0 && w.SimOta && !prediction.ClassAgnostic)
+                {
+                    // HungarianMatcherVL.forward_ota (the class-agnostic encoder output keeps the Hungarian matcher).
+                    (matched, segment) = SimOtaMatcher.Match(cls.Cast<double>().ToArray(), k, box.Cast<double>().ToArray(), classes, truth.Boxes[i]);
+                }
+                else if (m > 0)
                 {
                     Tensor<T> cost;
                     using (new NoGradScope<T>())
@@ -211,6 +230,7 @@ internal static class MaskDinoSetLoss
             if (segment.Length == 0) continue;
 
             int pairs = segment.Length;
+            pairTotal += pairs;
             var querySelect = engine.TensorOneHot<T>(new Tensor<int>(matched, new[] { pairs }), n);
             if (masks is not null && points is not null)
             {
@@ -234,6 +254,14 @@ internal static class MaskDinoSetLoss
             var truthTensor = new Tensor<double>(truthBoxes, new[] { pairs, 4 }).Cast<T>();
             l1Loss = Add(engine, l1Loss, engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(predictedBoxes, truthTensor)), null));
             giouLoss = Add(engine, giouLoss, engine.ReduceSum(engine.TensorGIoULoss(Corners(engine, predictedBoxes), Corners(engine, truthTensor)), null));
+            if (w.IouWeight != 0 && prediction.IouLogits is { } iouLogits)
+            {
+                // loss_boxes' loss_boxiou: BCE of the matched IoU logits against the detached matched-box IoUs.
+                var logits = engine.TensorMatMul(querySelect, engine.Reshape(engine.TensorSlice(iouLogits, new[] { i, 0, 0 }, new[] { 1, n, 1 }),
+                    new[] { n, 1 }));                                                                                     // [P, 1]
+                var iouTargets = new Tensor<double>(BoxIous(predictedBoxes.Cast<double>().ToArray(), truthBoxes, pairs), new[] { pairs, 1 }).Cast<T>();
+                iouLoss = Add(engine, iouLoss, engine.ReduceSum(engine.TensorSubtract(engine.Softplus(logits), engine.TensorMultiply(logits, iouTargets)), null));
+            }
         }
 
         if (points is not null && sampledRows.Count > 0)
@@ -249,8 +277,17 @@ internal static class MaskDinoSetLoss
             (maskLoss, diceLoss) = MaskTerms(engine, x, y, points.Points, w.FocalMaskLoss);
         }
 
-        var total = engine.TensorMultiplyScalar(classLoss ?? throw new ArgumentException("The prediction has no image.", nameof(prediction)),
-            ops.FromDouble(w.ClassWeight / count));
+        if (classLoss is null) throw new ArgumentException("The prediction has no image.", nameof(prediction));
+        if (w.SimOta)
+        {
+            // With OTA every term divides by the prediction's matched pairs (len(idx[0])); none matched gives a zero loss.
+            if (pairTotal == 0) return engine.TensorMultiplyScalar(classLoss, ops.Zero);
+            count = pairTotal;
+        }
+
+        var total = engine.TensorMultiplyScalar(classLoss, ops.FromDouble(w.ClassWeight / count));
+        if (iouLoss is not null)
+            total = engine.TensorAdd(total, engine.TensorMultiplyScalar(iouLoss, ops.FromDouble(w.IouWeight / pairTotal)));
         if (maskLoss is not null && diceLoss is not null)
         {
             total = engine.TensorAdd(total, engine.TensorMultiplyScalar(maskLoss, ops.FromDouble(w.MaskWeight / count)));
@@ -389,8 +426,17 @@ internal static class MaskDinoSetLoss
         return new Tensor<double>(cost, new[] { m, n }).Cast<T>();
     }
 
+    /// <summary>The IoU of each predicted box with its matched target (<c>compute_box_iou</c>'s diagonal), <c>[P]</c>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Host IoU targets of the matched boxes; no gradient flows through them.")]
+    private static double[] BoxIous(double[] predicted, double[] targets, int pairs)
+    {
+        var result = new double[pairs];
+        for (int p = 0; p < pairs; p++) result[p] = SimOtaMatcher.Iou(predicted, p * 4, targets, p * 4);
+        return result;
+    }
+
     [AiDotNet.Attributes.ScalarKernel("Host GIoU of two (cx, cy, w, h) boxes for the matching cost.")]
-    private static double GeneralizedIoU(double[] a, int ai, double[] b, int bi)
+    internal static double GeneralizedIoU(double[] a, int ai, double[] b, int bi)
     {
         double ax1 = a[ai] - a[ai + 2] / 2, ay1 = a[ai + 1] - a[ai + 3] / 2, ax2 = a[ai] + a[ai + 2] / 2, ay2 = a[ai + 1] + a[ai + 3] / 2;
         double bx1 = b[bi] - b[bi + 2] / 2, by1 = b[bi + 1] - b[bi + 3] / 2, bx2 = b[bi] + b[bi + 2] / 2, by2 = b[bi + 1] + b[bi + 3] / 2;
@@ -440,4 +486,132 @@ internal static class MaskDinoSetLoss
     }
 
     private static Tensor<T> Add<T>(IEngine engine, Tensor<T>? sum, Tensor<T> term) => sum is null ? term : engine.TensorAdd(sum, term);
+}
+
+/// <summary>
+/// UNINEXT's SimOTA matcher (<c>HungarianMatcherVL.forward_ota</c>, MasterBin-IIAU/UNINEXT
+/// <c>uninext/models/deformable_detr/matcher.py</c>, after YOLOX): each object takes its <c>k</c> cheapest queries, with
+/// <c>k</c> the integer part (at least 1) of the sum of its ten largest box IoUs, so one object can supervise several
+/// queries. The cost of query <c>q</c> for object <c>g</c> is the focal class cost
+/// <c>alpha (1 - p)^2 (-log p) - (1 - alpha) p^2 (-log(1 - p))</c> plus <c>3 (-GIoU)</c> plus 100 unless the query's box
+/// centre lies both inside the object's box and within 2.5 / 32 of its centre, plus 10000 for a query whose centre lies
+/// in no object's box or centre region. A query taken by several objects keeps its cheapest; an object left without a
+/// query takes its cheapest still-free query (the reference's repair loop, reproduced with its quirks).
+/// </summary>
+internal static class SimOtaMatcher
+{
+    private const double Alpha = 0.25;
+    private const double CenterRadius = 2.5;
+    private const double ExpandedStride = 32;
+
+    /// <summary>The matched pairs of one image, ordered by query: the selected queries and their objects.</summary>
+    /// <param name="logits">The class logits <c>[N * K]</c>.</param>
+    /// <param name="classCount">K.</param>
+    /// <param name="boxes">The predicted (cx, cy, w, h) boxes <c>[N * 4]</c>.</param>
+    /// <param name="classes">Each object's class.</param>
+    /// <param name="targets">Each object's (cx, cy, w, h) box <c>[M * 4]</c>.</param>
+    [AiDotNet.Attributes.ScalarKernel("Host dynamic-k assignment of one image; no gradient flows through it.")]
+    internal static (int[] Query, int[] Segment) Match(double[] logits, int classCount, double[] boxes, int[] classes, double[] targets)
+    {
+        int n = boxes.Length / 4, m = classes.Length;
+        if (m == 0 || n == 0) return (Array.Empty<int>(), Array.Empty<int>());
+        var cost = new double[n * m];
+        var ious = new double[n * m];
+        var fg = new bool[n];
+        double radius = CenterRadius / ExpandedStride;
+        for (int q = 0; q < n; q++)
+        {
+            double cx = boxes[q * 4], cy = boxes[q * 4 + 1];
+            var inBoxes = new bool[m];
+            var inCenters = new bool[m];
+            for (int g = 0; g < m; g++)
+            {
+                double gx = targets[g * 4], gy = targets[g * 4 + 1], gw = targets[g * 4 + 2], gh = targets[g * 4 + 3];
+                inBoxes[g] = cx > gx - gw / 2 && cx < gx + gw / 2 && cy > gy - gh / 2 && cy < gy + gh / 2;
+                inCenters[g] = cx > gx - radius && cx < gx + radius && cy > gy - radius && cy < gy + radius;
+                fg[q] |= inBoxes[g] || inCenters[g];
+            }
+
+            for (int g = 0; g < m; g++)
+            {
+                double p = 1 / (1 + Math.Exp(-logits[q * classCount + classes[g]]));
+                double positive = Alpha * (1 - p) * (1 - p) * -Math.Log(p + 1e-8);
+                double negative = (1 - Alpha) * p * p * -Math.Log(1 - p + 1e-8);
+                ious[q * m + g] = Iou(boxes, q * 4, targets, g * 4);
+                cost[q * m + g] = (positive - negative) - 3.0 * MaskDinoSetLoss.GeneralizedIoU(boxes, q * 4, targets, g * 4)
+                    + (inBoxes[g] && inCenters[g] ? 0 : 100.0);
+            }
+
+            if (!fg[q])
+                for (int g = 0; g < m; g++) cost[q * m + g] += 10000.0;
+        }
+
+        return DynamicK(cost, ious, n, m);
+    }
+
+    /// <summary><c>dynamic_k_matching</c> on the cost and IoU matrices <c>[N, M]</c> (the cost is modified).</summary>
+    internal static (int[] Query, int[] Segment) DynamicK(double[] cost, double[] ious, int n, int m)
+    {
+        var matching = new bool[n * m];
+        int candidates = Math.Min(n, 10);
+        for (int g = 0; g < m; g++)
+        {
+            var column = Enumerable.Range(0, n).Select(q => ious[q * m + g]).OrderByDescending(v => v).Take(candidates).Sum();
+            int k = Math.Max(1, (int)column);
+            foreach (int q in Enumerable.Range(0, n).OrderBy(q => cost[q * m + g]).ThenBy(q => q).Take(Math.Min(k, n)))
+                matching[q * m + g] = true;
+        }
+
+        int RowSum(int q) => Enumerable.Range(0, m).Count(g => matching[q * m + g]);
+        bool ColumnEmpty(int g) => Enumerable.Range(0, n).All(q => !matching[q * m + g]);
+        // anchor_matching_gt is computed once; the repair loop reuses it (as the reference does).
+        var multiple = Enumerable.Range(0, n).Where(q => RowSum(q) > 1).ToArray();
+        void KeepCheapest()
+        {
+            foreach (int q in multiple)
+            {
+                int best = 0;
+                for (int g = 1; g < m; g++) if (cost[q * m + g] < cost[q * m + best]) best = g;
+                for (int g = 0; g < m; g++) matching[q * m + g] = g == best;
+            }
+        }
+
+        KeepCheapest();
+        // The reference loops until every object has a query; it cannot end when there are fewer queries than objects.
+        for (int round = 0; round <= n * m && Enumerable.Range(0, m).Any(ColumnEmpty); round++)
+        {
+            for (int q = 0; q < n; q++)
+                if (RowSum(q) > 0)
+                    for (int g = 0; g < m; g++) cost[q * m + g] += 100000.0;
+            foreach (int g in Enumerable.Range(0, m).Where(ColumnEmpty).ToArray())
+            {
+                int best = 0;
+                for (int q = 1; q < n; q++) if (cost[q * m + g] < cost[best * m + g]) best = q;
+                matching[best * m + g] = true;
+            }
+
+            if (Enumerable.Range(0, n).Any(q => RowSum(q) > 1)) KeepCheapest();
+        }
+
+        var queries = new List<int>();
+        var segments = new List<int>();
+        for (int q = 0; q < n; q++)
+        {
+            if (RowSum(q) == 0) continue;
+            queries.Add(q);
+            segments.Add(Enumerable.Range(0, m).First(g => matching[q * m + g]));
+        }
+
+        return (queries.ToArray(), segments.ToArray());
+    }
+
+    /// <summary>The IoU of two (cx, cy, w, h) boxes (torchvision's <c>box_iou</c>).</summary>
+    internal static double Iou(double[] a, int ai, double[] b, int bi)
+    {
+        double ax1 = a[ai] - a[ai + 2] / 2, ay1 = a[ai + 1] - a[ai + 3] / 2, ax2 = a[ai] + a[ai + 2] / 2, ay2 = a[ai + 1] + a[ai + 3] / 2;
+        double bx1 = b[bi] - b[bi + 2] / 2, by1 = b[bi + 1] - b[bi + 3] / 2, bx2 = b[bi] + b[bi + 2] / 2, by2 = b[bi + 1] + b[bi + 3] / 2;
+        double inter = Math.Max(0, Math.Min(ax2, bx2) - Math.Max(ax1, bx1)) * Math.Max(0, Math.Min(ay2, by2) - Math.Max(ay1, by1));
+        double union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter;
+        return union > 0 ? inter / union : 0;
+    }
 }

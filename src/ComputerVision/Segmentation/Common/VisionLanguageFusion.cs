@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <remarks>
 /// <c>v' = LN(v) + gamma_v * out_v(softmax_L(A) W_lv LN(l))</c> and <c>l' = LN(l) + gamma_l * out_l(softmax_S(A^T) W_vv LN(v))</c>
 /// with <c>A = (W_v LN(v) / sqrt(d_h)) (W_l LN(l))^T</c> per head, clamped to +-50000 as the reference. Prompt padding is
-/// not needed: every prompt token is valid. The reference's attention dropout (0.1, training only) is not applied.
+/// not needed: every prompt token is valid. In training both attention maps take the reference's dropout (0.1).
 /// </remarks>
 internal sealed class BiAttentionFusionBlock<T>
 {
@@ -105,8 +105,10 @@ internal sealed class BiAttentionFusionBlock<T>
         }
     }
 
-    /// <summary>Fuses visual tokens <c>[B, S, Dv]</c> with prompt tokens <c>[B, L, Dl]</c>; returns both updated.</summary>
-    public (Tensor<T> Visual, Tensor<T> Text) Forward(Tensor<T> visual, Tensor<T> text)
+    /// <summary>Fuses visual tokens <c>[B, S, Dv]</c> with prompt tokens <c>[B, L, Dl]</c>; returns both updated. With
+    /// <paramref name="dropout"/> (training) both attention-probability maps are dropped at <paramref name="rate"/>
+    /// (<c>F.dropout(attn_weights_v / _l, p=0.1)</c>), the masks drawn from it.</summary>
+    public (Tensor<T> Visual, Tensor<T> Text) Forward(Tensor<T> visual, Tensor<T> text, Random? dropout = null, double rate = 0)
     {
         var engine = _engine;
         var ops = MathHelper.GetNumericOperations<T>();
@@ -125,8 +127,15 @@ internal sealed class BiAttentionFusionBlock<T>
         var limit = ops.FromDouble(50000);
         var scores = engine.TensorClamp(engine.BatchMatMul(query, engine.TensorPermute(key, new[] { 0, 2, 1 })),
             ops.FromDouble(-50000), limit);                                                                 // [B*h, S, L]
-        var toVisual = engine.BatchMatMul(engine.Softmax(scores, axis: 2), textValues);                // [B*h, S, hd]
-        var toText = engine.BatchMatMul(engine.Softmax(engine.TensorPermute(scores, new[] { 0, 2, 1 }), axis: 2), visualValues); // [B*h, L, hd]
+        Tensor<T> Drop(Tensor<T> probabilities)
+        {
+            if (dropout is null || rate <= 0) return probabilities;
+            var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(probabilities.Shape.ToArray(), dropout, rate);
+            return engine.TensorMultiply(probabilities, mask);
+        }
+
+        var toVisual = engine.BatchMatMul(Drop(engine.Softmax(scores, axis: 2)), textValues);                // [B*h, S, hd]
+        var toText = engine.BatchMatMul(Drop(engine.Softmax(engine.TensorPermute(scores, new[] { 0, 2, 1 }), axis: 2)), visualValues); // [B*h, L, hd]
         var deltaVisual = KMaXTransformerDecoder.Rows(VisualOutput, Merge(toVisual, s));
         var deltaText = KMaXTransformerDecoder.Rows(TextOutput, Merge(toText, l));
         var one = new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { ops.One }));

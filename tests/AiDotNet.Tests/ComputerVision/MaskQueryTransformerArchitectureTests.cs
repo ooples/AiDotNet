@@ -42,10 +42,10 @@ public class MaskQueryTransformerArchitectureTests
 
     // UNINEXT image_joint_r50 without its BERT tower, 80 classes: MasterBin-IIAU/UNINEXT's DDETRSegmUniDN counts
     // 57,522,016 (backbone 23,508,032, input_proj 5,639,168, VL fusion 6,303,744, encoder 7,693,056, decoder 9,472,256,
-    // six VL_Align 1,185,804, seven box MLPs 928,284, controller 175,017, CondInst mask head 1,922,376, ...) less the
-    // IoU branch (1,542) and the two FeatureResizers (197,376 each: transformer.resizer only scales a zeroed tensor, and
-    // the denoising label encoder is not trained here).
-    private const long UninextR50Visual = 57_125_722;
+    // six VL_Align 1,185,804, seven box MLPs 928,284, controller 175,017, CondInst mask head 1,922,376, the IoU branch
+    // 1,542 and the two FeatureResizers 197,376 each (the transformer's ref_feat resizer and the dynamic denoising label
+    // encoder), ...).
+    private const long UninextR50Visual = 57_522_016;
 
     // MQ-Former with its default Swin-B (window 12) and Mask DINO's segmentation encoder and decoder (with its denoising
     // label embedding, 133 x 256) plus 100 learnable queries; its text-space class head (class_embed 256 x 512 into
@@ -102,6 +102,7 @@ public class MaskQueryTransformerArchitectureTests
         {
             Pixel = tiny.Pixel with { Dim = 32, MaskFeaturePyramid = false },
             LookForwardTwice = true,
+            DenoisingQueries = 4,
             Uninext = new UninextHeadConfiguration(textDim, 32, 4),
         };
     }
@@ -134,6 +135,19 @@ public class MaskQueryTransformerArchitectureTests
 
         var uninext = UNINEXT<double>.CreateConfiguration(new UNINEXTOptions { NumClasses = 80 }, 800, 1333);
         Assert.Equal(UninextR50Visual, uninext.ParameterCount());
+        // Per component, against the PyTorch modules' counts (tools/reference-data/uninext_reference.py).
+        var counts = UninextFixture().GetProperty("parameter_counts");
+        var heads = uninext.Uninext ?? throw new InvalidOperationException("UNINEXT's configuration has no prompt heads.");
+        Assert.Equal(23_508_032, uninext.Pixel.Backbone.ParameterCount());
+        Assert.Equal(counts.GetProperty("fusion").GetInt64(), BiAttentionFusionBlock<double>.ParameterCount(uninext.Dim, heads.TextDim, heads.FusionDim));
+        Assert.Equal(counts.GetProperty("retrieval_heads").GetInt64(), uninext.DecoderLayers * PromptRetrievalHead<double>.ParameterCount(uninext.Dim, heads.TextDim));
+        Assert.Equal(counts.GetProperty("mask_head").GetInt64(), CondInstMaskHead<double>.ParameterCount(uninext.Dim));
+        long resizer = counts.GetProperty("feature_resizer").GetInt64();
+        Assert.Equal(resizer, UninextHeadConfiguration.ResizerParameterCount(heads.TextDim, uninext.Dim));
+        Assert.Equal(counts.GetProperty("iou_branch").GetInt64(),
+            uninext.ParameterCount() - (uninext with { Uninext = heads with { IouBranch = false } }).ParameterCount());
+        // The dynamic denoising label encoder is the second resizer (the transformer's ref_feat resizer is the first).
+        Assert.Equal(resizer, uninext.ParameterCount() - (uninext with { DenoisingQueries = 0 }).ParameterCount());
 
         var mq = MixedQueryTransformer<double>.CreateConfiguration(new MixedQueryTransformerOptions { NumClasses = 133 }, 1024, 1024);
         Assert.Equal(MultiScaleBackboneKind.Swin, mq.Pixel.Backbone.Kind);
@@ -163,8 +177,10 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(900, uninext.SelectedQueries);
         Assert.Equal(6, uninext.DecoderLayers);
         Assert.True(uninext.PerLayerBoxHeads);
-        Assert.Equal(0, uninext.DenoisingQueries);
-        Assert.False(uninext.LookForwardTwice);
+        Assert.Equal(100, uninext.DenoisingQueries);
+        Assert.True(uninext.LookForwardTwice);
+        Assert.True(uninext.Uninext?.IouBranch);
+        Assert.Equal(0.1, uninext.Uninext?.FusionDropout);
 
         var univs = UniVS<double>.CreateConfiguration(new UniVSOptions(), 512, 512);
         Assert.Equal(200, univs.Queries);
@@ -349,6 +365,48 @@ public class MaskQueryTransformerArchitectureTests
 
         Assert.Equal(169, CondInstMaskHead<double>.DynamicParameterCount(256));
         Assert.Equal(1_922_376, CondInstMaskHead<double>.ParameterCount(256));
+    }
+
+    [Fact]
+    public void UninextSimOta_MatchesTheReferenceForwardOta()
+    {
+        foreach (var c in UninextFixture().GetProperty("simota").EnumerateArray())
+        {
+            var (queries, objects) = SimOtaMatcher.Match(Values(c.GetProperty("logits")), c.GetProperty("classes").GetInt32(),
+                Values(c.GetProperty("boxes")), c.GetProperty("labels").EnumerateArray().Select(v => v.GetInt32()).ToArray(),
+                Values(c.GetProperty("targets")));
+            Assert.Equal(c.GetProperty("matched_queries").EnumerateArray().Select(v => v.GetInt32()), queries);
+            Assert.Equal(c.GetProperty("matched_objects").EnumerateArray().Select(v => v.GetInt32()), objects);
+        }
+    }
+
+    [Fact]
+    public void UninextContrastiveDenoising_MatchesTheReferencePrepareForCdn()
+    {
+        var f = UninextFixture().GetProperty("denoising");
+        var labels = f.GetProperty("labels").EnumerateArray().Select(l => l.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray();
+        var boxes = f.GetProperty("boxes").EnumerateArray().Select(e => Values(e)).ToArray();
+        var signs = f.GetProperty("signs").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        var parts = Values(f.GetProperty("parts"));
+        int nextSign = 0, nextPart = 0;
+        var denoising = MaskDinoDenoising.CreateContrastive(labels, boxes, f.GetProperty("dn_number").GetInt32(), 1.0,
+            () => parts[nextPart++], _ => signs[nextSign++]);
+        Assert.NotNull(denoising);
+        if (denoising is null) return;
+        Assert.Equal(signs.Length, nextSign);
+        Assert.Equal(parts.Length, nextPart);
+        Assert.Equal(f.GetProperty("single_padding").GetInt32(), denoising.SinglePad);
+        Assert.Equal(f.GetProperty("dn_num").GetInt32(), denoising.Groups);
+        AssertClose(Values(f.GetProperty("query_boxes")), new Tensor<double>(denoising.UnsigmoidBoxes, new[] { denoising.UnsigmoidBoxes.Length }),
+            1e-12, "denoising boxes");
+        int total = denoising.PadSize + f.GetProperty("matching_queries").GetInt32();
+        var attend = denoising.AttendMask(1, total);
+        var blocked = f.GetProperty("blocked").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        for (int i = 0; i < total * total; i++) Assert.Equal(blocked[i] == 0, attend[i]);
+        // Only the positive copies are supervised: copy g of object t is query g * 2 * max + t.
+        var (segment, prediction) = denoising.Pairs(0);
+        Assert.Equal(new[] { 0, 1, 0, 1 }, segment);
+        Assert.Equal(new[] { 0, 1, 4, 5 }, prediction);
     }
 
     [Fact]
@@ -562,7 +620,7 @@ public class MaskQueryTransformerArchitectureTests
         var uniform = new Queue<double>(Values(k.GetProperty("u_label")).Concat(Values(k.GetProperty("u_box"))));
         var integer = new Queue<int>(Integers(k.GetProperty("new_labels")));
         var labels = k.GetProperty("gt_labels").EnumerateArray().Select(Integers).ToArray();
-        var boxes = k.GetProperty("gt_boxes").EnumerateArray().Select(Values).ToArray();
+        var boxes = k.GetProperty("gt_boxes").EnumerateArray().Select(e => Values(e)).ToArray();
         var plan = MaskDinoDenoising.Create(labels, boxes, k.GetProperty("classes").GetInt32(), k.GetProperty("dn_num").GetInt32(),
             k.GetProperty("noise_scale").GetDouble(), uniform.Dequeue, _ => integer.Dequeue());
         Assert.Empty(uniform);
