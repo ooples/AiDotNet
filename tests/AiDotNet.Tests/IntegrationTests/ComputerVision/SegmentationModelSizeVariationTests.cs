@@ -322,7 +322,7 @@ public class SegmentationModelSizeVariationTests : IDisposable
     [InlineData(SEEMModelSize.Large)]
     public void SEEM_AllModelSizes_ConstructAndPredict(SEEMModelSize size)
     {
-        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = size });
+        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = size, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         Assert.True(model.ParameterCount > 0);
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.True(output.Length > 0);

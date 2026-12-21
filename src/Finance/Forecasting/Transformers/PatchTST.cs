@@ -1363,10 +1363,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
                 NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
             _instanceMean = mean;
             _instanceStd = std;
-            int batch = mean.Shape[0];
-            var series = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(),
-                new[] { batch, input.Length / (batch * NumFeatures), NumFeatures });
-            return Engine.Reshape(Engine.TensorDivide(Engine.TensorSubtract(series, mean), std), (int[])input._shape.Clone());
+            return NormalizeByInstanceFeatureStatistics(input, mean, std);
         }
 
         if (_instanceMean is null || _instanceStd is null)

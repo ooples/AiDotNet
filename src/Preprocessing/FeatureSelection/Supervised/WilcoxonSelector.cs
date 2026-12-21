@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -66,6 +72,13 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         var positive = Engine.TensorGreaterThan(Tensor<T>.FromVector(target), NumOps.FromDouble(0.5)); // Binarize
         int n1 = PreprocessingTensorOps.CountNonZero(positive);
         int n0 = n - n1;
@@ -98,6 +111,141 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = NumOps.ToDouble(PreprocessingTensorOps.Tolerance<T>(1e-10));
+        var targetSpan = target.AsSpan();
+        var dataSpan = data.AsSpan();
+
+        var isPos = ArrayPool<bool>.Shared.Rent(n);
+        var colVals = ArrayPool<double>.Shared.Rent(n);
+        var rowOrder = ArrayPool<int>.Shared.Rent(n);
+        var scores = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            int n1 = 0;
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    bool pos = Unsafe.Add(ref ySpan, i) > 0.5;
+                    isPos[i] = pos;
+                    if (pos) n1++;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    bool pos = Unsafe.Add(ref ySpan, i) > 0.5f;
+                    isPos[i] = pos;
+                    if (pos) n1++;
+                }
+            }
+
+            int n0 = n - n1;
+            if (n0 == 0 || n1 == 0)
+                throw new InvalidOperationException("Target must have both classes present.");
+
+            double halfNp1 = (n + 1.0) * 0.5;
+            double varScale = (double)n0 * n1 / 12.0;
+            double invNnm1 = 1.0 / ((double)n * (n - 1.0));
+
+            for (int j = 0; j < p; j++)
+            {
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        colVals[i] = Unsafe.Add(ref dSpan, i * p + j);
+                        rowOrder[i] = i;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        colVals[i] = Unsafe.Add(ref dSpan, i * p + j);
+                        rowOrder[i] = i;
+                    }
+                }
+
+                Array.Sort(colVals, rowOrder, 0, n);
+
+                double tieTerm = 0.0;
+                double posCenteredSum = 0.0;
+                int pos = 0;
+                while (pos < n)
+                {
+                    int end = pos + 1;
+                    double val = colVals[pos];
+                    while (end < n && colVals[end] == val)
+                        end++;
+
+                    int tieCount = end - pos;
+                    double avgRank = (pos + end + 1) * 0.5;
+                    if (tieCount > 1)
+                    {
+                        double tc = tieCount;
+                        tieTerm += tc * tc * tc - tc;
+                    }
+                    double centered = avgRank - halfNp1;
+                    for (int idx = pos; idx < end; idx++)
+                    {
+                        if (isPos[rowOrder[idx]])
+                            posCenteredSum += centered;
+                    }
+                    pos = end;
+                }
+
+                double variance = ((n + 1.0) - tieTerm * invNnm1) * varScale;
+                double stdU = Math.Sqrt(variance > 0.0 ? variance : 0.0) + eps;
+                scores[j] = Math.Abs(posCenteredSum / stdU);
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = scores[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)scores[j];
+            }
+            _testStatistics = scoreVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isPos);
+            ArrayPool<double>.Shared.Return(colVals);
+            ArrayPool<int>.Shared.Return(rowOrder);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -110,6 +258,25 @@ public class WilcoxonSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("WilcoxonSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

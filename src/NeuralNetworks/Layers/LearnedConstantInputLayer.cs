@@ -4,6 +4,8 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
+using AiDotNet.NeuralNetworks;
+
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
@@ -87,6 +89,12 @@ public partial class LearnedConstantInputLayer<T> : LayerBase<T>, IShapeContract
             [channels, height, width]));
         RegisterTrainableParameter(_constant, PersistentTensorRole.Weights);
     }
+
+    /// <summary>
+    /// The input's values are never read, only its batch size, so its domain is shape-only: no continuous input
+    /// gradient exists to check, and every finite input of a shape gives the same output.
+    /// </summary>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) => ShapeOnlyTensorDomain.Value;
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)

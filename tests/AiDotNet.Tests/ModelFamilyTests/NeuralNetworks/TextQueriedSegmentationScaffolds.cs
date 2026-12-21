@@ -54,7 +54,8 @@ internal static class TextQueriedScaffold
     }
 }
 
-/// <summary>Manual scaffold for CAT-Seg (Cho et al. 2024).</summary>
+/// <summary>Manual scaffold for CAT-Seg (Cho et al. 2024) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class CATSegTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -63,10 +64,11 @@ public class CATSegTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new CATSeg<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new CATSegOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.CatSeg(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for SAN (Xu et al. 2023).</summary>
+/// <summary>Manual scaffold for SAN (Xu et al. 2023) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class SANTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -75,10 +77,11 @@ public class SANTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SAN<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new SANOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.San(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for SED (Xie et al. 2024).</summary>
+/// <summary>Manual scaffold for SED (Xie et al. 2024) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class SEDTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -87,10 +90,11 @@ public class SEDTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new SED<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new SEDOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.Sed(TextQueriedScaffold.NumClasses));
 }
 
-/// <summary>Manual scaffold for Mask-Adapter (Li et al. 2025).</summary>
+/// <summary>Manual scaffold for Mask-Adapter (Li et al. 2025) at a tiny configuration of the paper architecture
+/// (<see cref="OpenVocabularyTinyOptions"/>).</summary>
 public class MaskAdapterTests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -99,7 +103,7 @@ public class MaskAdapterTests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new MaskAdapter<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new MaskAdapterOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: OpenVocabularyTinyOptions.MaskAdapter(TextQueriedScaffold.NumClasses));
 }
 
 /// <summary>
@@ -119,7 +123,7 @@ public class OpenVocabSAMTests : SegmentationTestBase<float>
             {
                 NumClasses = TextQueriedScaffold.NumClasses,
                 DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
+                ChannelDimensions = new[] { 16, 32, 64, 128 },
                 StageDepths = new[] { 1, 1, 1, 1 },
                 NeckEmbeddingDimension = 32,
                 DecoderDimension = 32,
@@ -128,7 +132,10 @@ public class OpenVocabSAMTests : SegmentationTestBase<float>
             });
 }
 
-/// <summary>Manual scaffold for LISA (Lai et al. 2024).</summary>
+/// <summary>
+/// Manual scaffold for LISA (Lai et al. 2024): the paper's CLIP tower, LLaMA with LoRA, text_hidden_fcs and SAM at
+/// test width (the paper's 7B LLM, ViT-L and SAM ViT-H are far beyond a unit-test budget).
+/// </summary>
 public class LISATests : SegmentationTestBase<float>
 {
     private int[]? _outputShape;
@@ -137,7 +144,7 @@ public class LISATests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new LISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new LISAOptions { NumClasses = TextQueriedScaffold.NumClasses, DropRate = 0.0 });
+            options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(TextQueriedScaffold.NumClasses));
 }
 
 /// <summary>Manual scaffold for OMG-LLaVA (Zhang et al. 2024).</summary>
@@ -153,9 +160,8 @@ public class OMGLLaVATests : SegmentationTestBase<float>
 }
 
 /// <summary>
-/// Manual scaffold for PixelLM (Ren et al. 2024), at reduced SegFormer encoder width and depth
-/// matching its generated smoke fixture: the paper-default 64.8M-parameter backbone overruns
-/// per-test CPU budgets.
+/// Manual scaffold for PixelLM (Ren et al. 2024): the paper's CLIP tower, LLaMA with LoRA, codebook and multi-scale
+/// pixel decoder at test width (the paper's 7B LLM and ViT-L are far beyond a unit-test budget).
 /// </summary>
 public class PixelLMTests : SegmentationTestBase<float>
 {
@@ -169,16 +175,31 @@ public class PixelLMTests : SegmentationTestBase<float>
             {
                 NumClasses = TextQueriedScaffold.NumClasses,
                 DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
-                StageDepths = new[] { 1, 1, 1, 1 },
-                DecoderDimension = 32,
                 OptimizerBatchSize = 1,
+                ClipImageSize = 28,
+                ClipPatchSize = 7,
+                ClipHidden = 32,
+                ClipLayers = 11,
+                ClipHeads = 4,
+                ClipIntermediate = 64,
+                LlmVocabSize = 300,
+                LlmHidden = 32,
+                LlmLayers = 2,
+                LlmHeads = 4,
+                LlmIntermediate = 64,
+                LoraRank = 4,
+                LoraAlpha = 8,
+                LoraDropout = 0,
+                PromptDimension = 32,
+                MaskDecoderDepth = 1,
+                MaskDecoderMlpDimension = 64,
+                MaskDecoderHeads = 2,
             });
 }
 
 /// <summary>
-/// Manual scaffold for VideoLISA (Bai et al. 2024), at the reduced width and depth its generated
-/// fixture used: the paper-default 70.8M-parameter model overruns the per-test CPU budget.
+/// Manual scaffold for VideoLISA (Bai et al. 2024): LISA's network on a Phi-3-style LLM with fused-qkv LoRA, the
+/// two-layer projector and Sparse Dense Sampling, at test width (the paper's 3.8B model is far beyond a unit-test budget).
 /// </summary>
 public class VideoLISATests : SegmentationTestBase<float>
 {
@@ -188,14 +209,5 @@ public class VideoLISATests : SegmentationTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new VideoLISA<float>(TextQueriedScaffold.Architecture(), TextQueriedScaffold.Encoder(),
-            options: new VideoLISAOptions
-            {
-                NumClasses = TextQueriedScaffold.NumClasses,
-                DropRate = 0.0,
-                ChannelDimensions = new[] { 16, 32, 64, 96 },
-                EncoderDepths = new[] { 1, 1, 1, 1 },
-                DecoderDimension = 32,
-                LearningRate = 1e-4,
-                WeightDecay = 1e-4
-            });
+            options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa(TextQueriedScaffold.NumClasses));
 }
