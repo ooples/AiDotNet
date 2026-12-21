@@ -172,7 +172,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// which is helpful for large datasets.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
         {

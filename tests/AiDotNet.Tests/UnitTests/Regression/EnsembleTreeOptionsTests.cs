@@ -332,22 +332,173 @@ public class EnsembleTreeOptionsTests
     }
 
     /// <summary>
-    /// Models whose predictions do not come from gate-blendable trees (leaf-membership quantiles, model trees) refuse
-    /// UseSoftTree instead of ignoring it.
+    /// Models with no splits to soften (the GLM-style GAMLSS, Beta and zero-inflated regressions, and the DeepHit and
+    /// DeepSurv neural networks) refuse UseSoftTree instead of ignoring it.
+    /// </summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData("GAMLSS")]
+    [InlineData("Beta")]
+    [InlineData("ZeroInflated")]
+    [InlineData("DeepHit")]
+    [InlineData("DeepSurv")]
+    public void Models_without_trees_refuse_UseSoftTree(string name)
+    {
+        AsyncDecisionTreeRegressionBase<double> model = name switch
+        {
+            "GAMLSS" => new GAMLSSRegression<double>(),
+            "Beta" => new BetaRegression<double>(),
+            "ZeroInflated" => new ZeroInflatedRegression<double>(),
+            "DeepHit" => new DeepHit<double>(),
+            _ => new DeepSurv<double>(),
+        };
+        Assert.Throws<NotSupportedException>(() => model.UseSoftTree = true);
+        Assert.False(model.UseSoftTree);
+    }
+
+    /// <summary>
+    /// The soft-tree check is in the shared training entry, so a model whose options already ask for soft trees is
+    /// refused when <c>TrainAsync</c> is called directly, before any training runs (it used to be checked only by
+    /// <c>Train</c>).
     /// </summary>
     [Fact]
     [Trait("category", "unit")]
-    public void Models_without_soft_trees_refuse_UseSoftTree()
+    public async System.Threading.Tasks.Task TrainAsync_refuses_a_preset_UseSoftTree_before_training()
     {
         var (x, y) = Data();
-        var quantile = new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 3, UseSoftTree = true, Seed = 7 });
-        Assert.Throws<NotSupportedException>(() => quantile.Train(x, y));
-        var m5 = new M5ModelTree<double>(new M5ModelTreeOptions { UseSoftTree = true });
-        Assert.Throws<NotSupportedException>(() => m5.Train(x, y));
-        var forest = new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 3, Seed = 7 });
-        Assert.Throws<NotSupportedException>(() => new M5ModelTree<double>().UseSoftTree = true);
-        forest.UseSoftTree = true;
-        Assert.True(forest.UseSoftTree);
+        var model = new NoSoftTreeModel(new DecisionTreeOptions { UseSoftTree = true });
+        await Assert.ThrowsAsync<NotSupportedException>(() => model.TrainAsync(x, y));
+        Assert.Throws<NotSupportedException>(() => model.Train(x, y));
+        Assert.False(model.Trained);
+
+        var plain = new NoSoftTreeModel(new DecisionTreeOptions());
+        await plain.TrainAsync(x, y);
+        Assert.True(plain.Trained);
+    }
+
+    private sealed class NoSoftTreeModel : AsyncDecisionTreeRegressionBase<double>
+    {
+        public NoSoftTreeModel(DecisionTreeOptions options) : base(options, null) { }
+
+        public bool Trained { get; private set; }
+
+        protected override System.Threading.Tasks.Task TrainCoreAsync(Matrix<double> x, Vector<double> y)
+        {
+            Trained = true;
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        public override System.Threading.Tasks.Task<Vector<double>> PredictAsync(Matrix<double> input)
+            => System.Threading.Tasks.Task.FromResult(new Vector<double>(input.Rows));
+
+        public override AiDotNet.Models.ModelMetadata<double> GetModelMetadata() => new();
+
+        protected override System.Threading.Tasks.Task CalculateFeatureImportancesAsync(int featureCount)
+            => System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    public static TheoryData<string> SoftSplitModels() => new() { "QuantileForests", "M5", "DART", "EBM" };
+
+    // One feature on [0, 20) with a step of 10 at x = 10, so every model splits there.
+    private static (Matrix<double> X, Vector<double> Y) StepData()
+    {
+        var x = new Matrix<double>(200, 1);
+        var y = new Vector<double>(200);
+        for (int i = 0; i < 200; i++)
+        {
+            x[i, 0] = i / 10.0;
+            y[i] = x[i, 0] < 10 ? 0.0 : 10.0;
+        }
+
+        return (x, y);
+    }
+
+    private static AsyncDecisionTreeRegressionBase<double> SoftSplitModel(string name) => name switch
+    {
+        "QuantileForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 5, MaxDepth = 1, Seed = 7 }),
+        "M5" => new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 1 }),
+        "DART" => new DARTRegression<double>(new DARTOptions { NumberOfIterations = 20, MaxDepth = 1, MinSamplesLeaf = 5, DropoutRate = 0.0, Seed = 7 }),
+        _ => new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { Seed = 7 }),
+    };
+
+    /// <summary>
+    /// The model's output at each row. A quantile forest's quantiles are training targets, so its conditional
+    /// distribution is read through the mean of its quantiles over a fine grid of levels (the distribution's mean): that
+    /// is what the soft gates make smooth.
+    /// </summary>
+    private static double[] Output(AsyncDecisionTreeRegressionBase<double> model, Matrix<double> rows)
+    {
+        if (model is QuantileRegressionForests<double> forest)
+        {
+            var total = new double[rows.Rows];
+            for (int level = 1; level < 100; level++)
+            {
+                var quantiles = forest.PredictQuantileAsync(rows, level / 100.0).GetAwaiter().GetResult();
+                for (int i = 0; i < total.Length; i++) total[i] += quantiles[i] / 99.0;
+            }
+
+            return total;
+        }
+
+        return model.Predict(rows).ToArray();
+    }
+
+    private static Matrix<double> Grid(double from, double to, double step)
+    {
+        int n = (int)Math.Round((to - from) / step) + 1;
+        var grid = new Matrix<double>(n, 1);
+        for (int i = 0; i < n; i++) grid[i, 0] = from + i * step;
+        return grid;
+    }
+
+    /// <summary>
+    /// Sigmoid-gated soft splits: near the split the soft output moves in small steps (at most a few percent of the
+    /// step height between grid points 0.05 apart, at temperature 1), passing through values strictly between the two
+    /// sides, where the hard output jumps by the whole step.
+    /// </summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(SoftSplitModels))]
+    public void Soft_split_output_varies_smoothly_near_the_split(string name)
+    {
+        var (x, y) = StepData();
+        var model = SoftSplitModel(name);
+        model.Train(x, y);
+        var grid = Grid(8.0123, 12.0123, 0.05);
+        var hard = Output(model, grid);
+        double hardJump = Enumerable.Range(1, hard.Length - 1).Max(i => Math.Abs(hard[i] - hard[i - 1]));
+        Assert.True(hardJump > 3.0, $"{name}: the hard model should jump at the split (largest step {hardJump}).");
+
+        model.SoftTreeTemperature = 1.0;
+        model.UseSoftTree = true;
+        var soft = Output(model, grid);
+        double softJump = Enumerable.Range(1, soft.Length - 1).Max(i => Math.Abs(soft[i] - soft[i - 1]));
+        Assert.True(softJump < 0.5, $"{name}: the soft output should move smoothly (largest step {softJump}).");
+        Assert.Contains(soft, v => v > 2.0 && v < 8.0);
+        Assert.True(soft[soft.Length - 1] - soft[0] > 5.0, $"{name}: the soft output should still rise across the split.");
+    }
+
+    /// <summary>As the temperature goes to 0 every gate becomes the hard split's step, so the hard model is recovered.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(SoftSplitModels))]
+    public void Soft_split_output_recovers_the_hard_model_as_the_temperature_goes_to_zero(string name)
+    {
+        var (x, y) = StepData();
+        var model = SoftSplitModel(name);
+        model.Train(x, y);
+        var grid = Grid(0.0123, 19.9123, 0.1);
+        var hard = Output(model, grid);
+
+        model.SoftTreeTemperature = 1e-7;
+        model.UseSoftTree = true;
+        var cold = Output(model, grid);
+        for (int i = 0; i < hard.Length; i++) Assert.Equal(hard[i], cold[i], 9);
+
+        model.SoftTreeTemperature = 1.0;
+        var warm = Output(model, grid);
+        Assert.True(Enumerable.Range(0, hard.Length).Max(i => Math.Abs(warm[i] - hard[i])) > 1.0,
+            $"{name}: a warm soft model should differ from the hard one near the split.");
     }
 
     public static TheoryData<string> AllSoftTreeEnsembles() => new() { "RandomForest", "GradientBoosting", "ExtremelyRandomizedTrees", "NGBoost", "AdaBoostR2" };

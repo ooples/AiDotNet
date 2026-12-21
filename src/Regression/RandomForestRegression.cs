@@ -161,7 +161,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// and provide more robust predictions than a single tree.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         if (x.Rows != y.Length)
         {

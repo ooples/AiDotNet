@@ -197,7 +197,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// a 1 for observed events and a 0 for censored ones.
     /// </para>
     /// </remarks>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         var events = Vector<T>.CreateDefault(y.Length, NumOps.One);
         await TrainAsync(x, y, events).ConfigureAwait(false);
@@ -226,6 +226,8 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public async Task TrainAsync(Matrix<T> x, Vector<T> times, Vector<T> events)
     {
+        // A neural network has no splits to soften: refuse UseSoftTree on this training route too.
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         ValidationHelper<T>.ValidateInputData(x, times);
 
         if (events.Length != times.Length)

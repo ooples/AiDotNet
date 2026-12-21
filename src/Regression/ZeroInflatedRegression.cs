@@ -133,7 +133,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     }
 
     /// <inheritdoc/>
-    public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
+    protected override async Task TrainCoreAsync(Matrix<T> x, Vector<T> y)
     {
         _numFeatures = x.Columns;
         int n = x.Rows;
