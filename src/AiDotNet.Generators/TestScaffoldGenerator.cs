@@ -8896,21 +8896,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "TimescaleMin = 0.0, TimescaleMax = double.PositiveInfinity, UseGate = true, " +
                     "UseNormalization = false })";
             }
-            else if (model.ClassName == "S4" && model.TypeParameterCount == 1)
-            {
-                // S4 (Gu et al. 2022): production defaults remain ContextLength=1024, ModelDimension=256,
-                // StateDimension=64, NumLayers=6. At full scale the 6-layer 1024-step recurrence exceeded
-                // the CI timeout in TrainingStep_ShouldDependOnTheTarget (~291s per repeat). Retain the
-                // exact HiPPO/DPLR architecture at CI-smoke scale (matching Hippo above). The long-context stability this
-                // scale cannot show is covered by S4LayerReferenceTests' 1024-step kernel test.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 64, outputSize: 8), " +
-                    "new AiDotNet.Models.Options.S4Options<double> { ContextLength = 64, " +
-                    "ForecastHorizon = 8, ModelDimension = 16, StateDimension = 8, " +
-                    "NumLayers = 2, DropoutRate = 0.0 })";
-            }
             else if (model.ClassName == "SigLIP2" && model.TypeParameterCount == 1)
             {
                 // SigLIP 2 starts with a real RGB PatchEmbeddingLayer. The generic token-feature
@@ -23254,7 +23239,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
             "TSDiff" => 192,
             "TS2Vec" => 200,
-            "S4" => 64,
+            "S4" => 1024,
             "FlowState" => 2048,
             // 512 is the modal paper default across the family.
             _ => 512,
@@ -23321,8 +23306,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "TOTEM" => "16",
             "TFC" => "96",
 
-            // Generated HiPPO and S4 CI factories use ForecastHorizon=8; production remains 96.
-            "Hippo" or "S4" => "8",
+            // Generated HiPPO CI factory uses ForecastHorizon=8; production remains 96.
+            "Hippo" => "8",
 
             // TimeGrad: forecast horizon of the CI-scale fixture (the mean of the sampled paths).
             "TimeGrad" => "8",

@@ -225,6 +225,35 @@ public class S4LayerReferenceTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(17)]
+    [InlineData(100)]
+    public void Kernel_OfAShorterLength_IsThePrefixOfALongerOne(int length)
+    {
+        // Each length factors the powers of A' into other blocks.
+        var layer = new S4Layer<double>(sequenceLength: 256, modelDimension: 2, stateDimension: 8);
+        var whole = layer.ComputeKernel(256).ToArray();
+        var expected = Enumerable.Range(0, 2).SelectMany(h => whole.Skip(h * 256).Take(length)).ToArray();
+        AssertClose(expected, layer.ComputeKernel(length).ToArray(), 1e-9);
+    }
+
+    [Fact]
+    public void Forward_IsCausalAndDoesNotWrapAround()
+    {
+        // The last input reaches the last output only: a circular convolution would carry it to the first ones.
+        const int length = 33;
+        var layer = new S4Layer<double>(sequenceLength: length, modelDimension: 2, stateDimension: 8);
+        var changed = new double[length * 2];
+        changed[^1] = 100.0;
+        var before = layer.Forward(new Tensor<double>(new double[length * 2], new[] { 1, length, 2 })).ToArray();
+        var after = layer.Forward(new Tensor<double>(changed, new[] { 1, length, 2 })).ToArray();
+        AssertClose(before.Take((length - 1) * 2).ToArray(), after.Take((length - 1) * 2).ToArray(), 1e-9);
+        Assert.Contains(Enumerable.Range((length - 1) * 2, 2), i => Math.Abs(before[i] - after[i]) > 1e-3);
+    }
+
     [Fact]
     public void StateSpaceMaxLearningRate_CapsOnlyAPBAndStep()
     {
