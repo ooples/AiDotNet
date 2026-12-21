@@ -95,7 +95,10 @@ public sealed class QuantizationRetentionReport
     /// <summary>Gets the aggregate residual spectral summary across all quantized layers, or <c>null</c> when unavailable.</summary>
     public ResidualSpectralSummary? OverallResidual { get; init; }
 
-    /// <summary>Gets the error message if diagnostics stopped early, or <c>null</c> when measurement completed.</summary>
+    /// <summary>
+    /// Gets the error message if diagnostics stopped early or covered only part of the evaluation samples, or
+    /// <c>null</c> when measurement completed.
+    /// </summary>
     public string? Error { get; init; }
 
     /// <summary>
