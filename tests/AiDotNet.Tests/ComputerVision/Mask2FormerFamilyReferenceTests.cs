@@ -150,19 +150,23 @@ public class Mask2FormerFamilyReferenceTests
     public void Mask2Former_DeclaredObjective_IsTheSetPredictionLossTrainDescends()
     {
         var configuration = Tiny(TinySwin());
-        var model = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        Mask2Former<double> Build() => new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
         {
             NumClasses = Classes,
             NumQueries = configuration.Queries,
             ArchitectureOverride = configuration,
             Seed = 7,
         });
+        var model = Build();
+        var twin = Build();
         var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
         var x = Image(3);
         var y = Target();
         model.SetTrainingMode(false);
+        twin.SetTrainingMode(false);
         double before = objective.EvaluateTrainingObjective(x, y);
-        Assert.Equal(model.SetPredictionLoss(x, y).ToArray()[0], before, 12);
+        // The loss samples its mask points from the model's seeded generator, so an identical model's first loss is equal.
+        Assert.Equal(twin.SetPredictionLoss(x, y).ToArray()[0], before, 12);
         // The set loss sums the class CE, BCE and Dice of every prediction: far above a per-pixel CE of the inference.
         Assert.True(before > Math.Log(Classes + 1), $"The set-prediction objective {before} is below one class CE term.");
 
