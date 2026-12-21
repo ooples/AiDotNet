@@ -4935,11 +4935,8 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             var shape = target.Shape.ToArray();
             int classAxis = ResolveCategoricalClassAxis(network, shape, out int numClasses);
 
-            // Preserve targets that are already valid probability distributions along classAxis
-            // (e.g. SegmentationTestBase's spatially coherent 32x32-tiled one-hot masks). Overwriting
-            // them with independent per-pixel random classes pins every /32-stride encoder on 32x32
-            // to the uniform entropy floor ln(C) with zero reachable loss reduction.
-            if (classAxis >= 0 && IsAlreadyCategoricalDistribution(target, shape, classAxis, numClasses))
+            // A fixture that supplies its own valid class distribution keeps it.
+            if (PreservesCategoricalTargets && classAxis >= 0 && IsAlreadyCategoricalDistribution(target, shape, classAxis, numClasses))
             {
                 return target;
             }
@@ -4979,6 +4976,12 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
         return target;
     }
+
+    /// <summary>
+    /// Whether a target the fixture already drew as a class distribution is trained on as it is, instead of being
+    /// replaced by independent per-position classes. See <c>SegmentationTestBase.TargetTileSize</c>.
+    /// </summary>
+    protected virtual bool PreservesCategoricalTargets => false;
 
     private bool IsAlreadyCategoricalDistribution(Tensor<T> target, int[] shape, int classAxis, int numClasses)
     {
