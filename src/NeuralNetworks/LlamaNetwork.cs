@@ -1,4 +1,4 @@
-﻿using AiDotNet.Helpers;
+using AiDotNet.Helpers;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.NeuralNetworks.Layers;
 

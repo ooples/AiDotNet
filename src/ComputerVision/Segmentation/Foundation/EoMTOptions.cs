@@ -24,7 +24,7 @@ public class EoMTOptions : PanopticSegmentationOptions
     {
         NumClasses = 133;   // COCO panoptic
         NumQueries = 200;
-        DropRate = 0.1;
+        DropRate = 0;       // the official encoder (a timm DINOv2 ViT) is built without dropout or drop path
         ModelSize = EoMTModelSize.Large;
     }
 
@@ -97,11 +97,14 @@ public class EoMTOptions : PanopticSegmentationOptions
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
+    /// Thrown when a required dimension is zero or negative, or when <see cref="PanopticSegmentationOptions.DropRate"/>
+    /// is not 0 (the official encoder has no dropout).
     /// </exception>
     public void Validate()
     {
         ValidateCore();
+        if (DropRate != 0)
+            throw new ArgumentException("EoMT's official encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
         if (EmbedDim is <= 0 || Depth is <= 0 || Heads is <= 0 || QueryBlocks is <= 0)
             throw new ArgumentException("EmbedDim, Depth, Heads and QueryBlocks must be positive.");
         if ((AttentionMaskAnnealingStartSteps is null) != (AttentionMaskAnnealingEndSteps is null)

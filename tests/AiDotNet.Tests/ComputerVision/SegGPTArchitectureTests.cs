@@ -212,6 +212,40 @@ public class SegGPTArchitectureTests
         Assert.Throws<NotSupportedException>(() => promptable.SegmentEverything());
     }
 
+    [Fact]
+    public void SegmentInContext_IsTheLowerHalfOfThePromptAboveTheQueryCanvas()
+    {
+        // A 64x32 canvas of patch 8 splits into two 32x32 halves, so 32x32 inputs are placed without resampling.
+        var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var prompt = Pattern(i => 0.5 + 0.5 * Math.Sin(0.1 * i + 0.3), 3, 32, 32);
+        var query = Pattern(i => 0.5 + 0.5 * Math.Cos(0.37 * i + 1.1), 3, 32, 32);
+        var promptMask = Pattern(i => i % 5 < 2 ? 1.0 : 0.0, 3, 32, 32);
+
+        var mask = model.SegmentInContext(query, prompt, promptMask);
+
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var images = engine.TensorConcatenate(new[] { prompt, query }, 1);          // prompt above query, [3, 64, 32]
+        var masks = engine.TensorConcatenate(new[] { promptMask, promptMask }, 1);  // the prompt mask in both halves
+        var canvas = model.Predict(new Tensor<double>(engine.TensorConcatenate(new[] { images, masks }, 0).ToArray(),
+            new[] { 1, 6, 64, 32 })).ToArray();
+        var expected = new double[3 * 32 * 32];
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 32; x++)
+                    expected[(c * 32 + y) * 32 + x] = canvas[(c * 64 + 32 + y) * 32 + x];
+
+        Assert.Equal(new[] { 3, 32, 32 }, mask.Shape.ToArray());
+        var actual = mask.ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
+        // The swapped canvas (query above prompt) predicts a different lower half, so the order is observable.
+        var swapped = model.Predict(new Tensor<double>(engine.TensorConcatenate(new[]
+        {
+            engine.TensorConcatenate(new[] { query, prompt }, 1), masks,
+        }, 0).ToArray(), new[] { 1, 6, 64, 32 })).ToArray();
+        Assert.Contains(Enumerable.Range(0, expected.Length),
+            i => Math.Abs(swapped[(i / 1024 * 64 + 32 + i % 1024 / 32) * 32 + i % 32] - actual[i]) > 1e-9);
+    }
+
     // ---- the generator's weights (tools/reference-data/seggpt_reference.py) ----
 
     // sum((i + 1) * ord(c)) mod 9973, as the generator's name_hash.
