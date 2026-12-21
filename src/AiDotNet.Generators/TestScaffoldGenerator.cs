@@ -8901,7 +8901,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // S4 (Gu et al. 2022): production defaults remain ContextLength=1024, ModelDimension=256,
                 // StateDimension=64, NumLayers=6. At full scale the 6-layer 1024-step recurrence exceeded
                 // the CI timeout in TrainingStep_ShouldDependOnTheTarget (~291s per repeat). Retain the
-                // exact HiPPO/DPLR architecture at CI-smoke scale (matching Hippo above).
+                // exact HiPPO/DPLR architecture at CI-smoke scale (matching Hippo above). The long-context stability this
+                // scale cannot show is covered by S4LayerReferenceTests' 1024-step kernel test.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
@@ -10211,18 +10212,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 48, outputSize: 24), " +
                     "new AiDotNet.Models.Options.NHiTSOptions<double> { LearningRate = 0.0001 })";
-            }
-            else if (model.ClassName == "DeepFactor" && model.TypeParameterCount == 1)
-            {
-                // Keep DeepFactor's paper defaults in production (DropoutRate=0.1, LearningRate=5e-3).
-                // On the single-sample deterministic memorization probe, stochastic 10% dropout at lr=5e-3
-                // causes Gaussian NLL to bounce above step 1 over 20 steps; use deterministic dropout=0 and
-                // lr=1e-3 in this generated fixture (mirroring NHiTSFinance above).
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 168, outputSize: 24), " +
-                    "new AiDotNet.Models.Options.DeepFactorOptions<double> { DropoutRate = 0.0, LearningRate = 0.001 })";
             }
             else if (model.ClassName == "ODISESegmentation" && model.TypeParameterCount == 1)
             {
@@ -14884,10 +14873,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // 1e-3, so no practical SGD step is reliable. Only the loss-reduction contract trains at
                 // 128x128, P5 at 4x4; every other contract keeps 64x64.
                 sb.AppendLine("    protected override int[] LossReductionInputShape => new[] { 1, 3, 128, 128 };");
-                if (model.ClassName == "YOLOv9")
-                {
-                    sb.AppendLine("    protected override int OverfitInputSize => 128;");
-                }
             }
             if (model.ClassName == "RTDETR")
             {
@@ -18226,13 +18211,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("        for (int i = 0; i < input.Length; i++)");
                 sb.AppendLine("            input[i] = (i & 1) == 0 ? float.MaxValue : -float.MaxValue;");
                 sb.AppendLine("        var output = network.Predict(input);");
-                sb.AppendLine("        bool anyNonZero = false;");
+                // The state is amplitude-encoded, so only the input's direction reaches the circuit: the same signs at unit
+                // scale must give the same finite output, and a state that collapsed to zero would give the zero input's.
+                sb.AppendLine("        var unitInput = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape);");
+                sb.AppendLine("        for (int i = 0; i < unitInput.Length; i++) unitInput[i] = (i & 1) == 0 ? 1.0 : -1.0;");
+                sb.AppendLine("        var unitOutput = network.Predict(unitInput);");
+                sb.AppendLine("        var zeroOutput = network.Predict(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape));");
+                sb.AppendLine("        Xunit.Assert.Equal(unitOutput.Length, output.Length);");
+                sb.AppendLine("        bool differsFromZeroState = false;");
                 sb.AppendLine("        for (int i = 0; i < output.Length; i++)");
                 sb.AppendLine("        {");
                 sb.AppendLine("            Xunit.Assert.True(IsFinite(output[i]));");
-                sb.AppendLine("            anyNonZero |= System.Math.Abs(output[i]) > 0;");
+                sb.AppendLine("            Xunit.Assert.Equal(unitOutput[i], output[i], 5);");
+                sb.AppendLine("            differsFromZeroState |= System.Math.Abs(output[i] - zeroOutput[i]) > 1e-9;");
                 sb.AppendLine("        }");
-                sb.AppendLine("        Xunit.Assert.True(anyNonZero);");
+                sb.AppendLine("        Xunit.Assert.True(differsFromZeroState);");
                 sb.AppendLine("    }");
                 sb.AppendLine();
 
@@ -19084,6 +19077,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override double TrainingLossReductionTolerance => 0.5;");
         }
 
+        // OneFormer's 32x32 fixture leaves one /32 encoder cell, so the mask is one class distribution for the whole image:
+        // on independent random pixels the cross-entropy cannot go below the class entropy, about ln(4) = 1.386, and the
+        // memorization probe asked for 1.3806.
+        if (family == TestFamily.Segmentation && model.ClassName == "OneFormer")
+        {
+            sb.AppendLine("    protected override int TargetTileSize => 32;");
+        }
+
         // RepViTSAM's ten-step AdamW start-up transient: MEASURED per-step loss on one training
         // sample (untrained 41.39). AMD runners fall smoothly (step 10: 0.24). Intel runners ran an
         // Intel-only table sigmoid, accurate to 2e-6 but numerically different, and Adam amplified
@@ -19702,7 +19703,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override AiDotNet.ComputerVision.Detection.TextDetection.TextDetectorBase<double> CreatePositiveTextDetector(");
             sb.AppendLine("        AiDotNet.ComputerVision.Detection.TextDetection.TextDetectionOptions<double> options)");
             sb.AppendLine($"        => new {typeName}<double>(options);");
-            if (model.ClassName == "EAST" || model.ClassName == "DBNet" || model.ClassName == "CRAFT")
+            if (model.ClassName == "EAST" || model.ClassName == "DBNet")
             {
                 // Both train from scratch here, where their papers start from ImageNet weights. EAST's stem is VGG16 with
                 // no normalization layer: on this fixture H-mean 0.8 at 80 steps and 1.0 from 120 on, through 240.
@@ -19711,6 +19712,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // detectors' [0, 255] pixel domain.
                 sb.AppendLine();
                 sb.AppendLine("    protected override int OverfitStepBudget => 160;");
+            }
+            if (model.ClassName == "CRAFT")
+            {
+                // The reference's 1e-4 fine-tunes a pretrained VGG16-BN; this fixture trains from random weights. The
+                // step budget and the H-mean floor are the shared ones.
+                sb.AppendLine();
+                sb.AppendLine("    protected override double? FromScratchLearningRate => 1e-3;");
             }
         }
         if (family == TestFamily.ObjectDetection && model.HasOptionsOnlyConstructor)
@@ -24127,6 +24135,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (category == AlgorithmCategory.CausalDiscovery && testClassName == "NeuralGrangerAlgorithmTests")
         {
             sb.AppendLine("    protected override bool GuaranteesDAG => false;");
+        }
+
+        // CAM-UV orients an edge by testing which regression residual is independent of its predictors. With the default
+        // noise, a tenth of the signal, the reversed regression's residual is almost as independent as the true one at 200
+        // samples, so the orientation is not identifiable from the data. Disturbances as wide as the root's make it
+        // identifiable; the edges, coefficients and assertions are the shared ones.
+        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "CAMUVAlgorithmTests")
+        {
+            sb.AppendLine("    protected override double KnownStructureNoiseHalfWidth => 1.0;");
         }
 
         // IGCI (Janzing et al. 2012, Artificial Intelligence) is a BIVARIATE information-geometric
