@@ -278,6 +278,13 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        if (_stagedStep is { } staged && IsTrainingMode)
+        {
+            var features = ForwardPadded(staged.Cloud);
+            var finest = _encoderOnly ? UpCastPadded(staged.Cloud, features, features.Length - 1) : DecodePadded(staged.Cloud, features);
+            return Engine.Reshape(Engine.TensorIndexSelect(finest, staged.Cloud.PointRows(0), 0), staged.OutputShape);
+        }
+
         var (level, leading, points, voxelInverse) = PrepareInput(input, IsTrainingMode);
         var output = ForwardLevel(level, IsTrainingMode);
         // Points that shared a voxel were encoded as that voxel; each one takes its voxel's features back.
@@ -288,6 +295,147 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         shape[leading.Length + 1] = OutputChannels;
         return Engine.Reshape(output, shape);
     }
+
+    /// <summary>
+    /// Computes the next training forward's geometry and draws before the step and hands them to it, padded to a bucket's
+    /// capacities, so that the forward is one fixed graph a compiled plan can replay. Until the result is disposed, every
+    /// training forward of this layer is a forward of <paramref name="input"/>.
+    /// </summary>
+    internal IDisposable StageTrainingStep(Tensor<T> input)
+    {
+        var (staged, leading, points) = StageInput(input);
+        var capacities = StepBuckets.Select(new[] { staged.BatchCount, points }, staged.Sizes(), staged.SizeLimits(points));
+        var shape = new int[leading.Length + 2];
+        Array.Copy(leading, shape, leading.Length);
+        shape[leading.Length] = points;
+        shape[leading.Length + 1] = OutputChannels;
+        return new StagedStep(this, new PaddedPointCloud<T>(staged, capacities), shape);
+    }
+
+    /// <summary>The buckets of <see cref="StageTrainingStep"/>, with their hit and miss counts.</summary>
+    internal PointCloudBuckets StepBuckets { get; } = new();
+
+    private StagedStep? _stagedStep;
+
+    private sealed class StagedStep : IDisposable
+    {
+        private readonly PointTransformerV3Encoder<T> _owner;
+        private readonly StagedStep? _previous;
+
+        internal StagedStep(PointTransformerV3Encoder<T> owner, PaddedPointCloud<T> cloud, int[] outputShape)
+        {
+            _owner = owner;
+            Cloud = cloud;
+            OutputShape = outputShape;
+            _previous = owner._stagedStep;
+            owner._stagedStep = this;
+        }
+
+        internal PaddedPointCloud<T> Cloud { get; }
+
+        internal int[] OutputShape { get; }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(_owner._stagedStep, this)) _owner._stagedStep = _previous;
+        }
+    }
+
+    /// <summary>The training geometry and draws of <paramref name="input"/>, taken from the generator in the order the
+    /// eager training forward takes them.</summary>
+    internal (StagedPointCloud<T> Staged, int[] Leading, int Points) StageInput(Tensor<T> input)
+    {
+        using var arena = TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (level, leading, points, voxelInverse) = PrepareInput(input, true);
+        return (Stage(level, voxelInverse, voxelInverse?.Length ?? level.Count), leading, points);
+    }
+
+    /// <summary>The geometry of every level below <paramref name="level"/> and the drop-path factors of every block, drawn
+    /// in the order of <see cref="Encode"/> and <see cref="Decode"/>.</summary>
+    internal StagedPointCloud<T> Stage(PointCloudLevel<T> level, int[]? voxelInverse, int points)
+    {
+        using var arena = TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var levels = new List<PointCloudLevel<T>> { level };
+        var encoderDraws = new PointCloudBlockDraws[_encoderBlocks.Length][];
+        for (int s = 0; s < _encoderBlocks.Length; s++)
+        {
+            if (s > 0) levels.Add(_pooling[s - 1].Pool(levels[s - 1], _curves, _shuffleOrders, true));
+            encoderDraws[s] = DrawBlocks(_encoderBlocks[s], levels[s].Count);
+        }
+
+        var decoderDraws = new PointCloudBlockDraws[_decoderBlocks.Length][];
+        for (int s = _decoderBlocks.Length - 1; s >= 0; s--) decoderDraws[s] = DrawBlocks(_decoderBlocks[s], levels[s].Count);
+        return new StagedPointCloud<T>(levels, encoderDraws, decoderDraws, voxelInverse, points);
+    }
+
+    private static PointCloudBlockDraws[] DrawBlocks(PointTransformerV3Block<T>[] blocks, int rows)
+    {
+        var draws = new PointCloudBlockDraws[blocks.Length];
+        for (int i = 0; i < blocks.Length; i++) draws[i] = blocks[i].Draw(rows);
+        return draws;
+    }
+
+    /// <summary>The embedding and every encoder stage on a padded cloud: each level's features, finest first.</summary>
+    internal Tensor<T>[] ForwardPadded(PaddedPointCloud<T> cloud)
+    {
+        var engine = Engine;
+        var finest = cloud.Levels[0];
+        var x = _stemConv is not null
+            ? _stemConv.ForwardPadded(finest, cloud.Features)
+            : (_stemLinear ?? throw new InvalidOperationException("The PTv3 stem was not built.")).Forward(cloud.Features);
+        x = engine.TensorGELU(_stemNorm.ForwardPadded(x, finest));
+        if (_maskTokenSlot >= 0 && cloud.Mask is not null && cloud.Keep is not null)
+        {
+            var shape = x.Shape.ToArray();
+            x = engine.TensorAdd(
+                engine.TensorMultiply(x, engine.TensorBroadcastTo(cloud.Keep, shape)),
+                engine.TensorMultiply(engine.TensorBroadcastTo(_ctx[_maskTokenSlot], shape),
+                    engine.TensorBroadcastTo(cloud.Mask, shape)));
+        }
+
+        var features = new Tensor<T>[_encoderBlocks.Length];
+        for (int s = 0; s < _encoderBlocks.Length; s++)
+        {
+            if (s > 0) x = _pooling[s - 1].ForwardPadded(cloud.Levels[s], x);
+            for (int i = 0; i < _encoderBlocks[s].Length; i++)
+                x = _encoderBlocks[s][i].ForwardPadded(cloud.Levels[s], x, cloud.EncoderDraws[s][i].Attention,
+                    cloud.EncoderDraws[s][i].Mlp);
+            features[s] = x;
+        }
+
+        return features;
+    }
+
+    /// <summary><see cref="Decode"/> on a padded cloud.</summary>
+    private Tensor<T> DecodePadded(PaddedPointCloud<T> cloud, Tensor<T>[] features)
+    {
+        var x = features[features.Length - 1];
+        for (int s = features.Length - 2; s >= 0; s--)
+        {
+            x = _unpooling[s].ForwardPadded(cloud.Levels[s + 1], x, cloud.Levels[s], features[s]);
+            for (int i = 0; i < _decoderBlocks[s].Length; i++)
+                x = _decoderBlocks[s][i].ForwardPadded(cloud.Levels[s], x, cloud.DecoderDraws[s][i].Attention,
+                    cloud.DecoderDraws[s][i].Mlp);
+        }
+
+        return x;
+    }
+
+    /// <summary><see cref="UpCast"/> on a padded cloud: the features of level <c>levels - 1 - steps</c>.</summary>
+    internal Tensor<T> UpCastPadded(PaddedPointCloud<T> cloud, Tensor<T>[] features, int steps)
+    {
+        int level = features.Length - 1;
+        var x = features[level];
+        for (int i = 0; i < steps; i++, level--)
+            x = Engine.TensorConcatenate(
+                new[] { features[level - 1], Engine.TensorIndexSelect(x, cloud.Levels[level].ParentCells, 0) }, 1);
+        return x;
+    }
+
+    /// <summary>The mask token, which only a masked view trains, or null without one.</summary>
+    internal Tensor<T>? MaskToken => _maskTokenSlot >= 0 ? _ctx[_maskTokenSlot] : null;
 
     /// <summary>Runs the whole backbone on a prepared level and returns full-resolution features.</summary>
     internal Tensor<T> ForwardLevel(PointCloudLevel<T> level, bool training)

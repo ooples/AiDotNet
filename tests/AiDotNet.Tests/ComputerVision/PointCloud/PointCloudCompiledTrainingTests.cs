@@ -1,0 +1,465 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ComputerVision.Segmentation.PointCloud;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.Helpers;
+using AiDotNet.Training;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace AiDotNet.Tests.ComputerVision.PointCloud;
+
+/// <summary>
+/// Point Transformer V3, Sonata and Concerto train on compiled plans although every batch has another number of occupied
+/// voxels: the geometry is computed before the step and padded to a bucket's capacities. Each test trains the same batches
+/// compiled and eager from the same weights. A step that fell back to the eager tape fails the fused-step count, and one that
+/// let a padded row into a result fails the loss, the update or the running statistics.
+/// </summary>
+[Collection("FusedOptimizerGlobalState")]
+public class PointCloudCompiledTrainingTests
+{
+    private const int Points = 64;
+    private const int Width = 9;
+    private const int Classes = 5;
+
+    // The fused plan takes Adam's beta1, beta2 and epsilon as float (see ClosureObjectiveFusedTrainingTests), so updates
+    // agree to that and not to double rounding, and a later step's loss sees the weights of the earlier ones.
+    private const double UpdateTolerance = 1e-5;
+    private const double FirstLossTolerance = 1e-9;
+    private const double LaterLossTolerance = 1e-7;
+
+    // Sonata.Pretrain averages its step losses in single precision: two neighbouring floats are up to 2^-23 apart.
+    private const double SinglePrecisionLossTolerance = LaterLossTolerance + 1.0 / (1 << 23);
+
+    private readonly ITestOutputHelper _output;
+
+    public PointCloudCompiledTrainingTests(ITestOutputHelper output) => _output = output;
+
+    private sealed record Run(double[] Losses, double[][] Parameters, double[][] RunningStatistics, long FusedSteps,
+        int Compiles, int Plans, bool Dynamic, int Hits, int Misses, int NextDraw, string Miss);
+
+    private static NeuralNetworkArchitecture<double> Architecture()
+        => new(InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 0, 0, Width, 0);
+
+    private static PointTransformerV3Options Ptv3Options()
+    {
+        var options = PointCloudTestOptions.SmallPtv3(Classes);
+        // The width of the other two, so that every model trains on the same clouds.
+        options.InputChannels = Width;
+        return options;
+    }
+
+    private static NeuralNetworkBase<double> Build(string model) => model switch
+    {
+        "PointTransformerV3" => new PointTransformerV3<double>(Architecture(), options: Ptv3Options()),
+        "Sonata" => new Sonata<double>(Architecture(), options: PointCloudTestOptions.SmallSonata(Classes)),
+        "Concerto" => new Concerto<double>(Architecture(), options: PointCloudTestOptions.SmallConcerto(Classes)),
+        _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No such model.")
+    };
+
+    private static PointTransformerV3Encoder<double> EncoderOf(NeuralNetworkBase<double> model)
+        => model.Layers[0] as PointTransformerV3Encoder<double> ?? throw new InvalidOperationException("Encoder expected.");
+
+    // Points in a cube of the given side: a small side makes points share the 5 cm voxels and the 10 cm ones above them.
+    private static Tensor<double> Cloud(int seed, double side, int points = Points)
+    {
+        var random = RandomHelper.CreateSeededRandom(seed);
+        var data = new double[points * Width];
+        for (int i = 0; i < points; i++)
+            for (int c = 0; c < Width; c++)
+                data[i * Width + c] = c < 3 ? side * random.NextDouble() : random.NextDouble() * 2 - 1;
+        return new Tensor<double>(data, new[] { points, Width });
+    }
+
+    private static Tensor<double> Labels(int seed, int points = Points)
+    {
+        var random = RandomHelper.CreateSeededRandom(seed);
+        var data = new double[points * Classes];
+        for (int i = 0; i < points; i++) data[i * Classes + random.Next(Classes)] = 1.0;
+        return new Tensor<double>(data, new[] { points, Classes });
+    }
+
+    private static int[] Sizes(Tensor<double> cloud)
+        => EncoderOf(Build("PointTransformerV3")).StageInput(cloud).Staged.Sizes();
+
+    // Two clouds with different voxel counts that share a bucket, one whose coarse level outgrows it, and the first again.
+    private static Tensor<double>[] Batches()
+    {
+        var first = Cloud(1, 0.25);
+        int[] sizes = Sizes(first);
+        for (int seed = 2; seed < 100; seed++)
+        {
+            var second = Cloud(seed, 0.25);
+            int[] other = Sizes(second);
+            if (other[0] == sizes[0] || other.Where((size, i) => size > PointCloudBuckets.Round(sizes[i])).Any()) continue;
+            var third = Cloud(200, 0.9);
+            Assert.True(Sizes(third)[2] > PointCloudBuckets.Round(sizes[2]), "the third cloud must need another bucket.");
+            return new[] { first, second, third, first };
+        }
+
+        throw new InvalidOperationException("No second cloud with another voxel count in the first one's bucket.");
+    }
+
+    private static Run Record(bool compile, Func<(NeuralNetworkBase<double> Model, PointCloudBuckets Buckets,
+        double[] Losses, double[][] Parameters, double[][] Statistics)> train)
+    {
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+            var (model, buckets, losses, parameters, statistics) = train();
+            using (model)
+            {
+                return new Run(losses, parameters, statistics, CompiledTapeTrainingStep<double>.GetFusedStepCount(),
+                    CompiledTapeTrainingStep<double>.LastClosureCompileCount,
+                    CompiledTapeTrainingStep<double>.LastClosurePlanCount,
+                    CompiledTapeTrainingStep<double>.LastClosureIsDynamic, buckets.Hits, buckets.Misses,
+                    EncoderOf(model).Context.Random.Next(),
+                    model.LastObjectiveMissReason
+                        ?? CompiledTapeTrainingStep<double>.GetLastFallbackException()?.ToString() ?? "none recorded");
+            }
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    // Sizes the lazy head and gives every run the same weights.
+    private static void Initialize(NeuralNetworkBase<double> model, ref double[]? initial)
+    {
+        model.SetTrainingMode(false);
+        model.Predict(Cloud(1, 0.25));
+        if (initial is null) initial = model.GetParameters().ToArray();
+        else model.SetParameters(new Vector<double>(initial));
+    }
+
+    private static double[] Statistics(NeuralNetworkBase<double> model)
+        => EncoderOf(model).Context.Buffers.SelectMany(buffer => buffer.Tensor.ToArray()).ToArray();
+
+    private static Run Supervised(string name, bool compile, Tensor<double>[] batches, ref double[]? initial)
+    {
+        double[]? start = initial;
+        var run = Record(compile, () =>
+        {
+            var model = Build(name);
+            Initialize(model, ref start);
+            var losses = new double[batches.Length];
+            var parameters = new double[batches.Length][];
+            var statistics = new double[batches.Length][];
+            for (int step = 0; step < batches.Length; step++)
+            {
+                model.SetTrainingMode(true);
+                model.Train(batches[step], Labels(50 + step));
+                losses[step] = model.GetLastLoss();
+                parameters[step] = model.GetParameters().ToArray();
+                statistics[step] = Statistics(model);
+            }
+
+            return (model, EncoderOf(model).StepBuckets, losses, parameters, statistics);
+        });
+        initial = start;
+        return run;
+    }
+
+    private static void AssertSameUpdate(string what, double[] eagerFrom, double[] eagerTo, double[] compiledFrom, double[] compiledTo)
+    {
+        Assert.Equal(eagerTo.Length, compiledTo.Length);
+        double scale = 0, worst = 0;
+        for (int i = 0; i < eagerTo.Length; i++)
+        {
+            double update = eagerTo[i] - eagerFrom[i];
+            Assert.False(double.IsNaN(compiledTo[i]) || double.IsInfinity(compiledTo[i]), $"{what}: value {i} is not finite.");
+            scale = Math.Max(scale, Math.Abs(update));
+            worst = Math.Max(worst, Math.Abs(compiledTo[i] - compiledFrom[i] - update));
+        }
+
+        Assert.True(scale > 0, $"{what}: nothing moved.");
+        Assert.True(worst <= UpdateTolerance * scale, $"{what}: compiled differs from eager by {worst:G6} (scale {scale:G6}).");
+    }
+
+    private static void AssertSameLoss(string what, double eager, double compiled, double tolerance)
+        => Assert.True(Math.Abs(compiled - eager) <= tolerance * Math.Max(1.0, Math.Abs(eager)),
+            $"{what}: compiled loss {compiled:R}, eager {eager:R}");
+
+    [Theory(Timeout = 120000)]
+    [InlineData("PointTransformerV3")]
+    [InlineData("Sonata")]
+    [InlineData("Concerto")]
+    public async Task Training_ReusesOnePlanPerBucketAndMatchesEager(string model)
+    {
+        await Task.Yield();
+        var batches = Batches();
+        double[]? initial = null;
+        var eager = Supervised(model, compile: false, batches, ref initial);
+        var compiled = Supervised(model, compile: true, batches, ref initial);
+        double[] start = initial ?? throw new InvalidOperationException("The first run records the initial weights.");
+
+        Assert.Equal(0, eager.FusedSteps);
+        Assert.True(compiled.FusedSteps == batches.Length,
+            $"{model} ran {compiled.FusedSteps} of {batches.Length} steps on a compiled plan; last miss: {compiled.Miss}");
+        // Batches 0, 1 and 3 share a plan although 0 and 1 have different voxel counts; batch 2 needs its own.
+        Assert.False(compiled.Dynamic);
+        Assert.Equal(2, compiled.Compiles);
+        Assert.Equal(2, compiled.Plans);
+        Assert.Equal(2, compiled.Misses);
+        Assert.Equal(2, compiled.Hits);
+
+        for (int step = 0; step < batches.Length; step++)
+        {
+            string what = $"{model} step {step}";
+            AssertSameLoss(what, eager.Losses[step], compiled.Losses[step], step == 0 ? FirstLossTolerance : LaterLossTolerance);
+            AssertSameUpdate(what, step == 0 ? start : eager.Parameters[step - 1], eager.Parameters[step],
+                step == 0 ? start : compiled.Parameters[step - 1], compiled.Parameters[step]);
+            if (model != "PointTransformerV3") continue;
+            // Every value, not only the update: a padded row counted in a mean would show here first.
+            Assert.NotEmpty(eager.RunningStatistics[step]);
+            for (int i = 0; i < eager.RunningStatistics[step].Length; i++)
+                AssertSameLoss($"{what} running statistic {i}", eager.RunningStatistics[step][i],
+                    compiled.RunningStatistics[step][i], LaterLossTolerance);
+        }
+
+        // Both runs took the same number of draws, so the next one is the same.
+        Assert.Equal(eager.NextDraw, compiled.NextDraw);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("PointTransformerV3")]
+    [InlineData("Sonata")]
+    [InlineData("Concerto")]
+    public async Task StagedOrders_ChangeEveryStepAndAreTheEagerOnes(string model)
+    {
+        await Task.Yield();
+        var cloud = Cloud(1, 0.25);
+        using var stagedModel = Build(model);
+        using var eagerModel = Build(model);
+        var stagedEncoder = EncoderOf(stagedModel);
+        var eagerEncoder = EncoderOf(eagerModel);
+        var perStep = new List<string>();
+        for (int step = 0; step < 6; step++)
+        {
+            var staged = stagedEncoder.StageInput(cloud).Staged.Levels;
+            var prepared = eagerEncoder.PrepareInput(cloud, training: true);
+            var eager = eagerEncoder.Encode(prepared.Level, training: true);
+            if (!eagerEncoder.IsEncoderOnly) eagerEncoder.Decode(eager, training: true);
+            Assert.Equal(eager.Count, staged.Count);
+            for (int s = 0; s < eager.Count; s++)
+                for (int k = 0; k < eager[s].Serialization.Orders.Length; k++)
+                    Assert.Equal(eager[s].Serialization.Orders[k], staged[s].Serialization.Orders[k]);
+            perStep.Add(string.Join("|", staged.SelectMany(level => level.Serialization.Orders)
+                .Select(order => string.Join(",", order))));
+        }
+
+        Assert.True(perStep.Distinct().Count() > 1, "the serialization orders were not shuffled between steps.");
+    }
+
+    private static Run PretrainSonata(bool compile, Tensor<double>[] scenes)
+        => Record(compile, () =>
+        {
+            var options = PointCloudTestOptions.SmallSonata(Classes);
+            options.PretrainingEpochs = 1;
+            // Fixed crop fractions, so a scene's size fixes its views' sizes.
+            options.GlobalViewScaleMin = options.GlobalViewScaleMax = 0.9;
+            options.LocalViewScaleMin = options.LocalViewScaleMax = 0.35;
+            var model = new Sonata<double>(Architecture(), options: options);
+            double loss = model.Pretrain(scenes);
+            var teacher = model.Teacher ?? throw new InvalidOperationException("Pretraining creates the teacher.");
+            return (model, model.PretrainingBuckets, new[] { loss }, new[] { Flatten(model.StudentParameters()) },
+                new[] { Flatten(teacher.GetTrainableParameters()) });
+        });
+
+    private static double[] Flatten(IEnumerable<Tensor<double>> tensors) => tensors.SelectMany(tensor => tensor.ToArray()).ToArray();
+
+    [Fact(Timeout = 120000)]
+    public async Task SonataPretraining_ReusesOnePlanPerBucketAndMatchesEager()
+    {
+        await Task.Yield();
+        // Sparse scenes, so the pooled levels keep almost every point and the bucket follows the scene's size.
+        var scenes = new[] { Cloud(1, 2.0, 64), Cloud(2, 2.0, 60), Cloud(3, 2.0, 256) };
+        AssertPretraining("Sonata", count => PretrainSonata(false, scenes.Take(count).ToArray()),
+            count => PretrainSonata(true, scenes.Take(count).ToArray()));
+    }
+
+    private static ConcertoPretrainingSample<double> Sample(Tensor<double> cloud, int seed)
+    {
+        const int patches = 4;
+        double[] values = cloud.ToArray();
+        var coordinates = new double[Points * 3];
+        for (int i = 0; i < Points; i++)
+            for (int a = 0; a < 3; a++) coordinates[i * 3 + a] = values[i * Width + a];
+        var random = RandomHelper.CreateSeededRandom(seed);
+        return new ConcertoPretrainingSample<double>
+        {
+            Input = cloud,
+            PointCoordinates = new Tensor<double>(coordinates, new[] { Points, 3 }),
+            Views = new[]
+            {
+                // One metre behind the cloud, looking along z: the points spread over some of the 4 x 4 patches.
+                new ConcertoPairedView<double>
+                {
+                    ImagePatchFeatures = new Tensor<double>(
+                        Enumerable.Range(0, patches * patches * 24).Select(_ => random.NextDouble() * 2 - 1).ToArray(),
+                        new[] { patches * patches, 24 }),
+                    Intrinsics = new Tensor<double>(new[] { 6.0, 0, 0, 0, 6.0, 0, 0, 0, 1 }, new[] { 3, 3 }),
+                    Extrinsics = new Tensor<double>(new[] { 1.0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1 }, new[] { 4, 4 }),
+                    DepthMap = new Tensor<double>(Enumerable.Repeat(1.0, 16).ToArray(), new[] { 4, 4 }),
+                    PatchGridSize = patches
+                }
+            }
+        };
+    }
+
+    private static Run PretrainConcerto(bool compile, ConcertoPretrainingSample<double>[] samples, double[]? start)
+        => Record(compile, () =>
+        {
+            var options = PointCloudTestOptions.SmallConcerto(Classes);
+            options.PretrainingEpochs = 1;
+            options.ImagesPerPointCloud = 1;
+            options.IntraModalUpcastLevel = options.CrossModalUpcastLevel = 1;
+            // Wider than the cloud, so only the image bounds decide which points a view sees.
+            options.VisibilityDepthToleranceMeters = 10.0;
+            var model = new Concerto<double>(Architecture(), options: options);
+            Initialize(model, ref start);
+            double loss = model.Pretrain(samples);
+            return (model, model.PretrainingBuckets, new[] { loss }, new[] { model.GetParameters().ToArray() },
+                new[] { Statistics(model) });
+        });
+
+    [Fact(Timeout = 120000)]
+    public async Task ConcertoPretraining_ReusesOnePlanPerBucketAndMatchesEager()
+    {
+        await Task.Yield();
+        var samples = Batches().Take(3).Select((cloud, i) => Sample(cloud, 300 + i)).ToArray();
+        double[] start;
+        using (var model = Build("Concerto"))
+        {
+            double[]? recorded = null;
+            Initialize(model, ref recorded);
+            start = recorded ?? throw new InvalidOperationException("Initialize records the weights.");
+        }
+
+        AssertPretraining("Concerto", count => PretrainConcerto(false, samples.Take(count).ToArray(), start),
+            count => PretrainConcerto(true, samples.Take(count).ToArray(), start));
+    }
+
+    // Runs of one, two and three samples, each eager and compiled: what a longer run adds to a shorter one must be equal too.
+    // (Sonata's schedules follow the run's length, so a longer run does not repeat the shorter one's steps.)
+    private static void AssertPretraining(string model, Func<int, Run> eagerRun, Func<int, Run> compiledRun)
+    {
+        Run? eagerBefore = null, compiledBefore = null;
+        for (int count = 1; count <= 3; count++)
+        {
+            string what = $"{model} pretraining, {count} step(s)";
+            var eager = eagerRun(count);
+            var compiled = compiledRun(count);
+            Assert.Equal(0, eager.FusedSteps);
+            Assert.True(compiled.FusedSteps == count,
+                $"{what}: {compiled.FusedSteps} ran on a compiled plan; last miss: {compiled.Miss}");
+            // The first two samples have different row counts and one bucket; the third needs another.
+            int plans = count < 3 ? 1 : 2;
+            Assert.False(compiled.Dynamic);
+            Assert.Equal(plans, compiled.Compiles);
+            Assert.Equal(plans, compiled.Misses);
+            Assert.Equal(count - plans, compiled.Hits);
+            Assert.Equal(eager.NextDraw, compiled.NextDraw);
+            AssertSameLoss(what, eager.Losses[0], compiled.Losses[0],
+                model == "Sonata" ? SinglePrecisionLossTolerance : count == 1 ? FirstLossTolerance : LaterLossTolerance);
+            if (eagerBefore is not null && compiledBefore is not null)
+            {
+                AssertSameUpdate(what, eagerBefore.Parameters[0], eager.Parameters[0], compiledBefore.Parameters[0], compiled.Parameters[0]);
+                if (eager.RunningStatistics[0].Length > 0)
+                    AssertSameUpdate(what + " (teacher)", eagerBefore.RunningStatistics[0], eager.RunningStatistics[0],
+                        compiledBefore.RunningStatistics[0], compiled.RunningStatistics[0]);
+            }
+            else
+            {
+                double scale = eager.Parameters[0].Max(value => Math.Abs(value));
+                for (int i = 0; i < eager.Parameters[0].Length; i++)
+                    Assert.True(Math.Abs(eager.Parameters[0][i] - compiled.Parameters[0][i]) <= LaterLossTolerance * scale,
+                        $"{what}: weight {i} is {compiled.Parameters[0][i]:R}, eager {eager.Parameters[0][i]:R}");
+            }
+
+            eagerBefore = eager;
+            compiledBefore = compiled;
+        }
+    }
+
+    [Fact]
+    public void Buckets_StayWithinTheDynamicRuleAndThePlanCache()
+    {
+        var limit = new[] { 100000 };
+        var key = new[] { 1 };
+        var buckets = new PointCloudBuckets();
+        Assert.Equal(PointCloudBuckets.Round(100), buckets.Select(key, new[] { 100 }, limit)[0]);
+        Assert.Equal(PointCloudBuckets.Round(100), buckets.Select(key, new[] { 90 }, limit)[0]);
+        Assert.Equal(PointCloudBuckets.Round(1000), buckets.Select(key, new[] { 1000 }, limit)[0]);
+        // The third vector is grown, so the sizes that follow it fit.
+        int third = buckets.Select(key, new[] { 3000 }, limit)[0];
+        Assert.Equal(2 * PointCloudBuckets.Round(3000), third);
+        Assert.Equal(third, buckets.Select(key, new[] { 5500 }, limit)[0]);
+        Assert.Equal(3, buckets.Misses);
+        Assert.Equal(2, buckets.Hits);
+        // A vector never exceeds the limit, belongs to one key, and at most as many are kept as plans.
+        Assert.Equal(64, buckets.Select(new[] { 2 }, new[] { 60 }, new[] { 64 })[0]);
+        for (int i = 3; i < 9; i++) buckets.Select(new[] { i }, new[] { 60 }, limit);
+        Assert.Equal(PointCloudBuckets.MaxBuckets, buckets.Count);
+        for (int need = 1; need < 5000; need++) Assert.True(PointCloudBuckets.Round(need) >= need);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("PointTransformerV3")]
+    [InlineData("Sonata")]
+    [InlineData("Concerto")]
+    public async Task Measure_StepTimeAndAllocation(string name)
+    {
+        await Task.Yield();
+        const int points = 512, warmup = 2, measured = 6;
+        var clouds = Enumerable.Range(0, 4).Select(i => Cloud(400 + i, 0.6, points)).ToArray();
+        var labels = Enumerable.Range(0, 4).Select(i => Labels(500 + i, points)).ToArray();
+        foreach (bool compile in new[] { false, true })
+        {
+            var milliseconds = new double[measured];
+            long allocated = 0;
+            double first = 0;
+            var run = Record(compile, () =>
+            {
+                var model = Build(name);
+                double[]? unused = null;
+                Initialize(model, ref unused);
+                model.SetTrainingMode(true);
+                for (int step = 0; step < warmup + measured; step++)
+                {
+                    long bytes = AllocationMeter.GetAllocatedBytes();
+                    long started = Stopwatch.GetTimestamp();
+                    model.Train(clouds[step % clouds.Length], labels[step % labels.Length]);
+                    double elapsed = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                    if (step == 0) first = elapsed;
+                    if (step < warmup) continue;
+                    milliseconds[step - warmup] = elapsed;
+                    allocated += AllocationMeter.GetAllocatedBytes() - bytes;
+                }
+
+                return (model, EncoderOf(model).StepBuckets, new[] { model.GetLastLoss() }, new[] { new double[1] },
+                    new[] { new double[1] });
+            });
+            Array.Sort(milliseconds);
+            _output.WriteLine($"{name} {points} points, double, {(compile ? "compiled" : "eager")}: median step "
+                + $"{(milliseconds[measured / 2 - 1] + milliseconds[measured / 2]) / 2:F2} ms (min {milliseconds[0]:F2}, max "
+                + $"{milliseconds[measured - 1]:F2}), first step {first:F2} ms, {allocated / measured / 1024.0:F0} KB allocated "
+                + $"per step ({(AllocationMeter.IsExactPerThread ? "training thread" : "whole process")}), {run.FusedSteps} fused steps, {run.Compiles} plans compiled");
+            Assert.False(double.IsNaN(run.Losses[0]) || double.IsInfinity(run.Losses[0]));
+            Assert.True(run.FusedSteps == (compile ? warmup + measured : 0),
+                $"{name} ran {run.FusedSteps} fused steps; last miss: {run.Miss}");
+        }
+    }
+}
