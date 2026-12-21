@@ -17,6 +17,42 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
         => ExternalTargetEncodingKind.DenseClassProbabilities;
 
     /// <summary>
+    /// Side of the square tiles that share a dominant class in the training target. 1, the default, draws every
+    /// pixel's class independently. Only a model that emits one prediction per tile may raise it: such a model can
+    /// only learn the tile's class frequencies, so on independent pixels its loss floor is ln(C) and no training
+    /// step can lower it.
+    /// </summary>
+    protected virtual int TargetTileSize => 1;
+
+    /// <inheritdoc />
+    protected override bool PreservesCategoricalTargets => TargetTileSize > 1;
+
+    // One dominant class per tile; the quarter of the pixels at even coordinates cycles through the other classes, so
+    // every class is present and the cross-entropy has a finite-logit optimum.
+    private static Tensor<T> CreateTiledTargetTensor(int[] shape, Random rng, int tile)
+    {
+        int classes = shape[0], height = shape[1], width = shape[2];
+        int extra = 1;
+        for (int d = 3; d < shape.Length; d++) extra *= shape[d];
+        int spatial = height * width * extra;
+        int tilesPerRow = (width + tile - 1) / tile;
+        var dominantClasses = new int[(height + tile - 1) / tile * tilesPerRow];
+        for (int i = 0; i < dominantClasses.Length; i++) dominantClasses[i] = rng.Next(0, classes);
+
+        var target = new Tensor<T>(shape);
+        for (int p = 0; p < spatial; p++)
+        {
+            int e = p % extra, w = p / extra % width, h = p / extra / width;
+            int dominant = dominantClasses[(h / tile * tilesPerRow) + (w / tile)];
+            int cls = (h & 1) == 0 && (w & 1) == 0
+                ? (dominant + 1 + ((h + w + e) % (classes - 1))) % classes
+                : dominant;
+            target[(cls * spatial) + p] = NumOps.One;
+        }
+        return target;
+    }
+
+    /// <summary>
     /// Segmentation targets are per-pixel ONE-HOT class distributions consumed by a
     /// cross-entropy loss. The base <see cref="NeuralNetworkModelTestBase{T}.CreateRandomTargetTensor"/>
     /// emits continuous-uniform values, which are NOT a valid probability distribution: fed to
@@ -28,45 +64,18 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected override Tensor<T> CreateRandomTargetTensor(int[] shape, Random rng)
     {
+        if (TargetTileSize > 1 && shape.Length >= 3 && shape[0] > 1)
+            return CreateTiledTargetTensor(shape, rng, TargetTileSize);
+
         // Rank-3+ [C, H, W(, ...)] class-map target: one-hot along the class (first) axis.
-        // Assign a dominant class per 32x32 coarse tile (with 25% diverse secondary pixels) so:
-        //  1) every class is represented (finite logit optimum, no overflow), and
-        //  2) /32-stride encoders (59/69 segmentation models) predicting on H/32 x W/32 grids have a
-        //     learnable Bayes ceiling (~0.56 nats instead of uniform ln(C) = 1.386 nats on 32x32).
         if (shape.Length >= 3 && shape[0] > 1)
         {
             int classes = shape[0];
-            int height = shape[1];
-            int width = shape[2];
-            int extra = 1;
-            for (int d = 3; d < shape.Length; d++) extra *= shape[d];
-            int spatial = height * width * extra;
+            int spatial = 1;
+            for (int d = 1; d < shape.Length; d++) spatial *= shape[d];
             var t = new Tensor<T>(shape);
-
-            int tilesH = Math.Max(1, (height + 31) / 32);
-            int tilesW = Math.Max(1, (width + 31) / 32);
-            var tileClass = new int[tilesH, tilesW];
-            for (int th = 0; th < tilesH; th++)
-                for (int tw = 0; tw < tilesW; tw++)
-                    tileClass[th, tw] = rng.Next(0, classes);
-
-            for (int h = 0; h < height; h++)
-            {
-                int th = h / 32;
-                for (int w = 0; w < width; w++)
-                {
-                    int tw = w / 32;
-                    int dominant = tileClass[th, tw];
-                    for (int e = 0; e < extra; e++)
-                    {
-                        int p = ((h * width) + w) * extra + e;
-                        int cls = ((h & 1) == 0 && (w & 1) == 0)
-                            ? (dominant + 1 + ((h + w + e) % (classes - 1))) % classes
-                            : dominant;
-                        t[cls * spatial + p] = NumOps.One;
-                    }
-                }
-            }
+            for (int p = 0; p < spatial; p++)
+                t[rng.Next(0, classes) * spatial + p] = NumOps.One;
             return t;
         }
         return base.CreateRandomTargetTensor(shape, rng);
