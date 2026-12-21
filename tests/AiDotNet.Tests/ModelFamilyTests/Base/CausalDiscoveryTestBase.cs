@@ -330,10 +330,12 @@ public abstract class CausalDiscoveryTestBase<T>
         var trueEdges = new List<(int from, int to)> { (0, 1), (1, 2) };
         if (NumVariables > 3) trueEdges.Add((0, 3));
 
+        // CreateKnownStructureData defines X0 -> X1 -> X2, X0 -> X3 (zero v-structures, so the entire
+        // Markov equivalence class is undirected and score/ANM methods may orient edges in either direction).
         int detectedCount = 0;
         foreach (var (from, to) in trueEdges)
         {
-            if (Math.Abs(adj[from, to]) > EdgeThreshold)
+            if (Math.Abs(adj[from, to]) > EdgeThreshold || Math.Abs(adj[to, from]) > EdgeThreshold)
                 detectedCount++;
         }
 
