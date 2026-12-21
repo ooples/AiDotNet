@@ -82,7 +82,8 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <para>
     /// Interaction terms capture how pairs of features work together. For example,
     /// the effect of "age" might depend on "income". More interactions can improve
-    /// accuracy but reduce interpretability.
+    /// accuracy but reduce interpretability. The limit applies to each outer bag: every bag picks its own pairs from its
+    /// own training rows, and the model keeps the pairs any bag picked.
     /// </para>
     /// <para><b>For Beginners:</b> Sometimes two features together have an effect that
     /// neither has alone. For example, "hot weather" and "ice cream store nearby" together

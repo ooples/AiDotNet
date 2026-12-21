@@ -289,4 +289,50 @@ public class ExplainableBoostingMachineRegressionFitTests
 
         Assert.Equal(Predict(Fit(1), x), Predict(Fit(14), x));
     }
+    /// <summary>
+    /// A bag's held-out rows must not choose the pairs that bag then early-stops on. The pair ranking used to be summed
+    /// over the bags, so other bags' training rows, which include this bag's held-out rows, picked one shared list.
+    /// Here every target is zero except an x1-x2 interaction on bag 0's held-out rows: bag 0's own training rows carry
+    /// no signal, so it must pick no pair, while bag 1, which trains on most of those rows, finds the pair.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void A_bags_held_out_rows_do_not_choose_its_interaction_pairs()
+    {
+        var rng = new ReferenceLcg(23);
+        const int n = 200;
+        var x = new Matrix<double>(n, 3);
+        for (int i = 0; i < n; i++)
+        {
+            for (int f = 0; f < 3; f++) x[i, f] = 2 * rng.Uniform() - 1;
+        }
+
+        ExplainableBoostingMachineRegression<double> Fit(double[] y)
+        {
+            var model = new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions
+            {
+                Seed = 3,
+                OuterBags = 2,
+                EarlyStoppingRounds = 5,
+                ValidationFraction = 0.3,
+                CyclicTraining = true,
+                SubsampleRatio = 1.0,
+                DetectInteractions = true,
+                MaxInteractionBins = 1,
+                NumberOfOuterIterations = 20
+            });
+            model.Train(x, new Vector<double>(y));
+            return model;
+        }
+
+        int[] heldOutByBag0 = Fit(new double[n]).BagValidationRowsForTesting()[0];
+        Assert.NotEmpty(heldOutByBag0);
+        var targets = new double[n];
+        foreach (int row in heldOutByBag0) targets[row] = 4 * Math.Sign(x[row, 1]) * Math.Sign(x[row, 2]);
+
+        var fitted = Fit(targets);
+        Assert.Equal(heldOutByBag0, fitted.BagValidationRowsForTesting()[0]);
+        Assert.Empty(fitted.BagInteractionPairsForTesting()[0]);
+        Assert.Equal(new[] { (1, 2) }, fitted.BagInteractionPairsForTesting()[1]);
+    }
 }
