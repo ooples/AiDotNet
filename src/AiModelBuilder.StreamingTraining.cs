@@ -1885,10 +1885,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // validation alone, and they are freed. Any other loss may cache one (a basis built on its first call, or a
         // caller's loss nested in a composite), so it runs with every scope suspended: neither a loss scope nor the
         // enclosing predict scope can free what it keeps.
-        // A fused readout (an LM head fused with its cross-entropy) gives the loss without forming the readout's output.
-        if (model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
-            && network.TryFusedReadoutInferenceLoss(xt, yt, lossFunction, out var fusedLoss))
-            return fusedLoss;
         var releasing = model as NeuralNetworks.NeuralNetworkBase<T> is { ReleasesPredictResults: true } n ? n : null;
         bool lossKeepsNothing = lossFunction is LossFunctions.LossFunctionBase<T> { KeepsResultsBetweenCalls: false };
         // A scope frees GPU results only; host arrays were left to the garbage collector. On the CPU Predict returns a
@@ -1902,6 +1898,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && typeof(TOutput) == typeof(Tensor<T>) && Tensors.Helpers.TensorArena.Current is null
             ? Tensors.Helpers.TensorArena.Create()
             : null;
+        // A fused readout (an LM head fused with its cross-entropy) gives the loss without forming the readout's output.
+        // It runs inside the arena too: when the readout declines the loss it forms its output after all
+        // ([rows, outputs]), and outside the arena that buffer was a fresh array every batch (4 MiB per batch at
+        // 256 x 4096; 34 MB for 8 batches instead of under one batch's prediction).
+        if (model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
+            && network.TryFusedReadoutInferenceLoss(xt, yt, lossFunction, out var fusedLoss))
+            return fusedLoss;
         using var predictScope = releasing is not null ? Tensors.Engines.TensorScope.Begin() : null;
         var prediction = arena is not null
             ? (TOutput)(object)releasing!.PredictIntoCallerArena((Tensor<T>)(object)x!, arena)

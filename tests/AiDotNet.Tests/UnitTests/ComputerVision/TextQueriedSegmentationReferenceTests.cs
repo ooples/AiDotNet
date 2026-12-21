@@ -157,6 +157,34 @@ public class TextQueriedSegmentationReferenceTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheLogits()
     {
+        // SAN scores pixels by CLIP's cosine similarity over a temperature (logits = cos / tau), so halving tau doubles
+        // every logit and |logit| <= 1 / tau.
+        await System.Threading.Tasks.Task.Yield();
+        var encoder = new DeterministicTextEncoder<double>(8);
+        using var sharp = new SAN<double>(Arch(), encoder,
+            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
+        using var soft = new SAN<double>(Arch(), encoder,
+            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.02 });
+        var image = new Tensor<double>(new[] { 3, 64, 64 });
+        var rng = RandomHelper.CreateSeededRandom(5);
+        for (int i = 0; i < image.Length; i++) image[i] = rng.NextDouble();
+
+        var a = sharp.Predict(image);
+        var b = soft.Predict(image);
+
+        Assert.Equal(3, a.Shape[0]);
+        for (int i = 0; i < a.Length; i++)
+        {
+            Assert.InRange(Math.Abs(a[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
+            Assert.Equal(a[i], 2.0 * b[i], 1e-9);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Lisa_HasOneChannelPerClosedSetName_AndItsMaskLogitsTakeNoTemperature()
+    {
+        // LISA (Lai et al. 2024) decodes the projected [SEG] token with SAM's mask decoder, whose mask logit is the
+        // plain dot product hyper_in @ upscaled_embedding: no cosine normalization and no temperature (#3162).
         await System.Threading.Tasks.Task.Yield();
         var encoder = new DeterministicTextEncoder<double>(8);
         using var sharp = new LISA<double>(Arch(), encoder,
@@ -171,11 +199,14 @@ public class TextQueriedSegmentationReferenceTests
         var b = soft.Predict(image);
 
         Assert.Equal(3, a.Shape[0]);
+        Assert.Equal(a.Length, b.Length);
+        bool anyNonZero = false;
         for (int i = 0; i < a.Length; i++)
         {
-            Assert.InRange(Math.Abs(a[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
-            Assert.Equal(a[i], 2.0 * b[i], 1e-9);
+            Assert.Equal(a[i], b[i], 1e-12);
+            if (a[i] != 0.0) anyNonZero = true;
         }
+        Assert.True(anyNonZero, "LISA's mask logits are all zero, so the comparison above checks nothing.");
     }
 
     [Fact]

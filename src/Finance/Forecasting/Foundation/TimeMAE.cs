@@ -177,6 +177,13 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         Guard.Positive(options.NumEncoderLayers, nameof(options.NumEncoderLayers));
         Guard.Positive(options.NumDecoderLayers, nameof(options.NumDecoderLayers));
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
+        // Checked here so an override that no longer fits the paper's width (64, Sec. 4.1.4) names both options instead
+        // of failing deep inside the attention layer's construction.
+        if (options.HiddenDimension % options.NumHeads != 0)
+            throw new ArgumentException(
+                $"HiddenDimension ({options.HiddenDimension}) must be divisible by NumHeads ({options.NumHeads}). The defaults " +
+                "are the paper's 64 and 4; set HiddenDimension with a head count that does not divide 64.",
+                nameof(options));
 
         if (options.MaskRatio <= 0.0 || options.MaskRatio >= 1.0)
             throw new ArgumentOutOfRangeException(nameof(options), $"MaskRatio must be between 0 and 1 (exclusive) but was {options.MaskRatio}.");

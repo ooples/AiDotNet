@@ -114,7 +114,10 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     /// <param name="latentDim">Dimensions of latent space. Default is 64.</param>
     /// <param name="hiddenDim">Dimensions of hidden layers. Default is 128.</param>
     /// <param name="epochs">Number of training epochs. Default is 100.</param>
-    /// <param name="learningRate">Learning rate. Default is 0.0002.</param>
+    /// <param name="learningRate">
+    /// Learning rate of the Adam optimizer both networks train with (DCGAN's, Radford et al. 2016: beta1 0.5,
+    /// beta2 0.999). Default is DCGAN's 0.0002.
+    /// </param>
     /// <param name="inferenceSteps">
     /// Gradient steps of the latent search from each of the fixed restart codes during scoring. Default is 100.
     /// </param>
@@ -277,6 +280,8 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var values = AnomalyTensorOps.ToTensor(data);
         T lr = NumOps.FromDouble(_learningRate);
         var w = LoadWeights();
+        // DCGAN trains both networks with Adam; a plain gradient step at Adam's 0.0002 barely moved the weights.
+        w.Moments = new AdamMoments();
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
@@ -316,6 +321,23 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     {
         public Tensor<T> GenW1 = null!, GenB1 = null!, GenW2 = null!, GenB2 = null!, GenW3 = null!, GenB3 = null!;
         public Tensor<T> DiscW1 = null!, DiscB1 = null!, DiscW2 = null!, DiscB2 = null!, DiscW3 = null!, DiscB3 = null!;
+
+        /// <summary>The optimizer state of a training run, or null for a plain gradient step.</summary>
+        public AdamMoments? Moments;
+    }
+
+    // DCGAN's optimizer (Radford et al. 2016, sec. 4), which AnoGAN (Schlegl et al. 2017) trains its GAN with:
+    // Adam with beta1 0.5 (instead of 0.9, which oscillated) and beta2 0.999.
+    private const double AdamBeta1 = 0.5, AdamBeta2 = 0.999, AdamEpsilon = 1e-8;
+
+    // Adam's first and second moments for each weight tensor, in the order GenW1..GenB3 (slots 0-5) then
+    // DiscW1..DiscB3 (slots 6-11), and each network's step count (torch.optim.Adam keeps one per optimizer).
+    private sealed class AdamMoments
+    {
+        public readonly Tensor<T>?[] First = new Tensor<T>?[12];
+        public readonly Tensor<T>?[] Second = new Tensor<T>?[12];
+        public int GeneratorSteps;
+        public int DiscriminatorSteps;
     }
 
     private Weights LoadWeights()
@@ -423,9 +445,34 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(
             Engine.TensorLessThan(activation, NumOps.Zero), NumOps.FromDouble(-0.8)), NumOps.One);
 
-    // weights - lr * gradients
-    private Tensor<T> Step(Tensor<T> weights, Tensor<T> gradients, T lr)
-        => Engine.TensorSubtract(weights, Engine.TensorMultiplyScalar(gradients, lr));
+    // One update of the weight tensor in a slot (see AdamMoments): Adam (torch.optim.Adam) when the weights carry
+    // optimizer moments, as training's do, otherwise weights - lr * gradients.
+    private Tensor<T> Step(Weights w, int slot, int step, Tensor<T> weights, Tensor<T> gradients, T lr)
+    {
+        var engine = Engine;
+        if (w.Moments is not { } moments)
+            return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(gradients, lr));
+
+        var scaledGradient = engine.TensorMultiplyScalar(gradients, NumOps.FromDouble(1.0 - AdamBeta1));
+        var first = moments.First[slot] is { } previousFirst
+            ? engine.TensorAdd(engine.TensorMultiplyScalar(previousFirst, NumOps.FromDouble(AdamBeta1)), scaledGradient)
+            : scaledGradient;
+        var scaledSquare = engine.TensorMultiplyScalar(engine.TensorMultiply(gradients, gradients), NumOps.FromDouble(1.0 - AdamBeta2));
+        var second = moments.Second[slot] is { } previousSecond
+            ? engine.TensorAdd(engine.TensorMultiplyScalar(previousSecond, NumOps.FromDouble(AdamBeta2)), scaledSquare)
+            : scaledSquare;
+        moments.First[slot] = first;
+        moments.Second[slot] = second;
+
+        // w -= lr * m_hat / (sqrt(v_hat) + eps), with the bias corrections 1 - beta^t.
+        double firstCorrection = 1.0 - Math.Pow(AdamBeta1, step);
+        double secondCorrection = 1.0 - Math.Pow(AdamBeta2, step);
+        var firstHat = engine.TensorMultiplyScalar(first, NumOps.FromDouble(1.0 / firstCorrection));
+        var denominator = engine.TensorAddScalar(
+            engine.TensorSqrt(engine.TensorMultiplyScalar(second, NumOps.FromDouble(1.0 / secondCorrection))),
+            NumOps.FromDouble(AdamEpsilon));
+        return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(engine.TensorDivide(firstHat, denominator), lr));
+    }
 
     private void UpdateDiscriminator(Weights w, Tensor<T> realData, Tensor<T> fakeData, T lr)
     {
@@ -451,7 +498,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     }
 
     // Gradients of the discriminator output (seed dOut, [rows, 1]) computed with the current weights,
-    // then W -= lr * dW for every layer.
+    // then one optimizer step (Step) for every layer.
     private void BackpropDiscriminator(Weights w, Tensor<T> x, Tensor<T> h1, Tensor<T> h2, Tensor<T> dOut, T lr)
     {
         var engine = Engine;
@@ -462,12 +509,13 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), LeakySlope(h1));
 
         // === Phase 2: Compute weight gradients and apply updates ===
-        w.DiscW3 = Step(w.DiscW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOut), lr);
-        w.DiscB3 = Step(w.DiscB3, engine.ReduceSum(dOut, axis0, false), lr);
-        w.DiscW2 = Step(w.DiscW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
-        w.DiscB2 = Step(w.DiscB2, engine.ReduceSum(dH2, axis0, false), lr);
-        w.DiscW1 = Step(w.DiscW1, engine.TensorMatMul(engine.TensorTranspose(x), dH1), lr);
-        w.DiscB1 = Step(w.DiscB1, engine.ReduceSum(dH1, axis0, false), lr);
+        int step = w.Moments is { } moments ? ++moments.DiscriminatorSteps : 0;
+        w.DiscW3 = Step(w, 10, step, w.DiscW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOut), lr);
+        w.DiscB3 = Step(w, 11, step, w.DiscB3, engine.ReduceSum(dOut, axis0, false), lr);
+        w.DiscW2 = Step(w, 8, step, w.DiscW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
+        w.DiscB2 = Step(w, 9, step, w.DiscB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.DiscW1 = Step(w, 6, step, w.DiscW1, engine.TensorMatMul(engine.TensorTranspose(x), dH1), lr);
+        w.DiscB1 = Step(w, 7, step, w.DiscB1, engine.ReduceSum(dH1, axis0, false), lr);
     }
 
     private void UpdateGenerator(Weights w, Tensor<T> z, T lr)
@@ -490,7 +538,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     }
 
     // Gradients of the generator output (seed dOutput through the tanh) computed with the current weights,
-    // then W -= lr * dW for every layer.
+    // then one optimizer step (Step) for every layer.
     private void BackpropGenerator(Weights w, Tensor<T> z, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput, T lr)
     {
         var engine = Engine;
@@ -502,12 +550,13 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), LeakySlope(h1));
 
         // === Phase 2: Compute weight gradients and apply updates ===
-        w.GenW3 = Step(w.GenW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOutputPre), lr);
-        w.GenB3 = Step(w.GenB3, engine.ReduceSum(dOutputPre, axis0, false), lr);
-        w.GenW2 = Step(w.GenW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
-        w.GenB2 = Step(w.GenB2, engine.ReduceSum(dH2, axis0, false), lr);
-        w.GenW1 = Step(w.GenW1, engine.TensorMatMul(engine.TensorTranspose(z), dH1), lr);
-        w.GenB1 = Step(w.GenB1, engine.ReduceSum(dH1, axis0, false), lr);
+        int step = w.Moments is { } moments ? ++moments.GeneratorSteps : 0;
+        w.GenW3 = Step(w, 4, step, w.GenW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOutputPre), lr);
+        w.GenB3 = Step(w, 5, step, w.GenB3, engine.ReduceSum(dOutputPre, axis0, false), lr);
+        w.GenW2 = Step(w, 2, step, w.GenW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
+        w.GenB2 = Step(w, 3, step, w.GenB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.GenW1 = Step(w, 0, step, w.GenW1, engine.TensorMatMul(engine.TensorTranspose(z), dH1), lr);
+        w.GenB1 = Step(w, 1, step, w.GenB1, engine.ReduceSum(dH1, axis0, false), lr);
     }
 
     // Gradient through the tanh output layer: dOutput * (1 - output^2).
