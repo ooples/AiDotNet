@@ -261,8 +261,8 @@ public partial class CRAFT<T> : TextDetectorBase<T>
     /// <summary>Reference low-text threshold on the region score (Baek et al. 2019).</summary>
     internal const double LowTextThreshold = 0.4;
 
-    /// <summary>Adam at learning rate 1e-3 (the paper names no optimizer; 1e-3 trains reliably from scratch).</summary>
-    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => PaperAdam(1e-3);
+    /// <summary>The reference optimizer (CRAFT-pytorch training code; the paper names none): Adam at learning rate 1e-4.</summary>
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer() => PaperAdam(1e-4);
 
     /// <summary>
     /// CRAFT's objective (Baek et al. 2019, Eq. 1): <c>L = sum_p S_c(p) (|S_r(p) - S_r*(p)|^2 + |S_a(p) - S_a*(p)|^2)</c>,
@@ -385,14 +385,12 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         // confidence threshold). One shared threshold on both maps, as before, is none of these.
         var textMask = new bool[scoreH, scoreW];
         var linkOnly = new bool[scoreH, scoreW];
-        double effectiveLowText = Math.Min(LowTextThreshold, confidenceThreshold);
-        double effectiveLink = Math.Min(LinkThreshold, confidenceThreshold);
         for (int h = 0; h < scoreH; h++)
         {
             for (int w = 0; w < scoreW; w++)
             {
-                bool text = NumOps.ToDouble(regionScore[0, 0, h, w]) > effectiveLowText;
-                bool link = NumOps.ToDouble(affinityScore[0, 0, h, w]) > effectiveLink;
+                bool text = NumOps.ToDouble(regionScore[0, 0, h, w]) > LowTextThreshold;
+                bool link = NumOps.ToDouble(affinityScore[0, 0, h, w]) > LinkThreshold;
                 textMask[h, w] = text || link;
                 linkOnly[h, w] = link && !text;
             }

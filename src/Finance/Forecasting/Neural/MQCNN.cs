@@ -1104,6 +1104,10 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
 
     #region Inference Methods
 
+    /// <inheritdoc />
+    /// <remarks>MQCNN transposes channels and time around its causal convolutions.</remarks>
+    private protected override bool ForwardIsLayerChain => false;
+
     /// <summary>
     /// Performs native mode forecasting.
     /// </summary>

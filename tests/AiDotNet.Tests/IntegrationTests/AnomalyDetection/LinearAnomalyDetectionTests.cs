@@ -251,13 +251,9 @@ public class LinearAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task RobustPCA_OutlierGetsHighestScore()
     {
-        // Fit on clean inliers before scoring the extreme (100, 100, 100) row: under Candes et al. (2011)
-        // mean-centered PCP (pinned to tensorly in AnomalyDetectorReferenceTests), an in-sample outlier 1000x
-        // larger than the inlier spread shifts all 29 inliers along (-1, -1, -1), making L rank-1 collinear with
-        // the outlier so its orthogonal residual vanishes.
         var detector = new RobustPCADetector<double>();
-        detector.Fit(CreateCleanTrainingData());
         var data = CreateTestData();
+        detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
         Assert.Equal(data.Rows, scores.Length);
         AssertOutlierScoresHighest(scores, OutlierIndex);
@@ -267,8 +263,8 @@ public class LinearAnomalyDetectionTests
     public async Task RobustPCA_PredictClassifiesOutlierAsAnomaly()
     {
         var detector = new RobustPCADetector<double>();
-        detector.Fit(CreateCleanTrainingData());
         var data = CreateTestData();
+        detector.Fit(data);
         var predictions = detector.Predict(data);
         AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
     }

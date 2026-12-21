@@ -506,6 +506,28 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return (discreteA, discreteB);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The kernel is C A'^k B' for k up to the sequence length, so one eigenvalue of A with a positive real part makes it
+    /// grow exponentially and a 1024-step training run overflows to NaN. The normal part A_N is trained as a free matrix,
+    /// so nothing else keeps it dissipative. When its symmetric part has a positive largest eigenvalue, that eigenvalue is
+    /// subtracted from the diagonal, the smallest uniform shift that makes the symmetric part negative semidefinite;
+    /// -P^T P only adds damping. Both discretizations then give ||A'|| &lt;= 1. A stable A_N is left exactly as it is.
+    /// </remarks>
+    internal override void ConstrainParametersAfterOptimizerStep()
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int h = _modelDimension, n = _stateDimension;
+        var symmetric = Engine.TensorMultiplyScalar(
+            Engine.TensorAdd(_normalA, Engine.TensorPermute(_normalA, [0, 2, 1])), NumOps.FromDouble(0.5));
+        var (eigenvalues, _) = LinalgDispatch<T>.Eigh(symmetric);                                 // [H, N]
+        var largest = Engine.ReduceMax(eigenvalues, [1], keepDims: true, out _);                  // [H, 1]
+        if (!NumOps.GreaterThan(Engine.TensorMaxValue(largest), NumOps.Zero)) return;
+
+        var excess = Engine.Reshape(Engine.TensorMax(largest, NumOps.Zero), [h, 1, 1]);
+        Engine.TensorCopy(Engine.TensorSubtract(_normalA, Engine.TensorMultiply(BatchedIdentity(n), excess)), _normalA);
+    }
+
     // Zero-order hold through Van Loan's block exponential: exp(dt [[A, B], [0, 0]]) = [[A', B'], [0, 1]].
     private (Tensor<T> A, Tensor<T> B) DiscretizeZeroOrderHold(Tensor<T> a, Tensor<T> b, Tensor<T> step)
     {
