@@ -672,11 +672,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _tensorsOperationProfile = AiDotNet.Diagnostics.TensorsOperationProfile.Capture();
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
-        if (_quantizationRetentionReport is not null)
-        {
-            result.QuantizationRetentionReport = _quantizationRetentionReport;
-            _quantizationRetentionReport = null;
-        }
         AttachLossAttribution(result);
         return result;
     }
@@ -1827,16 +1822,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
     /// <param name="skipPostTrainingQatSimulation">When true, skips the single-pass post-training QAT simulation because real per-step QAT already ran during training.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
-    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info) ApplyQuantizationIfConfigured(
+    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
         IEnumerable<TInput>? calibrationData = null,
         bool skipPostTrainingQatSimulation = false)
     {
-        _quantizationRetentionReport = null;
         if (quantizer == null)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         var referenceModel = model;
@@ -1846,7 +1840,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var internalConfig = quantizer.Configuration;
         if (internalConfig.Mode == QuantizationMode.None || internalConfig.Mode == QuantizationMode.Float32)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         // Get model parameters for size calculation
@@ -1987,7 +1981,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _accelerationLogger?.Invoke(
                 $"[AiDotNet] Quantization skipped: could not preserve trained state ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the original trained model.");
-            return (null, null);
+            return (null, null, null);
         }
 
         // Calculate actual quantized size based on bit width
@@ -2014,11 +2008,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             QATMethod = internalConfig.UseQuantizationAwareTraining ? internalConfig.QATMethod : null
         };
 
+        AiDotNet.Diagnostics.QuantizationRetentionReport? retentionReport = null;
         if (internalConfig.EnableRetentionDiagnostics)
         {
             try
             {
-                _quantizationRetentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
+                retentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
                     referenceModel,
                     quantizedModel,
                     internalConfig,
@@ -2028,7 +2023,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 System.Diagnostics.Trace.TraceWarning(
                     $"Warning: Quantization retention diagnostics failed ({ex.GetType().Name}): {ex.Message}.");
-                _quantizationRetentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
+                retentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
                 {
                     ModelName = referenceModel.GetType().Name,
                     MetricName = "Error",
@@ -2037,7 +2032,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        return (quantizedModel, info);
+        return (quantizedModel, info, retentionReport);
     }
 
     /// <summary>

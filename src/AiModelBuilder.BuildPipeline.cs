@@ -4266,7 +4266,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Honor ConfigureQuantization on the streaming training & streaming distillation paths,
         // mirroring BuildSupervisedInternalAsync.
-        QuantizationInfo? streamingQuantizationInfo = ApplyStreamingPostTrainingQuantization(
+        var (streamingQuantizationInfo, streamingRetentionReport) = ApplyStreamingPostTrainingQuantization(
             optimizationResult,
             streamingCalibrationSamples,
             // The per-step QAT replaces the one-pass simulation only for the model it trained: a post-training stage
@@ -4383,6 +4383,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
 
         var nnResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
+        nnResult.QuantizationRetentionReport = streamingRetentionReport;
         ProcessKnowledgeGraphOptions(nnResult);
         AttachSafetyPipeline(nnResult);
         AttachAdversarialRobustness(nnResult);
@@ -6791,6 +6792,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // QUANTIZATION (if configured)
         // Apply post-training quantization to reduce model size and improve inference speed
         QuantizationInfo? quantizationInfo = null;
+        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -6814,7 +6816,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     calibrationData = new[] { XTrain };
                 }
 
-                var (quantizedModel, quantizationInfoResult) = ApplyQuantizationIfConfigured(
+                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
                     optimizationResult.BestSolution,
                     _quantizer,
                     calibrationData);
@@ -6824,6 +6826,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // CRITICAL: Use the quantized model instead of the original
                     optimizationResult.BestSolution = quantizedModel;
                     quantizationInfo = quantizationInfoResult;
+                    quantizationRetentionReport = retentionReportResult;
                     var strategy = _quantizer.Configuration.Strategy;
                     Console.WriteLine($"Quantization applied: {strategy} strategy, " +
                         $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
@@ -6935,6 +6938,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
 
         var finalResult = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
+        finalResult.QuantizationRetentionReport = quantizationRetentionReport;
 
         // Run a configured cross-validator and surface its result. Without this, ConfigureCrossValidation
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
