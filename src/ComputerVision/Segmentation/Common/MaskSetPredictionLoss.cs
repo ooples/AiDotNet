@@ -200,7 +200,7 @@ internal static class MaskSetPredictionLoss
             var image = segments[i];
             var (segment, prediction) = MatchWithoutGradient(() => shared is null || points is null
                 ? Mask2FormerCost(cls, masks, image)
-                : Mask2FormerCost(SampledAt(masks, height, width, shared, points.Points),
+                : Mask2FormerCost(cls, SampledAt(masks, height, width, shared, points.Points),
                     new Segments<T>(SampledAt(image.Masks, height, width, shared, points.Points), image.Classes)));
 
             var targetClass = new int[n];
