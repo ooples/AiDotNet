@@ -210,6 +210,40 @@ public class EnsembleTreeOptionsTests
         Assert.True(soft.UseSoftTree);
     }
 
+    /// <summary>
+    /// Two trees built from one options object keep their own soft-prediction settings: switching one tree to soft
+    /// mode changes neither the other tree's predictions nor the options, and a clone predicts as its source.
+    /// </summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Soft_settings_belong_to_the_tree_not_to_a_shared_options_object()
+    {
+        var x = new Matrix<double>(10, 1);
+        var y = new Vector<double>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            x[i, 0] = i;
+            y[i] = i < 5 ? 0 : 10;
+        }
+
+        var shared = new DecisionTreeOptions { MaxDepth = 1, Seed = 1 };
+        var first = new DecisionTreeRegression<double>(shared);
+        var second = new DecisionTreeRegression<double>(shared);
+        first.Train(x, y);
+        second.Train(x, y);
+        var query = new Matrix<double>(new double[,] { { 4 } });
+
+        first.UseSoftTree = true;
+        first.SoftTreeTemperature = 2.0;
+
+        Assert.False(shared.UseSoftTree);
+        Assert.Equal(1.0, shared.SoftTreeTemperature);
+        Assert.False(second.UseSoftTree);
+        Assert.Equal(0.0, second.Predict(query)[0]);
+        Assert.Equal(4.3782, first.Predict(query)[0], 4);
+        Assert.Equal(4.3782, ((DecisionTreeRegression<double>)first.Clone()).Predict(query)[0], 4);
+    }
+
     /// <summary>AdaBoost.R2 with UseSoftTree predicts with soft member trees, so its predictions differ from the hard ensemble's.</summary>
     [Fact]
     [Trait("category", "unit")]

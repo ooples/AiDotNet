@@ -115,6 +115,10 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     protected DecisionTreeOptions Options { get; private set; }
 
+    // This tree's soft-prediction settings, copied from the options at construction (see UseSoftTree).
+    private bool _useSoftTree;
+    private double _softTreeTemperature;
+
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
@@ -252,6 +256,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     protected DecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
+        _useSoftTree = Options.UseSoftTree;
+        _softTreeTemperature = Options.SoftTreeTemperature;
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
         Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
@@ -588,8 +594,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        // Create a new instance with the same options
+        // Create a new instance with the same options, and this tree's own soft-prediction settings
         var newModel = CreateNewInstance();
+        CopySoftSettingsTo(newModel);
 
         // If the parameter vector is empty or invalid, return the empty model
         if (parameters.Length < 1)
@@ -794,8 +801,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> Clone()
     {
-        // Create a new instance with the same options
+        // Create a new instance with the same options, and this tree's own soft-prediction settings
         var clone = CreateNewInstance();
+        CopySoftSettingsTo(clone);
 
         // Deep copy the tree structure
         if (Root != null)
@@ -1241,10 +1249,10 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     public bool UseSoftTree
     {
-        // Backed by the options, so DecisionTreeOptions.UseSoftTree (which ensembles copy into their member trees) and
-        // this property are one setting.
-        get => Options.UseSoftTree;
-        set => Options.UseSoftTree = value;
+        // Starts from DecisionTreeOptions.UseSoftTree (which ensembles copy into their member trees) and is this tree's
+        // own from then on: the options object may be shared with other trees, which must not change mode with it.
+        get => _useSoftTree;
+        set => _useSoftTree = value;
     }
 
     /// <summary>
@@ -1256,8 +1264,18 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </value>
     public T SoftTreeTemperature
     {
-        get => NumOps.FromDouble(Options.SoftTreeTemperature);
-        set => Options.SoftTreeTemperature = NumOps.ToDouble(value);
+        get => NumOps.FromDouble(_softTreeTemperature);
+        set => _softTreeTemperature = NumOps.ToDouble(value);
+    }
+
+    // A copy predicts as this tree does, though its options object holds the settings the tree was built with.
+    private void CopySoftSettingsTo(IFullModel<T, Matrix<T>, Vector<T>> copy)
+    {
+        if (copy is DecisionTreeRegressionBase<T> tree)
+        {
+            tree._useSoftTree = _useSoftTree;
+            tree._softTreeTemperature = _softTreeTemperature;
+        }
     }
 
     /// <summary>
@@ -1278,7 +1296,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             return node.Prediction;
         }
 
-        double temperature = Options.SoftTreeTemperature;
+        double temperature = _softTreeTemperature;
         if (!(temperature > 0))
         {
             throw new InvalidOperationException($"SoftTreeTemperature must be positive (got {temperature}).");
