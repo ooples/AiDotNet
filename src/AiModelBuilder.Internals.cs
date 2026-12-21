@@ -672,6 +672,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _tensorsOperationProfile = AiDotNet.Diagnostics.TensorsOperationProfile.Capture();
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
+        if (_quantizationRetentionReport is not null)
+        {
+            result.QuantizationRetentionReport = _quantizationRetentionReport;
+            _quantizationRetentionReport = null;
+        }
         AttachLossAttribution(result);
         return result;
     }
@@ -1828,10 +1833,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IEnumerable<TInput>? calibrationData = null,
         bool skipPostTrainingQatSimulation = false)
     {
+        _quantizationRetentionReport = null;
         if (quantizer == null)
         {
             return (null, null);
         }
+
+        var referenceModel = model;
 
         // The quantizer carries its own configuration (its constructor's options, or industry-standard defaults), so
         // calibration, quantization-aware training and reporting all follow the instance the caller configured.
@@ -2005,6 +2013,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             UsedQAT = internalConfig.UseQuantizationAwareTraining,
             QATMethod = internalConfig.UseQuantizationAwareTraining ? internalConfig.QATMethod : null
         };
+
+        if (internalConfig.EnableRetentionDiagnostics)
+        {
+            try
+            {
+                _quantizationRetentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
+                    referenceModel,
+                    quantizedModel,
+                    internalConfig,
+                    calibrationData);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Warning: Quantization retention diagnostics failed ({ex.GetType().Name}): {ex.Message}.");
+                _quantizationRetentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
+                {
+                    ModelName = referenceModel.GetType().Name,
+                    MetricName = "Error",
+                    Error = $"{ex.GetType().Name}: {ex.Message}"
+                };
+            }
+        }
 
         return (quantizedModel, info);
     }

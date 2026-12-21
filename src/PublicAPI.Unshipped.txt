@@ -29638,3 +29638,84 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.set -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution
+AiDotNet.Diagnostics.GroupRetentionAttribution.DeltaLoss.get -> double
+AiDotNet.Diagnostics.GroupRetentionAttribution.DeltaLoss.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.GroupName.get -> string!
+AiDotNet.Diagnostics.GroupRetentionAttribution.GroupName.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.GroupRetentionAttribution() -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.LayerCount.get -> int
+AiDotNet.Diagnostics.GroupRetentionAttribution.LayerCount.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.ParameterCount.get -> long
+AiDotNet.Diagnostics.GroupRetentionAttribution.ParameterCount.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.RelativeContribution.get -> double
+AiDotNet.Diagnostics.GroupRetentionAttribution.RelativeContribution.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.RestoredLoss.get -> double
+AiDotNet.Diagnostics.GroupRetentionAttribution.RestoredLoss.init -> void
+AiDotNet.Diagnostics.GroupRetentionAttribution.SummedLayerDeltaLoss.get -> double
+AiDotNet.Diagnostics.GroupRetentionAttribution.SummedLayerDeltaLoss.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution
+AiDotNet.Diagnostics.LayerRetentionAttribution.DeltaLoss.get -> double
+AiDotNet.Diagnostics.LayerRetentionAttribution.DeltaLoss.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.GroupName.get -> string!
+AiDotNet.Diagnostics.LayerRetentionAttribution.GroupName.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.LayerIndex.get -> int
+AiDotNet.Diagnostics.LayerRetentionAttribution.LayerIndex.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.LayerName.get -> string!
+AiDotNet.Diagnostics.LayerRetentionAttribution.LayerName.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.LayerRetentionAttribution() -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.ParameterCount.get -> long
+AiDotNet.Diagnostics.LayerRetentionAttribution.ParameterCount.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.RelativeContribution.get -> double
+AiDotNet.Diagnostics.LayerRetentionAttribution.RelativeContribution.init -> void
+AiDotNet.Diagnostics.LayerRetentionAttribution.RestoredLoss.get -> double
+AiDotNet.Diagnostics.LayerRetentionAttribution.RestoredLoss.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport
+AiDotNet.Diagnostics.QuantizationRetentionReport.BaselineLoss.get -> double
+AiDotNet.Diagnostics.QuantizationRetentionReport.BaselineLoss.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.Error.get -> string?
+AiDotNet.Diagnostics.QuantizationRetentionReport.Error.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.EvaluatedSamples.get -> int
+AiDotNet.Diagnostics.QuantizationRetentionReport.EvaluatedSamples.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.FormatSummary() -> string!
+AiDotNet.Diagnostics.QuantizationRetentionReport.GroupAttributions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.GroupRetentionAttribution!>!
+AiDotNet.Diagnostics.QuantizationRetentionReport.GroupAttributions.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.KlDivergenceNats.get -> double?
+AiDotNet.Diagnostics.QuantizationRetentionReport.KlDivergenceNats.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.LayerAttributions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.LayerRetentionAttribution!>!
+AiDotNet.Diagnostics.QuantizationRetentionReport.LayerAttributions.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.LayerResiduals.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.ResidualSpectralSummary!>!
+AiDotNet.Diagnostics.QuantizationRetentionReport.LayerResiduals.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.LossDelta.get -> double
+AiDotNet.Diagnostics.QuantizationRetentionReport.MetricName.get -> string!
+AiDotNet.Diagnostics.QuantizationRetentionReport.MetricName.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.ModelName.get -> string!
+AiDotNet.Diagnostics.QuantizationRetentionReport.ModelName.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.OverallResidual.get -> AiDotNet.Diagnostics.ResidualSpectralSummary?
+AiDotNet.Diagnostics.QuantizationRetentionReport.OverallResidual.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.QuantizationRetentionReport() -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.QuantizedLoss.get -> double
+AiDotNet.Diagnostics.QuantizationRetentionReport.QuantizedLoss.init -> void
+AiDotNet.Diagnostics.QuantizationRetentionReport.RetentionRatio.get -> double
+AiDotNet.Diagnostics.QuantizationRetentionReport.RetentionRatio.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary
+AiDotNet.Diagnostics.ResidualSpectralSummary.Columns.get -> int
+AiDotNet.Diagnostics.ResidualSpectralSummary.Columns.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.EffectiveRank.get -> double
+AiDotNet.Diagnostics.ResidualSpectralSummary.EffectiveRank.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.LayerIndex.get -> int
+AiDotNet.Diagnostics.ResidualSpectralSummary.LayerIndex.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.LayerName.get -> string!
+AiDotNet.Diagnostics.ResidualSpectralSummary.LayerName.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.RelativeFrobeniusError.get -> double
+AiDotNet.Diagnostics.ResidualSpectralSummary.RelativeFrobeniusError.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.RelativeHessianError.get -> double
+AiDotNet.Diagnostics.ResidualSpectralSummary.RelativeHessianError.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.ResidualSpectralSummary() -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.Rows.get -> int
+AiDotNet.Diagnostics.ResidualSpectralSummary.Rows.init -> void
+AiDotNet.Diagnostics.ResidualSpectralSummary.TopSingularValueEnergyFractions.get -> System.Collections.Generic.IReadOnlyDictionary<int, double>!
+AiDotNet.Diagnostics.ResidualSpectralSummary.TopSingularValueEnergyFractions.init -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.QuantizationRetentionReport.get -> AiDotNet.Diagnostics.QuantizationRetentionReport?

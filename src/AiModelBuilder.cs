@@ -287,6 +287,7 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     private bool _reportAccelerationAtBuild;
     private Action<string>? _accelerationLogger;
     private AiDotNet.Diagnostics.AccelerationSnapshot? _accelerationSnapshot;
+    private AiDotNet.Diagnostics.QuantizationRetentionReport? _quantizationRetentionReport;
     private bool _tensorsOpProfilingEnabled;
     private AiDotNet.Diagnostics.TensorsOperationProfile? _tensorsOperationProfile;
 
