@@ -87,6 +87,90 @@ public class VideoArchitectureIssue3092Tests
             Assert.True(Math.Abs(y[e.B, e.C, e.Y, e.X] - e.V) <= 1e-10, $"y[{e.B},{e.C},{e.Y},{e.X}] = {y[e.B, e.C, e.Y, e.X]}, torch {e.V}");
     }
 
+    private static Tensor<double> FastDVDNetClip(string key, double baseValue, double amp)
+        => new(new[] { 5, 3, 8, 8 }, new Vector<double>(SineBlock(key, 5 * 3 * 8 * 8, baseValue, amp)
+            .Select(v => Math.Min(255.0, Math.Max(0.0, 127.5 + 127.5 * v))).ToArray()));
+
+    private sealed record FastDVDNetTwoClipRun(double[] Losses, double[][] Parameters, long FusedSteps, string? Fallback);
+
+    // Trains one step on clip A, then one on clip B, from the same sine weights, with compilation on or off.
+    private static FastDVDNetTwoClipRun TrainFastDVDNetOnTwoClips(bool compile)
+    {
+        var original = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        try
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
+            AiDotNet.Training.CompiledTapeTrainingStep<double>.Invalidate();
+            AiDotNet.Training.CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+
+            using var m = new FastDVDNet<double>(Arch(8), new FastDVDNetOptions { NumFeatures = 4 });
+            m.SetTrainingMode(false);
+            m.DenoiseFrame(FastDVDNetFrames(), 25.0);
+            SetSineParameters(m.Layers, "FDVD");
+
+            // Different content and noise levels, so clip B's windows and noise map both differ from clip A's.
+            var clips = new[]
+            {
+                (Noisy: FastDVDNetClip("clipA-noisy", 0.1, 0.6), Clean: FastDVDNetClip("clipA-clean", 0.1, 0.3)),
+                (Noisy: FastDVDNetClip("clipB-noisy", -0.2, 0.9), Clean: FastDVDNetClip("clipB-clean", -0.2, 0.4)),
+            };
+            var losses = new double[clips.Length];
+            var parameters = new double[clips.Length][];
+            for (int i = 0; i < clips.Length; i++)
+            {
+                m.Train(clips[i].Noisy, clips[i].Clean);
+                losses[i] = m.GetLastLoss();
+                parameters[i] = m.GetParameters().ToArray();
+            }
+
+            return new FastDVDNetTwoClipRun(losses, parameters,
+                AiDotNet.Training.CompiledTapeTrainingStep<double>.GetFusedStepCount(),
+                AiDotNet.Training.CompiledTapeTrainingStep<double>.GetLastFallbackException()?.Message);
+        }
+        finally
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(original);
+            AiDotNet.Training.CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task FastDVDNet_CompiledTraining_RebuildsTheWindowsAndNoiseMapFromEachClip()
+    {
+        await Task.Yield();
+        // The frame windows and the noise map were copied out of the clip's host storage, so a compiled plan traced on
+        // clip A replayed clip A's windows and noise level when it trained on clip B. They are now engine operations
+        // on the clip, which the plan recomputes each step: compiled training on B matches eager training on B.
+        var eager = TrainFastDVDNetOnTwoClips(compile: false);
+        var compiled = TrainFastDVDNetOnTwoClips(compile: true);
+
+        Assert.Equal(0, eager.FusedSteps);
+        // Both steps ran the compiled plan; an eager fallback would make the comparison below vacuous.
+        Assert.True(compiled.FusedSteps == 2,
+            $"compiled training ran {compiled.FusedSteps} of 2 steps fused; last fallback: {compiled.Fallback ?? "none"}");
+
+        for (int step = 0; step < 2; step++)
+        {
+            double lossScale = Math.Max(Math.Abs(eager.Losses[step]), 1e-12);
+            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= 1e-9 * lossScale,
+                $"step {step}: compiled loss {compiled.Losses[step]:R}, eager {eager.Losses[step]:R}");
+        }
+
+        // The update on clip B (parameters after B minus after A) is the gradient step on B.
+        double worst = 0, scale = 0;
+        for (int i = 0; i < eager.Parameters[1].Length; i++)
+        {
+            double eagerDelta = eager.Parameters[1][i] - eager.Parameters[0][i];
+            double compiledDelta = compiled.Parameters[1][i] - compiled.Parameters[0][i];
+            scale = Math.Max(scale, Math.Abs(eagerDelta));
+            worst = Math.Max(worst, Math.Abs(compiledDelta - eagerDelta));
+        }
+
+        Assert.True(scale > 0, "the step on clip B did not move the parameters.");
+        Assert.True(worst <= 1e-6 * scale, $"compiled update on clip B differs from eager by {worst:G6} (update scale {scale:G6}).");
+    }
+
     [Fact(Timeout = 120000)]
     public async Task FastDVDNet_ZeroWeights_ReturnsTheCenterFrame()
     {
