@@ -158,16 +158,24 @@ public class TextQueriedSegmentationReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndIgnoresTheTemperature()
+    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheLogits()
     {
-        // SAN scores pixels by CLIP's cosine similarity over a temperature (logits = cos / tau), so halving tau doubles
-        // every logit and |logit| <= 1 / tau.
+        // SAN's recognition head scores each mask query by CLIP's cosine similarity over a temperature
+        // (classLogits = cos / tau), so halving tau doubles every class logit and |classLogit| <= 1 / tau.
+        // Predict then combines them via semantic_inference (sum_q softmax(classLogits)[k] * sigmoid(mask_q)),
+        // returning one non-negative probability channel per closed-set name.
         await System.Threading.Tasks.Task.Yield();
         var encoder = new DeterministicTextEncoder<double>(8);
-        using var sharp = new SAN<double>(Arch(), encoder,
-            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
-        using var soft = new SAN<double>(Arch(), encoder,
-            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.02 });
+        var sharpOptions = OpenVocabularyTinyOptions.San(3);
+        sharpOptions.DropRate = 0.0;
+        sharpOptions.Seed = 11;
+        sharpOptions.Temperature = 0.5;
+        var softOptions = OpenVocabularyTinyOptions.San(3);
+        softOptions.DropRate = 0.0;
+        softOptions.Seed = 11;
+        softOptions.Temperature = 1.0;
+        using var sharp = new SAN<double>(Arch(), encoder, options: sharpOptions);
+        using var soft = new SAN<double>(Arch(), encoder, options: softOptions);
         var image = new Tensor<double>(new[] { 3, 64, 64 });
         var rng = RandomHelper.CreateSeededRandom(5);
         for (int i = 0; i < image.Length; i++) image[i] = rng.NextDouble();
@@ -176,10 +184,25 @@ public class TextQueriedSegmentationReferenceTests
         var b = soft.Predict(image);
 
         Assert.Equal(3, a.Shape[0]);
+        Assert.Equal(a.Shape.ToArray(), b.Shape.ToArray());
+        bool anyDifferent = false;
         for (int i = 0; i < a.Length; i++)
         {
-            Assert.InRange(Math.Abs(a[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
-            Assert.Equal(a[i], 2.0 * b[i], 1e-9);
+            Assert.InRange(a[i], 0.0, sharpOptions.NumQueries + 1e-9);
+            Assert.InRange(b[i], 0.0, softOptions.NumQueries + 1e-9);
+            if (Math.Abs(a[i] - b[i]) > 1e-6) anyDifferent = true;
+        }
+        Assert.True(anyDifferent, "Halving Temperature should sharpen SAN's class softmax in Predict.");
+
+        var batched = AiDotNetEngine.Current.Reshape(image, new[] { 1, 3, 64, 64 });
+        var classText = TextEmbeddingClassifier.EncodeNormalized(encoder, sharpOptions.ResolveClassNames());
+        var (_, sharpLogits) = sharp.Network.Forward(batched, classText, 1.0 / 0.01, all: false)[0];
+        var (_, softLogits) = soft.Network.Forward(batched, classText, 1.0 / 0.02, all: false)[0];
+        Assert.Equal(sharpLogits.Length, softLogits.Length);
+        for (int i = 0; i < sharpLogits.Length; i++)
+        {
+            Assert.InRange(Math.Abs(sharpLogits[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
+            Assert.Equal(sharpLogits[i], 2.0 * softLogits[i], 1e-9);
         }
     }
 
