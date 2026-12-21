@@ -328,7 +328,7 @@ internal static class KMaXTransformerDecoder
         yield return Norm<T>();
         yield return new DenseLayer<T>(shape.PixelDim); yield return Norm<T>();      // pixel key projection (bias, as the reference)
         yield return Linear<T>(shape.PixelDim); yield return Norm<T>();              // mask kernel (query) projection
-        var maskNorm = new BatchNormalizationLayer<T>(1);
+        var maskNorm = SyncBatchNorm<T>(1);
         maskNorm.GetGamma().Fill(MathHelper.GetNumericOperations<T>().FromDouble(MaskLogitNormInitialScale));
         yield return maskNorm;
         yield return new DenseLayer<T>(shape.Classes);                               // class head
@@ -336,11 +336,23 @@ internal static class KMaXTransformerDecoder
 
     private static DenseLayer<T> Linear<T>(int width) => new DenseLayer<T>(width, biasMode: BiasMode.Never);
 
-    private static BatchNormalizationLayer<T> Norm<T>() => new BatchNormalizationLayer<T>();
+    /// <summary>
+    /// kMaX-DeepLab's normalization (the PyTorch port's <c>get_norm('syncbn')</c>: <c>SyncBatchNorm(eps=1e-3,
+    /// momentum=0.01)</c>, deeplab2's Keras defaults), shared by the transformer and pixel decoders: epsilon 1e-3, and the
+    /// running statistics keep 0.99 of their value per step.
+    /// </summary>
+    internal static BatchNormalizationLayer<T> SyncBatchNorm<T>(int? channels = null)
+        => channels is int c ? new BatchNormalizationLayer<T>(c, SyncBatchNormEpsilon, SyncBatchNormMomentum)
+            : new BatchNormalizationLayer<T>(SyncBatchNormEpsilon, SyncBatchNormMomentum);
+
+    private const double SyncBatchNormEpsilon = 1e-3;
+    private const double SyncBatchNormMomentum = 0.99;
+
+    private static BatchNormalizationLayer<T> Norm<T>() => SyncBatchNorm<T>();
 
     private static BatchNormalizationLayer<T> ZeroNorm<T>()
     {
-        var norm = new BatchNormalizationLayer<T>();
+        var norm = SyncBatchNorm<T>();
         norm.ZeroInitGamma();
         return norm;
     }
@@ -389,8 +401,8 @@ internal static class KMaXTransformerDecoder
         }
 
         int final = start + 1 + stages * StageLayerCount;
-        var classEmbeddings = engine.TensorGELU(ProjectNorm(layers[final], layers[final + 1], centers));
-        var maskEmbeddings = engine.TensorGELU(ProjectNorm(layers[final + 2], layers[final + 3], centers));
+        var classEmbeddings = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[final], layers[final + 1], centers), engine);
+        var maskEmbeddings = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[final + 2], layers[final + 3], centers), engine);
         predictions.Add(Predict(layers, final + 4, shape, classEmbeddings, maskEmbeddings,
             engine.TensorPermute(finest, new[] { 0, 2, 1 }), finestHeight, finestWidth));
         return predictions;
@@ -402,9 +414,9 @@ internal static class KMaXTransformerDecoder
         Tensor<T> pixelFeatures, int height, int width)
     {
         var engine = AiDotNetEngine.Current;
-        var pixels = engine.TensorGELU(engine.TensorPermute(pixelFeatures, new[] { 0, 2, 1 }));            // [B, hw, Dp]
-        var pixelSpace = engine.TensorGELU(ProjectNorm(layers[start], layers[start + 1], pixels));          // [B, hw, Dq]
-        var querySpace = engine.TensorGELU(ProjectNorm(layers[start + 2], layers[start + 3], centers));     // [B, N, Dq]
+        var pixels = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorPermute(pixelFeatures, new[] { 0, 2, 1 }), engine);            // [B, hw, Dp]
+        var pixelSpace = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[start], layers[start + 1], pixels), engine);          // [B, hw, Dq]
+        var querySpace = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[start + 2], layers[start + 3], centers), engine);     // [B, N, Dq]
         var pixelValue = ProjectNorm(layers[start + 4], layers[start + 5], pixelSpace);                     // [B, hw, Dv]
         var prediction = Predict(layers, start + 6, shape, querySpace, querySpace, pixelSpace, height, width);
 
@@ -422,11 +434,11 @@ internal static class KMaXTransformerDecoder
         var key = engine.TensorNarrow(qkv, 2, shape.KeyDim, shape.KeyDim);
         var value = engine.TensorNarrow(qkv, 2, 2 * shape.KeyDim, shape.ValueDim);
         var attended = SelfAttention(query, key, value, shape.Heads, layers[p + 5], layers[p + 6]);
-        centers = engine.TensorGELU(engine.TensorAdd(centers, ProjectNorm(layers[p + 7], layers[p + 8], attended)));
+        centers = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorAdd(centers, ProjectNorm(layers[p + 7], layers[p + 8], attended)), engine);
 
         // FFN.
-        var hidden = engine.TensorGELU(ProjectNorm(layers[p + 9], layers[p + 10], centers));
-        centers = engine.TensorGELU(engine.TensorAdd(centers, ProjectNorm(layers[p + 11], layers[p + 12], hidden)));
+        var hidden = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[p + 9], layers[p + 10], centers), engine);
+        centers = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorAdd(centers, ProjectNorm(layers[p + 11], layers[p + 12], hidden)), engine);
         return (centers, prediction);
     }
 
@@ -458,8 +470,8 @@ internal static class KMaXTransformerDecoder
         int b = pixels.Shape[0], hw = pixels.Shape[1], c = pixels.Shape[2], n = maskEmbeddings.Shape[1];
         if (hw != height * width) throw new ArgumentException("The pixel features do not match the given size.", nameof(pixels));
         var spatial = engine.Reshape(engine.TensorPermute(pixels, new[] { 0, 2, 1 }), new[] { b, c, height, width });
-        spatial = engine.TensorGELU(layers[start + 1].Forward(layers[start].Forward(spatial)));               // 5x5 depthwise
-        spatial = engine.TensorGELU(layers[start + 3].Forward(layers[start + 2].Forward(spatial)));           // 1x1 to the head width
+        spatial = AiDotNet.Helpers.ActivationHelper.ExactGelu(layers[start + 1].Forward(layers[start].Forward(spatial)), engine);               // 5x5 depthwise
+        spatial = AiDotNet.Helpers.ActivationHelper.ExactGelu(layers[start + 3].Forward(layers[start + 2].Forward(spatial)), engine);           // 1x1 to the head width
         var head = engine.TensorPermute(engine.Reshape(spatial, new[] { b, spatial.Shape[1], hw }), new[] { 0, 2, 1 }); // [B, hw, Dh]
         var key = MaskClassificationOps.NormalizeAxis(ProjectNorm(layers[start + 4], layers[start + 5], head), 2); // [B, hw, Dp]
         var keyT = engine.TensorPermute(key, new[] { 0, 2, 1 });                                                // [B, Dp, hw]
@@ -498,7 +510,7 @@ internal static class KMaXTransformerDecoder
         var similarity = engine.Reshape(engine.TensorMatMul(qh, engine.TensorPermute(kh, new[] { 0, 2, 1 })), new[] { b, heads, n, n });
         var weights = engine.Reshape(engine.TensorSoftmax(similarityNorm.Forward(similarity), 3), new[] { b * heads, n, n });
         var retrieved = MergeHeads(engine.TensorMatMul(weights, vh), b, heads, n, dv);
-        return engine.TensorGELU(Rows(valueNorm, retrieved));
+        return AiDotNet.Helpers.ActivationHelper.ExactGelu(Rows(valueNorm, retrieved), engine);
     }
 
     /// <summary><c>[B, L, H * d]</c> to <c>[B * H, L, d]</c>.</summary>
@@ -811,9 +823,10 @@ internal static class Mask2FormerTransformerDecoder
     /// <summary>
     /// Mask2Former's 2-D sine positional encoding <c>[h * w, d]</c> (<c>mask2former/modeling/transformer_decoder/
     /// position_encoding.py</c>, <c>PositionEmbeddingSine</c>, normalize=True, scale 2 pi, temperature 10000): the first
-    /// <c>d / 2</c> channels encode the row, the rest the column, alternating sin and cos. Unlike DETR's
-    /// <c>(y + 1) / H</c>, Mask2Former normalizes with <c>(y_embed - 0.5) / (y_embed[-1] + eps)</c>, i.e.
-    /// <c>(y + 0.5) / (H + eps)</c>, so pretrained Mask2Former / ODISE decoders see their training positions. An odd <paramref name="d"/> keeps the first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
+    /// <c>d / 2</c> channels encode the row, the rest the column, alternating sin and cos. The positions are DETR's
+    /// <c>y_embed / (y_embed[-1] + eps)</c> over the 1-based cumulative sums, i.e. <c>(y + 1) / (H + eps)</c>, as in the
+    /// official Mask2Former, OneFormer and Mask DINO code (no half-pixel shift). An odd <paramref name="d"/> keeps the
+    /// first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
     /// </summary>
     internal static Tensor<T> SinePositionEmbedding<T>(int d, int height, int width)
     {
@@ -824,8 +837,8 @@ internal static class Mask2FormerTransformerDecoder
         {
             for (int x = 0; x < width; x++)
             {
-                double yEmbed = (y + 1 - 0.5) / (height + eps) * scale;
-                double xEmbed = (x + 1 - 0.5) / (width + eps) * scale;
+                double yEmbed = (y + 1) / (height + eps) * scale;
+                double xEmbed = (x + 1) / (width + eps) * scale;
                 int row = (y * width + x) * d;
                 for (int c = 0; c < d; c++)
                 {

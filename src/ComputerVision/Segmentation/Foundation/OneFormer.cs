@@ -544,7 +544,7 @@ internal enum OneFormerTask
 /// <summary>
 /// OneFormer's network (SHI-Labs/OneFormer): the Mask2Former backbone and MSDeformAttn pixel decoder, the task token
 /// (<c>task_mlp</c>, a 2-layer MLP over the 77 CLIP-BPE ids of "the task is {task}"), the class transformer (2 DETR
-/// decoder layers whose targets are the normalized task token, attending to the projected 1/4 mask features) whose
+/// decoder layers whose targets are the normalized task token, attending to the sine encoding of the 1/4 grid keyed by the projected mask features) whose
 /// <c>N - 1</c> outputs plus the task token are the initial queries, and the 9-layer masked-attention decoder.
 /// </summary>
 internal sealed class OneFormerNetwork<T>
@@ -565,9 +565,16 @@ internal sealed class OneFormerNetwork<T>
     private readonly LayerNormalizationLayer<T> _classNorm;
 
     public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random)
+        : this(engine, layers, configuration, Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random))
+    {
+    }
+
+    /// <summary>Builds the network on a given backbone; <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
+        Common.IMultiScaleBackbone<T> backbone)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, backbone);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
@@ -636,9 +643,13 @@ internal sealed class OneFormerNetwork<T>
         var queryPosition = _engine.TensorBroadcastTo(_engine.Reshape(
             _engine.TensorSlice(queryEmbed, new[] { 0, 0 }, new[] { n - 1, d }), new[] { 1, n - 1, d }), new[] { b, n - 1, d });
 
-        var memory = _engine.TensorPermute(_engine.Reshape(_classInputProjection.Forward(maskFeatures), new[] { b, d, hw }), new[] { 0, 2, 1 });
-        var memoryKey = _engine.TensorAdd(memory, _engine.TensorBroadcastTo(_engine.Reshape(
-            Common.Mask2FormerTransformerDecoder.SinePositionEmbedding<T>(d, h, w), new[] { 1, hw, d }), new[] { b, hw, d }));
+        // The class transformer's memory is the sine encoding of the 1/4 grid and its keys add the projected mask features:
+        // the reference calls class_transformer(src = pe_layer(mask_features), pos_embed = class_input_proj(mask_features)),
+        // and the DETR decoder layer attends with key = src + pos, value = src.
+        var memory = _engine.TensorBroadcastTo(_engine.Reshape(
+            Common.Mask2FormerTransformerDecoder.SinePositionEmbedding<T>(d, h, w), new[] { 1, hw, d }), new[] { b, hw, d });
+        var memoryKey = _engine.TensorAdd(memory,
+            _engine.TensorPermute(_engine.Reshape(_classInputProjection.Forward(maskFeatures), new[] { b, d, hw }), new[] { 0, 2, 1 }));
         var target = _engine.TensorBroadcastTo(taskToken, new[] { b, n - 1, d });
         for (int l = 0; l < ClassDecoderLayers; l++)
         {
