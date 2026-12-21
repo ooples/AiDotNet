@@ -698,9 +698,9 @@ public class SegmentationForwardReferenceTests
         Norm(h[6], "decoder_norm");
         Dense(h[7], 2 * d, d, "decoder.ref_point_head.layers.0");
         Dense(h[8], d, d, "decoder.ref_point_head.layers.1");
-        Dense(h[9], d, d, "_bbox_embed.layers.0");
-        Dense(h[10], d, d, "_bbox_embed.layers.1");
-        Dense(h[11], d, 4, "_bbox_embed.layers.2");
+        Dense(h[9], d, d, "decoder.bbox_embed.0.layers.0");
+        Dense(h[10], d, d, "decoder.bbox_embed.0.layers.1");
+        Dense(h[11], d, 4, "decoder.bbox_embed.0.layers.2");
         Table(h[12], classes, d, "label_enc.weight");
         Assert.Equal(13, h.Count);
         int samples = heads * c.Levels * points;
@@ -742,8 +742,6 @@ public class SegmentationForwardReferenceTests
         var maskFeatures = Map(data.GetProperty("mask_size").EnumerateArray().Select(v => v.GetInt32()).ToArray());
 
         var predictions = network.Decode(maskFeatures, levels, encoderOutput: true);
-        System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "maskdino_debug.txt"),
-            string.Join("\n", predictions.Select(pr => string.Join(" ", pr.Boxes.Contiguous().ToArray().Select(v => v.ToString("R"))))));
         var expected = data.GetProperty("predictions").EnumerateArray().ToArray();
         Assert.Equal(expected.Length, predictions.Count);
         for (int i = 0; i < predictions.Count; i++)
