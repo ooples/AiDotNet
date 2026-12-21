@@ -163,12 +163,29 @@ internal static class MaskSetPredictionLoss
     /// <param name="classLogits">Class logits <c>[B, N, K + 1]</c> (no-object last).</param>
     /// <param name="maskLogits">Mask logits <c>[B, N, HW]</c>.</param>
     /// <param name="segments">Each image's ground-truth segments.</param>
-    internal static Tensor<T> Mask2Former<T>(Tensor<T> classLogits, Tensor<T> maskLogits, IReadOnlyList<Segments<T>> segments)
+    /// <param name="points">The reference's point sampling (<see cref="MaskPointSamplingSettings.Mask2Former"/>: the
+    /// matcher's mask costs at uniform points shared by predictions and segments, drawn per image; the mask losses at
+    /// importance-sampled points of the batch's matched pairs), or null to read every pixel.</param>
+    /// <param name="height">The mask grid's height (with <paramref name="points"/>).</param>
+    /// <param name="width">The mask grid's width (with <paramref name="points"/>).</param>
+    /// <param name="uniform">The source of the point draws in [0, 1) (with <paramref name="points"/>).</param>
+    internal static Tensor<T> Mask2Former<T>(Tensor<T> classLogits, Tensor<T> maskLogits, IReadOnlyList<Segments<T>> segments,
+        MaskPointSamplingSettings? points = null, int height = 0, int width = 0, Func<double>? uniform = null)
     {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         int b = classLogits.Shape[0], n = classLogits.Shape[1], c = classLogits.Shape[2], hw = maskLogits.Shape[2];
         if (segments.Count != b) throw new ArgumentException("Give one segment set per image.", nameof(segments));
+        Func<double>? draw = null;
+        if (points is not null)
+        {
+            if (height < 1 || width < 1 || height * width != hw)
+                throw new ArgumentException("Point sampling needs the mask grid's height and width.", nameof(height));
+            draw = uniform ?? throw new ArgumentNullException(nameof(uniform), "Point sampling needs a generator.");
+        }
+
+        var sampledRows = new List<Tensor<T>>();
+        var sampledTruth = new List<double>();
 
         Tensor<T>? weightedNll = null, weightSum = null, maskCrossEntropy = null, maskDice = null;
         int matchedTotal = 0;
@@ -178,7 +195,13 @@ internal static class MaskSetPredictionLoss
         {
             var cls = engine.Reshape(engine.TensorSlice(classLogits, new[] { i, 0, 0 }, new[] { 1, n, c }), new[] { n, c });
             var masks = engine.Reshape(engine.TensorSlice(maskLogits, new[] { i, 0, 0 }, new[] { 1, n, hw }), new[] { n, hw });
-            var (segment, prediction) = MatchWithoutGradient(() => Mask2FormerCost(cls, masks, segments[i]));
+            // The matcher draws its shared uniform points for every image (torch.rand(1, num_points, 2)).
+            var shared = points is null || draw is null ? null : MaskPointSampling.UniformCoordinates(points.Points, draw);
+            var image = segments[i];
+            var (segment, prediction) = MatchWithoutGradient(() => shared is null || points is null
+                ? Mask2FormerCost(cls, masks, image)
+                : Mask2FormerCost(SampledAt(masks, height, width, shared, points.Points),
+                    new Segments<T>(SampledAt(image.Masks, height, width, shared, points.Points), image.Classes)));
 
             var targetClass = new int[n];
             var matched = new int[n];
@@ -200,6 +223,17 @@ internal static class MaskSetPredictionLoss
 
             if (segment.Length == 0) continue;
             matchedTotal += segment.Length;
+            if (points is not null)
+            {
+                // linear_sum_assignment over [queries, segments] lists the pairs by query; the sampled rows follow it.
+                var byQuery = Enumerable.Range(0, segment.Length).OrderBy(p => prediction[p]).ToArray();
+                var (rowLogits, rowTruth) = MatchedPairs(masks, segments[i], byQuery.Select(p => segment[p]).ToArray(),
+                    byQuery.Select(p => prediction[p]).ToArray(), n);
+                sampledRows.Add(rowLogits);
+                sampledTruth.AddRange(rowTruth.Cast<double>().ToArray());
+                continue;
+            }
+
             var (x, y) = MatchedPairs(masks, segments[i], segment, prediction, n);
             // The per-pixel BCE mean and the Dice ratio are formed in float for Half and BFloat16 (WideMean, Dice):
             // summed in Half, 0.5-valued sigmoids stop adding at 1024 and a 65536-pixel area is infinite.
@@ -208,6 +242,19 @@ internal static class MaskSetPredictionLoss
             var dice = engine.ReduceSum(engine.ScalarMinusTensor(ops.One, Dice(sigmoid, y, 1.0, 0.0)), null);
             maskCrossEntropy = Accumulate(engine, maskCrossEntropy, bce);
             maskDice = Accumulate(engine, maskDice, dice);
+        }
+
+        if (points is not null && draw is not null && sampledRows.Count > 0)
+        {
+            // loss_masks over the batch's matched pairs at once: importance-sampled points of the detached predictions.
+            var rows = sampledRows.Count == 1 ? sampledRows[0] : engine.TensorConcatenate(sampledRows.ToArray(), 0);
+            int r = rows.Shape[0];
+            var coords = MaskPointSampling.UncertainCoordinates(rows.Cast<double>().ToArray(), r, height, width, points, draw);
+            var x = MaskPointSampling.Sample(rows, height, width, coords, points.Points, false);
+            var y = new Tensor<double>(MaskPointSampling.Sample(sampledTruth.ToArray(), r, height, width, coords, points.Points, false),
+                new[] { r, points.Points }).Cast<T>();
+            maskCrossEntropy = WideMean(engine.TensorSubtract(engine.Softplus(x), engine.TensorMultiply(x, y)), points.Points);
+            maskDice = engine.ReduceSum(engine.ScalarMinusTensor(ops.One, Dice(engine.TensorSigmoid(x), y, 1.0, 0.0)), null);
         }
 
         var classLoss = engine.TensorDivide(
@@ -752,6 +799,14 @@ internal static class MaskSetPredictionLoss
     /// </summary>
     private static Tensor<T> TruthAreas<T>(Tensor<T> truth)
         => AiDotNetEngine.Current.ReduceSum(truth.Cast<int>(), new[] { 1 }, false).Cast<T>();
+
+    /// <summary>Masks <c>[R, height * width]</c> sampled at one shared set of points: <c>[R, points]</c> (no gradient).</summary>
+    private static Tensor<T> SampledAt<T>(Tensor<T> masks, int height, int width, double[] shared, int points)
+    {
+        int rows = masks.Shape[0];
+        return new Tensor<double>(MaskPointSampling.Sample(masks.Cast<double>().ToArray(), rows, height, width, shared, points, true),
+            new[] { rows, points }).Cast<T>();
+    }
 
     private static (int[] Segment, int[] Prediction) MatchWithoutGradient<T>(Func<Tensor<T>> cost)
     {
