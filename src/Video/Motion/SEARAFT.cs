@@ -75,7 +75,7 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
     private readonly ConvolutionalLayer<T> _flowHeadHidden, _flowHeadOut;
     private readonly List<ConvolutionalLayer<T>> _featureEncoder = [];
     private readonly ConvolutionalLayer<T> _convc1, _convc2, _convf1, _convf2, _convMotion;
-    private readonly List<ConvNextRefineBlock<T>> _refine = [];
+    private readonly LayerAliasOwnerList<ConvNextRefineBlock<T>, T> _refine = new();
     private bool _shapesProbed;
 
     /// <summary>
@@ -284,8 +284,15 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
 /// <c>Linear(dim, 4 * output_dim) -&gt; GELU -&gt; Linear(4 * output_dim, dim)</c>, per-channel layer scale, residual,
 /// then a 1x1 conv to <c>output_dim</c>.
 /// </summary>
-internal sealed class ConvNextRefineBlock<T>
+internal sealed class ConvNextRefineBlock<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private readonly ConvolutionalLayer<T> _depthwise;

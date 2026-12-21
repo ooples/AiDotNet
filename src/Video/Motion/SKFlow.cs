@@ -310,8 +310,15 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
 /// size <c>x = gelu(x + depthwise_k(x))</c>, then <c>x = gelu(x + pw(x))</c>, then <c>ffn2(x)</c>; both feed-forward
 /// parts are 1x1 convs through 1.5x the input width with a GELU between them.
 /// </summary>
-internal sealed class SuperKernelBlock<T>
+internal sealed class SuperKernelBlock<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private readonly ConvolutionalLayer<T> _ffn1a, _ffn1b, _pointwise, _ffn2a, _ffn2b;

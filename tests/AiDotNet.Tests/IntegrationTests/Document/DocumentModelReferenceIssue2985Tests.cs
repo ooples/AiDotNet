@@ -29,6 +29,7 @@ public class DocumentModelReferenceIssue2985Tests
     [Fact(Timeout = 120000)]
     public async Task LiLT_EncodeDualStream_MatchesTransformersLiltForTokenClassification()
     {
+        await Task.Yield();
         // Reference: transformers 5.27.1 (torch 2.15.0, float64) LiltForTokenClassification with
         // LiltConfig(vocab_size=20, hidden_size=24, num_hidden_layers=1, num_attention_heads=2, intermediate_size=96,
         // max_position_embeddings=514, max_2d_position_embeddings=1024, channel_shrink_ratio=4, num_labels=3,
