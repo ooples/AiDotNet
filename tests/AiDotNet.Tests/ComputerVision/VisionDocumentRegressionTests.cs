@@ -82,13 +82,13 @@ public class VisionDocumentRegressionTests
     }
 
     [Fact]
-    public void OdiseAndVideoLisaDecoders_TransposedConvolutionsAreLinear()
+    public void OdiseDecoder_TransposedConvolutionsAreLinear()
     {
-        // The reference decoders use plain conv_transpose2d: no activation between the upsampling and the skip add.
+        // The reference decoder uses plain conv_transpose2d: no activation between the upsampling and the skip add.
+        // (VideoLISA's generic decoder is gone: it is now SAM's mask decoder, see LisaFamilyArchitectureTests.)
         var odise = LayerHelper<double>.CreateODISEDecoderLayers(new[] { 4, 8, 8, 16 }, 8, 3).ToList();
-        var lisa = LayerHelper<double>.CreateVideoLISADecoderLayers(16, 8, 3, 2, 2).ToList();
-        var deconvs = odise.Concat(lisa).OfType<DeconvolutionalLayer<double>>().ToList();
-        Assert.Equal(8, deconvs.Count);
+        var deconvs = odise.OfType<DeconvolutionalLayer<double>>().ToList();
+        Assert.Equal(4, deconvs.Count);
         Assert.All(deconvs, d => Assert.IsType<IdentityActivation<double>>(d.ScalarActivation));
     }
 

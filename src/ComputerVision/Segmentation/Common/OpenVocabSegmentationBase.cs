@@ -49,6 +49,46 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     /// <summary>The query vocabulary of an in-flight <see cref="SegmentWithText"/> call, or <c>null</c>.</summary>
     private Tensor<T>? _queryEmbeddings;
 
+    /// <summary>The closed-set class names, in the order of <see cref="_vocabularyEmbeddings"/>.</summary>
+    private readonly IReadOnlyList<string> _vocabularyNames;
+
+    /// <summary>The names of an in-flight <see cref="SegmentWithText"/> call, or <c>null</c>.</summary>
+    private IReadOnlyList<string>? _queryNames;
+
+    /// <summary>
+    /// The names the forward scores: those of an in-flight <see cref="SegmentWithText"/> call, otherwise the closed-set
+    /// class names. Models that encode the names themselves (with prompt templates) read them here.
+    /// </summary>
+    private protected IReadOnlyList<string> ActiveClassNames => _queryNames ?? _vocabularyNames;
+
+    /// <summary>
+    /// The layers of a frozen pretrained tower (the CLIP backbone the papers keep fixed), or <c>null</c> when nothing is
+    /// frozen. Their parameters are left out of the optimizer's trainable set and their slots are declared frozen, so
+    /// neither gradients nor weight decay change them.
+    /// </summary>
+    private protected virtual IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>>? FrozenLayers() => null;
+
+    /// <summary>The parameters with those of <see cref="FrozenLayers"/> removed.</summary>
+    private protected IReadOnlyList<Tensor<T>> WithoutFrozenParameters(IReadOnlyList<Tensor<T>> parameters)
+    {
+        var frozenLayers = FrozenLayers();
+        if (frozenLayers is null) return parameters;
+        var frozen = new HashSet<Tensor<T>>(
+            AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(frozenLayers.Cast<ILayer<T>>().ToList(), -1),
+            TensorReferenceComparer<Tensor<T>>.Instance);
+        return parameters.Where(p => !frozen.Contains(p)).ToList();
+    }
+
+    /// <summary>The role of layer <paramref name="layerIndex"/>: <see cref="AiDotNet.Models.Parameters.ParameterSlotRole.Frozen"/>
+    /// for a trainable layer of <see cref="FrozenLayers"/>, otherwise <paramref name="declared"/>.</summary>
+    private protected AiDotNet.Models.Parameters.ParameterSlotRole FrozenLayerRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
+    {
+        var frozenLayers = FrozenLayers();
+        if (declared != AiDotNet.Models.Parameters.ParameterSlotRole.Trainable || frozenLayers is null) return declared;
+        var layer = Layers[layerIndex];
+        return frozenLayers.Any(l => ReferenceEquals(l, layer)) ? AiDotNet.Models.Parameters.ParameterSlotRole.Frozen : declared;
+    }
+
     /// <summary>
     /// Gets the text encoder whose embeddings the pixel embeddings are compared with.
     /// </summary>
@@ -78,6 +118,7 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
         _maxPromptLength = maxPromptLength;
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         (_logitScale, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+        _vocabularyNames = options.ResolveClassNames();
     }
 
     /// <summary>
@@ -104,6 +145,7 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
             _maxPromptLength = maxPromptLength;
             _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
             (_logitScale, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+            _vocabularyNames = options.ResolveClassNames();
         }
         catch
         {
@@ -165,9 +207,11 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
         if (classNames.Count > _maxCategories)
             throw new ArgumentException(
                 $"At most {_maxCategories} categories can be queried at once; got {classNames.Count}.", nameof(classNames));
-        var text = TextEmbeddingClassifier.EncodeNormalized(_textEncoder, classNames);
+        // Models that encode the names themselves (with their paper's prompt templates) read ActiveClassNames instead.
+        var text = ScoresPixelEmbeddings ? TextEmbeddingClassifier.EncodeNormalized(_textEncoder, classNames) : null;
         Tensor<T> logits;
         _queryEmbeddings = text;
+        _queryNames = classNames.ToArray();
         try
         {
             logits = SegmentationTensorOps.EnsureUnbatched(Predict(image));
@@ -175,9 +219,19 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
         finally
         {
             _queryEmbeddings = null;
+            _queryNames = null;
         }
 
-        return BuildResult(Engine, NumOps, logits, classNames, ScoresNamesIndependently);
+        if (OutputsLogProbabilities)
+        {
+            // log(score + 1e-8) back to the score the log was taken of.
+            var probabilities = Engine.TensorAddScalar(Engine.TensorExp(logits), NumOps.FromDouble(-MaskClassificationOps.LogEpsilon));
+            return BuildProbabilityResult(Engine, probabilities, classNames);
+        }
+
+        return OutputsProbabilities
+            ? BuildProbabilityResult(Engine, logits, classNames)
+            : BuildResult(Engine, NumOps, logits, classNames, ScoresNamesIndependently);
     }
 
     /// <summary>
@@ -189,6 +243,78 @@ public abstract partial class OpenVocabSegmentationBase<T> : SegmentationModelBa
     /// Open-Vocabulary SAM classify with a softmax over the names. The labels are the argmax either way.
     /// </remarks>
     internal virtual bool ScoresNamesIndependently => false;
+
+    /// <summary>
+    /// Whether Predict returns per-name scores to read directly rather than logits.
+    /// </summary>
+    /// <remarks>
+    /// The mask-classification models (SAN, Mask-Adapter) end, as their official inference does, with
+    /// <c>sum_q p(name | q) * mask_q</c>: a non-negative per-pixel score (at most one when the masks partition the
+    /// image, as Mask-Adapter's do; up to the query count for SAN's soft masks), so <see cref="SegmentWithText"/> reads
+    /// it directly instead of applying a softmax or sigmoid.
+    /// </remarks>
+    internal virtual bool OutputsProbabilities => false;
+
+    /// <summary>
+    /// Whether Predict returns the log of per-name scores, <c>log(score + 1e-8)</c>
+    /// (<see cref="MaskClassificationOps.LogEpsilon"/>), rather than logits.
+    /// </summary>
+    /// <remarks>
+    /// A mask-classification model trained on its semantic inference as log scores (Open-Vocabulary SAM's
+    /// <c>log(p(name) · sigmoid(mask) + 1e-8)</c>) returns a negative score even for a confident pixel, so reading it as
+    /// a logit would empty a single name's mask; <see cref="SegmentWithText"/> takes it back to the score and reads that
+    /// as <see cref="OutputsProbabilities"/> does.
+    /// </remarks>
+    internal virtual bool OutputsLogProbabilities => false;
+
+    /// <summary>
+    /// Whether the forward scores pixel embeddings with <see cref="ClassifyPixels"/>, so <see cref="SegmentWithText"/>
+    /// must encode the query names for it. Models that encode the names themselves, with their paper's prompt
+    /// templates, through <see cref="ActiveClassNames"/> return false.
+    /// </summary>
+    internal virtual bool ScoresPixelEmbeddings => true;
+
+    /// <summary>
+    /// The segmentation result of per-name probabilities <c>[K, H, W]</c>: each pixel is labelled with its most
+    /// probable name and a name's score is its mean probability over the pixels it wins. A single name keeps the pixels
+    /// whose probability exceeds 0.5; the others get semantic label -1.
+    /// </summary>
+    internal static OpenVocabSegmentationResult<T> BuildProbabilityResult(
+        IEngine engine, Tensor<T> probabilities, IReadOnlyList<string> classNames)
+    {
+        int numText = classNames.Count, height = probabilities.Shape[1], width = probabilities.Shape[2], pixels = height * width;
+        if (numText == 1)
+        {
+            var mask = MaskStatistics.GreaterThan(probabilities, 0.5);
+            int area = MaskStatistics.CountNonZero(mask);
+            T score = MaskStatistics.MaskedMean(probabilities, mask, area);
+            return new OpenVocabSegmentationResult<T>
+            {
+                Masks = mask,
+                ClassNames = new[] { classNames[0] },
+                Scores = new Vector<T>(new[] { score }),
+                SemanticMap = engine.Reshape(engine.TensorAddScalar(mask, MathHelper.GetNumericOperations<T>().Negate(
+                    MathHelper.GetNumericOperations<T>().One)), new[] { height, width })
+            };
+        }
+
+        var labels = engine.TensorArgMax(probabilities, 0);
+        var masks = engine.TensorPermute(
+            engine.Reshape(engine.TensorOneHot<T>(labels, numText), new[] { height, width, numText }), new[] { 2, 0, 1 });
+        var labelIndex = engine.Reshape(labels, new[] { pixels });
+        int[] areas = engine.TensorBinCount(labelIndex, numText).ToArray();
+        var winning = engine.TensorGatherClassValues(
+            engine.TensorPermute(engine.Reshape(probabilities, new[] { numText, pixels }), new[] { 1, 0 }), labelIndex.Cast<T>());
+        var scores = new Vector<T>(Enumerable.Range(0, numText)
+            .Select(k => MaskStatistics.LabelMean(winning, labelIndex, k, areas[k])));
+        return new OpenVocabSegmentationResult<T>
+        {
+            Masks = masks,
+            ClassNames = classNames.ToArray(),
+            Scores = scores,
+            SemanticMap = labels.Cast<T>()
+        };
+    }
 
     /// <summary>
     /// Turns per-name logits <c>[K, H, W]</c> into the argmax segmentation result.

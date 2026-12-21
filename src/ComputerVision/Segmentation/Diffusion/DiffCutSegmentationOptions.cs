@@ -6,14 +6,16 @@ namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
 /// Configuration options for DiffCut diffusion-based zero-shot segmentation.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the DiffCut model. Default values follow the original paper settings.</para>
+/// <para><b>For Beginners:</b> These options configure the DiffCut model. The defaults are the paper's: the
+/// <c>segmind/SSD-1B</c> U-Net and SDXL VAE at 1024x1024, step 50, affinity exponent 10 and threshold 0.5.
+/// <see cref="SegmentationModelOptions.NumClasses"/> is the most segments reported (the largest first).</para>
 /// </remarks>
 public class DiffCutSegmentationOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public DiffCutSegmentationOptions()
     {
-        NumClasses = 1;
+        NumClasses = 64;
         DropRate = 0;
     }
 
@@ -31,32 +33,78 @@ public class DiffCutSegmentationOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
-        ChannelDimensions = other.ChannelDimensions.ToArray();
-        StageDepths = other.StageDepths.ToArray();
-        DecoderDimension = other.DecoderDimension;
+        ImageSize = other.ImageSize;
+        VaeBaseChannels = other.VaeBaseChannels;
+        BlockChannels = other.BlockChannels.ToArray();
+        TransformerDepths = other.TransformerDepths.ToArray();
+        AttentionHeadDimension = other.AttentionHeadDimension;
+        ContextDimension = other.ContextDimension;
+        PooledTextDimension = other.PooledTextDimension;
+        AddTimeDimension = other.AddTimeDimension;
+        Timestep = other.Timestep;
+        Alpha = other.Alpha;
+        Tau = other.Tau;
+        MaskSize = other.MaskSize;
     }
 
-    /// <summary>
-    /// Gets or sets the Stable-Diffusion U-Net encoder widths used by the native approximation.
-    /// </summary>
-    public int[] ChannelDimensions { get; set; } = [320, 640, 1280, 1280];
+    /// <summary>Gets or sets the side images are resized to before the VAE. Default: 1024.</summary>
+    public int ImageSize { get; set; } = 1024;
+
+    /// <summary>Gets or sets the VAE encoder's base width (multipliers 1, 2, 4, 4). Default: 128.</summary>
+    public int VaeBaseChannels { get; set; } = 128;
+
+    /// <summary>Gets or sets the U-Net's <c>block_out_channels</c>. Default: [320, 640, 1280] (SSD-1B).</summary>
+    public int[] BlockChannels { get; set; } = [320, 640, 1280];
 
     /// <summary>
-    /// Gets or sets the number of residual blocks in each native encoder stage.
+    /// Gets or sets the transformer blocks in each down block's attentions (0: no attention). Default: [0, 2, 4]
+    /// (SSD-1B; the features are read from the last level's last self-attention).
     /// </summary>
-    public int[] StageDepths { get; set; } = [2, 2, 2, 2];
+    public int[] TransformerDepths { get; set; } = [0, 2, 4];
 
-    /// <summary>
-    /// Gets or sets the feature width of the native segmentation decoder.
-    /// </summary>
-    public int DecoderDimension { get; set; } = 256;
+    /// <summary>Gets or sets the attention head width. Default: 64.</summary>
+    public int AttentionHeadDimension { get; set; } = 64;
+
+    /// <summary>Gets or sets the cross-attention (text) width. Default: 2048 (CLIP-L and OpenCLIP-bigG concatenated).</summary>
+    public int ContextDimension { get; set; } = 2048;
+
+    /// <summary>Gets or sets the pooled text width of SDXL's add embedding. Default: 1280.</summary>
+    public int PooledTextDimension { get; set; } = 1280;
+
+    /// <summary>Gets or sets the Fourier width of each size condition (<c>addition_time_embed_dim</c>). Default: 256.</summary>
+    public int AddTimeDimension { get; set; } = 256;
+
+    /// <summary>Gets or sets the diffusion step the latent is noised to. Default: 50.</summary>
+    public int Timestep { get; set; } = 50;
+
+    /// <summary>Gets or sets the exponent of the affinity matrix. Default: 10.</summary>
+    public double Alpha { get; set; } = 10;
+
+    /// <summary>Gets or sets the NCut value below which a segment is cut again. Default: 0.5.</summary>
+    public double Tau { get; set; } = 0.5;
+
+    /// <summary>Gets or sets the side of the grid segments are assigned at. Default: 128.</summary>
+    public int MaskSize { get; set; } = 128;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, when
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when the network sizes are
+    /// inconsistent.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (BlockChannels is null || TransformerDepths is null)
+            throw new ArgumentException("BlockChannels and TransformerDepths are required.");
+        if (ImageSize <= 0 || VaeBaseChannels <= 0 || AttentionHeadDimension <= 0 || ContextDimension <= 0
+            || PooledTextDimension <= 0 || AddTimeDimension <= 0 || MaskSize <= 0 || Alpha <= 0 || Tau <= 0)
+            throw new ArgumentException("DiffCut's sizes and cut settings must be positive.");
+        if (double.IsNaN(Alpha) || double.IsInfinity(Alpha) || double.IsNaN(Tau) || double.IsInfinity(Tau))
+            throw new ArgumentException("DiffCut's Alpha and Tau must be finite.");
+        if (Timestep < 0 || Timestep > 999)
+            throw new ArgumentOutOfRangeException(nameof(Timestep), "The timestep must lie in [0, 999].");
+    }
 }

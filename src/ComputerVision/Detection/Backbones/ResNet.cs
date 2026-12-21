@@ -53,7 +53,7 @@ public partial class ResNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
     private readonly ResNetTrunkConfiguration _trunkConfiguration;
 
     public bool IsFrozen { get; private set; }
-    public string Name => $"ResNet-{GetLayerCount(_variant)}";
+    public string Name => $"ResNet-{2 + _trunkConfiguration.BlockCounts.Sum() * (_trunkConfiguration.Bottleneck ? 3 : 2)}";
     /// <inheritdoc/>
     public IReadOnlyList<int> OutputChannels { get; }
     /// <inheritdoc/>
@@ -79,15 +79,19 @@ public partial class ResNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
         SetTrainingMode(false);
     }
 
-    private static int GetLayerCount(ResNetVariant variant) => variant switch
+    /// <summary>
+    /// A backbone whose trunk has another model's depth and widths (CUPS builds its ResNet-50 here, and its tests a
+    /// narrow one). Its serialized variant tag is the block kind's reference variant.
+    /// </summary>
+    internal ResNet(ResNetTrunkConfiguration configuration, int? seed = null)
+        : base(DetectionBackboneArchitecture<T>.Create(configuration.InputChannels, seed), new MeanSquaredErrorLoss<T>())
     {
-        ResNetVariant.ResNet18 => 18,
-        ResNetVariant.ResNet34 => 34,
-        ResNetVariant.ResNet50 => 50,
-        ResNetVariant.ResNet101 => 101,
-        ResNetVariant.ResNet152 => 152,
-        _ => throw new NotSupportedException($"ResNet variant {variant} is not supported.")
-    };
+        _variant = configuration.Bottleneck ? ResNetVariant.ResNet50 : ResNetVariant.ResNet18;
+        _trunkConfiguration = configuration;
+        OutputChannels = _trunkConfiguration.OutputChannels;
+        InitializeLayers();
+        SetTrainingMode(false);
+    }
 
     private static Tensor<T> Batched(Tensor<T> input)
     {
