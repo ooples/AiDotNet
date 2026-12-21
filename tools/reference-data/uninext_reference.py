@@ -141,6 +141,23 @@ class MaskHeadSmallConv(nn.Module):
         return F.relu(self.lay2(fused_x))
 
 
+class FeatureResizer(nn.Module):
+    """MDETR's FeatureResizer as UNINEXT uses it (transformer.resizer and the dynamic denoising label encoder)."""
+
+    def __init__(self, input_feat_size, output_feat_size, dropout=0.1):
+        super().__init__()
+        self.fc = nn.Linear(input_feat_size, output_feat_size, bias=True)
+        self.layer_norm = nn.LayerNorm(output_feat_size, eps=1e-12)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        return self.dropout(self.layer_norm(self.fc(x)))
+
+
+def count(module):
+    return sum(p.numel() for p in module.parameters())
+
+
 def parse_dynamic_params(params, channels, weight_nums, bias_nums):
     num_insts, num_layers = params.size(0), len(weight_nums)
     splits = list(torch.split_with_sizes(params, weight_nums + bias_nums, dim=1))
@@ -408,6 +425,12 @@ def compute():
                      "stride16": s16.flatten().tolist(), "stride8": s8.flatten().tolist(), "features": feats.detach().flatten().tolist(),
                      "parameters": params.flatten().tolist(), "centers": centers.flatten().tolist(),
                      "mask_height": masks.shape[-2], "mask_width": masks.shape[-1], "masks": masks.detach().flatten().tolist()},
+        # image_joint_r50 (LANG_DIM 768, HIDDEN_DIM 256, VL_HIDDEN_DIM 2048, 8 fusion heads, DEC_LAYERS 6) per component.
+        "parameter_counts": {"fusion": count(BiAttentionBlock(256, 768, 2048, 8)),
+                             "retrieval_heads": count(nn.ModuleList([VLAlign(256, 768) for _ in range(6)])),
+                             "mask_head": count(MaskHeadSmallConv(256)),
+                             "feature_resizer": count(FeatureResizer(768, 256)),
+                             "iou_branch": count(nn.ModuleList([nn.Linear(256, 1) for _ in range(6)]))},
         "simota": ota,
         "denoising": {"counts": counts, "labels": [t["labels"].tolist() for t in targets],
                       "boxes": [t["boxes"].flatten().tolist() for t in targets], "dn_number": dn_number, "matching_queries": matching,

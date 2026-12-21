@@ -132,10 +132,19 @@ public class MaskQueryTransformerArchitectureTests
 
         var uninext = UNINEXT<double>.CreateConfiguration(new UNINEXTOptions { NumClasses = 80 }, 800, 1333);
         Assert.Equal(UninextR50Visual, uninext.ParameterCount());
-        Assert.Equal(197_376, UninextHeadConfiguration.ResizerParameterCount(768, 256));
+        // Per component, against the PyTorch modules' counts (tools/reference-data/uninext_reference.py).
+        var counts = UninextFixture().GetProperty("parameter_counts");
         var heads = uninext.Uninext ?? throw new InvalidOperationException("UNINEXT's configuration has no prompt heads.");
-        Assert.Equal(1_542, uninext.ParameterCount() - (uninext with { Uninext = heads with { IouBranch = false } }).ParameterCount());
-        Assert.Equal(197_376, uninext.ParameterCount() - (uninext with { DenoisingQueries = 0 }).ParameterCount());
+        Assert.Equal(23_508_032, uninext.Pixel.Backbone.ParameterCount());
+        Assert.Equal(counts.GetProperty("fusion").GetInt64(), BiAttentionFusionBlock<double>.ParameterCount(uninext.Dim, heads.TextDim, heads.FusionDim));
+        Assert.Equal(counts.GetProperty("retrieval_heads").GetInt64(), uninext.DecoderLayers * PromptRetrievalHead<double>.ParameterCount(uninext.Dim, heads.TextDim));
+        Assert.Equal(counts.GetProperty("mask_head").GetInt64(), CondInstMaskHead<double>.ParameterCount(uninext.Dim));
+        long resizer = counts.GetProperty("feature_resizer").GetInt64();
+        Assert.Equal(resizer, UninextHeadConfiguration.ResizerParameterCount(heads.TextDim, uninext.Dim));
+        Assert.Equal(counts.GetProperty("iou_branch").GetInt64(),
+            uninext.ParameterCount() - (uninext with { Uninext = heads with { IouBranch = false } }).ParameterCount());
+        // The dynamic denoising label encoder is the second resizer (the transformer's ref_feat resizer is the first).
+        Assert.Equal(resizer, uninext.ParameterCount() - (uninext with { DenoisingQueries = 0 }).ParameterCount());
 
         var mq = MixedQueryTransformer<double>.CreateConfiguration(new MixedQueryTransformerOptions { NumClasses = 133 }, 1024, 1024);
         Assert.Equal(MultiScaleBackboneKind.Swin, mq.Pixel.Backbone.Kind);
