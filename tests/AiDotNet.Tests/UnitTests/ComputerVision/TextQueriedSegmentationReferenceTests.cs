@@ -158,7 +158,7 @@ public class TextQueriedSegmentationReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheLogits()
+    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndIgnoresTheTemperature()
     {
         // SAN scores pixels by CLIP's cosine similarity over a temperature (logits = cos / tau), so halving tau doubles
         // every logit and |logit| <= 1 / tau.
@@ -189,6 +189,9 @@ public class TextQueriedSegmentationReferenceTests
         // LISA (Lai et al. 2024) decodes the projected [SEG] token with SAM's mask decoder, whose mask logit is the
         // plain dot product hyper_in @ upscaled_embedding: no cosine normalization and no temperature (#3162).
         await System.Threading.Tasks.Task.Yield();
+        // LISA's mask logits are the plain dot product of the projected [SEG] token and the pixel embeddings, with no
+        // cosine and no temperature (Lai et al. 2024; #3162), so models that differ only in Temperature agree. Two
+        // models with one seed must also start from the same weights.
         var encoder = new DeterministicTextEncoder<double>(8);
         using var sharp = new LISA<double>(Arch(), encoder,
             options: new LISAOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
@@ -207,7 +210,7 @@ public class TextQueriedSegmentationReferenceTests
         for (int i = 0; i < a.Length; i++)
         {
             Assert.Equal(a[i], b[i], 1e-12);
-            if (a[i] != 0.0) anyNonZero = true;
+            if (Math.Abs(a[i]) > 1e-6) anyNonZero = true;
         }
         Assert.True(anyNonZero, "LISA's mask logits are all zero, so the comparison above checks nothing.");
     }

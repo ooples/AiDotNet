@@ -111,6 +111,10 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
         _maxTextLength = maxTextLength;
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         (_logitScale, _maskThreshold, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+        // The options seed has to be in force before the projection draws its seeds. Assigned only by the
+        // derived constructor, after this draw, it found a layer already built and was only kept for later wiring,
+        // so it reached neither the projection nor the layers built after it: two models with one seed differed.
+        Options = options;
         (_segProjectionHidden, _segProjectionOutput) = CreateSegProjection(textEncoder.TextEmbeddingDimension);
     }
 
@@ -134,6 +138,10 @@ public abstract partial class ReferringSegmentationBase<T> : SegmentationModelBa
         {
             _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
             (_logitScale, _maskThreshold, _vocabularyEmbeddings) = PrepareVocabulary(textEncoder, options);
+            // The options seed has to be in force before the projection draws its seeds. Assigned only by the
+            // derived constructor, after this draw, it found a layer already built and was only kept for later wiring,
+            // so it reached neither the projection nor the layers built after it: two models with one seed differed.
+            Options = options;
             (_segProjectionHidden, _segProjectionOutput) = CreateSegProjection(textEncoder.TextEmbeddingDimension);
         }
         catch
