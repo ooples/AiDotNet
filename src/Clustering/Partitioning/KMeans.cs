@@ -570,7 +570,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// </remarks>
     private void KMeansPlusPlusOfDoubles(KMeansData data, int[] chosen, int trials)
     {
-        var values = data.HostRows;
+        var values = data.Values;
         var rowNorms = data.RowNorms!;
         int rows = values.Shape[0];
         int columns = values.Shape[1];
