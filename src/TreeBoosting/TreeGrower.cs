@@ -492,22 +492,58 @@ internal sealed class TreeGrower
     /// Adds each row to its bin, in row order. No rows given means all rows. Every bin number is below the feature's
     /// TotalBins (<see cref="BinnedData"/> assigns them), so the cells are addressed without a check per row.
     /// </summary>
+    /// <remarks>Four bin numbers are read ahead of their additions, so a slow read of one does not hold up the others.</remarks>
     private void Sum<TBins>(TBins bins, ReadOnlySpan<int> rows, ReadOnlySpan<float> values, Span<double> cells)
         where TBins : struct, IBinColumn
     {
+        int stride = _stride;
+        int width = stride / 2;
+        int count = values.Length / width;
+        bool every = rows.IsEmpty;
         ref double first = ref cells[0];
-        if (_unitHessian)
+        int i = 0;
+        for (; i <= count - 4; i += 4)
         {
-            if (rows.IsEmpty) for (int i = 0; i < values.Length; i++) Add(ref Unsafe.Add(ref first, bins[i] * 2), values[i]);
-            else for (int i = 0; i < rows.Length; i++) Add(ref Unsafe.Add(ref first, bins[rows[i]] * 2), values[i]);
-            return;
+            int bin0, bin1, bin2, bin3;
+            if (every)
+            {
+                bin0 = bins[i];
+                bin1 = bins[i + 1];
+                bin2 = bins[i + 2];
+                bin3 = bins[i + 3];
+            }
+            else
+            {
+                ReadOnlySpan<int> four = rows.Slice(i, 4);
+                bin0 = bins[four[0]];
+                bin1 = bins[four[1]];
+                bin2 = bins[four[2]];
+                bin3 = bins[four[3]];
+            }
+
+            if (width == 1)
+            {
+                ReadOnlySpan<float> gradients = values.Slice(i, 4);
+                Add(ref Unsafe.Add(ref first, bin0 * 2), gradients[0]);
+                Add(ref Unsafe.Add(ref first, bin1 * 2), gradients[1]);
+                Add(ref Unsafe.Add(ref first, bin2 * 2), gradients[2]);
+                Add(ref Unsafe.Add(ref first, bin3 * 2), gradients[3]);
+            }
+            else
+            {
+                ReadOnlySpan<float> pairs = values.Slice(2 * i, 8);
+                AddPair(ref Unsafe.Add(ref first, bin0 * 4), pairs);
+                AddPair(ref Unsafe.Add(ref first, bin1 * 4), pairs.Slice(2));
+                AddPair(ref Unsafe.Add(ref first, bin2 * 4), pairs.Slice(4));
+                AddPair(ref Unsafe.Add(ref first, bin3 * 4), pairs.Slice(6));
+            }
         }
 
-        int count = values.Length / 2;
-        for (int i = 0; i < count; i++)
+        for (; i < count; i++)
         {
-            int row = rows.IsEmpty ? i : rows[i];
-            Add(ref Unsafe.Add(ref first, bins[row] * 4), values[2 * i], values[2 * i + 1]);
+            ref double cell = ref Unsafe.Add(ref first, bins[every ? i : rows[i]] * stride);
+            if (width == 1) Add(ref cell, values[i]);
+            else AddPair(ref cell, values.Slice(2 * i, 2));
         }
     }
 
@@ -522,15 +558,16 @@ internal sealed class TreeGrower
 #endif
     }
 
+    // A gradient and a hessian.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Add(ref double cell, float gradient, float hessian)
+    private static void AddPair(ref double cell, ReadOnlySpan<float> pair)
     {
 #if NET8_0_OR_GREATER
-        (Vector256.LoadUnsafe(ref cell) + Vector256.Create(Vector128.Create((double)gradient, hessian), Vector128.CreateScalar(1.0)))
-            .StoreUnsafe(ref cell);
+        Vector128<double> wide = Vector128.WidenLower(Vector128.CreateScalarUnsafe(MemoryMarshal.Read<long>(MemoryMarshal.AsBytes(pair))).AsSingle());
+        (Vector256.LoadUnsafe(ref cell) + Vector256.Create(wide, Vector128.CreateScalar(1.0))).StoreUnsafe(ref cell);
 #else
-        cell += gradient;
-        Unsafe.Add(ref cell, 1) += hessian;
+        cell += pair[0];
+        Unsafe.Add(ref cell, 1) += pair[1];
         Unsafe.Add(ref cell, 2) += 1;
 #endif
     }
