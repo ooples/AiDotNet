@@ -33,6 +33,10 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly IReadOnlyList<string>? _postProcessorPrefix;
         private readonly IReadOnlyList<string>? _postProcessorSuffix;
 
+        // The tokenizer.json normalizer stages, and whether text no piece covers becomes <0xNN> byte pieces.
+        private readonly IReadOnlyList<TextNormalizerStep> _normalizers = Array.Empty<TextNormalizerStep>();
+        private readonly bool _byteFallback;
+
         /// <summary>
         /// Creates a new unigram tokenizer.
         /// </summary>
@@ -71,7 +75,9 @@ namespace AiDotNet.Tokenization.Algorithms
             bool metaspacePrependPrefix,
             bool metaspaceSplit,
             IReadOnlyList<string> postProcessorPrefix,
-            IReadOnlyList<string> postProcessorSuffix)
+            IReadOnlyList<string> postProcessorSuffix,
+            IReadOnlyList<TextNormalizerStep> normalizers,
+            bool byteFallback)
             : this(vocabulary, tokenScores, specialTokens, maxTokenLength)
         {
             Guard.NotNull(postProcessorPrefix);
@@ -81,6 +87,9 @@ namespace AiDotNet.Tokenization.Algorithms
             _metaspaceSplit = metaspaceSplit;
             _postProcessorPrefix = postProcessorPrefix;
             _postProcessorSuffix = postProcessorSuffix;
+            Guard.NotNull(normalizers);
+            _normalizers = normalizers;
+            _byteFallback = byteFallback;
         }
 
         /// <summary>
@@ -90,6 +99,14 @@ namespace AiDotNet.Tokenization.Algorithms
         {
             if (string.IsNullOrEmpty(text))
                 return new List<string>();
+
+            if (_normalizers.Count > 0)
+            {
+                var aligned = AlignedText.FromOriginal(text, 0);
+                foreach (var normalizer in _normalizers) aligned = normalizer.Apply(aligned, isFirstSegment: true);
+                text = aligned.Text;
+                if (text.Length == 0) return new List<string>();
+            }
 
             if (_metaspaceReplacement is null)
             {
@@ -197,16 +214,19 @@ namespace AiDotNet.Tokenization.Algorithms
 
             var tokens = new List<string>();
             bool previousWasUnk = false;
+            int unkEnd = 0;
             int pos = n;
             while (pos > 0)
             {
                 int prevPos = bestPrev[pos];
                 string token = text.Substring(prevPos, pos - prevPos);
                 bool isUnk = bestIsUnk[pos] || !Vocabulary.ContainsToken(token);
+                if (isUnk && !previousWasUnk) unkEnd = pos;
                 if (!isUnk)
                     tokens.Add(token);
-                else if (!previousWasUnk)
-                    tokens.Add(SpecialTokens.UnkToken);
+                // Adjacent unknown characters are one unknown token, added where the run begins.
+                else if (prevPos == 0 || !(bestIsUnk[prevPos] || !Vocabulary.ContainsToken(text.Substring(bestPrev[prevPos], prevPos - bestPrev[prevPos]))))
+                    AddUnknownReversed(tokens, text.Substring(prevPos, unkEnd - prevPos));
 
                 previousWasUnk = isUnk;
                 pos = prevPos;
@@ -214,6 +234,22 @@ namespace AiDotNet.Tokenization.Algorithms
 
             tokens.Reverse();
             return tokens;
+        }
+
+        // The unknown token, or with byte fallback the run's UTF-8 bytes when every one of them is a piece.
+        private void AddUnknownReversed(List<string> tokens, string run)
+        {
+            if (_byteFallback)
+            {
+                var pieces = System.Text.Encoding.UTF8.GetBytes(run).Select(b => $"<0x{b:X2}>").Reverse().ToList();
+                if (pieces.All(Vocabulary.ContainsToken))
+                {
+                    tokens.AddRange(pieces);
+                    return;
+                }
+            }
+
+            tokens.Add(SpecialTokens.UnkToken);
         }
 
         /// <inheritdoc />

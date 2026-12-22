@@ -781,9 +781,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             => node[name]?.Type == JTokenType.Boolean ? node[name]?.Value<bool>() ?? fallback : fallback;
 
         /// <summary>
-        /// Creates one normalizer stage. Every <c>tokenizers</c> normalizer is supported except <c>Precompiled</c>
-        /// (SentencePiece's compiled character map), which is rejected rather than skipped: a skipped stage would load
-        /// a tokenizer that silently encodes differently from Hugging Face.
+        /// Creates one normalizer stage. An unknown one is rejected rather than skipped: a skipped stage would load a
+        /// tokenizer that silently encodes differently from Hugging Face.
         /// </summary>
         private static TextNormalizerStep CreateNormalizer(JObject node)
         {
@@ -809,6 +808,10 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return new StripNormalizer(ReadBool(node, "strip_left", true), ReadBool(node, "strip_right", true));
             if (IsType(node, "StripAccents"))
                 return new StripAccentsNormalizer();
+            if (IsType(node, "Precompiled"))
+                return new PrecompiledNormalizer(node["precompiled_charsmap"]?.Type == JTokenType.String
+                    ? node["precompiled_charsmap"]?.Value<string>() ?? string.Empty
+                    : string.Empty);
             if (IsType(node, "Nmt"))
                 return new NmtNormalizer();
             if (IsType(node, "ByteLevel"))
@@ -824,8 +827,8 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             throw new NotSupportedException(
-                $"The tokenizer.json normalizer '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the "
-                + "BPE path; loading it without the stage would encode differently from Hugging Face.");
+                $"The tokenizer.json normalizer '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported; "
+                + "loading it without the stage would encode differently from Hugging Face.");
         }
 
         /// <summary>
@@ -1068,6 +1071,9 @@ namespace AiDotNet.Tokenization.HuggingFace
                     var regexStr = node["pattern"]?["Regex"]?.Value<string>();
                     if (!string.IsNullOrEmpty(regexStr) && pattern == null)
                         pattern = regexStr;
+                    var literal = node["pattern"]?["String"]?.Value<string>();
+                    if (!string.IsNullOrEmpty(literal) && pattern == null)
+                        pattern = LiteralSplitPattern(node, literal ?? string.Empty);
                 }
                 else if (string.Equals(type, "Digits", StringComparison.OrdinalIgnoreCase) &&
                          (node["individual_digits"]?.Value<bool>() ?? false))
@@ -1098,6 +1104,25 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             addBosToken = configAddBos ?? DetectAddBosFromPostProcessor(root["post_processor"], specialTokens.BosToken);
+        }
+
+        // A Split stage on a literal, as the expression that matches the words it leaves (Gemma splits at spaces).
+        private static string LiteralSplitPattern(JObject node, string literal)
+        {
+            if (ReadBool(node, "invert", false))
+                throw new NotSupportedException("An inverted Split on a string is not supported in tokenizer.json.");
+            string cut = string.Concat(literal.Select(c => $"\\u{(int)c:X4}"));
+            string other = literal.Length == 1 ? $"[^{cut}]" : $"(?:(?!{cut})[\\s\\S])";
+            string? behavior = node["behavior"]?.Type == JTokenType.String ? node["behavior"]?.Value<string>() : null;
+            return behavior switch
+            {
+                "MergedWithPrevious" => $"{other}*{cut}|{other}+",
+                "MergedWithNext" => $"{cut}{other}*|{other}+",
+                "Isolated" => $"{cut}|{other}+",
+                "Contiguous" => $"(?:{cut})+|{other}+",
+                "Removed" => $"{other}+",
+                _ => throw new NotSupportedException($"The tokenizer.json Split behavior '{behavior}' is not supported."),
+            };
         }
 
         private static void CollectStageNodes(JToken? token, string sequenceKey, List<JObject> output)
@@ -1335,9 +1360,13 @@ namespace AiDotNet.Tokenization.HuggingFace
             ExtractMetaspaceFromJson(root, out var replacement, out var prependPrefix, out var split);
             ExtractPostProcessorSpecials(root["post_processor"], out var prefix, out var suffix);
 
+            var normalizerNodes = new List<JObject>();
+            CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
+
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);
             return new UnigramTokenizer(
-                vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix);
+                vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix,
+                normalizerNodes.Select(CreateNormalizer).ToArray(), ReadBool(model, "byte_fallback", false));
         }
 
         /// <summary>
