@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.ComputerVision.Detection.Necks;
 using AiDotNet.ModelLoading;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -10,7 +11,7 @@ using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 
-/// <summary>The parts torchvision's Faster and Mask R-CNN checkpoints share.</summary>
+/// <summary>The parts the Faster and Mask R-CNN checkpoints share, under torchvision's names.</summary>
 internal static class TorchvisionRcnnCheckpoint
 {
     /// <summary>The epsilon of the backbone's batch norms.</summary>
@@ -46,27 +47,40 @@ internal static class TorchvisionRcnnCheckpoint
     }
 
     /// <summary>
-    /// torchvision's initial weights of the heads by checkpoint name: the proposal network from N(0, 0.01) with zero biases,
-    /// the mask branch from Kaiming's normal distribution over the fan-out with zero biases in its first four convolutions,
-    /// and everything else as PyTorch starts a layer, uniform within 1 / sqrt(fan-in).
+    /// The initial weights a preset gives the layers outside the backbone, by torchvision's checkpoint names. torchvision:
+    /// the proposal network from N(0, 0.01) with zero biases, the mask branch from Kaiming's normal distribution over the fan-out
+    /// with zero biases in its first four convolutions, and everything else as PyTorch starts a layer, uniform within
+    /// 1 / sqrt(fan-in). MMDetection and Detectron2: zero biases everywhere, class logits from N(0, 0.01), box deltas from
+    /// N(0, 0.001) and uniform fully connected layers, over both fans (MMDetection) or the fan-in (Detectron2).
     /// </summary>
-    internal static TorchTensorSource InitialWeights(Random random)
+    internal static TorchTensorSource InitialWeights(Random random, RcnnPreset preset)
     {
+        bool torchvision = preset == RcnnPreset.Torchvision;
         int fanIn = 1;
         return TorchTensorSource.Generated((name, shape, _, values) =>
         {
+            bool Is(string prefix) => name.StartsWith(prefix, StringComparison.Ordinal);
             bool bias = name.EndsWith(".bias", StringComparison.Ordinal);
             if (!bias) fanIn = shape.Skip(1).Aggregate(1, (a, b) => a * b); // a layer's bias is asked for after its weight
-            bool proposal = name.StartsWith("rpn.", StringComparison.Ordinal), mask = name.StartsWith("roi_heads.mask_", StringComparison.Ordinal);
-            if (bias && (proposal || name.StartsWith("roi_heads.mask_head.", StringComparison.Ordinal)))
+            bool proposal = Is("rpn."), mask = Is("roi_heads.mask_");
+            if (bias && (!torchvision || proposal || Is("roi_heads.mask_head.")))
             {
                 values.Clear();
                 return;
             }
-            double deviation = proposal ? 0.01 : mask ? Math.Sqrt(2.0 / (shape[0] * shape.Skip(2).Aggregate(1, (a, b) => a * b))) : 0;
-            double bound = 1.0 / Math.Sqrt(fanIn);
+
+            double fanOut = bias ? 1 : shape[0] * shape.Skip(2).Aggregate(1, (a, b) => a * b);
+            // The standard deviation of a normal distribution, or 0 for a uniform one within the bound.
+            double deviation = bias ? 0 : proposal ? 0.01 : mask ? Math.Sqrt(2.0 / fanOut) : 0, bound = 1.0 / Math.Sqrt(fanIn);
+            if (!torchvision)
+            {
+                if (Is("roi_heads.box_predictor.cls_score")) deviation = 0.01;
+                if (Is("roi_heads.box_predictor.bbox_pred")) deviation = 0.001;
+                if (preset == RcnnPreset.Detectron2 && Is("roi_heads.mask_predictor.mask_fcn_logits")) deviation = 0.001;
+                bound = Math.Sqrt(preset == RcnnPreset.MMDetection ? 6.0 / (fanIn + fanOut) : 3.0 / fanIn);
+            }
             for (int i = 0; i < values.Length; i++)
-                values[i] = bias || !(proposal || mask)
+                values[i] = deviation == 0
                     ? ((2 * random.NextDouble()) - 1) * bound
                     : deviation * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         });

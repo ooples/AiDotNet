@@ -30327,3 +30327,25 @@ AiDotNet.Models.Options.RcnnOptions.TrainingProposals.get -> int?
 AiDotNet.Models.Options.RcnnOptions.TrainingProposals.set -> void
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
 AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Detectron2 = 2 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.MMDetection = 1 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnPreset.Torchvision = 0 -> AiDotNet.Models.Options.RcnnPreset
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.AlignedRoiPooling.set -> void
+AiDotNet.Models.Options.RcnnOptions.BgrInput.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.BgrInput.set -> void
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.DownsampleInFirstConvolution.set -> void
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.IgnoreAnchorsOutsideImage.set -> void
+AiDotNet.Models.Options.RcnnOptions.Preset.get -> AiDotNet.Models.Options.RcnnPreset?
+AiDotNet.Models.Options.RcnnOptions.Preset.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalSmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.get -> int?
+AiDotNet.Models.Options.RcnnOptions.RoiSamplingRatio.set -> void
+AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.ScaleStageGradients.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.get -> bool?
+AiDotNet.Models.Options.RcnnOptions.TrainBackboneNormWeights.set -> void

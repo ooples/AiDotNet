@@ -261,6 +261,64 @@ internal static class CvTensorOps<T>
     }
 
     /// <summary>
+    /// Resizes images as Pillow's <c>resize(BILINEAR)</c> resizes 8-bit ones: across the rows and then down the columns, in 22-bit
+    /// fixed point, averaging over the source pixels when it shrinks. An image that holds anything else than whole values from 0
+    /// to 255 has no 8-bit form and is resized with the same weights in <typeparamref name="T"/>.
+    /// </summary>
+    public static Tensor<T> ResizePillow(Tensor<T> image, int targetH, int targetW)
+    {
+        int srcH = image.Shape[2], srcW = image.Shape[3];
+        if (srcH == targetH && srcW == targetW) return image;
+        var values = image.Contiguous().Cast<double>().ToArray();
+        var pixels = new int[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            double value = values[i];
+            if (!(value >= 0 && value <= 255) || value != Math.Floor(value))
+                return Segmentation.SpatialResampling.ResizeAntialias(Engine, image, targetH, targetW);
+            pixels[i] = (int)value;
+        }
+
+        int planes = image.Shape[0] * image.Shape[1];
+        var columns = PillowTaps(srcW, targetW);
+        var rows = PillowTaps(srcH, targetH);
+        var result = new double[planes * targetH * targetW];
+        System.Threading.Tasks.Parallel.For(0, planes, plane =>
+        {
+            var wide = new int[srcH * targetW];
+            for (int y = 0; y < srcH; y++)
+                for (int x = 0; x < targetW; x++)
+                    wide[(y * targetW) + x] = PillowSum(pixels, (plane * srcH * srcW) + (y * srcW), 1, columns[x]);
+            for (int y = 0; y < targetH; y++)
+                for (int x = 0; x < targetW; x++)
+                    result[(((plane * targetH) + y) * targetW) + x] = PillowSum(wide, x, targetW, rows[y]);
+        });
+        return new Tensor<double>(result, new[] { image.Shape[0], image.Shape[1], targetH, targetW }).Cast<T>();
+    }
+
+    private const int PillowBits = 22;
+
+    private static int PillowSum(int[] source, int start, int step, (int First, int[] Weights) taps)
+    {
+        long sum = 1L << (PillowBits - 1);
+        for (int k = 0; k < taps.Weights.Length; k++) sum += (long)source[start + ((taps.First + k) * step)] * taps.Weights[k];
+        return (int)Math.Min(Math.Max(sum >> PillowBits, 0), 255);
+    }
+
+    private static (int First, int[] Weights)[] PillowTaps(int src, int dst)
+    {
+        // An axis that keeps its size is copied: its one weight is exactly 1.
+        var weights = Segmentation.SpatialResampling.BilinearAntialias(src, dst);
+        return Enumerable.Range(0, dst).Select(o =>
+        {
+            int first = 0, last = src - 1;
+            while (first < last && weights[o, first] == 0) first++;
+            while (last > first && weights[o, last] == 0) last--;
+            return (first, Enumerable.Range(first, last - first + 1).Select(i => (int)(0.5 + (weights[o, i] * (1 << PillowBits)))).ToArray());
+        }).ToArray();
+    }
+
+    /// <summary>
     /// OpenCV's bilinear source pixels and their weights in 1/2048, computed in single precision as it does. Across a row
     /// it moves all the weight to the edge pixel; down a column it repeats the edge row instead.
     /// </summary>
@@ -1239,9 +1297,11 @@ internal static class CvTensorOps<T>
     /// <param name="spatialScale">Image-to-feature-map scale.</param>
     /// <param name="outputSize">Pooled grid side.</param>
     /// <param name="samplingRatio">Samples per bin side; 0 or less picks <c>ceil(roi size / outputSize)</c> per RoI.</param>
+    /// <param name="aligned">Whether the samples move by half a cell onto the cells' centres (<c>aligned=True</c>).</param>
     /// <returns>Pooled features <c>[R, C, outputSize, outputSize]</c>.</returns>
     public static Tensor<T> RoIAlign(
-        Tensor<T> features, double[] boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio)
+        Tensor<T> features, double[] boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio,
+        bool aligned = false)
     {
         int rois = batchIndices.Length;
         if (rois == 0)
@@ -1250,7 +1310,7 @@ internal static class CvTensorOps<T>
         }
 
         return Engine.RoIAlign(features, RoIRows(boxes, batchIndices), outputSize, outputSize, (float)spatialScale,
-            samplingRatio, aligned: false);
+            samplingRatio, aligned);
     }
 
     /// <summary>
@@ -1457,9 +1517,11 @@ internal static class CvTensorOps<T>
     /// <param name="spatialScale">Image-to-feature-map scale.</param>
     /// <param name="outputSize">Pooled grid side.</param>
     /// <param name="samplingRatio">Samples per bin side; 0 or less picks <c>ceil(roi size / outputSize)</c> per RoI.</param>
+    /// <param name="aligned">Whether the samples move by half a cell onto the cells' centres (<c>aligned=True</c>).</param>
     /// <returns>Pooled features <c>[R, C, outputSize, outputSize]</c>.</returns>
     public static Tensor<T> RoIAlign(
-        Tensor<T> features, Tensor<T> boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio)
+        Tensor<T> features, Tensor<T> boxes, int[] batchIndices, double spatialScale, int outputSize, int samplingRatio,
+        bool aligned = false)
     {
         int rois = batchIndices.Length;
         if (rois == 0)
@@ -1478,7 +1540,7 @@ internal static class CvTensorOps<T>
 
         var indexColumn = Engine.Reshape(IndicesAsValues(batchIndices, maxIndex + 1), new[] { rois, 1 });
         var boxTensor = Engine.Concat(new[] { indexColumn, boxRows }, 1);
-        return Engine.RoIAlign(features, boxTensor, outputSize, outputSize, (float)spatialScale, samplingRatio, aligned: false);
+        return Engine.RoIAlign(features, boxTensor, outputSize, outputSize, (float)spatialScale, samplingRatio, aligned);
     }
 
     /// <summary>

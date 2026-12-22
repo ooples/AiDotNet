@@ -15,6 +15,7 @@ namespace AiDotNet.ComputerVision.Weights;
 ///
 /// <para>Supported formats:
 /// - PyTorch (.pt, .pth) - Python pickle with tensor data
+/// - Detectron2 (.pkl) - Python pickle with NumPy arrays
 /// - SafeTensors (.safetensors) - Safe tensor format
 /// - NumPy (.npy, .npz) - NumPy array format
 /// - ONNX (.onnx) - Open Neural Network Exchange format
@@ -55,6 +56,8 @@ public class WeightLoader
             // torch.save writes the same zip archive under any name: Amphion's Vevo saves its content tokenizer as .pkl,
             // fairseq's speech-resynthesis vocoders as g_00500000.
             _ when IsZipArchive(filePath) => LoadPyTorchWeights(filePath),
+            // Detectron2 publishes its models as a pickled dictionary of NumPy arrays.
+            ".pkl" => LoadNumPyPickle(filePath),
             _ => throw new NotSupportedException($"Unsupported weight file format: {(extension.Length == 0 ? "a file with no extension that is not a torch.save archive" : extension)}")
         };
     }
@@ -149,6 +152,33 @@ public class WeightLoader
             weights[name] = MaterializeStrided(bytes, data);
         }
         return weights;
+    }
+
+    /// <summary>
+    /// Loads a pickled dictionary of NumPy arrays (Detectron2's model zoo), nested names joined with dots. The parser creates
+    /// nothing but arrays, numbers, strings and containers: whatever else the file names stays an inert description.
+    /// </summary>
+    private Dictionary<string, Tensor<float>> LoadNumPyPickle(string filePath)
+    {
+        object? root;
+        using (var stream = File.OpenRead(filePath))
+        using (var reader = new BinaryReader(stream))
+            root = new PickleParser(reader).Parse();
+        var weights = new Dictionary<string, Tensor<float>>();
+        CollectArrays(root, string.Empty, weights);
+        if (weights.Count == 0) throw new InvalidDataException($"The pickle {filePath} holds no NumPy arrays.");
+        return weights;
+    }
+
+    private void CollectArrays(object? node, string prefix, Dictionary<string, Tensor<float>> weights)
+    {
+        if (node is not Dictionary<string, object?> dict) return;
+        foreach (var pair in dict)
+        {
+            string name = prefix.Length == 0 ? pair.Key : prefix + "." + pair.Key;
+            if (PickleParser.ReadArray(pair.Value) is { } array) weights[name] = MaterializeStrided(array.Bytes, array.Data);
+            else CollectArrays(pair.Value, name, weights);
+        }
     }
 
     // Every tensor of a (possibly nested) state dictionary, with dotted names; a file holding one bare tensor
@@ -1198,6 +1228,11 @@ internal class PickleParser
             instance.State = state as Dictionary<string, object?>;
             return;
         }
+        if (obj is ReduceResult reduced)
+        {
+            reduced.State = state;
+            return;
+        }
         if (obj is Dictionary<string, object?> dict && state is Dictionary<string, object?> stateDict)
         {
             foreach (var kvp in stateDict)
@@ -1269,6 +1304,45 @@ internal class PickleParser
     {
         public object? Func { get; set; }
         public object? Args { get; set; }
+        public object? State { get; set; }
+    }
+
+    /// <summary>
+    /// The values and layout of a pickled <c>numpy.ndarray</c>: <c>_reconstruct(ndarray, (0,), b'b')</c> with the state
+    /// (version, shape, dtype, Fortran order, bytes). Null for anything else.
+    /// </summary>
+    internal static (byte[] Bytes, TensorData Data)? ReadArray(object? value)
+    {
+        if (value is not ReduceResult { Func: GlobalRef { Name: "_reconstruct" } function, State: object?[] state } || state.Length != 5
+            || function.Module is not ("numpy.core.multiarray" or "numpy._core.multiarray") || state[1] is not object?[] axes)
+            return null;
+        var shape = Array.ConvertAll(axes, axis => Convert.ToInt32(axis, System.Globalization.CultureInfo.InvariantCulture));
+        if (state[2] is not ReduceResult { Func: GlobalRef { Module: "numpy", Name: "dtype" }, Args: object?[] { Length: > 0 } arguments } type)
+            throw new InvalidDataException("A pickled NumPy array has no readable type.");
+        string dtype = arguments[0] switch
+        {
+            "f2" => "float16", "f4" => "float32", "f8" => "float64", "i8" => "int64", "i4" => "int32", "i2" => "int16",
+            "i1" => "int8", "u1" => "uint8", "b1" => "bool",
+            var other => throw new NotSupportedException($"Unsupported NumPy type '{other}'."),
+        };
+        if (type.State is object?[] { Length: > 1 } layout && layout[1] is ">")
+            throw new NotSupportedException("Big-endian NumPy arrays are not supported.");
+        // Python 2 wrote the values as a string and protocol 2 as text encoded in Latin-1; both would arrive as text.
+        byte[] bytes = state[4] as byte[] ?? throw new NotSupportedException("The NumPy array's values are not stored as bytes.");
+        long count = shape.Aggregate(1L, (a, b) => a * b);
+        int size = dtype switch { "float64" or "int64" => 8, "float32" or "int32" => 4, "float16" or "int16" => 2, _ => 1 };
+        if (shape.Any(d => d < 0) || bytes.LongLength != count * size)
+            throw new InvalidDataException($"A NumPy array of shape [{string.Join(", ", shape)}] holds {bytes.LongLength} bytes, not {count * size}.");
+        var stride = new int[shape.Length];
+        bool fortran = state[3] is true;
+        int running = 1;
+        for (int i = 0; i < shape.Length; i++)
+        {
+            int axis = fortran ? i : shape.Length - 1 - i;
+            stride[axis] = running;
+            running *= shape[axis];
+        }
+        return (bytes, new TensorData { Shape = shape, Stride = stride, DType = dtype });
     }
 
     /// <summary>An object the parser did not construct: its class, constructor arguments and attribute dictionary.</summary>

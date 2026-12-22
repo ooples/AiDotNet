@@ -13,6 +13,8 @@ using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.Helpers;
 
@@ -80,15 +82,15 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
     {
         if (options.NumClasses <= 0) throw new ArgumentOutOfRangeException(nameof(options), "Mask R-CNN needs at least one foreground class.");
 
-        _backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetVariant.ResNet50 });
+        _settings = RcnnSettings.Create(options.Rcnn);
+        _backbone = _settings.Backbone<T>(ResNetVariant.ResNet50, options.Rcnn);
         _fpn = new FPN<T>(_backbone.OutputChannels.ToArray(), FpnChannels, weightGain: 3.0);
-        _settings = RcnnSettings.Create(options.Rcnn, RcnnSettings.Torchvision);
         _rpn = new ProposalNetwork<T>(FpnChannels, _settings);
-        _boxHead = new RcnnBoxHead<T>(FpnChannels, options.NumClasses);
-        // torchvision's mask branch predicts a map for the background too, which nothing reads.
-        _maskHead = new MaskHead<T>(FpnChannels, options.NumClasses + 1, options.MaskResolution);
-        _maskRoiAlign = new RoIAlign<T>(_maskHead.RoiSize, samplingRatio: 2);
-        var initial = TorchvisionRcnnCheckpoint.InitialWeights(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom());
+        _boxHead = new RcnnBoxHead<T>(FpnChannels, options.NumClasses, _settings);
+        _maskHead = new MaskHead<T>(FpnChannels, options.NumClasses + BackgroundMasks, options.MaskResolution);
+        _maskRoiAlign = new RoIAlign<T>(_maskHead.RoiSize, _settings.SamplingRatio, _settings.AlignedPooling);
+        var initial = TorchvisionRcnnCheckpoint.InitialWeights(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom(), _settings.Preset);
+        if (_settings.Preset == RcnnPreset.MMDetection) _fpn.LoadTorchWeights(initial.WithPrefix("backbone.fpn."));
         _rpn.LoadTorchWeights(initial);
         _boxHead.LoadTorchWeights(initial);
         _maskHead.LoadTorchWeights(initial);
@@ -97,6 +99,9 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         // Layers start in training mode, in which a batch norm would read the image's own statistics.
         SetTrainingModeCore(false);
     }
+
+    // The mask channels before the first class.
+    private int BackgroundMasks => _settings.PredictsBackgroundShapes ? 1 : 0;
 
     /// <inheritdoc/>
     private protected override bool SupportsRcnnOptions => true;
@@ -112,10 +117,12 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
     /// <remarks>
     /// From published weights torchvision trains the last three backbone stages only and holds every backbone batch norm
     /// fixed (<c>trainable_backbone_layers=3</c>, <c>FrozenBatchNorm2d</c>); from random weights it trains everything.
+    /// <see cref="RcnnOptions.TrainBackboneNormWeights"/> decides about the norms' scale and shift.
     /// </remarks>
     internal override IEnumerable<Tensor<T>> FrozenTensors()
         => _publishedBackbone
-            ? TorchvisionRcnnCheckpoint.FrozenTensors(_backbone.Trunk, TorchvisionRcnnCheckpoint.PublishedTrainableLayers, normsFixed: true)
+            ? TorchvisionRcnnCheckpoint.FrozenTensors(_backbone.Trunk, TorchvisionRcnnCheckpoint.PublishedTrainableLayers,
+                normsFixed: !_settings.TrainBackboneNormWeights)
             : base.FrozenTensors();
 
     /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
@@ -132,7 +139,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
     protected override List<Tensor<T>> Forward(Tensor<T> input)
     {
         var (pyramid, regions) = Propose(input);
-        var (boxes, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(regions, WholeInput(input), _settings.InferenceProposals));
+        var (boxes, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(regions, WholeInput(input), _settings.InferenceProposals, _settings.InferenceProposals));
         var (logits, deltas) = _boxHead.Forward(pyramid, _backbone.Strides, boxes, owners);
         var outputs = new List<Tensor<T>> { logits, deltas, new Tensor<double>(boxes, new[] { owners.Length, 4 }).Cast<T>() };
         for (int head = 0; head < outputs.Count; head++)
@@ -176,19 +183,19 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         int imageWidth = image.Shape[3];
         if (image.Shape[0] > 1) image = Engine.TensorSlice(image, new[] { 0, 0, 0, 0 }, new[] { 1, 3, imageHeight, imageWidth });
 
-        var published = DetectorDefaults.TorchvisionRcnn;
+        var published = RcnnSettings.Defaults(Options.Rcnn);
         var size = Options.HasInputSize ? Options.InputSize : new[] { published.InputHeight, published.InputWidth };
-        var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, size[0], size[1]);
+        var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, size[0], size[1], published.Interpolation);
         var input = transform.Pad(Normalize(transform.Resize(image)), 0.0);
         var frame = new RcnnBoxes.Frame(transform.Left, transform.Top,
             transform.Left + transform.ResizedWidth, transform.Top + transform.ResizedHeight);
 
         var (pyramid, regions) = Propose(input);
-        var (proposals, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(regions, frame, _settings.InferenceProposals));
+        var (proposals, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(regions, frame, _settings.InferenceProposals, _settings.InferenceProposals));
         var (logits, deltas) = _boxHead.Forward(pyramid, _backbone.Strides, proposals, owners);
         double confidence = Options.HasConfidenceThreshold ? NumOps.ToDouble(Options.ConfidenceThreshold) : published.Confidence;
-        var candidates = RcnnBoxHead<T>.Candidates(logits.Contiguous().Cast<double>().ToArray(), deltas.Contiguous().Cast<double>().ToArray(),
-            proposals, Options.NumClasses + 1, _lossOptions.BoxRegressionWeights(0), frame, confidence);
+        var candidates = _boxHead.Candidates(logits.Contiguous().Cast<double>().ToArray(), deltas.Contiguous().Cast<double>().ToArray(),
+            proposals, _lossOptions.BoxRegressionWeights(0), frame, confidence);
         var detections = _nms.ApplyClassAware(candidates.Select(c => new Detection<T>(
             new BoundingBox<T>(NumOps.FromDouble(c.X1), NumOps.FromDouble(c.Y1), NumOps.FromDouble(c.X2), NumOps.FromDouble(c.Y2)),
             c.Class, NumOps.FromDouble(c.Score))).ToList(), NumOps.ToDouble(Options.NmsThreshold)).Take(Options.MaxDetections).ToList();
@@ -214,29 +221,38 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         var corners = detections.Select(d => d.Box.ToXYXY()).ToArray();
         var boxes = corners.SelectMany(c => new[] { c.Item1, c.Item2, c.Item3, c.Item4 }).ToArray();
         int side = _maskHead.MaskResolution;
-        var chosen = ClassMasks(pyramid, boxes, new int[detections.Count], detections.Select(d => d.ClassId + 1).ToArray());
+        var chosen = ClassMasks(pyramid, boxes, new int[detections.Count], detections.Select(d => d.ClassId + BackgroundMasks).ToArray());
         var probabilities = Engine.Sigmoid(chosen).Contiguous().Cast<double>().ToArray();
 
+        int position = 0;
         foreach (var detection in detections)
         {
-            int index = instances.Count;
+            int index = position++;
             var (left, top, right, bottom) = corners[index];
             var (x1, y1, x2, y2) = transform.ToImage(left, top, right, bottom);
-            var mask = PasteMask(probabilities, index * side * side, side, x1, y1, x2, y2, imageHeight, imageWidth);
+            // Detectron2's detector_postprocess drops the boxes left empty.
+            if (_settings.Preset == RcnnPreset.Detectron2 && !(x2 > x1 && y2 > y1)) continue;
+            var mask = _settings.BinaryMasks
+                ? SampleMask(probabilities, index * side * side, side, x1, y1, x2, y2, imageHeight, imageWidth)
+                : PasteMask(probabilities, index * side * side, side, x1, y1, x2, y2, imageHeight, imageWidth);
             instances.Add(new InstanceMask<T>(
                 new BoundingBox<T>(NumOps.FromDouble(x1), NumOps.FromDouble(y1), NumOps.FromDouble(x2), NumOps.FromDouble(y2)),
-                BinarizeMask(new Tensor<double>(mask, new[] { imageHeight, imageWidth }).Cast<T>(), Options.MaskThreshold),
+                new Tensor<double>(Cut(mask, NumOps.ToDouble(Options.MaskThreshold), _settings.BinaryMasks), new[] { imageHeight, imageWidth }).Cast<T>(),
                 detection.ClassId, detection.Confidence));
         }
         return instances;
     }
 
-    /// <summary>The mask logits <c>[boxes, side * side]</c> of one class per box; channel 0 is the background.</summary>
+    /// <summary>1 for the values above the threshold, or from it on, and 0 for the others.</summary>
+    private static double[] Cut(double[] values, double threshold, bool inclusive)
+        => Array.ConvertAll(values, value => value > threshold || (inclusive && value == threshold) ? 1.0 : 0.0);
+
+    /// <summary>The mask logits <c>[boxes, side * side]</c> of one mask channel per box.</summary>
     private Tensor<T> ClassMasks(List<Tensor<T>> pyramid, double[] boxes, int[] images, int[] channels)
     {
-        int count = images.Length, side = _maskHead.MaskResolution, maps = Options.NumClasses + 1;
+        int count = images.Length, side = _maskHead.MaskResolution, maps = Options.NumClasses + BackgroundMasks;
         var rois = new Tensor<double>(boxes, new[] { count, 4 }).Cast<T>();
-        var logits = _maskHead.Forward(FpnRoIPooler<T>.Pool(_maskRoiAlign, pyramid, _backbone.Strides, rois, images));
+        var logits = _maskHead.Forward(FpnRoIPooler<T>.Pool(_maskRoiAlign, pyramid, _backbone.Strides, rois, images, _settings.Preset));
         return CvTensorOps<T>.Select(Engine.Reshape(logits, new[] { count * maps, side * side }),
             channels.Select((channel, i) => (i * maps) + channel).ToArray(), 0);
     }
@@ -269,9 +285,40 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         return image;
     }
 
+    /// <summary>
+    /// <c>_do_paste_mask</c> of Detectron2 and MMDetection: every pixel centre of the image reads the mask bilinearly at its
+    /// place in the box, with zeros around the mask (<c>grid_sample</c>, <c>align_corners=False</c>).
+    /// </summary>
+    internal static double[] SampleMask(double[] masks, int start, int side, double x1, double y1, double x2, double y2,
+        int imageHeight, int imageWidth)
+    {
+        var image = new double[imageHeight * imageWidth];
+        if (!(x2 > x1) || !(y2 > y1)) return image;
+        double Cell(int row, int column) => row >= 0 && row < side && column >= 0 && column < side ? masks[start + (row * side) + column] : 0.0;
+        // Beyond half a mask cell around the box everything is zero.
+        double marginX = (x2 - x1) / side, marginY = (y2 - y1) / side;
+        int firstX = Math.Max((int)Math.Floor(x1 - marginX), 0), endX = Math.Min((int)Math.Ceiling(x2 + marginX), imageWidth);
+        int firstY = Math.Max((int)Math.Floor(y1 - marginY), 0), endY = Math.Min((int)Math.Ceiling(y2 + marginY), imageHeight);
+        for (int y = firstY; y < endY; y++)
+        {
+            double sourceY = ((y + 0.5 - y1) / (y2 - y1) * side) - 0.5;
+            int row = (int)Math.Floor(sourceY);
+            double lower = sourceY - row;
+            for (int x = firstX; x < endX; x++)
+            {
+                double sourceX = ((x + 0.5 - x1) / (x2 - x1) * side) - 0.5;
+                int column = (int)Math.Floor(sourceX);
+                double right = sourceX - column;
+                image[(y * imageWidth) + x] = ((1 - lower) * (((1 - right) * Cell(row, column)) + (right * Cell(row, column + 1))))
+                    + (lower * (((1 - right) * Cell(row + 1, column)) + (right * Cell(row + 1, column + 1))));
+            }
+        }
+        return image;
+    }
+
     private Tensor<T> Normalize(Tensor<T> image)
     {
-        var published = DetectorDefaults.TorchvisionRcnn;
+        var published = RcnnSettings.Defaults(Options.Rcnn);
         Tensor<T> PerChannel(double[]? values) => new Tensor<double>(values ?? new double[3], new[] { 1, 3, 1, 1 }).Cast<T>();
         var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
         return Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(scaled, PerChannel(published.Mean)), PerChannel(published.Std));
@@ -329,29 +376,34 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
             .Select(target => TwoStageTargets.PixelCorners(target.Box, width, height)).ToList()).ToList();
 
         var (pyramid, regions) = Propose(input);
-        var loss = _rpn.Loss(regions, gold, _lossOptions, random);
-        var samples = _rpn.Proposals(regions, WholeInput(input), _settings.TrainingProposals).Select((proposals, b) => RcnnBoxHead<T>.Sample(
-            proposals, gold[b], targets[b].Select(target => target.ClassId).ToList(), _lossOptions, random)).ToList();
+        var loss = _rpn.Loss(regions, gold, WholeInput(input), _lossOptions, random);
+        var samples = _rpn.Proposals(regions, WholeInput(input), _settings.TrainingCandidates, _settings.TrainingProposals)
+            .Select((proposals, b) => RcnnBoxHead<T>.Sample(proposals, gold[b], targets[b].Select(target => target.ClassId).ToList(), _lossOptions, random,
+                assignBestToItsObject: _settings.AssignsBestToItsObject)).ToList();
         var (boxes, owners) = RcnnBoxHead<T>.Join(samples.Select(sample => sample.Boxes).ToList());
         var (logits, deltas) = _boxHead.Forward(pyramid, _backbone.Strides, boxes, owners);
-        loss = Engine.TensorAdd(loss, RcnnBoxHead<T>.Loss(logits, deltas, samples, gold, _lossOptions, _settings.SmoothL1Beta));
+        loss = Engine.TensorAdd(loss, _boxHead.Loss(logits, deltas, samples, gold, _lossOptions));
 
         var foreground = samples.SelectMany((sample, b) => Enumerable.Range(0, sample.Classes.Length)
             .Where(i => sample.Classes[i] > 0).Select(i => (Image: b, Row: i))).ToList();
         if (foreground.Count == 0) return loss;
         var maskBoxes = foreground.SelectMany(f => samples[f.Image].Boxes.Skip(4 * f.Row).Take(4)).ToArray();
         var picked = ClassMasks(pyramid, maskBoxes, foreground.Select(f => f.Image).ToArray(),
-            foreground.Select(f => samples[f.Image].Classes[f.Row]).ToArray());
+            foreground.Select(f => samples[f.Image].Classes[f.Row] - 1 + BackgroundMasks).ToArray());
 
-        // project_masks_on_boxes: RoIAlign over the objects' masks at the input's scale, with as many samples as it has pixels.
+        // project_masks_on_boxes and crop_and_resize: RoIAlign over the objects' masks at the input's scale, with as many samples
+        // as it has pixels; MMDetection and Detectron2 shift the samples by half a pixel and cut the result at a half.
         int side = _maskHead.MaskResolution;
         var firstObject = new int[targets.Count];
         for (int b = 1; b < firstObject.Length; b++) firstObject[b] = firstObject[b - 1] + targets[b - 1].Count;
         var masks = Engine.TensorConcatenate(targets.SelectMany(objects => objects)
             .Select(target => Engine.Reshape(target.Mask, new[] { 1, 1, height, width })).ToArray(), 0);
         var goal = Engine.Reshape(CvTensorOps<T>.RoIAlign(masks, maskBoxes,
-            foreground.Select(f => firstObject[f.Image] + samples[f.Image].Objects[f.Row]).ToArray(), 1.0, side, samplingRatio: 0),
+            foreground.Select(f => firstObject[f.Image] + samples[f.Image].Objects[f.Row]).ToArray(), 1.0, side, samplingRatio: 0,
+                aligned: _settings.BinaryMasks),
             new[] { foreground.Count, side * side });
+        if (_settings.BinaryMasks)
+            goal = new Tensor<double>(Cut(goal.Contiguous().Cast<double>().ToArray(), 0.5, inclusive: true), goal.Shape.ToArray()).Cast<T>();
 
         // Binary cross-entropy with logits: softplus(x) - x y.
         var crossEntropy = Engine.TensorSubtract(Engine.Softplus(picked), Engine.TensorMultiply(picked, goal));
@@ -361,7 +413,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
 
     private (List<Tensor<T>> Pyramid, ProposalNetwork<T>.Output Regions) Propose(Tensor<T> input)
     {
-        var pyramid = _fpn.Forward(_backbone.ExtractFeatures(input));
+        var pyramid = _fpn.Forward(_backbone.ExtractFeatures(_settings.Channels(input)));
         return (pyramid, _rpn.Forward(pyramid, input.Shape[2], input.Shape[3]));
     }
 
@@ -372,7 +424,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
     internal (List<Tensor<T>> Pyramid, double[] Proposals, double[] Anchors, int[] LevelCounts) ProposeRegions(Tensor<T> image, int maxProposals)
     {
         var (pyramid, regions) = Propose(image);
-        var proposals = _rpn.Proposals(regions, WholeInput(image), _settings.InferenceProposals)[0];
+        var proposals = _rpn.Proposals(regions, WholeInput(image), _settings.InferenceProposals, _settings.InferenceProposals)[0];
         return (pyramid, proposals.Take(4 * maxProposals).ToArray(), regions.Anchors, regions.LevelCounts);
     }
 
@@ -381,18 +433,17 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Reads this library's own files and torchvision's <c>maskrcnn_resnet50_fpn</c> checkpoints (.pth or .safetensors),
-    /// whose COCO weights need <see cref="InstanceSegmentationOptions{T}.NumClasses"/> = 90: torchvision numbers the classes
-    /// by COCO category id.
+    /// Reads this library's own files and the ResNet-50-FPN checkpoints of the project <see cref="RcnnOptions.Preset"/> names:
+    /// torchvision's and MMDetection's (.pth or .safetensors) and Detectron2's (.pkl or .pth). torchvision's COCO weights need
+    /// <see cref="InstanceSegmentationOptions{T}.NumClasses"/> = 90, because it numbers the classes by COCO category id; the
+    /// others 80.
     /// </remarks>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
         string path = await DetectorCheckpoint.ResolveFileAsync(new WeightDownloader(), pathOrUrl, cancellationToken).ConfigureAwait(false);
         if (DetectorCheckpoint.IsTorch(path))
         {
-            double epsilon = TorchvisionRcnnCheckpoint.BatchNormEpsilon(path);
-            DetectorCheckpoint.Load(path, Name, "roi_heads.mask_predictor.conv5_mask.weight", source => LoadTorchWeights(source, epsilon),
-                name => name.EndsWith(".num_batches_tracked", StringComparison.Ordinal));
+            RcnnCheckpointNames.Load(path, Name, _settings.Preset, LoadTorchWeights);
             return;
         }
 
@@ -409,6 +460,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         if (name != Name)
             throw new InvalidOperationException($"MaskRCNN configuration mismatch. Expected name={Name}, got name={name}");
 
+        _settings.RequirePreset(reader.ReadInt32());
         bool published = reader.ReadBoolean();
         _backbone.ReadParameters(reader);
         _fpn.ReadParameters(reader);
@@ -418,11 +470,12 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         _publishedBackbone = published;
     }
 
-    /// <summary>Loads a torchvision <c>MaskRCNN</c> state dict with a ResNet-50-FPN backbone.</summary>
+    /// <summary>Loads a <c>MaskRCNN</c> state dict of the preset's project with a ResNet-50-FPN backbone.</summary>
     /// <param name="source">The state dict.</param>
     /// <param name="batchNormEpsilon">The epsilon the checkpoint's batch norms run with.</param>
     internal void LoadTorchWeights(ModelLoading.TorchTensorSource source, double batchNormEpsilon = TorchvisionRcnnCheckpoint.LayerEpsilon)
     {
+        source = RcnnCheckpointNames.AsTorchvision(source, _settings.Preset);
         TorchvisionRcnnCheckpoint.RequireClasses(source, Options.NumClasses);
         TorchvisionRcnnCheckpoint.LoadBackbone(source, _backbone, _fpn, batchNormEpsilon);
         _rpn.LoadTorchWeights(source);
@@ -443,6 +496,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         writer.Write(WeightFileMagic);
         writer.Write(WeightFileVersion);
         writer.Write(Name);
+        writer.Write((int)_settings.Preset);
         writer.Write(_publishedBackbone);
         _backbone.WriteParameters(writer);
         _fpn.WriteParameters(writer);

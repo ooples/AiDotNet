@@ -19,9 +19,20 @@ internal sealed class DetectorDefaults
     internal static readonly DetectorDefaults TorchvisionRcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
         new[] { 0.485, 0.456, 0.406 }, new[] { 0.229, 0.224, 0.225 }, padsNormalizedImage: true);
 
+    /// <summary>MMDetection's two-stage detectors (<c>configs/_base_</c>): torchvision's values, images resized by OpenCV.</summary>
+    internal static readonly DetectorDefaults MMDetectionRcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
+        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, padsNormalizedImage: true, PixelInterpolation.OpenCv);
+
+    /// <summary>Detectron2's two-stage detectors (<c>config/defaults.py</c>): the mean is subtracted from 0 to 255 pixels without
+    /// scaling them, and images are resized by Pillow.</summary>
+    internal static readonly DetectorDefaults Detectron2Rcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
+        TorchvisionRcnn.Mean, new[] { 1.0 / 255, 1.0 / 255, 1.0 / 255 }, padsNormalizedImage: true, PixelInterpolation.Pillow);
+
     internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize,
-        double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false)
+        double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false,
+        PixelInterpolation interpolation = PixelInterpolation.Exact)
     {
+        Interpolation = interpolation;
         Mean = mean;
         Std = std;
         PadsNormalizedImage = padsNormalizedImage;
@@ -44,6 +55,22 @@ internal sealed class DetectorDefaults
 
     /// <summary>Whether the padding is zeros around the normalized image instead of pixels of the original one.</summary>
     internal bool PadsNormalizedImage { get; }
+
+    /// <summary>How <see cref="ImageResizeMode.ShortestEdge"/> resizes the image.</summary>
+    internal PixelInterpolation Interpolation { get; }
+}
+
+/// <summary>The bilinear resize of a reference implementation.</summary>
+internal enum PixelInterpolation
+{
+    /// <summary>Floating-point interpolation (torchvision).</summary>
+    Exact,
+
+    /// <summary><c>cv2.resize</c> of 8-bit images (ultralytics, MMDetection).</summary>
+    OpenCv,
+
+    /// <summary>Pillow's antialiased resize of 8-bit images (Detectron2).</summary>
+    Pillow,
 }
 
 /// <summary>
@@ -58,8 +85,7 @@ internal readonly struct DetectionImageTransform
 
     private readonly int _imageHeight, _imageWidth;
 
-    // ultralytics resizes 8-bit images with OpenCV; torchvision interpolates floating-point ones.
-    private readonly bool _wholePixels;
+    private readonly PixelInterpolation _interpolation;
 
     /// <summary>The image's size after the resize, before padding.</summary>
     internal int ResizedHeight { get; }
@@ -73,9 +99,9 @@ internal readonly struct DetectionImageTransform
     internal int Right { get; }
 
     private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
-        int top, int bottom, int left, int right, bool wholePixels = true)
+        int top, int bottom, int left, int right, PixelInterpolation interpolation = PixelInterpolation.OpenCv)
     {
-        _wholePixels = wholePixels;
+        _interpolation = interpolation;
         (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
         (ResizedHeight, ResizedWidth) = (resizedHeight, resizedWidth);
         (Top, Bottom, Left, Right) = (top, bottom, left, right);
@@ -84,9 +110,11 @@ internal readonly struct DetectionImageTransform
     /// <summary>
     /// The transform of an image into an input size, which is first rounded up to a multiple of the stride (ultralytics
     /// <c>check_imgsz</c>). The letterboxes are ultralytics' <c>LetterBox</c>, whose rounding this follows;
-    /// <see cref="ImageResizeMode.ShortestEdge"/> is torchvision's <c>GeneralizedRCNNTransform</c>.
+    /// <see cref="ImageResizeMode.ShortestEdge"/> is torchvision's <c>GeneralizedRCNNTransform</c>, which rounds the sides
+    /// down, or with another <paramref name="interpolation"/> MMDetection's or Detectron2's resize, which round them.
     /// </summary>
-    internal static DetectionImageTransform Create(ImageResizeMode mode, int imageHeight, int imageWidth, int inputHeight, int inputWidth)
+    internal static DetectionImageTransform Create(ImageResizeMode mode, int imageHeight, int imageWidth, int inputHeight, int inputWidth,
+        PixelInterpolation interpolation = PixelInterpolation.Exact)
     {
         if (imageHeight <= 0 || imageWidth <= 0)
             throw new ArgumentException($"A detector needs a nonempty image; got {imageHeight}x{imageWidth}.");
@@ -95,10 +123,11 @@ internal readonly struct DetectionImageTransform
         {
             double scale = Math.Min((double)inputHeight / Math.Min(imageHeight, imageWidth),
                 (double)inputWidth / Math.Max(imageHeight, imageWidth));
-            int scaledHeight = Math.Max((int)Math.Floor(imageHeight * scale), 1);
-            int scaledWidth = Math.Max((int)Math.Floor(imageWidth * scale), 1);
+            double rounding = interpolation == PixelInterpolation.Exact ? 0.0 : 0.5;
+            int scaledHeight = Math.Max((int)Math.Floor((imageHeight * scale) + rounding), 1);
+            int scaledWidth = Math.Max((int)Math.Floor((imageWidth * scale) + rounding), 1);
             return new DetectionImageTransform(imageHeight, imageWidth, scaledHeight, scaledWidth,
-                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth, wholePixels: false);
+                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth, interpolation);
         }
 
         inputHeight = RoundUp(inputHeight);
@@ -134,9 +163,12 @@ internal readonly struct DetectionImageTransform
 
     /// <summary>Resizes a <c>[B, C, H, W]</c> image without padding it.</summary>
     internal Tensor<T> Resize<T>(Tensor<T> image)
-        => _wholePixels
-            ? CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth)
-            : CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth);
+        => _interpolation switch
+        {
+            PixelInterpolation.OpenCv => CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth),
+            PixelInterpolation.Pillow => CvTensorOps<T>.ResizePillow(image, ResizedHeight, ResizedWidth),
+            _ => CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
+        };
 
     /// <summary>Surrounds a resized image with a constant border.</summary>
     internal Tensor<T> Pad<T>(Tensor<T> image, double value) => CvTensorOps<T>.PadConstant(image, Top, Bottom, Left, Right, value);

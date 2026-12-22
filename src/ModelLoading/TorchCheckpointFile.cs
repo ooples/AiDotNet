@@ -40,7 +40,7 @@ internal sealed class TorchCheckpointFile : TorchTensorSource, IDisposable
         if (!File.Exists(path)) throw new FileNotFoundException($"The checkpoint {path} is missing.", path);
         if (path.EndsWith(".pt", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".pth", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ckpt", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".pkl", StringComparison.OrdinalIgnoreCase)
             || (!path.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) && IsZipArchive(path)))
         {
             var loader = new ComputerVision.Weights.WeightLoader();

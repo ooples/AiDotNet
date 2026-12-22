@@ -2,6 +2,7 @@ using System.IO;
 using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.ComputerVision.Detection.Losses;
 using AiDotNet.ModelLoading;
+using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -15,7 +16,6 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 internal sealed class ProposalNetwork<T> : CvParameterModule<T>
 {
     private static readonly double[] UnitWeights = { 1, 1, 1, 1 };
-    private const double MinimumSide = 1e-3;
 
     private readonly RcnnSettings _settings;
     private readonly int _channels;
@@ -61,14 +61,15 @@ internal sealed class ProposalNetwork<T> : CvParameterModule<T>
             counts[l] = height * width * _settings.AspectRatios.Length;
         }
         return new Output(engine.TensorConcatenate(objectness, 1), engine.TensorConcatenate(deltas, 1),
-            RcnnBoxes.Anchors(levels.Select(l => (l.Shape[2], l.Shape[3])).ToArray(), _settings.AnchorSizes, _settings.AspectRatios, inputHeight, inputWidth), counts);
+            RcnnBoxes.Anchors(levels.Select(l => (l.Shape[2], l.Shape[3])).ToArray(), _settings.AnchorSizes, _settings.AspectRatios,
+                inputHeight, inputWidth, _settings.TorchvisionAnchors), counts);
     }
 
     /// <summary>
-    /// <c>filter_proposals</c>: of each image the best <paramref name="limit"/> anchors per level, decoded, clipped to the
+    /// <c>filter_proposals</c>: of each image the best <paramref name="candidates"/> anchors per level, decoded, clipped to the
     /// image, suppressed within their level and cut to the best <paramref name="limit"/> over all levels, best first.
     /// </summary>
-    internal List<double[]> Proposals(Output output, RcnnBoxes.Frame frame, int limit)
+    internal List<double[]> Proposals(Output output, RcnnBoxes.Frame frame, int candidates, int limit)
     {
         var logits = output.Objectness.Contiguous().Cast<double>().ToArray();
         var deltas = output.Deltas.Contiguous().Cast<double>().ToArray();
@@ -97,14 +98,16 @@ internal sealed class ProposalNetwork<T> : CvParameterModule<T>
                     i = next;
                 }
 
-                var level = new double[4 * Math.Min(count, limit)];
+                var level = new double[4 * Math.Min(count, candidates)];
                 var scores = new double[level.Length / 4];
                 int kept = 0;
                 for (int i = 0; i < scores.Length; i++)
                 {
-                    RcnnBoxes.Decode(output.Anchors, 4 * order[i], deltas, 4 * ((b * anchors) + order[i]), UnitWeights, level, 4 * kept);
+                    RcnnBoxes.Decode(output.Anchors, 4 * order[i], deltas, 4 * ((b * anchors) + order[i]), UnitWeights, level, 4 * kept,
+                        _settings.LowestDelta);
                     RcnnBoxes.Clip(level, 4 * kept, frame);
-                    if (!(level[(4 * kept) + 2] - level[4 * kept] >= MinimumSide) || !(level[(4 * kept) + 3] - level[(4 * kept) + 1] >= MinimumSide)) continue;
+                    if (!(level[(4 * kept) + 2] - level[4 * kept] >= _settings.MinimumProposalSide)
+                        || !(level[(4 * kept) + 3] - level[(4 * kept) + 1] >= _settings.MinimumProposalSide)) continue;
                     scores[kept++] = -keys[i];
                 }
                 foreach (int k in RcnnBoxes.Suppress(level, kept, _settings.NmsThreshold, limit))
@@ -120,9 +123,10 @@ internal sealed class ProposalNetwork<T> : CvParameterModule<T>
 
     /// <summary>
     /// The proposal loss: binary cross-entropy averaged over the anchors sampled from every image, plus the smooth L1
-    /// of the matched anchors' deltas divided by the same number.
+    /// of the matched anchors' deltas divided by the same number (Detectron2: by the number asked for).
     /// </summary>
-    internal Tensor<T> Loss(Output output, IReadOnlyList<IReadOnlyList<double[]>> gold, TwoStageDetectionLossOptions options, Random random)
+    internal Tensor<T> Loss(Output output, IReadOnlyList<IReadOnlyList<double[]>> gold, RcnnBoxes.Frame frame,
+        TwoStageDetectionLossOptions options, Random random)
     {
         int anchors = output.Objectness.Shape[1];
         var positive = new List<int>();
@@ -130,7 +134,7 @@ internal sealed class ProposalNetwork<T> : CvParameterModule<T>
         var targets = new List<double>();
         for (int b = 0; b < gold.Count; b++)
         {
-            var matches = RcnnBoxes.Match(output.Anchors, gold[b], options.RpnNegativeIoU, options.RpnPositiveIoU, keepBestOfEachObject: true);
+            var matches = Match(output.Anchors, gold[b], frame, options);
             var (drawnPositive, drawnNegative) = RcnnBoxes.Sample(matches, options.RpnBatchSizePerImage, options.RpnPositiveFraction, random);
             foreach (int a in drawnPositive)
             {
@@ -154,11 +158,31 @@ internal sealed class ProposalNetwork<T> : CvParameterModule<T>
         var rows = engine.Reshape(output.Deltas, new[] { output.Deltas.Length / 4, 4 });
         terms.Add(positive.Count > 0
             ? engine.TensorMultiplyScalar(
-                RcnnBoxLoss<T>.SmoothL1Sum(CvTensorOps<T>.Select(rows, positive.ToArray(), 0), targets.ToArray(), _settings.SmoothL1Beta),
+                RcnnBoxLoss<T>.SmoothL1Sum(CvTensorOps<T>.Select(rows, positive.ToArray(), 0), targets.ToArray(), _settings.ProposalBeta),
                 ops.FromDouble(options.RpnRegressionWeight))
             : engine.TensorMultiplyScalar(engine.ReduceSum(rows, null), ops.Zero));
         var sum = terms.Aggregate((a, b) => engine.TensorAdd(a, b));
-        return engine.TensorMultiplyScalar(sum, ops.FromDouble(1.0 / Math.Max(positive.Count + negative.Count, 1)));
+        double divisor = _settings.Preset == RcnnPreset.Detectron2
+            ? (double)options.RpnBatchSizePerImage * gold.Count
+            : Math.Max(positive.Count + negative.Count, 1);
+        return engine.TensorMultiplyScalar(sum, ops.FromDouble(1.0 / divisor));
+    }
+
+    private int[] Match(double[] anchors, IReadOnlyList<double[]> gold, RcnnBoxes.Frame frame, TwoStageDetectionLossOptions options)
+    {
+        // MMDetection's min_pos_iou of the proposal network.
+        double? assignFrom = _settings.AssignsBestToItsObject ? 0.3 : null;
+        if (!_settings.IgnoreAnchorsOutsideImage)
+            return RcnnBoxes.Match(anchors, gold, options.RpnNegativeIoU, options.RpnPositiveIoU, keepBestOfEachObject: true, assignFrom);
+
+        // anchor_inside_flags: the anchors left out are neither objects nor background, nor any object's best.
+        var inside = Enumerable.Range(0, anchors.Length / 4).Where(a => anchors[4 * a] >= frame.Left && anchors[(4 * a) + 1] >= frame.Top
+            && anchors[(4 * a) + 2] < frame.Right && anchors[(4 * a) + 3] < frame.Bottom).ToArray();
+        var kept = inside.SelectMany(a => new[] { anchors[4 * a], anchors[(4 * a) + 1], anchors[(4 * a) + 2], anchors[(4 * a) + 3] }).ToArray();
+        var found = RcnnBoxes.Match(kept, gold, options.RpnNegativeIoU, options.RpnPositiveIoU, keepBestOfEachObject: true, assignFrom);
+        var matches = Enumerable.Repeat(-2, anchors.Length / 4).ToArray();
+        for (int i = 0; i < inside.Length; i++) matches[inside[i]] = found[i];
+        return matches;
     }
 
     /// <summary>

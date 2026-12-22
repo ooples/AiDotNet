@@ -38,24 +38,28 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
     internal const int Width = 1024;
 
     private const int RoiSize = 7;
-    private const double MinimumSide = 1e-2;
 
     private readonly int _channels;
     private readonly int _outputs;
-    private readonly RoIAlign<T> _align = new(RoiSize, samplingRatio: 2);
+    private readonly RcnnSettings _settings;
+    private readonly int _boxOutputs;
+    private readonly RoIAlign<T> _align;
     private readonly Dense<T> _fc6;
     private readonly Dense<T> _fc7;
     private readonly Dense<T> _classes;
     private readonly Dense<T> _boxes;
 
-    internal RcnnBoxHead(int channels, int foregroundClasses)
+    internal RcnnBoxHead(int channels, int foregroundClasses, RcnnSettings settings)
     {
+        _settings = settings;
+        _align = new RoIAlign<T>(RoiSize, settings.SamplingRatio, settings.AlignedPooling);
         _channels = channels;
         _outputs = foregroundClasses + 1;
+        _boxOutputs = settings.PredictsBackgroundShapes ? _outputs : foregroundClasses;
         _fc6 = new Dense<T>(channels * RoiSize * RoiSize, Width);
         _fc7 = new Dense<T>(Width, Width);
         _classes = new Dense<T>(Width, _outputs);
-        _boxes = new Dense<T>(Width, 4 * _outputs);
+        _boxes = new Dense<T>(Width, 4 * _boxOutputs);
     }
 
     /// <inheritdoc/>
@@ -65,12 +69,13 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
     internal static (double[] Boxes, int[] Images) Join(IReadOnlyList<double[]> proposals)
         => (proposals.SelectMany(p => p).ToArray(), proposals.SelectMany((p, b) => Enumerable.Repeat(b, p.Length / 4)).ToArray());
 
-    /// <summary>Class logits <c>[rois, classes + 1]</c> (background first) and deltas <c>[rois, 4 (classes + 1)]</c>.</summary>
+    /// <summary>Class logits <c>[rois, classes + 1]</c> (background first) and four deltas per class; torchvision's
+    /// start with four for the background.</summary>
     internal (Tensor<T> Logits, Tensor<T> Deltas) Forward(IReadOnlyList<Tensor<T>> pyramid, IReadOnlyList<int> strides, double[] boxes, int[] images)
     {
-        if (images.Length == 0) return (new Tensor<T>(new[] { 0, _outputs }), new Tensor<T>(new[] { 0, 4 * _outputs }));
+        if (images.Length == 0) return (new Tensor<T>(new[] { 0, _outputs }), new Tensor<T>(new[] { 0, 4 * _boxOutputs }));
         var rois = new Tensor<double>(boxes, new[] { images.Length, 4 }).Cast<T>();
-        var pooled = FpnRoIPooler<T>.Pool(_align, pyramid, strides, rois, images);
+        var pooled = FpnRoIPooler<T>.Pool(_align, pyramid, strides, rois, images, _settings.Preset);
         var engine = AiDotNetEngine.Current;
         var hidden = engine.ReLU(_fc6.Forward(engine.Reshape(pooled, new[] { images.Length, _fc6.InputSize })));
         hidden = engine.ReLU(_fc7.Forward(hidden));
@@ -85,11 +90,15 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
     /// the head trains on.
     /// </summary>
     internal static Regions Sample(double[] proposals, IReadOnlyList<double[]> gold, IReadOnlyList<int> goldClasses,
-        TwoStageDetectionLossOptions options, Random random)
+        TwoStageDetectionLossOptions options, Random random, bool assignBestToItsObject = false)
     {
         var boxes = proposals.Concat(gold.SelectMany(g => g)).ToArray();
         double threshold = options.StageForegroundIoU[0];
-        var matches = RcnnBoxes.Match(boxes, gold, threshold, threshold, keepBestOfEachObject: false);
+        var matches = assignBestToItsObject
+            // MMDetection matches the proposals alone, and every added object is its own.
+            ? RcnnBoxes.Match(proposals, gold, threshold, threshold, keepBestOfEachObject: true, assignFrom: threshold)
+                .Concat(Enumerable.Range(0, gold.Count)).ToArray()
+            : RcnnBoxes.Match(boxes, gold, threshold, threshold, keepBestOfEachObject: false);
         if (gold.Count > 0 && options.RoiBackgroundIoULow > 0)
         {
             // Proposals that overlap no object by at least the lower bound are left out rather than used as background.
@@ -107,8 +116,8 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
     /// <c>fastrcnn_loss</c>: cross-entropy averaged over the batch's regions, plus the smooth L1 of the
     /// foreground regions' own-class deltas divided by the number of regions.
     /// </summary>
-    internal static Tensor<T> Loss(Tensor<T> logits, Tensor<T> deltas, IReadOnlyList<Regions> regions,
-        IReadOnlyList<IReadOnlyList<double[]>> gold, TwoStageDetectionLossOptions options, double beta)
+    internal Tensor<T> Loss(Tensor<T> logits, Tensor<T> deltas, IReadOnlyList<Regions> regions,
+        IReadOnlyList<IReadOnlyList<double[]>> gold, TwoStageDetectionLossOptions options)
     {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
@@ -130,27 +139,32 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
                 var delta = new double[4];
                 RcnnBoxes.Encode(regions[b].Boxes, 4 * i, gold[b][regions[b].Objects[i]], weights, delta, 0);
                 targets.AddRange(delta);
-                for (int k = 0; k < 4; k++) columns.Add((((row * width) + label) * 4) + k);
+                for (int k = 0; k < 4; k++) columns.Add((BoxColumn(row, label) * 4) + k);
             }
 
         var logProbabilities = engine.Reshape(engine.TensorLogSoftmax(logits, 1), new[] { logits.Length });
         var loss = engine.TensorNegate(engine.ReduceSum(CvTensorOps<T>.Select(logProbabilities, entries, 0), null));
         var flat = engine.Reshape(deltas, new[] { deltas.Length });
         loss = engine.TensorAdd(loss, columns.Count > 0
-            ? engine.TensorMultiplyScalar(RcnnBoxLoss<T>.SmoothL1Sum(CvTensorOps<T>.Select(flat, columns.ToArray(), 0), targets.ToArray(), beta),
+            ? engine.TensorMultiplyScalar(RcnnBoxLoss<T>.SmoothL1Sum(CvTensorOps<T>.Select(flat, columns.ToArray(), 0), targets.ToArray(), _settings.BoxBeta),
                 ops.FromDouble(options.RoiRegressionWeight))
             : engine.TensorMultiplyScalar(engine.ReduceSum(flat, null), ops.Zero));
         return engine.TensorMultiplyScalar(loss, ops.FromDouble(options.StageLossWeights[0] / count));
     }
 
+    // The four deltas of a class; without background deltas the first belong to class 1.
+    private int BoxColumn(int row, int label) => (row * _boxOutputs) + label - (_outputs - _boxOutputs);
+
     /// <summary>
     /// The candidates of <c>postprocess_detections</c> before suppression: every class of every region above the score
-    /// threshold, decoded with that class's deltas, clipped to the image and at least 0.01 pixels wide and high.
+    /// threshold, decoded with that class's deltas, clipped to the image and with torchvision at least 0.01 pixels wide and high.
     /// </summary>
-    internal static List<(int Class, double Score, double X1, double Y1, double X2, double Y2)> Candidates(
-        double[] logits, double[] deltas, double[] proposals, int outputs, double[] weights, RcnnBoxes.Frame frame, double scoreThreshold)
+    internal List<(int Class, double Score, double X1, double Y1, double X2, double Y2)> Candidates(
+        double[] logits, double[] deltas, double[] proposals, double[] weights, RcnnBoxes.Frame frame, double scoreThreshold)
     {
         var candidates = new List<(int, double, double, double, double, double)>();
+        int outputs = _outputs;
+        double minimum = _settings.MinimumDetectionSide;
         var probabilities = new double[outputs];
         var box = new double[4];
         for (int r = 0; r < proposals.Length / 4; r++)
@@ -163,24 +177,36 @@ internal sealed class RcnnBoxHead<T> : CvParameterModule<T>
             {
                 double score = probabilities[c] / sum;
                 if (!(score > scoreThreshold)) continue;
-                RcnnBoxes.Decode(proposals, 4 * r, deltas, 4 * (row + c), weights, box, 0);
+                RcnnBoxes.Decode(proposals, 4 * r, deltas, 4 * BoxColumn(r, c), weights, box, 0, _settings.LowestDelta);
                 RcnnBoxes.Clip(box, 0, frame);
-                if (box[2] - box[0] >= MinimumSide && box[3] - box[1] >= MinimumSide)
+                if (box[2] - box[0] >= minimum && box[3] - box[1] >= minimum)
                     candidates.Add((c - 1, score, box[0], box[1], box[2], box[3]));
             }
         }
         return candidates;
     }
 
-    /// <summary>Loads torchvision's <c>roi_heads.box_head</c> and <c>roi_heads.box_predictor</c>.</summary>
+    /// <summary>
+    /// Loads torchvision's <c>roi_heads.box_head</c> and <c>roi_heads.box_predictor</c>. MMDetection and Detectron2 store the
+    /// background as the last class, which this head has first.
+    /// </summary>
     internal void LoadTorchWeights(TorchTensorSource source)
     {
+        var classes = _settings.PredictsBackgroundShapes ? source : TorchTensorSource.From((name, shape) =>
+        {
+            var stored = source.Read(name, shape);
+            int row = stored.Length / _outputs, foreground = stored.Length - row;
+            var values = new double[stored.Length];
+            Array.Copy(stored, foreground, values, 0, row);
+            Array.Copy(stored, 0, values, row, foreground);
+            return values;
+        });
         foreach (var (layer, name) in new[]
                  {
                      (_fc6, "roi_heads.box_head.fc6"), (_fc7, "roi_heads.box_head.fc7"),
                      (_classes, "roi_heads.box_predictor.cls_score"), (_boxes, "roi_heads.box_predictor.bbox_pred"),
                  })
-            TorchParameters.Linear(AiDotNetEngine.Current, layer.Layer, layer.InputSize, layer.OutputSize, source, name + ".weight", name + ".bias");
+            TorchParameters.Linear(AiDotNetEngine.Current, layer.Layer, layer.InputSize, layer.OutputSize, layer == _classes ? classes : source, name + ".weight", name + ".bias");
     }
 
     internal void WriteParameters(BinaryWriter writer)

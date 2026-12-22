@@ -27,6 +27,9 @@ public class ResNetBackboneOptions : DetectionBackboneOptions
     /// </remarks>
     public ResNetVariant Variant { get; set; } = ResNetVariant.ResNet50;
 
+    /// <summary>Whether a bottleneck block strides in its first 1x1 convolution (Detectron2) instead of its 3x3.</summary>
+    internal bool DownsampleInFirstConvolution { get; set; }
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working backbone.
     /// </summary>

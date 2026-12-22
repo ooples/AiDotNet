@@ -526,7 +526,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     private protected DetectionImageTransform TransformFor(int imageHeight, int imageWidth)
     {
         var (inputHeight, inputWidth) = GetValidatedInputSize();
-        return DetectionImageTransform.Create(Options.ResizeMode ?? Published.Resize, imageHeight, imageWidth, inputHeight, inputWidth);
+        return DetectionImageTransform.Create(Options.ResizeMode ?? Published.Resize, imageHeight, imageWidth, inputHeight, inputWidth,
+            Published.Interpolation);
     }
 
     private double PaddingValue => Options.PaddingValue is var value && !double.IsNaN(value) && !double.IsInfinity(value)

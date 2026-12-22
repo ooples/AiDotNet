@@ -1,3 +1,4 @@
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
@@ -65,14 +66,17 @@ internal static class FpnRoIPooler<T>
 
     /// <summary>
     /// Pools the boxes of a batch of images as torchvision's <c>MultiScaleRoIAlign</c> does: its <c>LevelMapper</c> adds
-    /// 1e-6 to the level itself, where detectron2 adds 1e-8 to the size inside the logarithm.
+    /// 1e-6 to the level itself, where Detectron2 adds 1e-8 to the size over 224 inside the logarithm and MMDetection's
+    /// <c>SingleRoIExtractor</c> 1e-6 to the size over 56.
     /// </summary>
     /// <param name="align">The RoIAlign operator.</param>
     /// <param name="levels">Pyramid feature maps, finest first, one per stride.</param>
     /// <param name="strides">The stride of each level.</param>
     /// <param name="boxes">Boxes <c>[N, 4]</c> in input pixels.</param>
     /// <param name="images">The image each box belongs to.</param>
-    internal static Tensor<T> Pool(RoIAlign<T> align, IReadOnlyList<Tensor<T>> levels, IReadOnlyList<int> strides, Tensor<T> boxes, int[] images)
+    /// <param name="preset">The project whose rule picks the level.</param>
+    internal static Tensor<T> Pool(RoIAlign<T> align, IReadOnlyList<Tensor<T>> levels, IReadOnlyList<int> strides, Tensor<T> boxes, int[] images,
+        RcnnPreset preset)
     {
         ValidateStrides(strides);
         int coarsest = strides.Count - 1, finest = Log2(strides[0]);
@@ -81,7 +85,13 @@ internal static class FpnRoIPooler<T>
         for (int i = 0; i < assignment.Length; i++)
         {
             double area = (corners[(4 * i) + 2] - corners[4 * i]) * (corners[(4 * i) + 3] - corners[(4 * i) + 1]);
-            double level = area > 0 ? Math.Floor(CanonicalLevel + Math.Log(Math.Sqrt(area) / CanonicalBoxSize, 2) + 1e-6) - finest : 0;
+            double size = Math.Sqrt(Math.Max(area, 0)) / CanonicalBoxSize;
+            double level = Math.Floor(CanonicalLevel - finest + preset switch
+            {
+                RcnnPreset.MMDetection => Math.Log((4 * size) + 1e-6, 2) - 2,
+                RcnnPreset.Detectron2 => Math.Log(size + 1e-8, 2),
+                _ => size > 0 ? Math.Log(size, 2) + 1e-6 : double.NegativeInfinity,
+            });
             assignment[i] = (int)Math.Min(Math.Max(level, 0), coarsest);
         }
         return Pool(align, levels, strides, boxes, assignment, images);

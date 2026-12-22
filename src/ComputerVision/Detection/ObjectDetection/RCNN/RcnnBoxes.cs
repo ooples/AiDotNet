@@ -11,10 +11,11 @@ internal static class RcnnBoxes
 
     /// <summary>
     /// <c>AnchorGenerator</c>: for every cell in row-major order one anchor per aspect ratio (height / width), rounded to
-    /// whole pixels around the cell's top-left corner, with a stride of the image size over the map size.
+    /// whole pixels around the cell's top-left corner, with a stride of the image size over the map size. Without
+    /// <paramref name="torchvision"/> the corners are not rounded and the strides are 4, 8 and so on (MMDetection, Detectron2).
     /// </summary>
     internal static double[] Anchors(IReadOnlyList<(int Height, int Width)> maps, IReadOnlyList<double> sizes,
-        IReadOnlyList<double> aspectRatios, int imageHeight, int imageWidth)
+        IReadOnlyList<double> aspectRatios, int imageHeight, int imageWidth, bool torchvision)
     {
         if (maps.Count != sizes.Count)
             throw new ArgumentException($"{maps.Count} feature maps but {sizes.Count} anchor sizes.", nameof(maps));
@@ -28,11 +29,14 @@ internal static class RcnnBoxes
             for (int r = 0; r < ratios; r++)
             {
                 double root = Math.Sqrt(aspectRatios[r]);
-                halfWidths[r] = Math.Round(sizes[level] / root / 2);
-                halfHeights[r] = Math.Round(sizes[level] * root / 2);
+                halfWidths[r] = sizes[level] / root / 2;
+                halfHeights[r] = sizes[level] * root / 2;
+                if (!torchvision) continue;
+                halfWidths[r] = Math.Round(halfWidths[r]);
+                halfHeights[r] = Math.Round(halfHeights[r]);
             }
             var (height, width) = maps[level];
-            int strideY = imageHeight / height, strideX = imageWidth / width;
+            int strideY = torchvision ? imageHeight / height : 4 << level, strideX = torchvision ? imageWidth / width : 4 << level;
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                     for (int r = 0; r < ratios; r++)
@@ -46,14 +50,16 @@ internal static class RcnnBoxes
         return anchors;
     }
 
-    /// <summary><c>BoxCoder.decode</c> of one box: the deltas at <paramref name="d"/> applied to the box at <paramref name="b"/>.</summary>
-    internal static void Decode(double[] boxes, int b, double[] deltas, int d, double[] weights, double[] destination, int at)
+    /// <summary><c>BoxCoder.decode</c> of one box: the deltas at <paramref name="d"/> applied to the box at <paramref name="b"/>,
+    /// with dw and dh of at least <paramref name="lowest"/>.</summary>
+    internal static void Decode(double[] boxes, int b, double[] deltas, int d, double[] weights, double[] destination, int at,
+        double lowest = double.NegativeInfinity)
     {
         double width = boxes[b + 2] - boxes[b], height = boxes[b + 3] - boxes[b + 1];
         double centerX = (deltas[d] / weights[0] * width) + boxes[b] + (0.5 * width);
         double centerY = (deltas[d + 1] / weights[1] * height) + boxes[b + 1] + (0.5 * height);
-        double halfWidth = 0.5 * Math.Exp(Math.Min(deltas[d + 2] / weights[2], DeltaClamp)) * width;
-        double halfHeight = 0.5 * Math.Exp(Math.Min(deltas[d + 3] / weights[3], DeltaClamp)) * height;
+        double halfWidth = 0.5 * Math.Exp(Math.Max(Math.Min(deltas[d + 2] / weights[2], DeltaClamp), lowest)) * width;
+        double halfHeight = 0.5 * Math.Exp(Math.Max(Math.Min(deltas[d + 3] / weights[3], DeltaClamp), lowest)) * height;
         destination[at] = centerX - halfWidth;
         destination[at + 1] = centerY - halfHeight;
         destination[at + 2] = centerX + halfWidth;
@@ -98,7 +104,15 @@ internal static class RcnnBoxes
     /// thresholds (ignored). With <paramref name="keepBestOfEachObject"/> the boxes that overlap an object the most, ties
     /// included, stay matched to their own best object however low the overlap is.
     /// </summary>
-    internal static int[] Match(double[] boxes, IReadOnlyList<double[]> gold, double low, double high, bool keepBestOfEachObject)
+    /// <param name="boxes">The boxes.</param>
+    /// <param name="gold">The objects.</param>
+    /// <param name="low">The overlap below which a box is background.</param>
+    /// <param name="high">The overlap from which a box is matched.</param>
+    /// <param name="keepBestOfEachObject">Whether an object keeps the boxes that overlap it the most.</param>
+    /// <param name="assignFrom">MMDetection's <c>MaxIoUAssigner</c> when given: an object is assigned the boxes that overlap it the
+    /// most, whichever object overlaps them more, if that overlap is at least this.</param>
+    internal static int[] Match(double[] boxes, IReadOnlyList<double[]> gold, double low, double high, bool keepBestOfEachObject,
+        double? assignFrom = null)
     {
         int count = boxes.Length / 4;
         var matches = new int[count];
@@ -125,6 +139,13 @@ internal static class RcnnBoxes
         for (int i = 0; i < count; i++)
         {
             double overlap = overlaps[(i * gold.Count) + matches[i]];
+            if (assignFrom is { } minimum)
+            {
+                if (overlap < high) matches[i] = overlap < low ? -1 : -2;
+                for (int g = 0; keepBestOfEachObject && g < gold.Count; g++)
+                    if (bestOfObject[g] >= minimum && overlaps[(i * gold.Count) + g] == bestOfObject[g]) matches[i] = g;
+                continue;
+            }
             if (overlap >= high) continue;
             bool isBest = false;
             for (int g = 0; keepBestOfEachObject && !isBest && g < gold.Count; g++)
