@@ -103,15 +103,21 @@ internal sealed class RvrtGuidedDeformableAttention<T>
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = query.Shape[0], clip = query.Shape[1], projected = query.Shape[2], h = query.Shape[3], w = query.Shape[4];
-        int kvChannels = 2 * projected, attnDim = projected / heads, samples = clip * 9, area = h * w, block = groups * 18;
+        int kvChannels = 2 * projected, attnDim = projected / heads, samples = clip * 9, area = h * w;
 
-        // im2col of the deformable 3x3 window: a depthwise one-hot kernel puts tap t of channel c in output c·9 + t.
-        var taps = new T[kvChannels * 81];
-        T unit = ops.One;
-        for (int c = 0; c < kvChannels; c++)
-            for (int t = 0; t < 9; t++) taps[(c * 9 + t) * 9 + t] = unit;
-        var kernel = new Tensor<T>(taps, new[] { kvChannels * 9, 1, 3, 3 });
-        var one = new[] { 1, 1 };
+        // im2col of the deformable 3x3 window, each tap an entry of the batch: a depthwise 1x1 unit kernel sampled at the
+        // tap's place in the window plus its offset, so every tap of every channel is interpolated once.
+        var units = new T[kvChannels];
+        units.AsSpan().Fill(ops.One);
+        var kernel = new Tensor<T>(units, new[] { kvChannels, 1, 1, 1 });
+        var window = new T[18];
+        for (int t = 0; t < 9; t++)
+        {
+            window[2 * t] = ops.FromDouble(t / 3 - 1);
+            window[2 * t + 1] = ops.FromDouble(t % 3 - 1);
+        }
+        var places = new Tensor<T>(window, new[] { 1, 9, 1, 2, 1, 1 });
+        int[] one = { 1, 1 }, none = { 0, 0 };
 
         var outputs = new Tensor<T>[clip];
         for (int i = 0; i < clip; i++)
@@ -119,13 +125,18 @@ internal sealed class RvrtGuidedDeformableAttention<T>
             var columns = new Tensor<T>[clip];
             for (int b = 0; b < clip; b++)
             {
-                var frame = engine.Reshape(engine.TensorNarrow(kv, 1, (b + i) % clip, 1), new[] { n, kvChannels, h, w });
-                // mmcv interleaves (dy, dx) per tap; the engine reads each group's dy for all taps, then dx.
-                var offset = engine.Reshape(engine.TensorPermute(
+                var frame = engine.Reshape(
+                    engine.TensorTile(engine.TensorNarrow(kv, 1, (b + i) % clip, 1), new[] { 1, 9, 1, 1, 1 }),
+                    new[] { n * 9, kvChannels, h, w });
+                // mmcv lists each group's taps, (dy, dx) per tap; here the taps move next to the batch.
+                var offset = engine.TensorPermute(
                     engine.Reshape(engine.TensorNarrow(offsetBlocks[b], 1, i, 1), new[] { n, groups, 9, 2, h, w }),
-                    new[] { 0, 1, 3, 2, 4, 5 }), new[] { n, block, h, w });
-                var sampled = engine.DeformableConv2DGrouped(frame, kernel, offset, null, one, one, one, kvChannels, groups);
-                columns[b] = engine.Reshape(sampled, new[] { n, 2, heads, attnDim, 1, 9, area });
+                    new[] { 0, 2, 1, 3, 4, 5 });
+                offset = engine.Reshape(engine.TensorBroadcastAdd(offset, places), new[] { n * 9, groups * 2, h, w });
+                var sampled = engine.DeformableConv2DGrouped(frame, kernel, offset, null, one, none, one, kvChannels, groups);
+                columns[b] = engine.Reshape(
+                    engine.TensorPermute(engine.Reshape(sampled, new[] { n, 9, kvChannels, area }), new[] { 0, 2, 1, 3 }),
+                    new[] { n, 2, heads, attnDim, 1, 9, area });
             }
             var all = engine.Reshape(engine.TensorConcatenate(columns, 4), new[] { n, 2, heads, attnDim, samples, area });
             var keys = engine.Reshape(engine.TensorNarrow(all, 1, 0, 1), new[] { n, heads, attnDim, samples, area });
