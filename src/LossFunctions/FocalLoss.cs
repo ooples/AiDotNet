@@ -113,38 +113,16 @@ public class FocalLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates both Focal Loss and gradient on GPU in a single efficient pass.
+    /// Calculates the loss and its gradient on the current engine and leaves the gradient on the GPU.
     /// </summary>
     /// <param name="predicted">The predicted GPU tensor from the model.</param>
     /// <param name="actual">The actual (target) GPU tensor.</param>
     /// <returns>A tuple containing the loss value and gradient tensor.</returns>
-    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
-    {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend is null || GpuTensorHelper.NarrowsToSinglePrecision<T>())
-        {
-            // Fall back to the base, which keeps double in double precision (these kernels compute in float).
-            return base.CalculateLossAndGradientGpu(predicted, actual);
-        }
-
-        int size = predicted.Length;
-        float alpha = Convert.ToSingle(NumOps.ToDouble(_alpha));
-        float gamma = Convert.ToSingle(NumOps.ToDouble(_gamma));
-
-        // Compute loss on GPU
-        float lossValue = backend.FocalLoss(predicted.Buffer, actual.Buffer, size, alpha, gamma);
-
-        // Allocate gradient buffer and compute gradient on GPU
-        var gradientBuffer = backend.AllocateBuffer(size);
-        backend.FocalBackward(predicted.Buffer, actual.Buffer, gradientBuffer, size, alpha, gamma);
-
-        // Create gradient tensor
-        var gradientTensor = GpuTensorHelper.UploadToGpu<T>(backend, gradientBuffer, predicted._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), gradientTensor);
-    }
+    /// <remarks>
+    /// Uses this class's own loss definition. The backends' kernel of the same name differs from it in scale or formula.
+    /// </remarks>
+    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual) =>
+        base.CalculateLossAndGradientGpu(predicted, actual);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)

@@ -72,48 +72,16 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates both Cross-Entropy loss and gradient on GPU in a single efficient pass.
+    /// Calculates the loss and its gradient on the current engine and leaves the gradient on the GPU.
     /// </summary>
-    /// <param name="predicted">The predicted GPU tensor (probability distribution).</param>
+    /// <param name="predicted">The predicted GPU tensor from the model.</param>
     /// <param name="actual">The actual (target) GPU tensor.</param>
     /// <returns>A tuple containing the loss value and gradient tensor.</returns>
-    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual)
-    {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend is null || GpuTensorHelper.NarrowsToSinglePrecision<T>())
-        {
-            // Fall back to the base, which keeps double in double precision (these kernels compute in float).
-            return base.CalculateLossAndGradientGpu(predicted, actual);
-        }
-
-        // Determine batch size and number of classes from shape
-        // Shape is typically [batchSize, numClasses] or [numClasses] for single sample
-        int batchSize, numClasses;
-        if (predicted.Shape.Length >= 2)
-        {
-            batchSize = predicted.Shape[0];
-            numClasses = predicted.Shape[^1];
-        }
-        else
-        {
-            batchSize = 1;
-            numClasses = predicted.Length;
-        }
-
-        // Compute loss on GPU
-        float lossValue = backend.CrossEntropyLoss(predicted.Buffer, actual.Buffer, batchSize, numClasses);
-
-        // Allocate gradient buffer and compute gradient on GPU
-        var gradientBuffer = backend.AllocateBuffer(predicted.Length);
-        backend.CrossEntropyBackward(predicted.Buffer, actual.Buffer, gradientBuffer, batchSize, numClasses);
-
-        // Create gradient tensor
-        var gradientTensor = GpuTensorHelper.UploadToGpu<T>(backend, gradientBuffer, predicted._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), gradientTensor);
-    }
+    /// <remarks>
+    /// Uses this class's own loss definition. The backends' kernel of the same name differs from it in scale or formula.
+    /// </remarks>
+    public override (T Loss, Tensor<T> Gradient) CalculateLossAndGradientGpu(Tensor<T> predicted, Tensor<T> actual) =>
+        base.CalculateLossAndGradientGpu(predicted, actual);
 
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
