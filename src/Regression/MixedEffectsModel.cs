@@ -227,16 +227,22 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
         // Standard errors of the generalized-least-squares fixed effects. GetFixedEffects reports the intercept for the
         // caller's (uncentered) features, b0 - sum_j b_j mean_j = a' beta with a = [1, -mean_1, ..., -mean_p], so its
         // standard error is sqrt(a' C a); the slopes' are unchanged by centering.
-        _fixedEffectStdErrors = Engine.Sqrt(fit.BetaCovariance.Diagonal());
+        var covariance = fit.BetaCovariance;
+        if (_options.UseRobustStandardErrors)
+        {
+            covariance = LinearMixedModelEm<T>.RobustCovariance(groupIndices is null ? SingleRows(design, y) : blocks, fit);
+        }
+
+        _fixedEffectStdErrors = Engine.Sqrt(covariance.Diagonal());
         if (_options.CenterFeatures && _featureMeans is not null && _numFeatures > 0
-            && fit.BetaCovariance.Rows == _numFeatures + 1 && _fixedEffectStdErrors.Length == _numFeatures + 1)
+            && covariance.Rows == _numFeatures + 1 && _fixedEffectStdErrors.Length == _numFeatures + 1)
         {
             var a = Vector<T>.Concatenate(new[]
             {
                 Vector<T>.CreateDefault(1, NumOps.One),
                 Engine.Multiply(_featureMeans.GetSubVector(0, _numFeatures), NumOps.FromDouble(-1.0))
             });
-            T interceptVariance = Engine.DotProduct(a, Engine.MatrixVectorMultiply(fit.BetaCovariance, a));
+            T interceptVariance = Engine.DotProduct(a, Engine.MatrixVectorMultiply(covariance, a));
             var standardErrors = new Vector<T>(_fixedEffectStdErrors);
             standardErrors[0] = NumOps.Sqrt(interceptVariance);
             _fixedEffectStdErrors = standardErrors;
@@ -506,6 +512,15 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
         }
 
         return (blocks, uniqueGroups);
+    }
+
+    // Without groups the rows are the independent units of the robust standard errors.
+    private static IEnumerable<MixedModelGroup<T>> SingleRows(Matrix<T> design, Vector<T> y)
+    {
+        for (int row = 0; row < design.Rows; row++)
+        {
+            yield return new MixedModelGroup<T>(design.GetRows(new[] { row }), new Matrix<T>(1, 0), y.GetSubVector(row, 1), hasRandomEffects: false);
+        }
     }
 
     /// <summary>

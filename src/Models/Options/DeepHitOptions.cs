@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
 
@@ -47,6 +48,7 @@ public class DeepHitOptions<T> : ModelOptions
     /// Gets or sets the number of hidden layers in each cause-specific sub-network.
     /// </summary>
     /// <value>Default is 2.</value>
+    [PaperDefault(2, Source = "Lee et al. 2018, Experiments: 2 fully-connected layers for each cause-specific sub-network")]
     public int NumCauseLayers { get; set; } = 2;
 
     /// <summary>
@@ -115,9 +117,9 @@ public class DeepHitOptions<T> : ModelOptions
     public IActivationFunction<T> Activation { get; set; } = new ReLUActivation<T>();
 
     /// <summary>
-    /// Gets or sets whether to use batch normalization.
+    /// Gets or sets whether every hidden layer normalizes its outputs over the batch, before the activation.
     /// </summary>
-    /// <value>Default is true.</value>
+    /// <value>Default is true, as in pycox.</value>
     public bool UseBatchNormalization { get; set; } = true;
 
     /// <summary>
@@ -127,8 +129,9 @@ public class DeepHitOptions<T> : ModelOptions
     public int? EarlyStoppingPatience { get; set; } = 10;
 
     /// <summary>
-    /// Gets or sets the time horizons of interest for evaluation.
+    /// Gets or sets the times at which the concordance index is evaluated, in the unit of the training times.
     /// </summary>
-    /// <value>Default is null (all time points).</value>
+    /// <value>Default is null: one index over all times, from the expected event times.</value>
+    /// <remarks>Lee et al. (2018) evaluate at the 25%, 50% and 75% quantiles of the event times.</remarks>
     public double[]? EvaluationHorizons { get; set; }
 }
