@@ -72,7 +72,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.9, 0.9556],
                 Source = "Xu et al. 2023, Training Details: AdamW at a learning rate of 0.0001 with weight decay 0.05 and batch size 64, the rate reduced by a factor of 10 at 81k and 86k of a 90k-iteration run, which is the 0.9 and 0.9556 declared here.")]
-public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
+public partial class ODISE<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -274,6 +274,22 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
         TrainWithCustomObjective(input, expected, SetPredictionLoss);
         return true;
     }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget)
+        => proposedTarget;
+
+    /// <summary>
+    /// The objective Train descends: the set-prediction loss of the diffusion classifier (the CLIP image branch joins
+    /// only at inference, as in NVlabs/ODISE), or the configured loss when one was given. Without it the objective read
+    /// back was the fallback loss on the CLIP-fused prediction, a different function from the one the optimizer minimizes.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _useNativeMode ? SetPredictionLoss : null, input, target);
 
     /// <summary>ODISE's set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
