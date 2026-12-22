@@ -130,7 +130,7 @@ public class ForecastBatchRowIndependenceTests
         new MOIRAIOptions<double>
         {
             ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
-            IntermediateSize = 16, PatchSize = 8, NumMixtures = 2, Seed = 1,
+            IntermediateSize = 16, PatchSize = 8, Seed = 1,
         }).Predict);
 
     [Fact]

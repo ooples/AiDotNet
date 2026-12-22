@@ -88,7 +88,6 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        NumMixtures = other.NumMixtures;
         MaskRatio = other.MaskRatio;
         ModelSize = other.ModelSize;
         PatchSize = other.PatchSize;
@@ -186,18 +185,6 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     public int IntermediateSize { get; set; } = 3072;
 
     /// <summary>
-    /// Gets or sets the number of mixture components for distribution output.
-    /// </summary>
-    /// <value>The number of mixtures, defaulting to 10.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> MOIRAI outputs a mixture of distributions
-    /// for probabilistic forecasting. More mixtures can capture more complex
-    /// distributions but increase computation.
-    /// </para>
-    /// </remarks>
-    public int NumMixtures { get; set; } = 10;
-
-    /// <summary>
     /// Gets or sets the mask ratio for training.
     /// </summary>
     /// <value>The mask ratio, defaulting to 0.3.</value>
@@ -234,13 +221,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     public int PatchSize { get; set; } = 32;
 
     /// <summary>
-    /// Gets or sets the number of quantiles for Moirai 2.0 quantile forecasting.
+    /// Gets or sets how many quantile levels Moirai 2.0 (<see cref="UseDecoderOnly"/>) is trained on.
     /// </summary>
-    /// <value>Defaults to 9.</value>
+    /// <value>Defaults to 9, the published levels 0.1 to 0.9.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Moirai 2.0 replaces the mixture distribution output with
-    /// direct quantile prediction, which is simpler and often more accurate. Each quantile
-    /// represents a different confidence level.
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. The levels are evenly spaced, k / (NumQuantiles + 1). Moirai 1 ignores this
+    /// option: it predicts a mixture of four distributions.
     /// </para>
     /// </remarks>
     public int NumQuantiles { get; set; } = 9;
