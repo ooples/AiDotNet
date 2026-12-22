@@ -252,7 +252,7 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </remarks>
     private protected IReadOnlyList<Tensor<T>> CollectShapedTrainableParameters()
     {
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         return CollectTrainableParameters();
     }
 
