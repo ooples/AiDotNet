@@ -79,8 +79,8 @@ internal static class OpticalFlowReferenceFixture
     }
 
     /// <summary>The model at its own initialization: a 4x4 corner edit of frame 2 must move the flow at (16, 16) of a
-    /// 32x32 pair, 12 or more pixels away, which a stack of local convolutions cannot reach.</summary>
-    internal static void AssertSeesBeyondNeighborhood(OpticalFlowBase<double> model)
+    /// 32x32 pair, 12 or more pixels away, which a stack of local convolutions cannot reach (its change is exactly 0).</summary>
+    internal static void AssertSeesBeyondNeighborhood(OpticalFlowBase<double> model, double minimum = 1e-6)
     {
         model.SetTrainingMode(false);
         var (f0, f1) = Frames(32, 32);
@@ -92,6 +92,6 @@ internal static class OpticalFlowReferenceFixture
                     edited[c, y, x] += 1.0;
         var moved = model.EstimateFlow(f0, edited);
         double change = Math.Max(Math.Abs(moved[0, 16, 16] - flow[0, 16, 16]), Math.Abs(moved[1, 16, 16] - flow[1, 16, 16]));
-        Assert.True(change > 1e-6, $"{model.GetType().Name}: a corner edit of frame 2 moved the center flow by {change}");
+        Assert.True(change > minimum, $"{model.GetType().Name}: a corner edit of frame 2 moved the center flow by {change}");
     }
 }

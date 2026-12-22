@@ -249,13 +249,13 @@ internal static class FlowMatching<T>
     /// normalized residual encoders: 7x7/2 (64), 3x3 (64), 3x3/2 (96), 3x3/2 (128), all ReLU, then a linear 1x1 to
     /// <paramref name="outputs"/> channels.
     /// </summary>
-    internal static List<ConvolutionalLayer<T>> ConvEncoder(int outputs) =>
+    internal static List<ConvolutionalLayer<T>> ConvEncoder(int outputs, IInitializationStrategy<T>? init = null) =>
     [
-        new ConvolutionalLayer<T>(64, 7, 2, 3, (IActivationFunction<T>)new ReLUActivation<T>()),
-        new ConvolutionalLayer<T>(64, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
-        new ConvolutionalLayer<T>(96, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
-        new ConvolutionalLayer<T>(128, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
-        new ConvolutionalLayer<T>(outputs, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>()),
+        new ConvolutionalLayer<T>(64, 7, 2, 3, (IActivationFunction<T>)new ReLUActivation<T>(), init),
+        new ConvolutionalLayer<T>(64, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
+        new ConvolutionalLayer<T>(96, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
+        new ConvolutionalLayer<T>(128, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
+        new ConvolutionalLayer<T>(outputs, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>(), init),
     ];
 
     /// <summary>Runs <paramref name="encoder"/> in order.</summary>
@@ -299,8 +299,8 @@ internal static class FlowMatching<T>
         => new(1, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: BiasMode.Never);
 
     /// <summary>Linear projection without bias, as GMFlow's attention projections are declared.</summary>
-    internal static DenseLayer<T> Linear(int outputs, bool bias = false)
-        => new(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: bias ? BiasMode.Always : BiasMode.Never);
+    internal static DenseLayer<T> Linear(int outputs, bool bias = false, IInitializationStrategy<T>? init = null)
+        => new(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), init, biasMode: bias ? BiasMode.Always : BiasMode.Never);
 }
 
 /// <summary>

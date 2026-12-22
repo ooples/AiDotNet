@@ -1,3 +1,4 @@
+using AiDotNet.Initialization;
 using AiDotNet.ActivationFunctions;
 using System.IO;
 using AiDotNet.Attributes;
@@ -140,19 +141,21 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
         int depth = architecture.InputDepth > 0 ? architecture.InputDepth : 6;
         _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
+        // PyTorch's default initialization, as the published modules keep; the unscaled cost volume needs its small weights.
+        var init = new TorchDefaultInitializationStrategy<T>();
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
         var relu = (IActivationFunction<T>)new ReLUActivation<T>();
-        _featureEncoder = FlowMatching<T>.ConvEncoder(_contextDim);
-        _contextEncoder = FlowMatching<T>.ConvEncoder(_contextDim);
+        _featureEncoder = FlowMatching<T>.ConvEncoder(_contextDim, init);
+        _contextEncoder = FlowMatching<T>.ConvEncoder(_contextDim, init);
 
         // PatchEmbed('single', patch 8): three 6x6 stride-2 convolutions, then the coordinate FFN and LayerNorm.
-        _patch1 = new ConvolutionalLayer<T>(PatchDim / 4, 6, 2, 2, relu);
-        _patch2 = new ConvolutionalLayer<T>(PatchDim / 2, 6, 2, 2, relu);
-        _patch3 = new ConvolutionalLayer<T>(PatchDim, 6, 2, 2, linear);
-        _patchFfn1 = new ConvolutionalLayer<T>(PatchDim + 64, 1, 1, 0, relu);
-        _patchFfn2 = new ConvolutionalLayer<T>(PatchDim + 64, 1, 1, 0, linear);
+        _patch1 = new ConvolutionalLayer<T>(PatchDim / 4, 6, 2, 2, relu, init);
+        _patch2 = new ConvolutionalLayer<T>(PatchDim / 2, 6, 2, 2, relu, init);
+        _patch3 = new ConvolutionalLayer<T>(PatchDim, 6, 2, 2, linear, init);
+        _patchFfn1 = new ConvolutionalLayer<T>(PatchDim + 64, 1, 1, 0, relu, init);
+        _patchFfn2 = new ConvolutionalLayer<T>(PatchDim + 64, 1, 1, 0, linear, init);
         _patchNorm = new LayerNormalizationLayer<T>(PatchDim + 64, 1e-5);
-        _latentTokens = FlowMatching<T>.Linear(CostLatentDim);
+        _latentTokens = FlowMatching<T>.Linear(CostLatentDim, init: new NormalInitializationStrategy<T>(0.0, 1.0)); // torch.randn
         _inputAttention = new TokenCrossAttention<T>(CostLatentDim, CostLatentDim, Heads);
         for (int i = 0; i < _encoderDepth; i++)
         {
@@ -162,17 +165,17 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
                 new TwinsContextBlock<T>(CostLatentDim, ContextQkDim, Heads, SubSample, isGlobal: true)));
         }
 
-        _queryEncoder1 = new ConvolutionalLayer<T>(QueryDim, 1, 1, 0, linear);
-        _queryEncoder2 = new ConvolutionalLayer<T>(QueryDim, 1, 1, 0, linear);
-        _contextProjection = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear);
+        _queryEncoder1 = new ConvolutionalLayer<T>(QueryDim, 1, 1, 0, linear, init);
+        _queryEncoder2 = new ConvolutionalLayer<T>(QueryDim, 1, 1, 0, linear, init);
+        _contextProjection = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, init);
         _decoderAttention = new TokenCrossAttention<T>(QueryDim, QueryDim, Heads);
-        _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, biasMode: BiasMode.Never);
-        _convc1 = new ConvolutionalLayer<T>(256, 1, 1, 0, relu);
-        _convc2 = new ConvolutionalLayer<T>(192, 3, 1, 1, relu);
-        _convf1 = new ConvolutionalLayer<T>(128, 7, 1, 3, relu);
-        _convf2 = new ConvolutionalLayer<T>(64, 3, 1, 1, relu);
-        _motionConv = new ConvolutionalLayer<T>(MotionDim - 2, 3, 1, 1, relu);
-        _aggregateValue = new ConvolutionalLayer<T>(MotionDim, 1, 1, 0, linear, biasMode: BiasMode.Never);
+        _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, init, biasMode: BiasMode.Never);
+        _convc1 = new ConvolutionalLayer<T>(256, 1, 1, 0, relu, init);
+        _convc2 = new ConvolutionalLayer<T>(192, 3, 1, 1, relu, init);
+        _convf1 = new ConvolutionalLayer<T>(128, 7, 1, 3, relu, init);
+        _convf2 = new ConvolutionalLayer<T>(64, 3, 1, 1, relu, init);
+        _motionConv = new ConvolutionalLayer<T>(MotionDim - 2, 3, 1, 1, relu, init);
+        _aggregateValue = new ConvolutionalLayer<T>(MotionDim, 1, 1, 0, linear, init, biasMode: BiasMode.Never);
         _aggregateGamma = FlowMatching<T>.ScalarHolder();
         int gruIn = _numFeatures + _numFeatures + MotionDim + MotionDim;
         _gru =
@@ -184,10 +187,10 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
             new Conv2DLayer<T>(gruIn, _numFeatures, 5, 1, 1, 1, 2, 0),
             new Conv2DLayer<T>(gruIn, _numFeatures, 5, 1, 1, 1, 2, 0),
         ];
-        _flowHead1 = new ConvolutionalLayer<T>(256, 3, 1, 1, relu);
-        _flowHead2 = new ConvolutionalLayer<T>(2, 3, 1, 1, linear);
-        _maskHidden = new ConvolutionalLayer<T>(256, 3, 1, 1, relu);
-        _maskOut = new ConvolutionalLayer<T>(UpsampleFactor * UpsampleFactor * 9, 1, 1, 0, linear);
+        _flowHead1 = new ConvolutionalLayer<T>(256, 3, 1, 1, relu, init);
+        _flowHead2 = new ConvolutionalLayer<T>(2, 3, 1, 1, linear, init);
+        _maskHidden = new ConvolutionalLayer<T>(256, 3, 1, 1, relu, init);
+        _maskOut = new ConvolutionalLayer<T>(UpsampleFactor * UpsampleFactor * 9, 1, 1, 0, linear, init);
 
         InitializeLayers();
     }
@@ -503,12 +506,13 @@ internal sealed class TokenCrossAttention<T>
         _heads = heads;
         _norm1 = new LayerNormalizationLayer<T>(queryDim, 1e-5);
         _norm2 = new LayerNormalizationLayer<T>(queryDim, 1e-5);
-        _q = FlowMatching<T>.Linear(qkDim, true);
-        _k = FlowMatching<T>.Linear(qkDim, true);
-        _v = FlowMatching<T>.Linear(qkDim, true);
-        _proj = FlowMatching<T>.Linear(queryDim, true);
-        _ffn1 = FlowMatching<T>.Linear(queryDim, true);
-        _ffn2 = FlowMatching<T>.Linear(queryDim, true);
+        var init = new TorchDefaultInitializationStrategy<T>();
+        _q = FlowMatching<T>.Linear(qkDim, true, init);
+        _k = FlowMatching<T>.Linear(qkDim, true, init);
+        _v = FlowMatching<T>.Linear(qkDim, true, init);
+        _proj = FlowMatching<T>.Linear(queryDim, true, init);
+        _ffn1 = FlowMatching<T>.Linear(queryDim, true, init);
+        _ffn2 = FlowMatching<T>.Linear(queryDim, true, init);
     }
 
     /// <summary>Parameter order: norm1, norm2, q, k, v, proj, ffn1, ffn2.</summary>
@@ -574,21 +578,22 @@ internal sealed class TwinsContextBlock<T>
         _window = window;
         _global = isGlobal;
         _norm1 = new LayerNormalizationLayer<T>(dim, 1e-5);
-        _contextProj = FlowMatching<T>.Linear(contextDim, true);
-        _q = FlowMatching<T>.Linear(dim, true);
-        _k = FlowMatching<T>.Linear(dim, true);
-        _v = FlowMatching<T>.Linear(dim, true);
-        _proj = FlowMatching<T>.Linear(dim, true);
+        var init = new TorchDefaultInitializationStrategy<T>();
+        _contextProj = FlowMatching<T>.Linear(contextDim, true, init);
+        _q = FlowMatching<T>.Linear(dim, true, init);
+        _k = FlowMatching<T>.Linear(dim, true, init);
+        _v = FlowMatching<T>.Linear(dim, true, init);
+        _proj = FlowMatching<T>.Linear(dim, true, init);
         if (isGlobal)
         {
             var linear = (IActivationFunction<T>)new IdentityActivation<T>();
-            _srKey = new ConvolutionalLayer<T>(dim, window, window, 0, linear);
-            _srValue = new ConvolutionalLayer<T>(dim, window, window, 0, linear);
+            _srKey = new ConvolutionalLayer<T>(dim, window, window, 0, linear, init);
+            _srValue = new ConvolutionalLayer<T>(dim, window, window, 0, linear, init);
             _srNorm = new LayerNormalizationLayer<T>(dim, 1e-5);
         }
         _norm2 = new LayerNormalizationLayer<T>(dim, 1e-5);
-        _mlp1 = FlowMatching<T>.Linear(4 * dim, true);
-        _mlp2 = FlowMatching<T>.Linear(dim, true);
+        _mlp1 = FlowMatching<T>.Linear(4 * dim, true, init);
+        _mlp2 = FlowMatching<T>.Linear(dim, true, init);
     }
 
     internal IEnumerable<ILayer<T>> Layers
