@@ -8,10 +8,10 @@ between i and j (0 none, 1 tail, 2 arrow, 3 circle). tigramite gives, for PCMCI 
 and p-values per (source, target, lag). Data: random linear models with noise in [0.5, 1.5] and column means around 3,
 drawn with numpy.random.default_rng(seed) and rounded to six decimals before use, so that C# reads the same values.
 
-FCI cases are limited to data on which causal-learn 0.1.4.8 follows Zhang's (2008) rules; see the remarks of
-FCIAlgorithm for the three places where it does not.
+The FCI cases are data on which causal-learn 0.1.4.8 and AiDotNet agree. CausalDiscoveryReferenceTests lists the data
+sets on which they do not, and why.
 
-pip install causal-learn==0.1.4.8 tigramite==5.2.10.1
+pip install causal-learn==0.1.4.8 tigramite==5.2.10.1 statsmodels==0.15.0
 python scripts/reference-fixtures/causal_discovery.py
 """
 import json
@@ -22,6 +22,7 @@ import tigramite.data_processing as pp
 from causallearn.search.ConstraintBased.FCI import fci
 from causallearn.search.ConstraintBased.PC import pc
 from causallearn.search.ScoreBased.GES import ges
+from statsmodels.stats.multitest import multipletests
 from tigramite.independence_tests.parcorr import ParCorr
 from tigramite.pcmci import PCMCI
 
@@ -78,11 +79,23 @@ def main():
         cases.append(dict(algorithm="FCI", alpha=alpha, data=x.tolist(), marks=marks(graph.graph)))
 
     lagged = []
-    for seed, d, n, tau_max, alpha in [(21, 3, 200, 1, 0.05), (22, 4, 300, 2, 0.05), (23, 5, 250, 3, 0.01)]:
+    for seed, d, n, tau_max, alpha, pc_alpha, tau_min, fdr in [
+            (21, 3, 200, 1, 0.05, None, None, None), (22, 4, 300, 2, 0.05, None, None, None),
+            (23, 5, 250, 3, 0.01, None, None, None), (24, 4, 200, 3, 0.05, 0.01, None, None),
+            (25, 4, 200, 3, 0.05, None, 2, None), (26, 5, 200, 2, 0.1, None, None, "BenjaminiHochberg"),
+            (26, 5, 200, 2, 0.1, None, None, "BenjaminiYekutieli")]:
         x = vector_autoregression(seed, d, n)
-        run = PCMCI(pp.DataFrame(x), ParCorr(), verbosity=0).run_pcmci(tau_max=tau_max, alpha_level=alpha)
-        lagged.append(dict(alpha=alpha, maxLag=tau_max, data=x.tolist(), graph=run["graph"].tolist(),
-                           values=run["val_matrix"].tolist(), pValues=run["p_matrix"].tolist()))
+        run = PCMCI(pp.DataFrame(x), ParCorr(), verbosity=0).run_pcmci(
+            tau_min=tau_min or 0, tau_max=tau_max, alpha_level=alpha, pc_alpha=pc_alpha or 0.2,
+            fdr_method="fdr_bh" if fdr == "BenjaminiHochberg" else "none")
+        graph, p_values = run["graph"].copy(), run["p_matrix"].copy()
+        if fdr == "BenjaminiYekutieli":
+            # tigramite has no such correction: statsmodels corrects its p-values, those of the lagged links only.
+            p_values[:, :, 1:] = multipletests(p_values[:, :, 1:].ravel(), method="fdr_by")[1].reshape(d, d, tau_max)
+            graph[:, :, 1:] = np.where(p_values[:, :, 1:] <= alpha, "-->", "")
+        lagged.append(dict(alpha=alpha, maxLag=tau_max, selectionAlpha=pc_alpha, minLag=tau_min, correction=fdr,
+                           data=x.tolist(), graph=graph.tolist(), values=run["val_matrix"].tolist(),
+                           pValues=p_values.tolist()))
 
     OUT.write_text(json.dumps(dict(graphs=cases, lagged=lagged)) + "\n", newline="\n")
 

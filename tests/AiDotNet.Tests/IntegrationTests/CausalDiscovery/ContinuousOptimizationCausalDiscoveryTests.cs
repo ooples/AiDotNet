@@ -1,6 +1,7 @@
 using System;
 using AiDotNet.CausalDiscovery.ContinuousOptimization;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Options;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -80,7 +81,7 @@ public class ContinuousOptimizationCausalDiscoveryTests
     [Fact(Timeout = 120000)]
     public async Task DAGMANonlinear_FindsCausalStructure()
     {
-        var algo = new DAGMANonlinear<double>();
+        var algo = new DAGMANonlinear<double>(new CausalDiscoveryOptions { MaxIterations = 3000 });
         var graph = algo.DiscoverStructure(CreateSyntheticData(), FeatureNames);
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);

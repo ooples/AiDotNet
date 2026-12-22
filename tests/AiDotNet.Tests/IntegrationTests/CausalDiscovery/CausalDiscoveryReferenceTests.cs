@@ -61,6 +61,18 @@ public class CausalDiscoveryReferenceTests
         return data;
     }
 
+    // FCI and causal-learn 0.1.4.8 differ on 6 of 200 random linear models with 0 to 2 hidden variables, compared with a
+    // Python port of FCIAlgorithm. What was established about each (generator seed, samples x variables):
+    //  13 (1000 x 5), 82 (1000 x 6): causal-learn keeps an edge that a tested set separates. Its search over Possible-D-SEP
+    //      reads each candidate set after its generator has overwritten it with the next one, and so skips the first set
+    //      of every size. With that list copied it gives AiDotNet's graph.
+    //  51 (200 x 7), 107 (5000 x 7), 159 (200 x 7): same edges, different marks. causal-learn's marks depend on the order
+    //      of the columns (3, 4 and 3 graphs in 12 random orders). AiDotNet gives one graph in all 12, which is also
+    //      causal-learn's in some of them.
+    //  91 (1000 x 7): same edges, one different mark. Here AiDotNet's graph depends on the column order (two graphs, 6
+    //      orders each) and causal-learn's does not: the tests contradict each other, and neither graph is shown right.
+    // With exact independences instead of tests, on 400 random models, AiDotNet's marks are all correct and causal-learn's
+    // are wrong in 2 graphs.
     [Theory(Timeout = 120000)]
     [InlineData("PC")]
     [InlineData("FCI")]
@@ -108,6 +120,11 @@ public class CausalDiscoveryReferenceTests
             {
                 MaxLag = maxLag,
                 SignificanceLevel = (double)Item(testCase, "alpha"),
+                ConditionSelectionAlpha = (double?)testCase["selectionAlpha"],
+                MinLag = (int?)testCase["minLag"],
+                FalseDiscoveryRateMethod = (string?)testCase["correction"] is { } correction
+                    ? (FalseDiscoveryRateMethod)Enum.Parse(typeof(FalseDiscoveryRateMethod), correction)
+                    : null,
             });
             method.DiscoverStructure(Data(testCase));
             var lagged = method.LaggedGraph ?? throw new InvalidOperationException("No lagged graph.");
@@ -247,6 +264,79 @@ public class CausalDiscoveryReferenceTests
         Assert.ThrowsAny<ArgumentException>(() => new PCAlgorithm<double>(new CausalDiscoveryOptions { SignificanceLevel = 1.5 }));
         Assert.ThrowsAny<ArgumentException>(() => new FCIAlgorithm<double>(new CausalDiscoveryOptions { MaxConditioningSetSize = -1 }));
         Assert.ThrowsAny<ArgumentException>(() => new PCMCIAlgorithm<double>(new CausalDiscoveryOptions { SignificanceLevel = 0 }));
+    }
+
+    [Theory]
+    [InlineData(nameof(CausalDiscoveryOptions.ConditionSelectionAlpha), CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(nameof(CausalDiscoveryOptions.MinLag), CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(nameof(CausalDiscoveryOptions.MaxPathLength), CausalDiscoveryAlgorithmType.FCI)]
+    [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear)]
+    public void OptionOfOneMethod_ThrowsForEveryOther(string option, CausalDiscoveryAlgorithmType owner)
+    {
+        var options = new CausalDiscoveryOptions();
+        switch (option)
+        {
+            case nameof(CausalDiscoveryOptions.ConditionSelectionAlpha): options.ConditionSelectionAlpha = 0.1; break;
+            case nameof(CausalDiscoveryOptions.MinLag): options.MinLag = 1; break;
+            case nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod):
+                options.FalseDiscoveryRateMethod = FalseDiscoveryRateMethod.BenjaminiHochberg;
+                break;
+            case nameof(CausalDiscoveryOptions.MaxPathLength): options.MaxPathLength = 5; break;
+            default: options.WeightDecay = 0.1; break;
+        }
+
+        foreach (var type in CausalDiscoveryAlgorithmFactory<double>.GetAvailableAlgorithms())
+        {
+            if (type == owner)
+            {
+                Assert.NotNull(CausalDiscoveryAlgorithmFactory<double>.Create(type, options));
+                continue;
+            }
+
+            var error = Assert.Throws<ArgumentException>(() => CausalDiscoveryAlgorithmFactory<double>.Create(type, options));
+            Assert.Contains(option, error.Message);
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DagmaNonlinear_EqualsTheReferenceFromTheSameStart(int run)
+    {
+        await Task.Yield();
+        var fixture = JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "IntegrationTests",
+            "CausalDiscovery", "ReferenceData", "dagma_nonlinear_reference.json")));
+        var reference = Item(Item(fixture, "runs"), run);
+        var method = new DAGMANonlinear<double>(new CausalDiscoveryOptions
+        {
+            LearningRate = (double)Item(reference, "learningRate"),
+            MaxIterations = (int)Item(reference, "iterations"),
+            SparsityPenalty = (double)Item(reference, "lambda1"),
+            WeightDecay = (double)Item(reference, "lambda2"),
+            EdgeThreshold = 0,
+        })
+        {
+            InitialOutputLayer = Item(reference, "start").ToObject<double[]>(),
+        };
+
+        // The reference returns weights that may still form a cycle; AiDotNet drops the weakest edges that close one.
+        var graph = method.DiscoverStructure(Data(fixture));
+        var weights = Item(reference, "weights").ToObject<double[][]>() ?? throw new InvalidDataException("No weights.");
+        int kept = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++)
+            {
+                if (graph.AdjacencyMatrix[i, j] == 0) continue;
+                kept++;
+                Assert.Equal(weights[i][j], graph.AdjacencyMatrix[i, j], 9);
+            }
+        }
+
+        Assert.Equal(3, kept);
     }
 
     [Fact(Timeout = 120000)]

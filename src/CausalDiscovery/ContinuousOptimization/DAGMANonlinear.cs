@@ -23,6 +23,13 @@ namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 /// curved relationships like Y = sin(X) or Y = X^2.
 /// </para>
 /// <para>
+/// This is the authors' <c>DagmaNonlinear</c> with a <c>DagmaMLP</c> of one hidden layer, with the same defaults: it
+/// minimizes mu (d/2 log(||X - f(X)||^2 / n) + lambda1 ||W1||_1) + h by Adam for four decreasing values of mu, with an L2
+/// penalty mu lambda2 on all parameters. When a step leaves the region in which h is valid, the stage starts again with
+/// half the learning rate. The data are used in their own units. The problem is not convex, so the result depends on
+/// the random start (<see cref="CausalDiscoveryOptions.Seed"/>), in the reference as well.
+/// </para>
+/// <para>
 /// Reference: Bello et al. (2022), "DAGMA: Learning DAGs via M-matrices and a Log-Determinant
 /// Acyclicity Characterization", NeurIPS.
 /// </para>
@@ -47,30 +54,33 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// </summary>
     private const int MaxSampleBlockElements = 1 << 22;
 
-    private const double DAGMA_DEFAULT_LAMBDA1 = 0.03;
-    private const int DEFAULT_T = 5;
-    private const double DEFAULT_MU_INIT = 1.0;
-    private const double DEFAULT_MU_FACTOR = 0.1;
-    private const double DEFAULT_LEARNING_RATE = 0.001;
+    // Defaults of dagma.nonlinear.DagmaNonlinear.fit.
+    private const double DEFAULT_LAMBDA1 = 0.02;
+    private const double DEFAULT_LAMBDA2 = 0.005;
+    private const int STAGES = 4;
+    private const double INITIAL_MU = 0.1;
+    private const double MU_FACTOR = 0.1;
+    private const double DOMAIN = 1.0;
+    private const int WARM_ITERATIONS = 50000;
+    private const int FINAL_ITERATIONS = 80000;
+    private const double DEFAULT_LEARNING_RATE = 0.0002;
+    private const double SMALLEST_LEARNING_RATE = 1e-10;
+    private const double LEARNING_RATE_DECAY = 0.8;
+    private const int CHECKPOINT_INTERVAL = 1000;
+    private const double CONVERGENCE_TOLERANCE = 1e-6;
     private const double ADAM_BETA1 = 0.99;
     private const double ADAM_BETA2 = 0.999;
-    private const int DEFAULT_WARM_ITER = 5000;
-    private const int DEFAULT_MAX_ITER = 10000;
-    private const double INNER_CONVERGENCE_TOL = 1e-6;
-    private const int CHECKPOINT_INTERVAL = 500;
     private const int DEFAULT_HIDDEN_SIZE = 10;
-    private const double EDGE_TOLERANCE = 1e-12;
 
     #endregion
 
     #region Fields
 
-    private readonly double[] _sValues;
     private readonly int _hiddenSize;
     private readonly double _learningRate;
-    // Preserve the paper defaults when unset, while allowing callers (and the
-    // generated CI fixture) to bound the expensive inner optimization explicitly.
-    private int? _configuredMaxIterations;
+    private readonly double _lambda2 = DEFAULT_LAMBDA2;
+    private readonly int? _iterationCap;
+    private readonly int _seed = 42;
     private int _lastIterations;
     private double _lastH;
     private double _lastLoss;
@@ -82,15 +92,6 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     private Tensor<T> _W2 = new Tensor<T>(new[] { 1 });
     private Tensor<T> _b2 = new Tensor<T>(new[] { 1 });
 
-    // 1 where input i may feed MLP j (i != j), broadcast over hidden units: [j, i, k].
-    private Tensor<T> _inputMask = new Tensor<T>(new[] { 1 });
-
-    // Adam state
-    private Tensor<T> _mW1 = new Tensor<T>(new[] { 1 }), _vW1 = new Tensor<T>(new[] { 1 });
-    private Tensor<T> _mb1 = new Tensor<T>(new[] { 1 }), _vb1 = new Tensor<T>(new[] { 1 });
-    private Tensor<T> _mW2 = new Tensor<T>(new[] { 1 }), _vW2 = new Tensor<T>(new[] { 1 });
-    private Tensor<T> _mb2 = new Tensor<T>(new[] { 1 }), _vb2 = new Tensor<T>(new[] { 1 });
-
     #endregion
 
     #region Properties
@@ -101,6 +102,14 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
 
+    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.WeightDecay;
+
+    /// <summary>
+    /// Start values of the output layers, the d x h weights followed by the d biases, instead of random ones, so that a
+    /// run can be compared with the reference step by step.
+    /// </summary>
+    internal double[]? InitialOutputLayer { get; set; }
+
     #endregion
 
     #region Constructor
@@ -108,11 +117,17 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// <summary>
     /// Initializes DAGMA Nonlinear with optional configuration.
     /// </summary>
-    private int _seed = 42;
-
+    /// <param name="options">
+    /// Used: <see cref="CausalDiscoveryOptions.SparsityPenalty"/> (default 0.02),
+    /// <see cref="CausalDiscoveryOptions.WeightDecay"/> (0.005), <see cref="CausalDiscoveryOptions.EdgeThreshold"/>
+    /// (0.3), <see cref="CausalDiscoveryOptions.HiddenUnits"/> (10),
+    /// <see cref="CausalDiscoveryOptions.LearningRate"/> (0.0002), <see cref="CausalDiscoveryOptions.Seed"/>, and
+    /// <see cref="CausalDiscoveryOptions.MaxIterations"/>, which caps the steps of each of the four stages (50,000 in the
+    /// first three and 80,000 in the last).
+    /// </param>
     public DAGMANonlinear(CausalDiscoveryOptions? options = null)
     {
-        Lambda1 = DAGMA_DEFAULT_LAMBDA1;
+        Lambda1 = DEFAULT_LAMBDA1;
         ApplyOptions(options);
 
         _hiddenSize = options?.HiddenUnits ?? DEFAULT_HIDDEN_SIZE;
@@ -125,9 +140,16 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
             throw new ArgumentOutOfRangeException(
                 nameof(options), $"LearningRate must be a positive finite value; got {_learningRate}.");
 
-        _configuredMaxIterations = options?.MaxIterations;
-        if (options?.Seed.HasValue == true) _seed = options.Seed.Value;
-        _sValues = [1.0, 0.9, 0.8, 0.7, 0.6];
+        if (options?.WeightDecay is double decay)
+        {
+            if (double.IsNaN(decay) || double.IsInfinity(decay) || decay < 0)
+                throw new ArgumentOutOfRangeException(
+                    nameof(options), $"WeightDecay must be finite and not negative; got {decay}.");
+            _lambda2 = decay;
+        }
+
+        _iterationCap = options?.MaxIterations;
+        if (options?.Seed is int seed) _seed = seed;
     }
 
     #endregion
@@ -137,106 +159,102 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        // Standardize data to prevent sigmoid saturation and ensure stable gradients.
-        data = StandardizeData(data);
-        int n = data.Rows;
         int d = data.Columns;
-        int h = _hiddenSize;
+        InitializeMLPParameters(d, _hiddenSize);
 
-        InitializeMLPParameters(d, h);
-
-        double mu = DEFAULT_MU_INIT;
+        double mu = INITIAL_MU;
+        double learningRate = _learningRate;
         _lastIterations = 0;
-        int adamStep = 0;
-        int T = Math.Min(DEFAULT_T, _sValues.Length);
-
-        for (int t = 0; t < T; t++)
+        for (int stage = 0; stage < STAGES; stage++)
         {
-            double s = _sValues[t];
-            int defaultInner = (t < T - 1) ? DEFAULT_WARM_ITER : DEFAULT_MAX_ITER;
-            int maxInner = _configuredMaxIterations.HasValue
-                ? Math.Min(defaultInner, _configuredMaxIterations.Value)
-                : defaultInner;
-            double prevObj = double.MaxValue;
+            int iterations = stage < STAGES - 1 ? WARM_ITERATIONS : FINAL_ITERATIONS;
+            if (_iterationCap is int cap) iterations = Math.Min(iterations, cap);
 
-            for (int inner = 1; inner <= maxInner; inner++)
+            // Every update makes new tensors, so these keep the values.
+            var start = (_W1, _b1, _W2, _b2);
+            bool decay = false;
+            while (!Minimize(data, mu, iterations, learningRate, decay))
             {
-                adamStep++;
-                var (obj, gW1, gB1, gW2, gB2) = ComputeObjectiveAndGradients(data, n, d, h, mu, s);
-
-                AdamUpdate(gW1, gB1, gW2, gB2, d, h, adamStep);
-
-                // Zero diagonal in W1
-                ZeroSelfInputs();
-
-                if (inner % CHECKPOINT_INTERVAL == 0)
-                {
-                    if (Math.Abs(obj - prevObj) / (Math.Abs(prevObj) + 1e-15) < INNER_CONVERGENCE_TOL)
-                        break;
-                    prevObj = obj;
-                }
+                (_W1, _b1, _W2, _b2) = start;
+                learningRate *= 0.5;
+                decay = true;
+                if (learningRate < SMALLEST_LEARNING_RATE) break;
             }
 
-            mu *= DEFAULT_MU_FACTOR;
+            mu *= MU_FACTOR;
         }
 
-        _lastIterations = adamStep;
-        var A = ExtractAdjacencyMatrix(d);
-        var (finalLoss, _, _, _, _) = ComputeObjectiveAndGradients(data, n, d, h, 1, _sValues[^1]);
-        _lastH = ComputeLogDetConstraintFromA(A, _sValues[^1], d).H;
-        _lastLoss = finalLoss - _lastH;
+        var final = ComputeObjectiveAndGradients(data, 1);
+        _lastH = final.H;
+        _lastLoss = final.Objective - final.H;
 
-        // The shared base projection, not a local copy. The copy that used to live here sorted
-        // edges by magnitude with no tiebreak, and List<T>.Sort is introsort, which is not stable --
-        // two edges of equal magnitude were ordered arbitrarily, so the projected DAG could differ
-        // between runs on identical input. EnforceAcyclic breaks ties by (From, To) for exactly that
-        // reason, asks the cheaper "does `to` already reach `from`" question instead of rescanning
-        // the whole graph after every insertion, and traverses iteratively rather than recursing to
-        // depth d. NOTEARSNonlinear and NOTEARSSobolev already use it.
-        return EnforceAcyclic(ThresholdAndClean(A, WThreshold));
+        // Thresholding makes the graph acyclic when the run converged. EnforceAcyclic guarantees it otherwise.
+        var adjacency = Engine.TensorSqrt(SquaredNorms()).ToMatrix();
+        return EnforceAcyclic(ThresholdAndClean(adjacency, WThreshold));
+    }
+
+    /// <summary>
+    /// One stage: Adam on mu (score + lambda1 ||W1||_1) + h. Returns false when h became negative, that is, when the
+    /// weights left the region in which it measures cycles.
+    /// </summary>
+    private bool Minimize(Matrix<T> data, double mu, int iterations, double learningRate, bool decay)
+    {
+        var (mW1, vW1) = (Engine.TensorZerosLike(_W1), Engine.TensorZerosLike(_W1));
+        var (mB1, vB1) = (Engine.TensorZerosLike(_b1), Engine.TensorZerosLike(_b1));
+        var (mW2, vW2) = (Engine.TensorZerosLike(_W2), Engine.TensorZerosLike(_W2));
+        var (mB2, vB2) = (Engine.TensorZerosLike(_b2), Engine.TensorZerosLike(_b2));
+        double previous = 1e16;
+        T penalty = NumOps.FromDouble(mu * _lambda2);
+
+        for (int i = 0; i < iterations; i++)
+        {
+            var step = ComputeObjectiveAndGradients(data, mu);
+            if (step.H < 0) return false;
+
+            _lastIterations++;
+            double correction1 = 1 - Math.Pow(ADAM_BETA1, i + 1), correction2 = 1 - Math.Pow(ADAM_BETA2, i + 1);
+            Update(ref _W1, step.W1, ref mW1, ref vW1);
+            Update(ref _b1, step.B1, ref mB1, ref vB1);
+            Update(ref _W2, step.W2, ref mW2, ref vW2);
+            Update(ref _b2, step.B2, ref mB2, ref vB2);
+
+            void Update(ref Tensor<T> parameter, Tensor<T> gradient, ref Tensor<T> m, ref Tensor<T> v)
+            {
+                var penalized = Engine.TensorAdd(gradient, Engine.TensorMultiplyScalar(parameter, penalty));
+                (parameter, m, v) = AdamUpdate(parameter, penalized, m, v, ADAM_BETA1, ADAM_BETA2, 1e-8, learningRate,
+                    correction1, correction2);
+            }
+
+            if (decay && (i + 1) % CHECKPOINT_INTERVAL == 0) learningRate *= LEARNING_RATE_DECAY;
+            if (i % CHECKPOINT_INTERVAL != 0 && i != iterations - 1) continue;
+            if (Math.Abs((previous - step.Objective) / previous) <= CONVERGENCE_TOLERANCE) break;
+            previous = step.Objective;
+        }
+
+        return true;
     }
 
     #endregion
 
     #region MLP Operations
 
+    /// <summary>The start of <c>DagmaMLP</c>: hidden layers zero, output layers uniform in +-1/sqrt(h).</summary>
     private void InitializeMLPParameters(int d, int h)
     {
-        var rng = RandomHelper.CreateSeededRandom(_seed);
-        double scale = Math.Sqrt(2.0 / d);
+        var output = InitialOutputLayer;
+        if (output is null)
+        {
+            var rng = RandomHelper.CreateSeededRandom(_seed);
+            double bound = Math.Sqrt(1.0 / h);
+            output = new double[d * h + d];
+            for (int k = 0; k < output.Length; k++) output[k] = (2 * rng.NextDouble() - 1) * bound;
+        }
 
-        // Draw order of the reference initialization: for each output variable j, the (d-1)*h
-        // first-layer weights (inputs i != j, hidden k inner) and then its h second-layer weights.
-        var draws = Tensor<T>.CreateRandom(rng, d, d * h);
-        var uniform = Engine.TensorSubtract(
-            Engine.TensorMultiplyScalar(draws, NumOps.FromDouble(scale)),
-            Engine.TensorFullLike(draws, NumOps.FromDouble(scale / 2.0)));
-
-        // W1[j, i, k] = draw[j, slot(i) * h + k] where slot skips input j; self inputs stay zero.
-        var w1Source = new int[d * d * h];
-        for (int j = 0; j < d; j++)
-            for (int i = 0; i < d; i++)
-                for (int k = 0; k < h; k++)
-                    w1Source[(j * d + i) * h + k] = j * d * h + (i == j ? 0 : ((i < j ? i : i - 1) * h + k));
-
-        _inputMask = Engine.TensorBroadcastTo(OffDiagonalMask(d).Reshape(new[] { d, d, 1 }), new[] { d, d, h });
-        var w1 = Engine.TensorIndexSelect(uniform.Reshape(new[] { d * d * h }),
-            new Tensor<int>(w1Source, new[] { d * d * h }), 0).Reshape(new[] { d, d, h });
-        _W1 = Engine.TensorWhere(_inputMask, w1, Engine.TensorZerosLike(w1));
-        _W2 = Engine.TensorSlice(uniform, new[] { 0, (d - 1) * h }, new[] { d, h });
+        var values = new Tensor<double>(output, new[] { d * h + d }).Cast<T>();
+        _W1 = new Tensor<T>(new[] { d, d, h });
         _b1 = new Tensor<T>(new[] { d, h });
-        _b2 = new Tensor<T>(new[] { d });
-
-        _mW1 = new Tensor<T>(new[] { d, d, h }); _vW1 = new Tensor<T>(new[] { d, d, h });
-        _mb1 = new Tensor<T>(new[] { d, h }); _vb1 = new Tensor<T>(new[] { d, h });
-        _mW2 = new Tensor<T>(new[] { d, h }); _vW2 = new Tensor<T>(new[] { d, h });
-        _mb2 = new Tensor<T>(new[] { d }); _vb2 = new Tensor<T>(new[] { d });
-    }
-
-    /// <summary>Sets the first-layer weights from input j into MLP j to zero.</summary>
-    private void ZeroSelfInputs()
-    {
-        _W1 = Engine.TensorWhere(_inputMask, _W1, Engine.TensorZerosLike(_W1));
+        _W2 = Engine.TensorSlice(values, new[] { 0 }, new[] { d * h }).Reshape(new[] { d, h });
+        _b2 = Engine.TensorSlice(values, new[] { d * h }, new[] { d });
     }
 
     /// <summary>
@@ -260,44 +278,22 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         return (output, hidden);
     }
 
-    /// <summary>A[i, j] = ||W1[j, i, :]||_2 for i != j, zero on the diagonal.</summary>
-    private Matrix<T> ExtractAdjacencyMatrix(int d)
-    {
-        var norms = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(_W1), new[] { 2 }, false)); // [j, i]
-        var A = Engine.TensorTranspose(norms);
-        return Engine.TensorWhere(OffDiagonalMask(d), A, Engine.TensorZerosLike(A)).ToMatrix();
-    }
-
-    private (double H, Matrix<T> Gradient) ComputeLogDetConstraintFromA(Matrix<T> A, double s, int d)
-    {
-        // M = sI - A∘A
-        var a = Tensor<T>.FromMatrix(A);
-        var M = Engine.TensorSubtract(Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), NumOps.FromDouble(s)),
-            Engine.TensorMultiply(a, a));
-
-        double logDet = LogAbsDeterminant(M);
-        double hVal = -logDet + d * Math.Log(s);
-
-        var invM = InvertSmallMatrix(M.ToMatrix());
-        if (invM == null)
-        {
-            System.Diagnostics.Trace.TraceWarning("DAGMA-NL: M matrix is singular; returning zero gradient for h(W).");
-            return (hVal, new Matrix<T>(d, d));
-        }
-
-        T two = NumOps.FromDouble(2.0);
-        var gradient = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(a, Engine.TensorTranspose(Tensor<T>.FromMatrix(invM))), two);
-        return (hVal, gradient.ToMatrix());
-    }
+    /// <summary>The [d, d] matrix of the sums of squares of the weights from input i into MLP j, at [i, j].</summary>
+    private Tensor<T> SquaredNorms()
+        => Engine.TensorTranspose(Engine.ReduceSum(Engine.TensorSquare(_W1), new[] { 2 }, false));
 
     #endregion
 
     #region Gradient Computation
 
-    private (double obj, Tensor<T> gW1, Tensor<T> gB1, Tensor<T> gW2, Tensor<T> gB2)
-        ComputeObjectiveAndGradients(Matrix<T> data, int n, int d, int h, double mu, double s)
+    /// <summary>
+    /// The objective mu (score + lambda1 ||W1||_1) + h with h = -log det(I - A) and A = <see cref="SquaredNorms"/>, h, and
+    /// the gradients of the objective.
+    /// </summary>
+    private (double Objective, double H, Tensor<T> W1, Tensor<T> B1, Tensor<T> W2, Tensor<T> B2)
+        ComputeObjectiveAndGradients(Matrix<T> data, double mu)
     {
+        int n = data.Rows, d = data.Columns, h = _hiddenSize;
         var x = Tensor<T>.FromMatrix(data);
         T sampleCount = NumOps.FromDouble(n);
 
@@ -337,13 +333,11 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
                 Engine.TensorMatMul(Engine.TensorTranspose(xb), dHidden.Reshape(new[] { rows, d * h })));
         }
 
-        double totalLoss = NumOps.ToDouble(Engine.TensorSum(squaredError));
         var gW1 = Engine.Reshape(Engine.TensorPermute(gradByInput.Reshape(new[] { d, d, h }), new[] { 1, 0, 2 }),
             new[] { d, d, h });
 
-        // The gradients so far are those of half the squared error per sample, e / 2. The reference's score is
-        // d/2 * log(e), and mu weighs the score and the L1 penalty but not the acyclicity constraint.
-        double errorPerSample = Math.Max(totalLoss / n, 1e-300);
+        // The gradients so far are those of e / 2 with e the squared error per sample. The score is d/2 log(e).
+        double errorPerSample = Math.Max(NumOps.ToDouble(Engine.TensorSum(squaredError)) / n, 1e-300);
         double score = 0.5 * d * Math.Log(errorPerSample);
         T scoreScale = NumOps.FromDouble(mu * d / errorPerSample);
         gW1 = Engine.TensorMultiplyScalar(gW1, scoreScale);
@@ -351,41 +345,23 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         gW2 = Engine.TensorMultiplyScalar(gW2, scoreScale);
         gB2 = Engine.TensorMultiplyScalar(gB2, scoreScale);
 
-        // DAGMA constraint gradient
-        var A = ExtractAdjacencyMatrix(d);
-        var (hVal, hGrad) = ComputeLogDetConstraintFromA(A, s, d);
-        double obj = mu * (score + Lambda1 * NumOps.ToDouble(Engine.TensorSum(Engine.TensorAbs(_W1)))) + hVal;
+        // dh/dW1[j, i, k] = 2 W1[j, i, k] (sI - A)^-1[j, i]
+        var m = Engine.TensorSubtract(
+            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), NumOps.FromDouble(DOMAIN)), SquaredNorms());
+        double acyclicity = d * Math.Log(DOMAIN) - LogAbsDeterminant(m);
+        if (InvertSmallMatrix(m.ToMatrix()) is { } inverse)
+        {
+            var perUnit = Engine.TensorBroadcastTo(
+                Tensor<T>.FromMatrix(inverse).Reshape(new[] { d, d, 1 }), new[] { d, d, h });
+            gW1 = Engine.TensorAdd(gW1,
+                Engine.TensorMultiplyScalar(Engine.TensorMultiply(perUnit, _W1), NumOps.FromDouble(2.0)));
+        }
 
-        // For i != j with A[i, j] >= 1e-12:
-        // gW1[j, i, k] += hGrad[i, j] * W1[j, i, k] / A[i, j] + mu * lambda1 * sign(W1[j, i, k])
-        var adjacency = Engine.TensorTranspose(Tensor<T>.FromMatrix(A)); // [j, i]
-        var dhda = Engine.TensorTranspose(Tensor<T>.FromMatrix(hGrad));
-        var ones = Engine.TensorOnesLike(adjacency);
-        var usable = Engine.TensorMultiply(OffDiagonalMask(d),
-            Engine.TensorSubtract(ones, Engine.TensorLessThan(adjacency, NumOps.FromDouble(1e-12))));
-        var shape = new[] { d, d, h };
-        var usablePerUnit = Engine.TensorBroadcastTo(usable.Reshape(new[] { d, d, 1 }), shape);
-        var safeAdjacency = Engine.TensorWhere(usable, adjacency, ones);
-        var constraintGrad = Engine.TensorDivide(
-            Engine.TensorMultiply(Engine.TensorBroadcastTo(dhda.Reshape(new[] { d, d, 1 }), shape), _W1),
-            Engine.TensorBroadcastTo(safeAdjacency.Reshape(new[] { d, d, 1 }), shape));
-        var extra = Engine.TensorAdd(constraintGrad,
+        double l1 = NumOps.ToDouble(Engine.TensorSum(Engine.TensorAbs(_W1)));
+        gW1 = Engine.TensorAdd(gW1,
             Engine.TensorMultiplyScalar(Engine.TensorSign(_W1), NumOps.FromDouble(mu * Lambda1)));
-        gW1 = Engine.TensorAdd(gW1, Engine.TensorWhere(usablePerUnit, extra, Engine.TensorZerosLike(extra)));
 
-        return (obj, gW1, gB1, gW2, gB2);
-    }
-
-    private void AdamUpdate(Tensor<T> gW1, Tensor<T> gB1, Tensor<T> gW2, Tensor<T> gB2,
-        int d, int h, int step)
-    {
-        double bc1 = 1 - Math.Pow(ADAM_BETA1, step);
-        double bc2 = 1 - Math.Pow(ADAM_BETA2, step);
-
-        (_W1, _mW1, _vW1) = AdamUpdate(_W1, gW1, _mW1, _vW1, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
-        (_b1, _mb1, _vb1) = AdamUpdate(_b1, gB1, _mb1, _vb1, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
-        (_W2, _mW2, _vW2) = AdamUpdate(_W2, gW2, _mW2, _vW2, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
-        (_b2, _mb2, _vb2) = AdamUpdate(_b2, gB2, _mb2, _vb2, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
+        return (mu * (score + Lambda1 * l1) + acyclicity, acyclicity, gW1, gB1, gW2, gB2);
     }
 
     #endregion
