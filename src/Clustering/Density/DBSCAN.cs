@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.SpatialIndex;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -63,7 +64,7 @@ namespace AiDotNet.Clustering.Density;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("A Density-Based Algorithm for Discovering Clusters in Large Spatial Databases with Noise", "https://www.aaai.org/Papers/KDD/1996/KDD96-037.pdf", Year = 1996, Authors = "Martin Ester, Hans-Peter Kriegel, Jorg Sander, Xiaowei Xu")]
-public partial class DBSCAN<T> : ClusteringBase<T>
+public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>
 {
     private readonly DBSCANOptions<T> _options;
 
@@ -152,7 +153,32 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => Fit(x, null);
+
+    /// <inheritdoc />
+    public bool SupportsSampleWeights => true;
+
+    /// <summary>
+    /// Fits the clusters with a weight for each row: a point is a core point when the weights within Epsilon of it, its
+    /// own included, add up to at least MinPoints. A negative weight can keep a neighbor from being a core point, as in
+    /// scikit-learn. The targets are not used.
+    /// </summary>
+    /// <param name="x">The rows to cluster.</param>
+    /// <param name="y">Ignored; clustering has no targets.</param>
+    /// <param name="sampleWeights">One finite weight per row, not all of them zero.</param>
+    /// <exception cref="InvalidOperationException">AutoEpsilon is set; it estimates the radius from unweighted rows.</exception>
+    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
+    {
+        if (_options.AutoEpsilon)
+        {
+            throw new InvalidOperationException(
+                "AutoEpsilon estimates the radius from unweighted rows. Set Epsilon to use sample weights.");
+        }
+
+        Fit(x, TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: true));
+    }
+
+    private void Fit(Matrix<T> x, double[]? weights)
     {
         ValidateInputData(x);
 
@@ -198,7 +224,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         var neighbors = index.WithinRadiusOfAll(RowMetric.ToRowMajor(x), Radius, _options.NumJobs);
         for (int i = 0; i < n; i++)
         {
-            _corePointMask[i] = neighbors[i].Length >= _options.MinPoints;
+            _corePointMask[i] = weights is null
+                ? neighbors[i].Length >= _options.MinPoints
+                : neighbors[i].Sum(neighbor => weights[neighbor]) >= _options.MinPoints;
         }
 
         // Cluster expansion

@@ -17,10 +17,11 @@ internal static class ElkanKMeans
     /// <param name="k">Clusters.</param>
     /// <param name="maxIterations">Iteration limit.</param>
     /// <param name="tolerance">Absolute tolerance on the summed squared center shift.</param>
+    /// <param name="weights">Weight of each row, or null when every row weighs 1.</param>
     public static (double[] Centers, int[] Labels, int Iterations) Fit(
-        double[] x, int n, int d, double[] initial, int k, int maxIterations, double tolerance)
+        double[] x, int n, int d, double[] initial, int k, int maxIterations, double tolerance, double[]? weights = null)
     {
-        var run = new Run(x, n, d, (double[])initial.Clone(), k);
+        var run = new Run(x, n, d, (double[])initial.Clone(), k, weights);
         run.InitializeBounds();
         int[]? previous = null;
         int iterations = 0;
@@ -44,23 +45,25 @@ internal static class ElkanKMeans
     }
 
     /// <summary>
-    /// Mean of each cluster's rows. A cluster without rows takes the row farthest from its own center (the next
+    /// Weighted mean of each cluster's rows. A cluster without weight takes the row farthest from its own center (the next
     /// farthest for the next empty cluster), as scikit-learn relocates empty clusters.
     /// </summary>
-    /// <param name="sums">Per-cluster sums of the rows, k x d; replaced by the new centers.</param>
-    /// <param name="counts">Rows per cluster; updated for the relocated rows.</param>
+    /// <param name="sums">Per-cluster weighted sums of the rows, k x d; replaced by the new centers.</param>
+    /// <param name="totals">Total weight per cluster; updated for the relocated rows.</param>
     /// <param name="labels">Cluster of each row.</param>
     /// <param name="row">Copies a row of the data into a buffer.</param>
     /// <param name="distances">Distance (or any increasing function of it) of each row to its own old center; read only when a cluster is empty.</param>
     /// <param name="k">Clusters.</param>
     /// <param name="d">Columns.</param>
+    /// <param name="weights">Weight of each row, or null when every row weighs 1.</param>
     public static void AverageAndRelocate(
-        double[] sums, int[] counts, int[] labels, Action<int, double[]> row, Func<double[]> distances, int k, int d)
+        double[] sums, double[] totals, int[] labels, Action<int, double[]> row, Func<double[]> distances, int k, int d,
+        double[]? weights = null)
     {
         var empty = new List<int>();
         for (int c = 0; c < k; c++)
         {
-            if (counts[c] == 0) empty.Add(c);
+            if (totals[c] == 0.0) empty.Add(c);
         }
 
         if (empty.Count > 0)
@@ -77,15 +80,16 @@ internal static class ElkanKMeans
                 {
                     int from = labels[farthest[e]];
                     int to = empty[e];
+                    double weight = weights is null ? 1.0 : weights[farthest[e]];
                     row(farthest[e], moved);
                     for (int j = 0; j < d; j++)
                     {
-                        sums[from * d + j] -= moved[j];
-                        sums[to * d + j] = moved[j];
+                        sums[from * d + j] -= moved[j] * weight;
+                        sums[to * d + j] = moved[j] * weight;
                     }
 
-                    counts[from]--;
-                    counts[to] = 1;
+                    totals[from] -= weight;
+                    totals[to] = weight;
                 }
             }
         }
@@ -93,14 +97,14 @@ internal static class ElkanKMeans
         int largest = 0;
         for (int c = 0; c < k; c++)
         {
-            if (counts[c] > counts[largest]) largest = c;
-            for (int j = 0; j < d && counts[c] > 0; j++) sums[c * d + j] /= counts[c];
+            if (totals[c] > totals[largest]) largest = c;
+            for (int j = 0; j < d && totals[c] > 0.0; j++) sums[c * d + j] /= totals[c];
         }
 
         // Still empty: placed on the largest cluster's center instead of the origin, as scikit-learn does.
         for (int c = 0; c < k; c++)
         {
-            if (counts[c] <= 0) Array.Copy(sums, largest * d, sums, c * d, d);
+            if (!(totals[c] > 0.0)) Array.Copy(sums, largest * d, sums, c * d, d);
         }
     }
 
@@ -126,13 +130,15 @@ internal static class ElkanKMeans
         private readonly double[] _lower;
         private readonly double[] _halfBetween;
         private readonly double[] _halfToNext;
+        private readonly double[]? _weights;
 
-        public Run(double[] x, int n, int d, double[] centers, int k)
+        public Run(double[] x, int n, int d, double[] centers, int k, double[]? weights)
         {
             _x = x;
             _n = n;
             _d = d;
             _k = k;
+            _weights = weights;
             Centers = centers;
             Labels = new int[n];
             _upper = new double[n];
@@ -215,16 +221,17 @@ internal static class ElkanKMeans
         public double MoveCenters()
         {
             var next = new double[_k * _d];
-            var counts = new int[_k];
+            var totals = new double[_k];
             for (int i = 0; i < _n; i++)
             {
                 int target = Labels[i] * _d, source = i * _d;
-                counts[Labels[i]]++;
-                for (int j = 0; j < _d; j++) next[target + j] += _x[source + j];
+                double weight = _weights is null ? 1.0 : _weights[i];
+                totals[Labels[i]] += weight;
+                for (int j = 0; j < _d; j++) next[target + j] += weight * _x[source + j];
             }
 
             AverageAndRelocate(
-                next, counts, Labels, (i, buffer) => Array.Copy(_x, i * _d, buffer, 0, _d), ToOwnCenters, _k, _d);
+                next, totals, Labels, (i, buffer) => Array.Copy(_x, i * _d, buffer, 0, _d), ToOwnCenters, _k, _d, _weights);
 
             var shift = new double[_k];
             double total = 0.0;

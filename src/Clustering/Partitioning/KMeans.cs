@@ -63,7 +63,7 @@ namespace AiDotNet.Clustering.Partitioning;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Some methods for classification and analysis of multivariate observations", "https://projecteuclid.org/proceedings/berkeley-symposium-on-mathematical-statistics-and-probability/Proceedings-of-the-Fifth-Berkeley-Symposium-on-Mathematical-Statistics-and/Chapter/0/bsmsp/1200512992", Year = 1967, Authors = "James MacQueen")]
-public partial class KMeans<T> : ClusteringBase<T>
+public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>
 {
     private readonly KMeansOptions<T> _options;
 
@@ -140,9 +140,31 @@ public partial class KMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => Fit(x, null);
+
+    /// <inheritdoc />
+    public bool SupportsSampleWeights => true;
+
+    /// <summary>
+    /// Fits the clusters with a weight for each row: a row of weight 2 counts as two equal rows. Negative weights are
+    /// rejected. The targets are not used.
+    /// </summary>
+    /// <param name="x">The rows to cluster.</param>
+    /// <param name="y">Ignored; clustering has no targets.</param>
+    /// <param name="sampleWeights">One finite weight of at least zero per row, not all of them zero.</param>
+    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
+        => Fit(x, TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false));
+
+    private void Fit(Matrix<T> x, double[]? weights)
     {
         ValidateInputData(x);
+        if (weights is not null && _options.InitialCenters is null
+            && weights.Count(weight => weight > 0.0) < _options.NumClusters)
+        {
+            throw new ArgumentException(
+                $"The initial centers are drawn from rows with a positive weight, and there are fewer than {_options.NumClusters}.");
+        }
+
         NumFeatures = x.Columns;
         NumClusters = _options.NumClusters;
 
@@ -152,7 +174,7 @@ public partial class KMeans<T> : ClusteringBase<T>
         UsedSeed = seed;
 
         // The data, its row norms and the convergence threshold serve every initialization.
-        var data = new KMeansData(x, UsesEuclideanDistance, AbsoluteTolerance(x));
+        var data = new KMeansData(x, UsesEuclideanDistance, AbsoluteTolerance(x), weights);
 
         // Run multiple initializations and keep the best (the first one with the lowest inertia)
         int numInits = _options.InitialCenters is not null
@@ -231,9 +253,10 @@ public partial class KMeans<T> : ClusteringBase<T>
     /// </summary>
     private sealed class KMeansData
     {
-        public KMeansData(Matrix<T> x, bool euclidean, T tolerance)
+        public KMeansData(Matrix<T> x, bool euclidean, T tolerance, double[]? weights = null)
         {
             X = x;
+            Weights = weights;
             Raw = ClusteringTensorOps.ToTensor(x);
             Values = Raw;
             Euclidean = euclidean;
@@ -294,6 +317,9 @@ public partial class KMeans<T> : ClusteringBase<T>
         public bool Euclidean { get; }
 
         public T Tolerance { get; }
+
+        /// <summary>The weight of each row, or null when every row weighs 1.</summary>
+        public double[]? Weights { get; }
 
         /// <summary>Each row's squared norm as [rows, 1]; null unless Euclidean.</summary>
         public Tensor<T>? RowNorms { get; }
@@ -361,7 +387,8 @@ public partial class KMeans<T> : ClusteringBase<T>
         for (int i = 0; i < start.Length; i++) start[i] -= origin[i % columns];
 
         var (fitted, labels, iterations) = ElkanKMeans.Fit(
-            x, rows, columns, start, clusters, _options.MaxIterations, NumOps.ToDouble(data.Tolerance));
+            x, rows, columns, start, clusters, _options.MaxIterations, NumOps.ToDouble(data.Tolerance),
+            data.Weights);
 
         var centers = new Matrix<T>(clusters, columns);
         for (int c = 0; c < clusters; c++)
@@ -393,12 +420,13 @@ public partial class KMeans<T> : ClusteringBase<T>
         return _options.InitMethod switch
         {
             KMeansInitMethod.KMeansPlusPlus => InitializeKMeansPlusPlus(data),
-            _ => InitializeRandom(data.X)
+            _ => InitializeRandom(data)
         };
     }
 
-    private Matrix<T> InitializeRandom(Matrix<T> x)
+    private Matrix<T> InitializeRandom(KMeansData data)
     {
+        var x = data.X;
         var selectedIndices = new HashSet<int>();
         var order = new int[_options.NumClusters];
 
@@ -407,7 +435,7 @@ public partial class KMeans<T> : ClusteringBase<T>
             int idx;
             do
             {
-                idx = _random.Next(x.Rows);
+                idx = DrawRow(data);
             } while (selectedIndices.Contains(idx));
 
             selectedIndices.Add(idx);
@@ -415,6 +443,25 @@ public partial class KMeans<T> : ClusteringBase<T>
         }
 
         return ClusteringTensorOps.SelectRows(x, order);
+    }
+
+    /// <summary>A random row, drawn in proportion to its weight.</summary>
+    private int DrawRow(KMeansData data)
+    {
+        if (data.Weights is not { } weights) return _random.Next(data.X.Rows);
+
+        double threshold = _random.NextDouble() * weights.Sum();
+        double running = 0.0;
+        int last = 0;
+        for (int i = 0; i < weights.Length; i++)
+        {
+            if (!(weights[i] > 0.0)) continue;
+            running += weights[i];
+            last = i;
+            if (running > threshold) break;
+        }
+
+        return last;
     }
 
     /// <summary>
@@ -450,11 +497,12 @@ public partial class KMeans<T> : ClusteringBase<T>
         var chosen = new int[_options.NumClusters];
 
         // Choose first center randomly
-        chosen[0] = _random.Next(rows);
+        chosen[0] = DrawRow(data);
+        var weights = data.Weights is null ? null : Vector<T>.FromEnumerable(data.Weights.Select(NumOps.FromDouble));
 
         int trials = LocalTrials(_options.NumClusters);
 #if NET7_0_OR_GREATER
-        if (typeof(T) == typeof(double) && data.Euclidean && data.RowNorms is not null && data.Values.IsContiguous
+        if (weights is null && typeof(T) == typeof(double) && data.Euclidean && data.RowNorms is not null && data.Values.IsContiguous
             && data.RowNorms.IsContiguous)
         {
             // One cluster is the first center alone: no distances to compute, and no draws past the first.
@@ -474,7 +522,10 @@ public partial class KMeans<T> : ClusteringBase<T>
             }
 
             // Select next center with probability proportional to distance squared, keeping the best of the trials
-            var candidates = ClusteringTensorOps.SampleProportionalMany(minDistances, _random, trials);
+            var potential = weights is null
+                ? minDistances
+                : Engine.TensorMultiply(minDistances.AsTensor(), weights.AsTensor()).ToVector();
+            var candidates = ClusteringTensorOps.SampleProportionalMany(potential, _random, trials);
             if (trials == 1)
             {
                 chosen[k] = candidates[0];
@@ -487,7 +538,11 @@ public partial class KMeans<T> : ClusteringBase<T>
             var lowered = Engine.TensorMin(
                 Engine.TensorBroadcastTo(Tensor<T>.FromVector(minDistances, new[] { rows, 1 }), new[] { rows, trials }),
                 SquaredDistancesToRows(data, candidates));
-            var potentials = Engine.ReduceSum(lowered, new[] { 0 }, false).ToVector();
+            var potentials = Engine.ReduceSum(
+                weights is null
+                    ? lowered
+                    : Engine.TensorMultiply(lowered, Tensor<T>.FromVector(weights, new[] { rows, 1 })),
+                new[] { 0 }, false).ToVector();
             int best = ClusteringTensorOps.ArgMin(potentials);
             chosen[k] = candidates[best];
             minDistances = Engine.Reshape(Engine.TensorSlice(lowered, new[] { 0, best }, new[] { rows, 1 }), new[] { rows }).ToVector();
@@ -822,22 +877,41 @@ public partial class KMeans<T> : ClusteringBase<T>
     private Matrix<T> UpdateCenters(KMeansData data, int[] labels, Matrix<T> oldCenters)
     {
         int clusters = _options.NumClusters;
-        var members = ClusteringTensorOps.CountIds(labels, clusters);
-        if (Array.IndexOf(members, 0) < 0)
+        int columns = data.X.Columns;
+        double[] centers, totals;
+        if (data.Weights is { } weights)
         {
-            return ClusteringTensorOps.ClusterMeans(data.Raw, labels, clusters, out _);
+            centers = new double[clusters * columns];
+            totals = new double[clusters];
+            for (int i = 0; i < labels.Length; i++)
+            {
+                totals[labels[i]] += weights[i];
+                for (int j = 0; j < columns; j++)
+                {
+                    centers[labels[i] * columns + j] += weights[i] * NumOps.ToDouble(data.X[i, j]);
+                }
+            }
+        }
+        else
+        {
+            var members = ClusteringTensorOps.CountIds(labels, clusters);
+            if (Array.IndexOf(members, 0) < 0)
+            {
+                return ClusteringTensorOps.ClusterMeans(data.Raw, labels, clusters, out _);
+            }
+
+            centers = RowMetric.ToRowMajor(ClusteringTensorOps.ClusterSums(data.Raw, labels, clusters, out _));
+            totals = Array.ConvertAll(members, count => (double)count);
         }
 
-        // A cluster emptied: move it to the row farthest from its own center (scikit-learn's rule)
-        int columns = data.X.Columns;
-        var centers = RowMetric.ToRowMajor(ClusteringTensorOps.ClusterSums(data.Raw, labels, clusters, out _));
+        // An emptied cluster moves to the row farthest from its own center (scikit-learn's rule)
         ElkanKMeans.AverageAndRelocate(
-            centers, members, labels,
+            centers, totals, labels,
             (i, row) =>
             {
                 for (int j = 0; j < columns; j++) row[j] = NumOps.ToDouble(data.X[i, j]);
             },
-            () => DistancesToOwnCenters(data, labels, oldCenters), clusters, columns);
+            () => DistancesToOwnCenters(data, labels, oldCenters), clusters, columns, data.Weights);
 
         var relocated = new Matrix<T>(clusters, columns);
         for (int c = 0; c < clusters; c++)
@@ -877,9 +951,21 @@ public partial class KMeans<T> : ClusteringBase<T>
         return Engine.DotProduct(shifts, shifts);
     }
 
-    /// <summary>Sum of squared distances from every row to the center its label names.</summary>
+    /// <summary>Weighted sum of squared distances from every row to the center its label names.</summary>
     private T ComputeInertia(KMeansData data, int[] labels, Matrix<T> centers)
     {
+        if (data.Weights is { } weights)
+        {
+            var toCenters = DistancesToOwnCenters(data, labels, centers);
+            double total = 0.0;
+            for (int i = 0; i < toCenters.Length; i++)
+            {
+                total += weights[i] * (data.Euclidean ? toCenters[i] : toCenters[i] * toCenters[i]);
+            }
+
+            return NumOps.FromDouble(total);
+        }
+
         if (data.Euclidean)
         {
             return ClusteringTensorOps.Inertia(data.X, labels, centers);
