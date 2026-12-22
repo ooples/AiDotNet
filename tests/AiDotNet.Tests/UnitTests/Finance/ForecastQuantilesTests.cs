@@ -87,7 +87,7 @@ public class ForecastQuantilesTests
         var random = new Random(11);
         const int draws = 20000;
         double second = Enumerable.Range(0, draws)
-            .Sum(_ => ForecastQuantiles<double>.SampleMixture(new[] { low, high }, (k, _) => k, random)) / draws;
+            .Sum(_ => ForecastQuantiles<double>.SampleMixture(new[] { low, high }, (component, source) => component, random)) / draws;
         Assert.InRange(second, 0.735, 0.765); // five standard errors around 3/4
     }
 
