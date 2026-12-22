@@ -50,6 +50,11 @@ public partial class NaturalSpeech3<T>
         return false;
     }
 
+    /// <inheritdoc />
+    // Train refuses token/mel pairs when the model needs more supervision than they carry.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => RequiredSupervision != TtsSupervision.None;
+
     private void BuildDiscriminators()
     {
         var o = _options;

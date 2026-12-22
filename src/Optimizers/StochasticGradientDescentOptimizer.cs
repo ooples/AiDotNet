@@ -130,6 +130,8 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
         !_options.UseAdaptiveMomentum
         && Math.Abs(_options.InitialMomentum) == 0.0;
 
+    private protected override bool AppliesMomentumInLoop => !SupportsModelOwnStep;
+
     /// <summary>
     /// Performs the optimization process to find the best solution for the given input data.
     /// </summary>

@@ -788,6 +788,11 @@ public partial class DeepBoltzmannMachine<T> : VectorModelLayoutBase<T>
         return true;
     }
 
+    /// <inheritdoc />
+    // With given layers the rule above is the standard step; without them it is contrastive training.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => Layers.Count == 0;
+
     /// <summary>
     /// Trains the DBM on a single batch of data using contrastive divergence.
     /// </summary>

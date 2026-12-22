@@ -200,7 +200,7 @@ public class OptimizerStepHookTests
         var network = CreateNetwork();
         var (inputs, targets) = CreateSamples(4, seed: 6);
         var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null);
-        Assert.True(network.TryTrainStepWithOptimizer(Stack(inputs, InDim), Stack(targets, OutDim), optimizer, out var reason), reason);
+        network.TrainStepWithOptimizer(Stack(inputs, InDim), Stack(targets, OutDim), optimizer);
         Assert.Equal(1, network.Started);
         Assert.Equal(new[] { true }, network.Outcomes);
     }

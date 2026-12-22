@@ -558,13 +558,7 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // "parameters did not change"). Route the composite topology through
         // TrainWithTape; the legacy loop remains for custom SpikingLayer
         // stacks supplied via Architecture.Layers.
-        int firstTrainable = Layers.Count - 1;
-        while (firstTrainable > 0 && !Layers[firstTrainable].SupportsTraining)
-        {
-            firstTrainable--;
-        }
-
-        if (firstTrainable == 0)
+        if (LastTrainableLayer() == 0)
         {
             SetTrainingMode(true);
             try
@@ -737,6 +731,19 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         ApplySTDPLearning(layerSpikeHistory, layerMembraneHistory, outputError, readoutBoundary);
 
         return true;
+    }
+
+    /// <inheritdoc />
+    // The composite core trains with the standard step; stacked spiking layers use the spike-history rule.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => LastTrainableLayer() != 0;
+
+    // The index of the last trainable layer, or 0 when no later layer trains.
+    private int LastTrainableLayer()
+    {
+        int index = Layers.Count - 1;
+        while (index > 0 && !Layers[index].SupportsTraining) index--;
+        return index;
     }
 
     /// <summary>

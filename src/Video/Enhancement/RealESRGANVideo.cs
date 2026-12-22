@@ -316,6 +316,10 @@ public partial class RealESRGANVideo<T> : VideoSuperResolutionBase<T>
     }
 
     /// <inheritdoc />
+    // Prediction uses the average of the trained weights.
+    private protected override bool StepHooksChangeTraining => true;
+
+    /// <inheritdoc />
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
         => _useNativeMode && !_usingCustomLayers ? BuildPaperOptimizer() : base.GetOrCreateBaseOptimizer();
 
