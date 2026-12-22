@@ -12,7 +12,19 @@ namespace AiDotNet.Data.Loaders;
 /// <remarks>
 /// <para>
 /// This wrapper applies an <see cref="ITransform{TInput, TOutput}"/> to every sample's feature
-/// data when batches are retrieved. The underlying loader's data remains unmodified.
+/// data, in batches as well as in <see cref="Features"/>, which an in-memory build reads. The underlying loader's data
+/// remains unmodified, so no sample is transformed twice.
+/// </para>
+/// <para>
+/// A transform is a deterministic preparation, as <see cref="ITransform{TInput, TOutput}"/> says, so it applies to every
+/// row the loader supplies: training, validation and test rows alike. Random changes that only training rows should get
+/// belong in <c>ConfigureAugmentation</c>.
+/// </para>
+/// <para>
+/// The transform uses the statistics it was created with. Compute them from training rows only, or use
+/// <c>ConfigurePreprocessing</c> on the builder, which learns them from the training rows itself. The builder also
+/// applies those steps when the built model predicts; it does not know this transform, so apply it to new inputs before
+/// calling <c>Predict</c>.
 /// </para>
 /// <para><b>For Beginners:</b> Use this to add normalization, scaling, or other preprocessing
 /// to any existing data loader without modifying the original loader:
@@ -35,6 +47,9 @@ public class TransformedDataLoader<T> :
     private readonly InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T>> _inner;
     private readonly ITransform<T[], T[]> _transform;
 
+    // The transformed copy, kept while the source holds the same tensor.
+    private (Tensor<T> Source, Tensor<T> Result)? _transformedFeatures;
+
     /// <inheritdoc/>
     public override string Name => $"Transformed({_inner.Name})";
 
@@ -45,7 +60,17 @@ public class TransformedDataLoader<T> :
     public override int TotalCount => _inner.TotalCount;
 
     /// <inheritdoc/>
-    public Tensor<T> Features => _inner.Features;
+    public Tensor<T> Features
+    {
+        get
+        {
+            var source = _inner.Features;
+            if (_transformedFeatures is { } kept && ReferenceEquals(kept.Source, source)) return kept.Result;
+            var result = ApplyTransformToTensor(source);
+            _transformedFeatures = (source, result);
+            return result;
+        }
+    }
 
     /// <inheritdoc/>
     public Tensor<T> Labels => _inner.Labels;
@@ -179,6 +204,7 @@ public class TransformedDataLoader<T> :
     protected override void UnloadDataCore()
     {
         _inner.Unload();
+        _transformedFeatures = null;
     }
 
     /// <summary>
@@ -186,23 +212,7 @@ public class TransformedDataLoader<T> :
     /// </summary>
     private Tensor<T> ApplyTransformToTensor(Tensor<T> tensor)
     {
-        if (tensor.Shape.Length < 2)
-        {
-            // 1D tensor: treat as single sample
-            var data = new T[tensor.Data.Length];
-            tensor.Data.Span.CopyTo(data.AsSpan());
-            var transformed = _transform.Apply(data);
-
-            if (transformed.Length != data.Length)
-            {
-                throw new InvalidOperationException(
-                    $"Transform returned {transformed.Length} elements, expected {data.Length}. " +
-                    "Transform must preserve sample element count.");
-            }
-
-            return new Tensor<T>(transformed, tensor._shape);
-        }
-
+        // The first axis counts samples, also for a rank 1 tensor, whose samples are single numbers.
         int sampleCount = tensor.Shape[0];
         int elementsPerSample = 1;
         try

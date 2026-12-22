@@ -1602,6 +1602,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Get features and labels from the typed loader
             var features = inputOutputLoader.Features;
             var labels = inputOutputLoader.Labels;
+            if (_dataLoader is Data.Loaders.TransformedDataLoader<T>)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    "[AiDotNet] The model is trained on rows that the TransformedDataLoader transformed. Predict does not " +
+                    "repeat that transform: apply it to new inputs first, or use ConfigurePreprocessing instead.");
+            }
 
             // Delegate to the internal supervised training method
             result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
