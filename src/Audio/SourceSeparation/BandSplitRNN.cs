@@ -42,6 +42,8 @@ namespace AiDotNet.Audio.SourceSeparation;
 [ModelTask(ModelTask.SourceSeparation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("Music Source Separation with Band-Split RNN", "https://doi.org/10.48550/arXiv.2209.15174", Year = 2023, Authors = "Yi Luo, Jianwei Yu")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 16, MaxGradientNorm = 5,
                 Schedule = LearningRateSchedulerType.Step, ScheduleStepMode = SchedulerStepMode.StepPerBatch,

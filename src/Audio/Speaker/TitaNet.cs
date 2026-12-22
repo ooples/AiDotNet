@@ -43,6 +43,8 @@ namespace AiDotNet.Audio.Speaker;
 [ModelTask(ModelTask.Embedding)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes [batch, features, frames] before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time)]
 [ResearchPaper("TitaNet: Neural Model for Speaker Representation with 1D Depth-wise Separable Convolutions and Global Context", "https://arxiv.org/abs/2110.04410", Year = 2022, Authors = "Nithin Rao Koluguri, Taejin Park, Boris Ginsburg")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.08, MinLearningRate = 0, Momentum = 0.9, WeightDecay = 2e-4,
                 Schedule = LearningRateSchedulerType.CosineAnnealing, WarmupFraction = 0.1, MaxGradientNorm = 1.0,
