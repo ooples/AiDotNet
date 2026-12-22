@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.PhysicsInformed.Options;
@@ -17,6 +18,7 @@ public class MultiScalePINNOptions : PhysicsInformedOptions
     /// Gets or sets whether the scales' loss weights are rebalanced during training, so that no scale dominates.
     /// Default: <c>true</c>. Applies when all scales are trained together and no weights are given.
     /// </summary>
+    [PaperDefault(true, Source = "Weng and Zhou 2022, Abstract: an adaptive weight is assigned to each loss term")]
     public bool UseAdaptiveScaleWeighting { get; set; } = true;
 
     /// <summary>

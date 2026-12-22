@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Regression;
 
 namespace AiDotNet.Models.Options;
@@ -55,6 +56,7 @@ public class GAMLSSOptions : ModelOptions
     /// defaults to 1). A damped step (&lt; 1) slows convergence and, within a finite iteration
     /// budget, leaves the model under-fit (near-zero coefficients) on well-conditioned data.
     /// </value>
+    [PaperDefault(1.0, Source = "Rigby and Stasinopoulos 2005, App. B: the RS algorithm takes the full weighted least-squares fit")]
     public double LearningRate { get; set; } = 1.0;
 
     /// <summary>

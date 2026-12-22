@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -54,6 +56,7 @@ public class BetaRegressionOptions : ModelOptions
     /// Otherwise, keep it false for simpler models.
     /// </para>
     /// </remarks>
+    [PaperDefault(false, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: one precision parameter phi for all observations")]
     public bool ModelVariablePrecision { get; set; }
 
     /// <summary>
@@ -64,6 +67,7 @@ public class BetaRegressionOptions : ModelOptions
     /// The link function transforms the bounded (0,1) response to the unbounded
     /// real line for linear modeling.
     /// </remarks>
+    [PaperDefault(BetaLinkFunction.Logit, Source = "Ferrari and Cribari-Neto 2004, Sec. 2: the logit link")]
     public BetaLinkFunction LinkFunction { get; set; } = BetaLinkFunction.Logit;
 
     /// <summary>

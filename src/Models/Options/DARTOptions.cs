@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -74,12 +76,14 @@ public class DARTOptions : ModelOptions
     /// Gets or sets the dropout mode.
     /// </summary>
     /// <value>Default is Uniform.</value>
+    [PaperDefault(DARTDropoutMode.Uniform, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: every tree is dropped with the same probability")]
     public DARTDropoutMode DropoutMode { get; set; } = DARTDropoutMode.Uniform;
 
     /// <summary>
     /// Gets or sets the normalization strategy after dropout.
     /// </summary>
     /// <value>Default is Tree.</value>
+    [PaperDefault(DARTNormalization.Tree, Source = "Rashmi and Gilad-Bachrach 2015, Sec. 3: the new tree counts 1/k of its size before all are scaled by k/(k+1)")]
     public DARTNormalization Normalization { get; set; } = DARTNormalization.Tree;
 
     /// <summary>
