@@ -217,6 +217,9 @@ public static class PretrainedRegistry
         ["swin-t-imagenet"] = "https://github.com/SwinTransformer/storage/releases/download/v1.0.0/swin_tiny_patch4_window7_224.pth",
         ["swin-s-imagenet"] = "https://github.com/SwinTransformer/storage/releases/download/v1.0.0/swin_small_patch4_window7_224.pth",
 
+        // Two-stage detectors (torchvision, COCO category ids: NumClasses = 90)
+        ["fasterrcnnm-coco"] = "https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth",
+
         // DETR weights
         ["detr-resnet50-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth",
         ["detr-resnet101-coco"] = "https://dl.fbaipublicfiles.com/detr/detr-r101-2c7b67e5.pth",

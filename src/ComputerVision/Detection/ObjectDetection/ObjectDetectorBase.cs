@@ -148,7 +148,30 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
         // Initialize class names (default to COCO classes)
         ClassNames = options.ClassNames ?? GetCocoClassNames();
+
+        if (options.Rcnn is not null && !SupportsRcnnOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Rcnn; leave it null.");
+        if (options.TrainableBackboneLayers is not null && !SupportsTrainableBackboneLayers)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.TrainableBackboneLayers; leave it null.");
+        _ = TrainableBackboneLayers;
     }
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>
+    private protected virtual bool SupportsRcnnOptions => false;
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/>.</summary>
+    private protected virtual bool SupportsTrainableBackboneLayers => false;
+
+    /// <summary>The checked <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/>.</summary>
+    private protected int? TrainableBackboneLayers => Options.TrainableBackboneLayers switch
+    {
+        null => null,
+        < 0 or > 5 => throw new ArgumentOutOfRangeException(nameof(Options.TrainableBackboneLayers), Options.TrainableBackboneLayers,
+            "TrainableBackboneLayers must be between 0 and 5."),
+        > 0 when Options.FreezeBackbone => throw new ArgumentException(
+            "FreezeBackbone freezes every backbone layer; leave TrainableBackboneLayers null or 0 with it.", nameof(Options.TrainableBackboneLayers)),
+        var layers => layers,
+    };
 
     /// <summary>
     /// Detects objects in an image.
@@ -347,10 +370,13 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     {
         base.SetTrainingMode(training);
         // A frozen backbone keeps its batch-norm statistics as well as its weights.
-        Backbone?.SetTrainingMode(training && !Options.FreezeBackbone);
+        Backbone?.SetTrainingMode(training && !Options.FreezeBackbone && !KeepsBackboneStatistics);
         Neck?.SetTrainingMode(training);
         SetHeadTrainingMode(training);
     }
+
+    /// <summary>Whether the backbone's batch norms use their stored statistics while the detector trains.</summary>
+    private protected virtual bool KeepsBackboneStatistics => false;
 
     /// <inheritdoc/>
     internal override IEnumerable<Tensor<T>> FrozenTensors()
@@ -415,18 +441,18 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         string? url = Options.WeightsUrl;
         if (string.IsNullOrEmpty(url))
         {
-            var modelKey = PretrainedRegistry.GetDetectionModelKey(Options.Architecture, Options.Size);
+            var modelKey = PretrainedRegistry.GetDetectionModelKey(PublishedArchitecture, Options.Size);
             url = PretrainedRegistry.GetUrl(modelKey);
         }
 
         if (url is null || url.Length == 0)
         {
             throw new InvalidOperationException(
-                $"No pre-trained weights URL found for {Options.Architecture} {Options.Size}. " +
+                $"No pre-trained weights URL found for {PublishedArchitecture} {Options.Size}. " +
                 "Please provide a WeightsUrl in the options.");
         }
 
-        var fileName = $"{Options.Architecture}_{Options.Size}.weights";
+        var fileName = $"{PublishedArchitecture}_{Options.Size}.weights";
         var localPath = await WeightDownloader.DownloadIfNeededAsync(url, fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
         await LoadWeightsAsync(localPath, cancellationToken).ConfigureAwait(false);
     }
@@ -474,14 +500,25 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         if (Options.UseMultiScale && !SupportsMultiScale)
             throw new NotSupportedException($"{Name} has no published multi-scale inference; UseMultiScale is supported by YOLOv8, YOLOv9 and YOLOv11.");
         if (MapsBoxesThroughTransform)
-            return Normalize(TransformFor(image.Shape[2], image.Shape[3]).Apply(image, PaddingValue));
+        {
+            var transform = TransformFor(image.Shape[2], image.Shape[3]);
+            return Published.PadsNormalizedImage && Options.ConfiguredPaddingValue is null
+                ? transform.Pad(Normalize(transform.Resize(image)), 0.0)
+                : Normalize(transform.Apply(image, PaddingValue));
+        }
         if (Options.ResizeMode is { } mode && mode != ImageResizeMode.Stretch)
             throw new NotSupportedException($"{Name} supports ResizeMode {ImageResizeMode.Stretch} only, not {mode}.");
         return Normalize(ResizeImage(image, targetHeight, targetWidth));
     }
 
+    /// <summary>The architecture whose published weights <see cref="LoadPretrainedWeightsAsync"/> looks up.</summary>
+    private protected virtual DetectionArchitecture PublishedArchitecture => Options.Architecture;
+
     /// <summary>The settings this detector was published with; the options override them one by one.</summary>
     private protected virtual DetectorDefaults Published => Unspecified;
+
+    /// <summary>A smaller size to resolve deferred shapes on, for a detector whose weights do not depend on the input size.</summary>
+    private protected virtual (int Height, int Width)? ProbeSize => null;
 
     // The values every detector had before each got its own.
     private static readonly DetectorDefaults Unspecified = new(0.25, 0.45, 300, 640, 640, ImageResizeMode.Stretch);
@@ -582,11 +619,13 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     protected virtual Tensor<T> Normalize(Tensor<T> image)
     {
         var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
-        if (Options.ImageMean is null && Options.ImageStd is null) return scaled;
+        var publishedMean = Options.ImageMean ?? Published.Mean;
+        var publishedStd = Options.ImageStd ?? Published.Std;
+        if (publishedMean is null && publishedStd is null) return scaled;
 
         int channels = image.Shape[1];
-        var mean = ChannelValues(Options.ImageMean, 0.0, channels, nameof(Options.ImageMean));
-        var std = ChannelValues(Options.ImageStd, 1.0, channels, nameof(Options.ImageStd));
+        var mean = ChannelValues(publishedMean, 0.0, channels, nameof(Options.ImageMean));
+        var std = ChannelValues(publishedStd, 1.0, channels, nameof(Options.ImageStd));
         if (std.Any(v => v <= 0)) throw new ArgumentException("ImageStd must be positive.", nameof(Options.ImageStd));
         return Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(scaled, PerChannel(mean)), PerChannel(std));
     }
@@ -684,7 +723,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
     {
         get
         {
-            var (height, width) = GetValidatedInputSize();
+            var (height, width) = ProbeSize ?? GetValidatedInputSize();
             return new[] { 1, InputChannels, height, width };
         }
     }

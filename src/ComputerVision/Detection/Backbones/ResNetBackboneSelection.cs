@@ -31,6 +31,17 @@ public static class ResNetBackboneSelection
             _ => paperDefault,
         };
 
+    /// <summary>The depth a model size stands for: 18, 34, 50 (Medium, the published detectors' depth), 101 and 152 layers.</summary>
+    internal static ResNetVariant ForSize(ModelSize size) => size switch
+    {
+        ModelSize.Nano => ResNetVariant.ResNet18,
+        ModelSize.Small => ResNetVariant.ResNet34,
+        ModelSize.Medium => ResNetVariant.ResNet50,
+        ModelSize.Large => ResNetVariant.ResNet101,
+        ModelSize.XLarge => ResNetVariant.ResNet152,
+        _ => throw new ArgumentOutOfRangeException(nameof(size), size, "No ResNet depth is defined for this size."),
+    };
+
     /// <summary>The ResNet an object detector's options name, or the paper's when they name none.</summary>
     /// <exception cref="ArgumentException">The backbone named is not a ResNet.</exception>
     internal static ResNetVariant ResolveOptional(BackboneType? backbone, string model, ResNetVariant paperDefault = ResNetVariant.ResNet50)

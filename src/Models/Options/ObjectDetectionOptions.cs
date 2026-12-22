@@ -122,9 +122,12 @@ public class ObjectDetectionOptions<T> : ModelOptions
 
     /// <summary>
     /// The pixel value, on the 0 to 255 scale, of the border that padding adds around an image. Default: 114, the grey
-    /// ultralytics uses.
+    /// ultralytics uses. Left unset, Faster R-CNN pads with zeros after normalization, as torchvision does.
     /// </summary>
-    public double PaddingValue { get; set; } = 114.0;
+    public double PaddingValue { get => ConfiguredPaddingValue ?? 114.0; set => ConfiguredPaddingValue = value; }
+
+    /// <summary>The value given to <see cref="PaddingValue"/>, or null when it was left unset.</summary>
+    internal double? ConfiguredPaddingValue { get; private set; }
 
     /// <summary>
     /// Mean of each image channel on the 0 to 1 scale, subtracted before detection, or null for the values the model was
@@ -207,6 +210,23 @@ public class ObjectDetectionOptions<T> : ModelOptions
     /// many are sampled, or how strongly boxes are corrected.</para>
     /// </remarks>
     public AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions? TwoStageLoss { get; set; }
+
+    /// <summary>
+    /// Proposal and anchor settings of the R-CNN detectors, or null for the model's published values. Faster R-CNN reads
+    /// them; any other detector throws a <see cref="NotSupportedException"/> when built with them.
+    /// </summary>
+    public RcnnOptions? Rcnn { get; set; }
+
+    /// <summary>
+    /// How many of the ResNet's five layers (the stem and four residual stages) train, counted from the output: 0 to 5.
+    /// Null for the published recipe: 3 once published weights are loaded, all otherwise.
+    /// </summary>
+    /// <remarks>
+    /// <para>Faster R-CNN reads it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
+    /// <para><b>For Beginners:</b> early layers detect edges and colours, which are the same for most pictures. Keeping them as
+    /// loaded makes fine-tuning faster and safer on a small dataset; train more layers when you have many images.</para>
+    /// </remarks>
+    public int? TrainableBackboneLayers { get; set; }
 }
 
 /// <summary>

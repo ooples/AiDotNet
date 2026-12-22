@@ -1,12 +1,14 @@
 using System.IO;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.Backbones;
+using AiDotNet.ComputerVision.Detection.Losses;
 using AiDotNet.ComputerVision.Detection.Necks;
 using AiDotNet.ComputerVision.Detection.PostProcessing;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -30,7 +32,8 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 /// </para>
 ///
 /// <para>Reference: Ren et al., "Faster R-CNN: Towards Real-Time Object Detection with
-/// Region Proposal Networks", NeurIPS 2015</para>
+/// Region Proposal Networks", NeurIPS 2015. The architecture, defaults and training objective are torchvision 0.29's
+/// <c>fasterrcnn_resnet50_fpn</c>, whose published weights load.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.Vision)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -43,26 +46,24 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
     Authors = "Shaoqing Ren, Kaiming He, Ross Girshick, Jian Sun")]
 public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>, IHostProposalVisionModel
 {
-    private readonly AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T> _detectionLoss;
-
     /// <summary>
-    /// The paper's optimizer (Ren et al. 2015, Section 3.1.3): SGD with momentum 0.9 at learning rate 0.001, one
-    /// image per mini-batch as here. The paper's weight decay (0.0005) is not applied.
+    /// torchvision's recipe (references/detection/train.py): SGD with momentum 0.9 and weight decay 0.0001 on every
+    /// parameter, at the learning rate 0.02 it states for 16 images scaled to one image. The warm-up and the decay over
+    /// epochs belong to a training schedule and are not applied to single steps.
     /// </summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperSgdMomentum(0.001, 0.9);
+        => new ReferenceSgdOptimizer<T>(this, 0.02 / 16, 0.9, 0.0001);
 
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
-    private readonly RPN<T> _rpn;
-    private readonly RoIAlign<T> _roiAlign;
-    // The box head of Faster R-CNN with FPN (Lin et al. 2017, Sec. 4.2: "two hidden 1,024-d fully-connected (fc)
-    // layers, each followed by ReLU, before the final classification and bounding box regression layers").
-    private readonly Dense<T> _fc6;
-    private readonly Dense<T> _fc7;
-    private readonly Dense<T> _fcClassifier;
-    private readonly Dense<T> _fcBoxRegressor;
-    private readonly int _roiOutputSize;
+    private readonly TwoStageDetectionLossOptions _lossOptions;
+    private readonly RcnnSettings _settings;
+    private readonly ProposalNetwork<T> _rpn;
+    private readonly RcnnBoxHead<T> _boxHead;
+
+    // Set once published weights are loaded and saved with the model: torchvision then keeps the backbone's batch
+    // statistics and trains only its last three stages.
+    private bool _publishedBackbone;
 
     /// <inheritdoc/>
     public override string Name => $"Faster-RCNN-{Options.Size}";
@@ -71,17 +72,19 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// Creates a new Faster R-CNN detector with default options derived from the architecture.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="size">Model size variant (default: Small).</param>
+    /// <param name="size">Model size variant (default: Medium, ResNet-50).</param>
     /// <param name="numClasses">Number of detection classes (default: 80 for COCO).</param>
     public FasterRCNN(
         NeuralNetworkArchitecture<T> architecture,
-        ModelSize size = ModelSize.Small,
+        ModelSize size = ModelSize.Medium,
         int numClasses = 80)
         : this(new ObjectDetectionOptions<T>
         {
             Size = size,
             NumClasses = numClasses,
-            InputSize = new[] { architecture.InputHeight > 0 ? architecture.InputHeight : 640, architecture.InputWidth > 0 ? architecture.InputWidth : 640 },
+            InputSize = architecture.InputHeight > 0 && architecture.InputWidth > 0
+                ? new[] { architecture.InputHeight, architecture.InputWidth }
+                : null,
         })
     {
     }
@@ -89,64 +92,161 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// <summary>
     /// Creates a new Faster R-CNN detector.
     /// </summary>
-    /// <param name="options">Detection options.</param>
+    /// <param name="options">
+    /// Detection options. <see cref="ObjectDetectionOptions{T}.Size"/> selects the ResNet's depth (18, 34, 50, 101 or 152
+    /// layers) unless <see cref="ObjectDetectionOptions{T}.Backbone"/> does; Medium, ResNet-50, is the published model.
+    /// </param>
     public FasterRCNN(ObjectDetectionOptions<T> options) : base(options)
     {
-        int roiOutputSize = GetRoIOutputSize(options.Size);
-        _roiOutputSize = roiOutputSize;
-
-        // Backbone: ResNet-50 with FPN
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Faster R-CNN") });
-        Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), outputChannels: 256);
-
-        // Region Proposal Network
-        // The RPN head's 3x3 conv keeps the pyramid's width (Ren et al. 2015 on FPN features; torchvision's RPNHead).
-        _rpn = new RPN<T>(256, 256);
-
-        // RoI feature extraction
-        _roiAlign = new RoIAlign<T>(roiOutputSize, samplingRatio: 2);
-
-        // Detection head: classification + bounding box regression
-        int roiFeatureSize = 256 * roiOutputSize * roiOutputSize;
-        _fc6 = new Dense<T>(roiFeatureSize, BoxHeadWidth);
-        _fc7 = new Dense<T>(BoxHeadWidth, BoxHeadWidth);
-        _fcClassifier = new Dense<T>(BoxHeadWidth, options.NumClasses + 1); // +1 for background
-        _fcBoxRegressor = new Dense<T>(BoxHeadWidth, (options.NumClasses + 1) * 4);
-
-        _detectionLoss = new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLoss<T>(options.NumClasses, 1,
-            options.TwoStageLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TwoStageDetectionLossOptions());
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions
+        {
+            Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Faster R-CNN", ResNetBackboneSelection.ForSize(options.Size)),
+        });
+        Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), PyramidChannels, weightGain: 3.0);
+        _settings = RcnnSettings.Create(options.Rcnn, RcnnSettings.Torchvision);
+        _rpn = new ProposalNetwork<T>(PyramidChannels, _settings);
+        _boxHead = new RcnnBoxHead<T>(PyramidChannels, options.NumClasses);
+        InitializeHeads(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom());
+        _lossOptions = (options.TwoStageLoss ?? new TwoStageDetectionLossOptions()).TorchvisionSnapshot();
+        if (options.ClassNames is null && options.NumClasses == CocoCategoryIds) ClassNames = CocoNamesByCategoryId();
     }
 
-    /// <summary>The width of the two fully connected layers of the box head (Lin et al. 2017, Sec. 4.2).</summary>
-    internal const int BoxHeadWidth = 1024;
+    private const int PyramidChannels = 256;
 
-    /// <summary>RoIAlign's output grid: 7x7 as in the paper, 5x5 for the Nano size.</summary>
-    private static int GetRoIOutputSize(ModelSize size) => size == ModelSize.Nano ? 5 : 7;
+    /// <summary>The width of the two fully connected layers of the box head (Lin et al. 2017, Sec. 4.2).</summary>
+    internal const int BoxHeadWidth = RcnnBoxHead<T>.Width;
+
+    /// <summary>
+    /// torchvision's initialization: the proposal network's weights from N(0, 0.01) with zero biases, the box head's layers
+    /// as <c>nn.Linear</c> starts them, uniform within 1 / sqrt(inputs) for weights and biases.
+    /// </summary>
+    private void InitializeHeads(Random random)
+    {
+        int inputs = 1;
+        var source = ModelLoading.TorchTensorSource.Generated((name, shape, _, values) =>
+        {
+            bool bias = name.EndsWith(".bias", StringComparison.Ordinal);
+            if (!bias) inputs = shape[1]; // each layer's bias is written after its weight
+            double bound = 1.0 / Math.Sqrt(inputs);
+            for (int i = 0; i < values.Length; i++)
+                values[i] = !name.StartsWith("rpn.", StringComparison.Ordinal) ? ((2 * random.NextDouble()) - 1) * bound
+                    : bias ? 0.0
+                    : 0.01 * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        });
+        _rpn.LoadTorchWeights(source);
+        _boxHead.LoadTorchWeights(source);
+    }
+
+    // torchvision's COCO models number the classes by COCO's category id, 1 to 90, ten of which name nothing.
+    private const int CocoCategoryIds = 90;
+
+    private static string[] CocoNamesByCategoryId()
+    {
+        var unused = new HashSet<int> { 12, 26, 29, 30, 45, 66, 68, 69, 71, 83 };
+        var names = new Queue<string>(GetCocoClassNames());
+        return Enumerable.Range(1, CocoCategoryIds).Select(id => unused.Contains(id) ? "N/A" : names.Dequeue()).ToArray();
+    }
 
     /// <inheritdoc/>
-    /// <remarks>The forward pass classifies one image's proposals, so each image is detected on its own.</remarks>
-    public override BatchDetectionResult<T> DetectBatch(Tensor<T> images, double confidenceThreshold, double nmsThreshold)
-        => DetectEachImage(images, confidenceThreshold, nmsThreshold);
+    private protected override DetectionArchitecture PublishedArchitecture => DetectionArchitecture.FasterRCNN;
+
+    /// <inheritdoc/>
+    private protected override DetectorDefaults Published => DetectorDefaults.TorchvisionRcnn;
+
+    /// <inheritdoc/>
+    private protected override bool MapsBoxesThroughTransform => true;
+
+    /// <inheritdoc/>
+    private protected override (int Height, int Width)? ProbeSize => (64, 64);
+
+    /// <inheritdoc/>
+    private protected override bool SupportsRcnnOptions => true;
+
+    /// <inheritdoc/>
+    private protected override bool SupportsTrainableBackboneLayers => true;
+
+    /// <inheritdoc/>
+    private protected override bool KeepsBackboneStatistics => _publishedBackbone;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// From published weights torchvision trains the last three backbone stages only and holds every backbone batch norm
+    /// fixed (<c>trainable_backbone_layers=3</c>, <c>FrozenBatchNorm2d</c>); from random weights it trains everything.
+    /// <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/> overrides the number of stages.
+    /// </remarks>
+    internal override IEnumerable<Tensor<T>> FrozenTensors()
+    {
+        if (Options.FreezeBackbone) return base.FrozenTensors();
+        var trunk = ((ResNet<T>)EnsureBackbone).Trunk;
+        int trainable = TrainableBackboneLayers ?? (_publishedBackbone ? 3 : TorchvisionRcnnCheckpoint.BackboneLayers);
+        IEnumerable<LayerBase<T>> frozen = TorchvisionRcnnCheckpoint.FirstLayers(trunk, TorchvisionRcnnCheckpoint.BackboneLayers - trainable);
+        if (_publishedBackbone) frozen = frozen.Concat(trunk.OwnedLayers.OfType<BatchNormalizationLayer<T>>());
+        return frozen
+            .SelectMany(layer => TensorModelTrainer<T>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<T>)layer));
+    }
 
     /// <inheritdoc/>
     public override DetectionResult<T> Detect(Tensor<T> image, double confidenceThreshold, double nmsThreshold)
+        => DetectBatch(image, confidenceThreshold, nmsThreshold).Results[0];
+
+    /// <inheritdoc/>
+    public override BatchDetectionResult<T> DetectBatch(Tensor<T> images, double confidenceThreshold, double nmsThreshold)
     {
         var startTime = DateTime.UtcNow;
+        int height = images.Shape[2], width = images.Shape[3];
+        var input = Preprocess(images);
+        var frame = FrameOf(height, width);
+        var (pyramid, regions) = Propose(input);
+        var proposals = _rpn.Proposals(regions, frame, _settings.InferenceProposals);
+        var (boxes, owners) = RcnnBoxHead<T>.Join(proposals);
+        var (logits, deltas) = _boxHead.Forward(pyramid, EnsureBackbone.Strides, boxes, owners);
+        var logitValues = logits.Contiguous().Cast<double>().ToArray();
+        var deltaValues = deltas.Contiguous().Cast<double>().ToArray();
 
-        int originalHeight = image.Shape[2];
-        int originalWidth = image.Shape[3];
-
-        var input = Preprocess(image);
-        var outputs = Forward(input);
-        var detections = PostProcess(outputs, originalWidth, originalHeight, confidenceThreshold, nmsThreshold);
-
-        return new DetectionResult<T>
+        var results = new List<DetectionResult<T>>();
+        int row = 0, outputs = Options.NumClasses + 1;
+        foreach (var own in proposals)
         {
-            Detections = detections,
-            InferenceTime = DateTime.UtcNow - startTime,
-            ImageWidth = originalWidth,
-            ImageHeight = originalHeight
-        };
+            int count = own.Length / 4;
+            var imageLogits = new double[count * outputs];
+            var imageDeltas = new double[4 * count * outputs];
+            Array.Copy(logitValues, row * outputs, imageLogits, 0, imageLogits.Length);
+            Array.Copy(deltaValues, 4 * row * outputs, imageDeltas, 0, imageDeltas.Length);
+            row += count;
+            results.Add(new DetectionResult<T>
+            {
+                Detections = Decode(imageLogits, imageDeltas, own, width, height, confidenceThreshold, nmsThreshold),
+                InferenceTime = DateTime.UtcNow - startTime,
+                ImageWidth = width,
+                ImageHeight = height
+            });
+        }
+        return new BatchDetectionResult<T> { Results = results, TotalInferenceTime = DateTime.UtcNow - startTime };
+    }
+
+    // The part of the network input the image covers; torchvision clips boxes to it, not to the padding.
+    private RcnnBoxes.Frame FrameOf(int imageHeight, int imageWidth)
+    {
+        var transform = TransformFor(imageHeight, imageWidth);
+        return new RcnnBoxes.Frame(transform.Left, transform.Top,
+            transform.Left + transform.ResizedWidth, transform.Top + transform.ResizedHeight);
+    }
+
+    private List<Detection<T>> Decode(double[] logits, double[] deltas, double[] proposals, int imageWidth, int imageHeight,
+        double confidenceThreshold, double nmsThreshold)
+    {
+        var candidates = RcnnBoxHead<T>.Candidates(logits, deltas, proposals, Options.NumClasses + 1, _lossOptions.BoxRegressionWeights(0),
+            FrameOf(imageHeight, imageWidth), confidenceThreshold);
+        return SuppressAndMap(candidates.Select(c => new Detection<T>(
+                new BoundingBox<T>(NumOps.FromDouble(c.X1), NumOps.FromDouble(c.Y1), NumOps.FromDouble(c.X2), NumOps.FromDouble(c.Y2)),
+                c.Class, NumOps.FromDouble(c.Score), c.Class < ClassNames.Length ? ClassNames[c.Class] : null)).ToList(),
+            imageWidth, imageHeight, nmsThreshold);
+    }
+
+    private (List<Tensor<T>> Pyramid, ProposalNetwork<T>.Output Regions) Propose(Tensor<T> input)
+    {
+        var pyramid = EnsureNeck.Forward(EnsureBackbone.ExtractFeatures(input));
+        return (pyramid, _rpn.Forward(pyramid, input.Shape[2], input.Shape[3]));
     }
 
     /// <summary>Output 2, the proposal boxes the detection head classified, is data: training cannot change it.</summary>
@@ -154,26 +254,40 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
 
     private static readonly int[] ProposalBoxesOutput = { 2 };
 
-    /// <summary>Proposals kept after the RPN's NMS (Ren et al. 2015 with FPN; torchvision's post_nms_top_n).</summary>
+    /// <summary>The published number of proposals kept at inference; Cascade R-CNN keeps the same.</summary>
     internal const int PostNmsTopK = 1000;
 
-    /// <summary>The RoI head classifies one image's proposals, so Predict runs the forward per image (#2988).</summary>
+    /// <summary>The raw prediction holds one image's regions, so Predict runs the forward per image (#2988).</summary>
     internal override bool ForwardHandlesOneImage => true;
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The per-RoI heads (logits, deltas and proposals) are padded with zero rows to <see cref="PostNmsTopK"/>, so
+    /// The per-region heads (logits, deltas and proposals) are padded with zero rows to the number of proposals kept at inference, so
     /// the raw prediction's layout depends on the input size alone. How many proposals NMS keeps depends on the
     /// scores, which batch statistics change in training mode: without the padding a training forward and
     /// <c>Predict</c> on the same image disagreed on the output's length. A padding row's proposal is empty, so it
-    /// decodes to an empty box that <see cref="PostProcess"/> drops.
+    /// decodes to an empty box that <see cref="PostProcess"/> drops. The last two outputs are the proposal network's
+    /// logit and four deltas per anchor.
     /// </remarks>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
     {
-        var outputs = ForwardDetection(input, null, out _);
+        var outputs = ForwardDetection(input);
         for (int head = 0; head < 3; head++)
-            outputs[head] = CvTensorOps<T>.PadRows(outputs[head], PostNmsTopK);
+            outputs[head] = CvTensorOps<T>.PadRows(outputs[head], _settings.InferenceProposals);
         return outputs;
+    }
+
+    /// <summary>One image's class logits, deltas and proposals, and the proposal network's outputs.</summary>
+    private List<Tensor<T>> ForwardDetection(Tensor<T> input)
+    {
+        var (pyramid, regions) = Propose(input);
+        var (boxes, owners) = RcnnBoxHead<T>.Join(_rpn.Proposals(
+            regions, new RcnnBoxes.Frame(0, 0, input.Shape[3], input.Shape[2]), _settings.InferenceProposals));
+        var (logits, deltas) = _boxHead.Forward(pyramid, EnsureBackbone.Strides, boxes, owners);
+        return new List<Tensor<T>>
+        {
+            logits, deltas, new Tensor<double>(boxes, new[] { owners.Length, 4 }).Cast<T>(), regions.Objectness, regions.Deltas
+        };
     }
 
     /// <summary>
@@ -200,9 +314,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         }
 
         var target = expectedOutput.ToArray();
-        TrainWithTargets(input, expectedOutput,
-            image => ForwardDetection(image, null, out _),
-            (heads, _) => ScoredRoiSquaredError(heads, target));
+        TrainWithTargets(input, expectedOutput, ForwardDetection, (heads, _) => ScoredRoiSquaredError(heads, target));
     }
 
     /// <summary>The element count of <see cref="Forward"/>'s padded prediction for an input of this shape.</summary>
@@ -251,7 +363,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
             bool perRoi = head < 3;
             int rowWidth = 1;
             for (int axis = 1; axis < output.Shape.Length; axis++) rowWidth *= output.Shape[axis];
-            int padded = perRoi ? PostNmsTopK * rowWidth : output.Length;
+            int padded = perRoi ? _settings.InferenceProposals * rowWidth : output.Length;
             if (head != ProposalBoxesOutput[0] && output.Length > 0)
             {
                 predicted.Add(Engine.Reshape(output, new[] { 1, output.Length }));
@@ -267,123 +379,52 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
             CvTensorOps<T>.ConcatenateOutputs(predicted), CvTensorOps<T>.ConcatenateOutputs(expected));
     }
 
-    /// <summary>Trains the proposal network and the detection head with the Faster R-CNN objectives.</summary>
+    /// <summary>Trains the proposal network and the detection head with torchvision's Faster R-CNN objectives.</summary>
     /// <remarks>
     /// <para>
-    /// One update sums the region proposal loss (Ren et al. 2015: IoU above 0.7 or best anchor positive, below 0.3
-    /// negative, 256 anchors at up to 1:1, lambda = 10 over the anchor locations) and the region-of-interest loss
-    /// (Girshick 2015: 64 RoIs with 25% foreground at IoU of at least 0.5, background in [0.1, 0.5), smooth-L1
-    /// regression). As in the reference implementation, the object boxes are added to the proposals the head
-    /// learns from. Override the settings with <see cref="ObjectDetectionOptions{T}.TwoStageLoss"/>.
+    /// One update sums four terms. Of each image 256 anchors are sampled, at most half of them positive (IoU of at least
+    /// 0.7 with an object, or an object's best anchors), the rest below an IoU of 0.3; their binary cross-entropy is
+    /// averaged and the positives' smooth-L1 box loss is divided by the same number. Then 512 of each image's proposals and
+    /// object boxes are sampled, at most a quarter with an IoU of at least 0.5; their cross-entropy is averaged and the
+    /// foreground's smooth-L1 box loss is divided by the same number. Override the settings with
+    /// <see cref="ObjectDetectionOptions{T}.TwoStageLoss"/> and <see cref="ObjectDetectionOptions{T}.Rcnn"/>.
     /// </para>
     /// <para>
-    /// Inputs are model-ready NCHW tensors, as for Predict, and targets are normalized against that input size. The
-    /// detection head here classifies the proposals of a single image per forward pass, so each step takes one image.
+    /// Inputs are model-ready NCHW tensors, as for Predict, and targets are normalized against that input size.
     /// </para>
     /// </remarks>
     public void TrainDetections(Tensor<T> input, DetectionTrainingBatch<T> targets)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (targets is null) throw new ArgumentNullException(nameof(targets));
-        if (input.Rank != 4 || input.Shape[1] != 3 || input.Shape[2] <= 0 || input.Shape[3] <= 0)
+        if (input.Rank != 4 || input.Shape[0] <= 0 || input.Shape[1] != 3 || input.Shape[2] <= 0 || input.Shape[3] <= 0)
             throw new ArgumentException("Faster R-CNN training requires a three-channel NCHW image batch.", nameof(input));
-        if (input.Shape[0] != 1)
-            throw new ArgumentException("Faster R-CNN's detection head classifies one image's proposals per forward pass; train one image per step.", nameof(input));
-        targets.ValidateForModel(1, Options.NumClasses, int.MaxValue);
-        int height = input.Shape[2];
-        int width = input.Shape[3];
-        var gold = targets[0].Select(target => TwoStageTargets.PixelCorners(target, width, height)).ToList();
-        var goldClasses = targets[0].Select(target => target.ClassId).ToList();
+        targets.ValidateForModel(input.Shape[0], Options.NumClasses, int.MaxValue);
         var random = _trainingRandom ??= Options.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        List<BoundingBox<T>> anchors = new();
-        TrainWithTargets(input, targets,
-            image => ForwardDetection(image, gold, out anchors, random),
-            (heads, batch) => Engine.TensorAdd(
-                _detectionLoss.ComputeProposalLoss(TwoStageTargets.FirstImage(heads[3]), TwoStageTargets.FirstImage(heads[4]),
-                    anchors, gold, _rpn.AnchorsPerLocation, random),
-                _detectionLoss.ComputeStageLoss(heads[0], heads[1], heads[2], gold, goldClasses, 0, random)));
+        TrainWithTargets(input, targets, image => image, (image, batch) => DetectionLoss(image, batch, random));
     }
 
-    /// <summary>The detection forward, optionally adding boxes to the proposals the detection head classifies.</summary>
-    /// <param name="input">The NCHW image batch.</param>
-    /// <param name="extraProposals">Boxes added to the proposals (the object boxes, in training).</param>
-    /// <param name="anchors">The RPN's anchors, for the proposal loss.</param>
-    /// <param name="sampleRandom">
-    /// In training, the generator the RoI sampler draws from: the head then runs only on the sampled RoIs (64 per
-    /// image by default) instead of every proposal. Running it on all ~1,000 proposals and sampling afterwards, as
-    /// this used to, did 16 times the box-head work and held two ~200 MB RoIAlign intermediates per step.
-    /// </param>
-    private List<Tensor<T>> ForwardDetection(Tensor<T> input, IReadOnlyList<double[]>? extraProposals,
-        out List<BoundingBox<T>> anchors, Random? sampleRandom = null)
+    /// <summary>The training objective of a batch, for the network's current weights and mode.</summary>
+    internal Tensor<T> DetectionLoss(Tensor<T> input, DetectionTrainingBatch<T> targets, Random random)
     {
-        int imageHeight = input.Shape[2];
-        int imageWidth = input.Shape[3];
-
-        // Extract backbone features
-        var backboneFeatures = EnsureBackbone.ExtractFeatures(input);
-
-        // Apply FPN neck to get multi-scale features
-        var fpnFeatures = EnsureNeck.Forward(backboneFeatures);
-
-        // Faster R-CNN with FPN (Lin et al. 2017; detectron2, torchvision): the shared RPN head runs on
-        // every level P2-P5 plus P6 (P5 subsampled by 2), each with its own anchor size, and each RoI
-        // is pooled from the level matching its size.
-        var rpnLevels = new List<Tensor<T>>(fpnFeatures) { CvTensorOps<T>.MaxPoolPadded(fpnFeatures[^1], 1, 2, 0) };
-        var (objectness, bboxDeltas, levelAnchors, levelAnchorCounts) = _rpn.ForwardLevels(rpnLevels);
-        anchors = levelAnchors;
-
-        // Generate proposals: top 1000 per level, NMS within each level, best 1000 overall.
-        var proposals = _rpn.GenerateProposals(
-            objectness, bboxDeltas, levelAnchors,
-            imageHeight, imageWidth,
-            preNmsTopK: 1000,
-            postNmsTopK: PostNmsTopK,
-            nmsThreshold: 0.7,
-            levelAnchorCounts: levelAnchorCounts);
-
-        var proposalBoxes = proposals.Count == 0 ? new Tensor<T>(new[] { 0, 4 }) : proposals[0].boxes;
-        if (extraProposals is { Count: > 0 })
-            proposalBoxes = TwoStageTargets.AppendBoxes(proposalBoxes, extraProposals);
-
-        bool noRois = proposalBoxes.Shape[0] == 0;
-        if (sampleRandom is not null && extraProposals is not null && !noRois)
+        int height = input.Shape[2], width = input.Shape[3];
+        var gold = new List<IReadOnlyList<double[]>>();
+        var classes = new List<IReadOnlyList<int>>();
+        for (int b = 0; b < targets.ImageCount; b++)
         {
-            var rows = _detectionLoss.SampleStageRois(proposalBoxes, extraProposals, 0, sampleRandom);
-            noRois = rows.Length == 0;
-            if (!noRois)
-                proposalBoxes = CvTensorOps<T>.Select(proposalBoxes, rows, 0);
+            gold.Add(targets[b].Select(target => TwoStageTargets.PixelCorners(target, width, height)).ToList());
+            classes.Add(targets[b].Select(target => target.ClassId).ToList());
         }
 
-        if (noRois)
-        {
-            // No proposals, return empty result
-            return new List<Tensor<T>>
-            {
-                new Tensor<T>(new[] { 0, Options.NumClasses + 1 }),
-                new Tensor<T>(new[] { 0, (Options.NumClasses + 1) * 4 }),
-                new Tensor<T>(new[] { 0, 4 }),
-                objectness,
-                bboxDeltas
-            };
-        }
-
-        // Stage 2: RoI feature extraction from the size-matched pyramid level, then classification
-        var roiFeatures = FpnRoIPooler<T>.Pool(_roiAlign, fpnFeatures, EnsureBackbone.Strides, proposalBoxes);
-
-        // Flatten RoI features: [num_rois, channels, H, W] -> [num_rois, channels*H*W]
-        var flattenedFeatures = FlattenRoIFeatures(roiFeatures);
-
-        // Classification and box regression
-        var hidden = AiDotNetEngine.Current.ReLU(_fc7.Forward(AiDotNetEngine.Current.ReLU(_fc6.Forward(flattenedFeatures))));
-        var classLogits = _fcClassifier.Forward(hidden);
-        var boxDeltas = _fcBoxRegressor.Forward(hidden);
-
-        // The RPN's raw objectness and box deltas are outputs too: proposal selection is a
-        // non-differentiable top-k, so without them nothing would train the RPN. PostProcess reads
-        // only the first three entries.
-        return new List<Tensor<T>> { classLogits, boxDeltas, proposalBoxes, objectness, bboxDeltas };
+        var (pyramid, regions) = Propose(input);
+        var proposalLoss = _rpn.Loss(regions, gold, _lossOptions, random);
+        var samples = _rpn.Proposals(regions, new RcnnBoxes.Frame(0, 0, width, height), _settings.TrainingProposals)
+            .Select((proposals, b) => RcnnBoxHead<T>.Sample(proposals, gold[b], classes[b], _lossOptions, random)).ToList();
+        var (boxes, owners) = RcnnBoxHead<T>.Join(samples.Select(sample => sample.Boxes).ToList());
+        var (logits, deltas) = _boxHead.Forward(pyramid, EnsureBackbone.Strides, boxes, owners);
+        return Engine.TensorAdd(proposalLoss, RcnnBoxHead<T>.Loss(logits, deltas, samples, gold, _lossOptions, _settings.SmoothL1Beta));
     }
 
     /// <inheritdoc/>
@@ -393,212 +434,79 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         int imageHeight,
         double confidenceThreshold,
         double nmsThreshold)
-    {
-        if (outputs.Count < 3 || outputs[0].Shape[0] == 0)
-        {
-            return new List<Detection<T>>();
-        }
-
-        var classLogits = outputs[0];
-        var boxDeltas = outputs[1];
-        var proposalBoxes = outputs[2];
-
-        int numProposals = classLogits.Shape[0];
-        int numClasses = Options.NumClasses + 1; // Including background
-
-        var candidateDetections = new List<Detection<T>>();
-        // The detection loss multiplies the stage's regression targets by these weights, so the predicted deltas are
-        // divided by them here; unit weights (the default) leave them raw.
-        var regressionWeights = _detectionLoss.StageBoxRegressionWeights(0);
-
-        for (int i = 0; i < numProposals; i++)
-        {
-            // Apply softmax to get class probabilities
-            double maxLogit = double.NegativeInfinity;
-            for (int c = 0; c < numClasses; c++)
-            {
-                maxLogit = Math.Max(maxLogit, NumOps.ToDouble(classLogits[i, c]));
-            }
-
-            double sumExp = 0;
-            var probs = new double[numClasses];
-            for (int c = 0; c < numClasses; c++)
-            {
-                probs[c] = Math.Exp(NumOps.ToDouble(classLogits[i, c]) - maxLogit);
-                sumExp += probs[c];
-            }
-
-            for (int c = 0; c < numClasses; c++)
-            {
-                probs[c] /= sumExp;
-            }
-
-            // Find best non-background class
-            int bestClass = 0;
-            double bestScore = 0;
-            for (int c = 1; c < numClasses; c++) // Skip class 0 (background)
-            {
-                if (probs[c] > bestScore)
-                {
-                    bestScore = probs[c];
-                    bestClass = c;
-                }
-            }
-
-            if (bestScore < confidenceThreshold) continue;
-
-            // Decode box
-            double px1 = NumOps.ToDouble(proposalBoxes[i, 0]);
-            double py1 = NumOps.ToDouble(proposalBoxes[i, 1]);
-            double px2 = NumOps.ToDouble(proposalBoxes[i, 2]);
-            double py2 = NumOps.ToDouble(proposalBoxes[i, 3]);
-
-            double pw = px2 - px1;
-            double ph = py2 - py1;
-            double pcx = px1 + pw / 2;
-            double pcy = py1 + ph / 2;
-
-            // Get box deltas for this class
-            int deltaOffset = bestClass * 4;
-            double dx = NumOps.ToDouble(boxDeltas[i, deltaOffset]) / regressionWeights[0];
-            double dy = NumOps.ToDouble(boxDeltas[i, deltaOffset + 1]) / regressionWeights[1];
-            double dw = NumOps.ToDouble(boxDeltas[i, deltaOffset + 2]) / regressionWeights[2];
-            double dh = NumOps.ToDouble(boxDeltas[i, deltaOffset + 3]) / regressionWeights[3];
-
-            // Apply deltas
-            double predCx = pcx + dx * pw;
-            double predCy = pcy + dy * ph;
-            double predW = pw * Math.Exp(Math.Min(dw, 4.0));
-            double predH = ph * Math.Exp(Math.Min(dh, 4.0));
-
-            // Convert to (x1, y1, x2, y2) and clip
-            // Decoded in network-input coordinates; map to the source image before clipping.
-            var (scaleX, scaleY) = InputToImageScale(imageWidth, imageHeight);
-            double x1 = Math.Max(0, (predCx - predW / 2) * scaleX);
-            double y1 = Math.Max(0, (predCy - predH / 2) * scaleY);
-            double x2 = Math.Min(imageWidth, (predCx + predW / 2) * scaleX);
-            double y2 = Math.Min(imageHeight, (predCy + predH / 2) * scaleY);
-
-            if (x2 <= x1 || y2 <= y1) continue;
-
-            // Adjust class ID (subtract 1 to remove background class offset)
-            int classId = bestClass - 1;
-
-            var box = new BoundingBox<T>(
-                NumOps.FromDouble(x1),
-                NumOps.FromDouble(y1),
-                NumOps.FromDouble(x2),
-                NumOps.FromDouble(y2));
-
-            candidateDetections.Add(new Detection<T>(
-                box,
-                classId,
-                NumOps.FromDouble(bestScore),
-                classId < ClassNames.Length ? ClassNames[classId] : null));
-        }
-
-        // Apply NMS
-        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
-
-        // Limit to max detections
-        if (nmsResults.Count > MaxDetections)
-        {
-            return nmsResults.Take(MaxDetections).ToList();
-        }
-
-        return nmsResults;
-    }
+        => outputs.Count < 3 || outputs[0].Shape[0] == 0
+            ? new List<Detection<T>>()
+            : Decode(outputs[0].Contiguous().Cast<double>().ToArray(), outputs[1].Contiguous().Cast<double>().ToArray(),
+                outputs[2].Contiguous().Cast<double>().ToArray(), imageWidth, imageHeight, confidenceThreshold, nmsThreshold);
 
     /// <inheritdoc/>
-    protected override long GetHeadParameterCount()
-    {
-        return _rpn.GetParameterCount() +
-               _fc6.GetParameterCount() +
-               _fc7.GetParameterCount() +
-               _fcClassifier.GetParameterCount() +
-               _fcBoxRegressor.GetParameterCount();
-    }
+    protected override long GetHeadParameterCount() => _rpn.ParameterCount + _boxHead.ParameterCount;
 
     /// <inheritdoc/>
-    public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// Reads this library's own files and torchvision's <c>fasterrcnn_resnet50_fpn</c> checkpoints (.pth or .safetensors),
+    /// whose COCO weights need <see cref="ObjectDetectionOptions{T}.NumClasses"/> = 90: torchvision numbers the classes by
+    /// COCO category id.
+    /// </remarks>
+    public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
-        // so the values read below land in the layers the first prediction uses.
-        EnsureDeferredShapesResolved();
+        string path = await ResolveWeightsFileAsync(pathOrUrl, cancellationToken).ConfigureAwait(false);
+        if (DetectorCheckpoint.IsTorch(path))
+        {
+            double epsilon = TorchvisionRcnnCheckpoint.BatchNormEpsilon(path);
+            DetectorCheckpoint.Load(path, Name, "roi_heads.box_predictor.cls_score.weight", source => LoadTorchWeights(source, epsilon),
+                name => name.EndsWith(".num_batches_tracked", StringComparison.Ordinal));
+            return;
+        }
 
-        using var stream = File.OpenRead(pathOrUrl);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
-
-        // Read and verify magic number and version
-        int magic = reader.ReadInt32();
-        if (magic != 0x52434E4E) // "RCNN" in ASCII
-        {
+        if (reader.ReadInt32() != WeightFileMagic)
             throw new InvalidDataException("Invalid weight file format: incorrect magic number.");
-        }
-
+        // Version 3 has one objectness logit per anchor and 7x7 regions at every size; earlier heads cannot be converted.
         int version = reader.ReadInt32();
-        // Version 2 added the box head's two fully connected layers; a version 1 file has no weights for them.
-        if (version != 2)
-        {
-            throw new InvalidDataException($"Unsupported weight file version: {version}; this build reads version 2.");
-        }
-
-        // Read model configuration
+        if (version != WeightFileVersion)
+            throw new InvalidDataException($"Unsupported weight file version: {version}; this build reads version {WeightFileVersion}.");
         string modelName = reader.ReadString();
-        if (!modelName.StartsWith("Faster-RCNN"))
-        {
+        if (!modelName.StartsWith("Faster-RCNN", StringComparison.Ordinal))
             throw new InvalidDataException($"Weight file is for {modelName}, not Faster-RCNN.");
-        }
-
-        // Read backbone parameters
+        bool published = reader.ReadBoolean();
         EnsureBackbone.ReadParameters(reader);
-
-        // Read neck parameters
         EnsureNeck.ReadParameters(reader);
-
-        // Read RPN parameters
         _rpn.ReadParameters(reader);
-
-        // Read detection head parameters
-        _fc6.ReadParameters(reader);
-        _fc7.ReadParameters(reader);
-        _fcClassifier.ReadParameters(reader);
-        _fcBoxRegressor.ReadParameters(reader);
-
-        return Task.CompletedTask;
+        _boxHead.ReadParameters(reader);
+        _publishedBackbone = published;
     }
+
+    /// <summary>Loads a torchvision <c>FasterRCNN</c> state dict with a ResNet-FPN backbone.</summary>
+    /// <param name="source">The state dict.</param>
+    /// <param name="batchNormEpsilon">The epsilon the checkpoint's batch norms run with.</param>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source, double batchNormEpsilon = TorchvisionRcnnCheckpoint.LayerEpsilon)
+    {
+        if (source.ShapeOf("roi_heads.box_predictor.cls_score.weight") is { Length: 2 } shape && shape[0] != Options.NumClasses + 1)
+            throw new InvalidDataException($"The checkpoint predicts {shape[0] - 1} classes and this model {Options.NumClasses}; "
+                + $"build the model with NumClasses = {shape[0] - 1}.");
+        TorchvisionRcnnCheckpoint.LoadBackbone(source, (ResNet<T>)EnsureBackbone, (FPN<T>)EnsureNeck, batchNormEpsilon);
+        _rpn.LoadTorchWeights(source);
+        _boxHead.LoadTorchWeights(source);
+        _publishedBackbone = true;
+    }
+
+    private const int WeightFileMagic = 0x52434E4E; // "RCNN" in ASCII
+    private const int WeightFileVersion = 3;
 
     /// <inheritdoc/>
     public override void SaveWeights(string path)
     {
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
-
-        // Write magic number and version for identification
-        writer.Write(0x52434E4E); // "RCNN" in ASCII
-        writer.Write(2); // Version 2: the box head has its two fully connected layers
-
-        // Write model configuration
+        writer.Write(WeightFileMagic);
+        writer.Write(WeightFileVersion);
         writer.Write(Name);
-
-        // Write backbone parameters
+        writer.Write(_publishedBackbone);
         EnsureBackbone.WriteParameters(writer);
-
-        // Write neck parameters
         EnsureNeck.WriteParameters(writer);
-
-        // Write RPN parameters
         _rpn.WriteParameters(writer);
-
-        // Write detection head parameters
-        _fc6.WriteParameters(writer);
-        _fc7.WriteParameters(writer);
-        _fcClassifier.WriteParameters(writer);
-        _fcBoxRegressor.WriteParameters(writer);
+        _boxHead.WriteParameters(writer);
     }
-
-    private Tensor<T> FlattenRoIFeatures(Tensor<T> roiFeatures)
-        => AiDotNetEngine.Current.Reshape(
-            roiFeatures, new[] { roiFeatures.Shape[0], roiFeatures.Shape[1] * roiFeatures.Shape[2] * roiFeatures.Shape[3] });
 }

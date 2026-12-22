@@ -228,6 +228,9 @@ internal class Dense<T> : IParameterSource<T>, IParameterChunkSource<T>, IParame
     private readonly int _inDim;
     private readonly int _outDim;
 
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DenseLayer<T> Layer => _layer;
+
     public int InputSize => _inDim;
     public int OutputSize => _outDim;
 

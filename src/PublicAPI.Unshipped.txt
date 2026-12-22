@@ -30305,3 +30305,23 @@ AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelS
 *REMOVED*AiDotNet.Models.Options.NeckType.BiFPN = 2 -> AiDotNet.Models.Options.NeckType
 *REMOVED*AiDotNet.Models.Options.NeckType.FPN = 0 -> AiDotNet.Models.Options.NeckType
 *REMOVED*AiDotNet.Models.Options.NeckType.PANet = 1 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Small, int numClasses = 80) -> void
+AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Medium, int numClasses = 80) -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.set -> void
+AiDotNet.Models.Options.RcnnOptions
+AiDotNet.Models.Options.RcnnOptions.RcnnOptions() -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorAspectRatios.set -> void
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.get -> double[]?
+AiDotNet.Models.Options.RcnnOptions.AnchorSizes.set -> void
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.InferenceProposals.set -> void
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.get -> double?
+AiDotNet.Models.Options.RcnnOptions.ProposalNmsThreshold.set -> void
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.get -> double?
+AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.set -> void
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.get -> int?
+AiDotNet.Models.Options.RcnnOptions.TrainingProposals.set -> void

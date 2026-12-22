@@ -12,8 +12,19 @@ internal sealed class DetectorDefaults
     internal static readonly DetectorDefaults Yolo =
         new(0.25, 0.5, 1000, 640, 640, ImageResizeMode.LetterboxMinimumRectangle);
 
-    internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize)
+    /// <summary>
+    /// torchvision 0.29's two-stage detectors (<c>FasterRCNN.__init__</c>: box_score_thresh 0.05, box_nms_thresh 0.5,
+    /// box_detections_per_img 100, min_size 800, max_size 1333, ImageNet's mean and std).
+    /// </summary>
+    internal static readonly DetectorDefaults TorchvisionRcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
+        new[] { 0.485, 0.456, 0.406 }, new[] { 0.229, 0.224, 0.225 }, padsNormalizedImage: true);
+
+    internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize,
+        double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false)
     {
+        Mean = mean;
+        Std = std;
+        PadsNormalizedImage = padsNormalizedImage;
         Confidence = confidence;
         Nms = nms;
         MaxDetections = maxDetections;
@@ -28,6 +39,11 @@ internal sealed class DetectorDefaults
     internal int InputHeight { get; }
     internal int InputWidth { get; }
     internal ImageResizeMode Resize { get; }
+    internal double[]? Mean { get; }
+    internal double[]? Std { get; }
+
+    /// <summary>Whether the padding is zeros around the normalized image instead of pixels of the original one.</summary>
+    internal bool PadsNormalizedImage { get; }
 }
 
 /// <summary>
@@ -114,10 +130,16 @@ internal readonly struct DetectionImageTransform
 
     /// <summary>Resizes and pads a <c>[B, C, H, W]</c> image with values in 0..255.</summary>
     internal Tensor<T> Apply<T>(Tensor<T> image, double paddingValue)
-        => CvTensorOps<T>.PadConstant(_wholePixels
-                ? CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth)
-                : CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
-            Top, Bottom, Left, Right, paddingValue);
+        => Pad(Resize(image), paddingValue);
+
+    /// <summary>Resizes a <c>[B, C, H, W]</c> image without padding it.</summary>
+    internal Tensor<T> Resize<T>(Tensor<T> image)
+        => _wholePixels
+            ? CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth)
+            : CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth);
+
+    /// <summary>Surrounds a resized image with a constant border.</summary>
+    internal Tensor<T> Pad<T>(Tensor<T> image, double value) => CvTensorOps<T>.PadConstant(image, Top, Bottom, Left, Right, value);
 
     /// <summary>Maps a box from network-input pixels to the image and clips it (ultralytics <c>scale_boxes</c>).</summary>
     internal (double X1, double Y1, double X2, double Y2) ToImage(double x1, double y1, double x2, double y2)
