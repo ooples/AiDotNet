@@ -361,6 +361,13 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
     internal bool OverwriteRunningStatistics { get; set; }
 
     /// <summary>
+    /// When true, the layer belongs to a frozen part of its model: it always normalizes with its running statistics and
+    /// nothing replaces them, neither training nor <see cref="OverwriteRunningStatistics"/>. PyTorch's <c>update_bn</c>
+    /// leaves such a layer alone too, because the model puts it in evaluation mode on every forward.
+    /// </summary>
+    internal bool KeepsRunningStatistics { get; set; }
+
+    /// <summary>
     /// Gets the running variance of the batch normalization layer.
     /// </summary>
     /// <returns>The running variance tensor used during inference.</returns>
@@ -922,7 +929,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         // Recalibration (OverwriteRunningStatistics) takes the batch-statistics branch whatever the layer's mode, so
         // a caller that forces evaluation mode mid-forward (several PredictCore overrides do) cannot silently turn a
         // recalibration pass into an ordinary inference pass over stale statistics.
-        if ((IsTrainingMode || OverwriteRunningStatistics) && valuesPerFeature > 1)
+        if (!KeepsRunningStatistics && (IsTrainingMode || OverwriteRunningStatistics) && valuesPerFeature > 1)
         {
             Tensor<T> output;
             Tensor<T> batchMean;
