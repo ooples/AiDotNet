@@ -21,8 +21,8 @@ public class GraphAttentionNetworkTests : GraphNNModelTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
     {
-        // dropoutRate: 0 for the invariant suite. The paper default (0.6, Veličković et al. 2018 §3.3)
-        // is a TRAINING-TIME regularizer that zeros 60 % of the attention coefficients each step to
+        // Both dropout rates are 0 for the invariant suite. The paper default (0.6, Veličković et al. 2018 §3.3)
+        // is a TRAINING-TIME regularizer that zeros 60 % of the attention coefficients and features each step to
         // curb overfitting on real graphs — it is NOT part of the attention mechanism's math. The
         // memorization/gradient probes here test CAPACITY (can the model fit a fixed pair?), the exact
         // opposite of what dropout aids: at 0.6 the per-step gradient is so noisy the loss cannot
@@ -34,7 +34,7 @@ public class GraphAttentionNetworkTests : GraphNNModelTestBase<float>
                 taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification,
                 inputSize: 128,
                 outputSize: 7) { RandomSeed = Seed },
-            options: new GraphAttentionNetworkOptions { DropoutRate = 0.0 });
+            options: new GraphAttentionNetworkOptions { DropoutRate = 0.0, FeatureDropoutRate = 0.0 });
         return network;
     }
 

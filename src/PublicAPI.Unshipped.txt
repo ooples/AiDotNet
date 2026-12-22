@@ -30422,6 +30422,29 @@ AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AggregationDirection.s
 AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.GraphAggregationDirection>?
 AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.set -> void
 override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+*REMOVED*AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.GetAttentionWeights() -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>?>!
+*REMOVED*AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.GetParameterCount() -> long
+*REMOVED*AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200, double learningRate = 0.005) -> void
+AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.GetAttentionWeights() -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200) -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.AddSelfLoops.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.AddSelfLoops.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.FeatureDropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.FeatureDropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.LeakyReLUSlope.get -> double
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.LeakyReLUSlope.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.NumOutputHeads.get -> int
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.NumOutputHeads.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.UseAttentionBias.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.UseAttentionBias.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.UseResidual.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.UseResidual.set -> void
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.WeightDecay.get -> double
+AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions.WeightDecay.set -> void
+override AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.GraphAttentionNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
