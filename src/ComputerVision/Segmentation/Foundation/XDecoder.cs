@@ -52,7 +52,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <c>"a photo of a {name}."</c> for each of <see cref="XDecoderOptions.ClassNames"/> (with the reference's
 /// <c>-other</c>/<c>-merged</c>/<c>-stuff</c> suffixes stripped) plus <c>"A background in coco."</c>, and the text space
 /// is the encoder's width; they are model state, kept through save/restore and clones. Deviations: Tiny's backbone is the
-/// official FocalNet-T, while Base and Large use Swin in place of FocalNet-B/L; the reference's evaluation averages each class over its 80-template ImageNet prompt
+/// official FocalNet-T, Large's the official FocalNet-L (<c>focall_unicl_lang.yaml</c>) and Base's the official DaViT-d3
+/// (<c>davitd3_unicl_lang.yaml</c>, <c>modeling/vision/backbone/davit.py</c>), for which no official X-Decoder Base
+/// checkpoint was released; the reference's evaluation averages each class over its 80-template ImageNet prompt
 /// ensemble (and samples one template per class in training), while this encodes the single CLIP prompt above; X-Decoder's
 /// own 12-layer language encoder and the captioning path are not built (any CLIP-style <see cref="AiDotNet.VisionLanguage.Interfaces.ITextEncoder{T}"/>
 /// supplies the text embeddings); without an encoder the class embeddings are a fixed orthonormal set; and training uses
@@ -212,27 +214,46 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     /// <summary>
     /// The paper configuration (<c>segvlp_focalt_lang.yaml</c>): Tiny is the official FocalNet-T (<c>focal_dw</c>, 96,
     /// depths 2-2-6-2, focal levels and windows 3, overlapped convolutional embedding, post-norm, layer scale, scaling
-    /// modulator) on the shared FocalNet; Base and Large keep Swin-B (128, 2-2-18-2, window 12) and Swin-L (192,
-    /// 2-2-18-2, window 12); the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
+    /// modulator) on the shared FocalNet; Large is the official FocalNet-L (<c>focall_unicl_lang.yaml</c>, the released
+    /// <c>xdecoder_focall_last.pt</c>: <c>focal</c>, 192, depths 2-2-18-2, focal levels 4, windows 3, the same embedding,
+    /// post-norm, layer scale and modulator) on the shared FocalNet; Base is the official DaViT-d3 of microsoft/X-Decoder
+    /// v2.0's <c>configs/xdecoder/davitd3_unicl_lang.yaml</c> (<c>modeling/vision/backbone/davit.py</c>: patch kernels
+    /// 7/2/2/2, strides 4/2/2/2, widths 128/256/512/1024, depths 1/1/9/1, heads and groups 4/8/16/32, window 7) on the
+    /// shared DaViT blocks, an architecture-only configuration since no official X-Decoder Base checkpoint was released;
+    /// the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
     /// stochastic depth is <paramref name="dropPath"/> (<c>DROP_PATH_RATE</c> 0.3, <see cref="XDecoderOptions.DropRate"/>).
     /// </summary>
     internal static XDecoderConfiguration PaperConfiguration(XDecoderModelSize size, int classes, int queries,
         int height, int width, int channels = 3, double dropPath = 0.3)
     {
+        var davit = new Common.DaViTConfiguration { InputChannels = channels, DropPathRate = dropPath };
         var backbone = size switch
         {
-            XDecoderModelSize.Base => Common.MultiScaleBackboneConfiguration.Swin(128, new[] { 2, 2, 18, 2 }, new[] { 4, 8, 16, 32 }, 12, height, width, dropPath, channels),
-            XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
+            XDecoderModelSize.Base => new Common.MultiScaleBackboneConfiguration
+            {
+                Kind = Common.MultiScaleBackboneKind.DaViT,
+                DaViTConfiguration = davit,
+                InputChannels = channels,
+                ImageHeight = height,
+                ImageWidth = width,
+                Depths = davit.Depths,
+                Widths = davit.EmbedDims,
+            },
+            XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.Large() with { InputChannels = channels, DropPathRate = dropPath }),
             _ => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.SeemTiny() with { InputChannels = channels, DropPathRate = dropPath }),
         };
         return new XDecoderConfiguration { Backbone = backbone, Classes = classes, Queries = queries };
     }
 
     private XDecoderConfiguration Configuration()
-        => (_options.ArchitectureOverride
-            ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate))
-            with { Classes = _numClasses, Queries = _options.NumQueries,
-                   TextDim = _textEncoder?.TextEmbeddingDimension ?? (_options.ArchitectureOverride?.TextDim ?? 512) };
+    {
+        var configuration = _options.ArchitectureOverride
+            ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate);
+        if (_options.ArchitectureScale is { } scale) configuration = configuration.Scaled(scale);
+        // A supplied text encoder fixes the text space's width; otherwise the configuration's (512, or its override's).
+        return configuration with { Classes = _numClasses, Queries = _options.NumQueries,
+                                    TextDim = _textEncoder?.TextEmbeddingDimension ?? configuration.TextDim };
+    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -323,16 +344,23 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
+            bool backbone = SuppliesBackbone(_options.CustomLayerRole);
             if (Layers.Count > 0) return;
             var enc = _options.EncoderLayerCount;
-            if (enc is int encVal && (encVal <= 0 || encVal >= Architecture.Layers.Count))
+            if (!backbone && enc is int encVal && (encVal <= 0 || encVal >= Architecture.Layers.Count))
                 throw new ArgumentOutOfRangeException(nameof(_options.EncoderLayerCount),
                     $"EncoderLayerCount must be between 1 and {Architecture.Layers.Count - 1}.");
             Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = enc ?? Architecture.Layers.Count / 2;
-            return;
+            if (!backbone)
+            {
+                _encoderLayerEnd = enc ?? Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
@@ -341,11 +369,12 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         // lang_encoder.get_text_embeddings(class_names + ["background"]): the encoder's embeddings of the prompted names
         // and of the background text, or the fixed table without an encoder.
         var classEmbeddings = Common.TextEmbeddingClassifier.ClassEmbeddingColumns(_textEncoder, _options.ClassNames,
-            configuration.Classes, XDecoderNetwork<T>.PromptTemplate, XDecoderNetwork<T>.BackgroundText, configuration.TextDim, random);
+            configuration.Classes, XDecoderNetwork<T>.PromptTemplate, XDecoderNetwork<T>.BackgroundText, configuration.TextDim, random,
+            stripDatasetSuffixes: true);
         var layers = new List<LayerBase<T>>();
-        _network = new XDecoderNetwork<T>(Engine, layers, configuration, random, classEmbeddings);
+        _network = new XDecoderNetwork<T>(Engine, layers, configuration, random, classEmbeddings, supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
@@ -458,6 +487,21 @@ internal sealed record XDecoderConfiguration
 
     public int Groups => Gcd(32, Hidden);
 
+    /// <summary>
+    /// This configuration reduced by <paramref name="scale"/> (tests): the backbone, the hidden, feed-forward and text-space
+    /// widths narrow, the encoder and decoder layer counts shorten, and the head counts, queries and classes stay.
+    /// </summary>
+    public XDecoderConfiguration Scaled(Common.ArchitectureScale scale) => this with
+    {
+        Backbone = Backbone.Scaled(scale),
+        Hidden = scale.Narrow(Hidden),
+        EncoderFeedForward = scale.Narrow(EncoderFeedForward),
+        FeedForward = scale.Narrow(FeedForward),
+        TextDim = scale.Narrow(TextDim),
+        EncoderLayers = scale.Shallow(EncoderLayers),
+        DecoderLayers = scale.Shallow(DecoderLayers),
+    };
+
     public Common.Mask2FormerDecoderSpec DecoderSpec
         => new(Hidden, FeedForward, DecoderLayers, Heads, Queries, 0, false, Levels, true);
 
@@ -531,8 +575,9 @@ internal sealed class XDecoderNetwork<T>
     /// <param name="configuration">The configuration.</param>
     /// <param name="random">The initialization source.</param>
     /// <param name="classEmbeddings">The unit class embeddings <c>[E, K + 1]</c>, the last column "background".</param>
+    /// <param name="suppliedBackbone">The backbone whose layers the model already holds, or null to build the configuration's.</param>
     public XDecoderNetwork(IEngine engine, List<LayerBase<T>> layers, XDecoderConfiguration configuration, Random random,
-        Tensor<T> classEmbeddings)
+        Tensor<T> classEmbeddings, Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         if (classEmbeddings is null) throw new ArgumentNullException(nameof(classEmbeddings));
         if (classEmbeddings.Rank != 2 || classEmbeddings.Shape[0] != configuration.TextDim || classEmbeddings.Shape[1] != configuration.Classes + 1)
@@ -553,7 +598,7 @@ internal sealed class XDecoderNetwork<T>
             return layer;
         }
 
-        Backbone = Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
+        Backbone = suppliedBackbone ?? Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
         var channels = Backbone.Channels;
         IActivationFunction<T> relu = new AiDotNet.ActivationFunctions.ReLUActivation<T>();
         _inputProjection = Own(ConvolutionalLayer<T>.WithInputDepth(channels[3], d, 1));

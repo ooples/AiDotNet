@@ -144,6 +144,23 @@ public sealed class TwoStageDetectionLossTests
         }
     }
 
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData(0.0, 0.0)]
+    [InlineData(2.5, 2.5)]
+    public void ProposalLoss_OneLogitHead_AppliesTheRegressionWeightOnlyWhenSet(double? configured, double expected)
+    {
+        var anchors = Boxes(new[] { 0.0, 0, 10, 10 }, new[] { 30.0, 30, 40, 40 });
+        var gold = new[] { new[] { 0.0, 0, 10, 10 } };
+        var options = new TwoStageDetectionLossOptions();
+        if (configured is double weight) options.RpnRegressionWeight = weight;
+        var loss = new TwoStageDetectionLoss<double>(1, 1, options);
+        double Loss(double delta) => loss.ComputeProposalLoss(new Tensor<double>(new double[2], new[] { 2, 1 }),
+            new Tensor<double>(new[] { delta, 0, 0, 0, 0, 0, 0, 0 }, new[] { 2, 4 }), anchors, gold, 1, RandomHelper.CreateSeededRandom(7))[0];
+        // The positive anchor's targets are zero, so its L1 term is |delta| / 256.
+        Near(expected * 3.0 / 256.0, Loss(3.0) - Loss(0.0), 1e-12);
+    }
+
     [Fact]
     public void ProposalLoss_AnObjectsBestAnchorIsPositiveEvenBelowThePositiveThreshold()
     {

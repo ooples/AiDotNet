@@ -179,6 +179,7 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
     internal static EoMTConfiguration Configuration(EoMTOptions options, int height, int width, int channels)
     {
         var preset = EoMTConfiguration.For(options.ModelSize);
+        if (options.ArchitectureScale is { } scale) preset = preset.Scaled(scale);
         return preset with
         {
             ImageHeight = height,

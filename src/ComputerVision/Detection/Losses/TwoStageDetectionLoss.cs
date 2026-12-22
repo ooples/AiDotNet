@@ -53,8 +53,8 @@ public sealed class TwoStageDetectionLoss<T>
     /// <param name="objectness">Raw two-way logits [anchors, 2] (softmax cross-entropy; index 1 is "object"), or one
     /// logit per anchor [anchors, 1] (detectron2's sigmoid binary cross-entropy, with detectron2's normalisation: both
     /// terms summed over the sampled anchors and divided by <see cref="TwoStageDetectionLossOptions.RpnBatchSizePerImage"/>,
-    /// plain L1 on the box deltas, weights 1.0; <see cref="TwoStageDetectionLossOptions.RpnRegressionWeight"/> is not
-    /// read).</param>
+    /// plain L1 on the box deltas, weight 1.0 unless <see cref="TwoStageDetectionLossOptions.RpnRegressionWeight"/> is
+    /// set).</param>
     /// <param name="deltas">Raw box deltas [anchors, 4].</param>
     /// <param name="anchors">Anchors in input pixels (corner format), aligned with the logits.</param>
     /// <param name="gold">Object boxes in input pixels, as (x1, y1, x2, y2).</param>
@@ -143,7 +143,7 @@ public sealed class TwoStageDetectionLoss<T>
         if (detectron2)
             return engine.TensorAdd(classification, engine.TensorMultiplyScalar(
                 engine.ReduceSum(engine.TensorAbs(engine.TensorSubtract(predicted, target)), null),
-                NumOps.FromDouble(1.0 / _options.RpnBatchSizePerImage)));
+                NumOps.FromDouble((_options.ConfiguredRpnRegressionWeight ?? 1.0) / _options.RpnBatchSizePerImage)));
 
         double locations = Math.Max(1.0, count / (double)anchorsPerLocation);
         var regression = engine.TensorMultiplyScalar(SmoothL1Sum(predicted, target),

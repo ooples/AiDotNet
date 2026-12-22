@@ -17,6 +17,42 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
         => ExternalTargetEncodingKind.DenseClassProbabilities;
 
     /// <summary>
+    /// Side of the square tiles that share a dominant class in the training target. 1, the default, draws every
+    /// pixel's class independently. Only a model that emits one prediction per tile may raise it: such a model can
+    /// only learn the tile's class frequencies, so on independent pixels its loss floor is ln(C) and no training
+    /// step can lower it.
+    /// </summary>
+    protected virtual int TargetTileSize => 1;
+
+    /// <inheritdoc />
+    protected override bool PreservesCategoricalTargets => TargetTileSize > 1;
+
+    // One dominant class per tile; the quarter of the pixels at even coordinates cycles through the other classes, so
+    // every class is present and the cross-entropy has a finite-logit optimum.
+    private static Tensor<T> CreateTiledTargetTensor(int[] shape, Random rng, int tile)
+    {
+        int classes = shape[0], height = shape[1], width = shape[2];
+        int extra = 1;
+        for (int d = 3; d < shape.Length; d++) extra *= shape[d];
+        int spatial = height * width * extra;
+        int tilesPerRow = (width + tile - 1) / tile;
+        var dominantClasses = new int[(height + tile - 1) / tile * tilesPerRow];
+        for (int i = 0; i < dominantClasses.Length; i++) dominantClasses[i] = rng.Next(0, classes);
+
+        var target = new Tensor<T>(shape);
+        for (int p = 0; p < spatial; p++)
+        {
+            int e = p % extra, w = p / extra % width, h = p / extra / width;
+            int dominant = dominantClasses[(h / tile * tilesPerRow) + (w / tile)];
+            int cls = (h & 1) == 0 && (w & 1) == 0
+                ? (dominant + 1 + ((h + w + e) % (classes - 1))) % classes
+                : dominant;
+            target[(cls * spatial) + p] = NumOps.One;
+        }
+        return target;
+    }
+
+    /// <summary>
     /// Segmentation targets are per-pixel ONE-HOT class distributions consumed by a
     /// cross-entropy loss. The base <see cref="NeuralNetworkModelTestBase{T}.CreateRandomTargetTensor"/>
     /// emits continuous-uniform values, which are NOT a valid probability distribution: fed to
@@ -28,6 +64,9 @@ public abstract class SegmentationTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected override Tensor<T> CreateRandomTargetTensor(int[] shape, Random rng)
     {
+        if (TargetTileSize > 1 && shape.Length >= 3 && shape[0] > 1)
+            return CreateTiledTargetTensor(shape, rng, TargetTileSize);
+
         // Rank-3+ [C, H, W(, ...)] class-map target: one-hot along the class (first) axis.
         if (shape.Length >= 3 && shape[0] > 1)
         {

@@ -173,12 +173,14 @@ internal static class TextEmbeddingClassifier
     /// <param name="encoder">The frozen text encoder, or null for the fixed table.</param>
     /// <param name="names">One name per class, or null.</param>
     /// <param name="classes">The number of classes.</param>
-    /// <param name="template">A format string the cleaned class name fills as <c>{0}</c>.</param>
+    /// <param name="template">A format string the class name fills as <c>{0}</c>.</param>
     /// <param name="background">The no-object text embedded as the last column, or null for none.</param>
     /// <param name="textDim">The text space's width <c>E</c>.</param>
     /// <param name="random">The source of the fixed table.</param>
+    /// <param name="stripDatasetSuffixes">Whether to remove COCO's <c>-other</c>, <c>-merged</c> and <c>-stuff</c> from the
+    /// names first, as X-Decoder does; false embeds each name as given.</param>
     internal static Tensor<T> ClassEmbeddingColumns<T>(ITextEncoder<T>? encoder, IReadOnlyList<string>? names, int classes,
-        string template, string? background, int textDim, Random random)
+        string template, string? background, int textDim, Random random, bool stripDatasetSuffixes)
     {
         if (classes <= 0) throw new ArgumentOutOfRangeException(nameof(classes), "At least one class is required.");
         int columns = classes + (background is null ? 0 : 1);
@@ -190,7 +192,8 @@ internal static class TextEmbeddingClassifier
         var labels = names ?? Enumerable.Range(0, classes).Select(i => $"class {i}").ToArray();
         if (labels.Count != classes)
             throw new ArgumentException($"ClassNames has {labels.Count} names but NumClasses is {classes}.", nameof(names));
-        var texts = labels.Select(name => string.Format(System.Globalization.CultureInfo.InvariantCulture, template, CleanClassName(name))).ToList();
+        var texts = labels.Select(name => string.Format(System.Globalization.CultureInfo.InvariantCulture, template,
+            stripDatasetSuffixes ? CleanClassName(name) : name)).ToList();
         if (background is not null) texts.Add(background);
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();

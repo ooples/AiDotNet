@@ -96,6 +96,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _image;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private DEVAPropagationNetwork<T>? _propagation;
     private bool _lazyShapesResolved;
 
@@ -354,18 +358,25 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     {
         if (_options is null || _image is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count > 0) return;
-            Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            Layers.AddRange(Architecture.Layers);
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var configuration = Configuration();
         var layers = new List<LayerBase<T>>();
         _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image,
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
-        _encoderLayerEnd = layers.Count;
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
+        _encoderLayerEnd = Layers.Count + layers.Count;
         _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation);
         Layers.AddRange(layers);
     }

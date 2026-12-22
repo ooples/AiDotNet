@@ -356,8 +356,8 @@ public class TimeSeriesCrossValidatorIntegrationTests
         // Act
         var result = validator.Validate(model, X, y, optimizer);
 
-        // Assert - Should only have 1 fold (train 0-39, val 40-44)
-        Assert.Single(result.FoldResults);
+        // Assert - Should have 2 folds: (train 0-39, val 40-44) and (train 0-44, val 45-49)
+        Assert.Equal(2, result.FoldResults.Count);
     }
 
     #endregion

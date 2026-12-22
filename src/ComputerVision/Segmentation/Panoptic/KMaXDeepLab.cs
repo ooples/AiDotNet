@@ -790,8 +790,7 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         if (batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes a single image.", nameof(image));
-        using var noGrad = new NoGradScope<T>();
-        var (classLogits, maskLogits, h, w) = Heads(batched);
+        var (classLogits, maskLogits, h, w) = RunInEvaluationMode(() => Heads(batched));
         int clusters = classLogits.Shape[1]; // an ONNX graph may decode a different query count than the options
         var classProbabilities = Engine.Reshape(Engine.TensorSoftmax(classLogits, 2), new[] { clusters, _numClasses + 1 });
         var maskProbabilities = Engine.Reshape(SoftmaxOverClusters(maskLogits), new[] { clusters, h, w });

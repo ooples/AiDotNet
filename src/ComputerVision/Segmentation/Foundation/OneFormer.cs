@@ -102,6 +102,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -139,10 +143,12 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         _options = options;
         Options = _options;
         _lossFunction = lossFunction;
-        // Resolved EAGERLY, not through the base's lazy CreateDefaultOptimizer(): OneFormer's
-        // override validates LearningRate/WeightDecay/MaxGradientNorm, and that validation has
-        // always fired at construction time rather than at the first training step.
-        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        // The solver options are validated here, at construction, and the default solver is built lazily (the
+        // Optimizer property) once the native network exists. Built here, before InitializeLayers, it found no network
+        // and fell back to plain AdamW, so OneFormer trained without detectron2's solver (backbone multiplier, no
+        // decay on norms and embeddings) that Mask2Former, on the same network, trains with.
+        ValidateSolverOptions(_options);
+        _optimizer = optimizer;
         (_channelDims, _depths, _decoderDim) = ResolveModelConfig(options.ModelSize, _options);
         (_attentionHeads, _windowSize, _patchSize, _mlpRatio) = ResolveEncoderConfig(_options, _channelDims);
         InitializeLayers();
@@ -225,19 +231,14 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        if (_options.LearningRate <= 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.LearningRate), "Learning rate must be positive.");
-        if (_options.WeightDecay < 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.WeightDecay), "Weight decay cannot be negative.");
-        if (_options.MaxGradientNorm < 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
+        ValidateSolverOptions(_options);
 
         if (_network is not null)
         {
             var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
                 ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
             return PaperOptimizerFactory.VerifyHandBuilt(this,
-                _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+                _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
         }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -250,6 +251,17 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
                     EnableGradientClipping = _options.MaxGradientNorm > 0.0,
                     MaxGradientNorm = _options.MaxGradientNorm
                 }));
+    }
+
+    /// <summary>Checks the solver settings <see cref="CreateDefaultOptimizer"/> reads.</summary>
+    private static void ValidateSolverOptions(OneFormerOptions options)
+    {
+        if (options.LearningRate <= 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.LearningRate), "Learning rate must be positive.");
+        if (options.WeightDecay < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), "Weight decay cannot be negative.");
+        if (options.MaxGradientNorm < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
     }
 
     private static (int[] ChannelDims, int[] Depths, int DecoderDim) ResolveModelConfig(
@@ -474,18 +486,24 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         _network = new OneFormerNetwork<T>(Engine, layers, Configuration(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
@@ -564,17 +582,19 @@ internal sealed class OneFormerNetwork<T>
     private readonly List<LayerBase<T>> _classLayers = new();
     private readonly LayerNormalizationLayer<T> _classNorm;
 
-    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random)
-        : this(engine, layers, configuration, Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random))
+    /// <summary>Builds the network on a given backbone (reference tests feed fixed features);
+    /// <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
+        Common.IMultiScaleBackbone<T> backbone)
+        : this(engine, layers, configuration, AiDotNet.Helpers.RandomHelper.CreateSeededRandom(0), backbone)
     {
     }
 
-    /// <summary>Builds the network on a given backbone; <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
-    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
-        Common.IMultiScaleBackbone<T> backbone)
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random,
+        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, backbone);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random, suppliedBackbone);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {

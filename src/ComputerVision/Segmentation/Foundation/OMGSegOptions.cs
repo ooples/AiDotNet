@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// trainable parameters. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class OMGSegOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OMGSegOptions()
@@ -36,10 +36,12 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;
         TextDimOverride = other.TextDimOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -58,18 +60,21 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
     internal int? TextDimOverride { get; set; }
 
     /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    public void Validate()
     {
-        var copy = (OMGSegOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
-        TextDimOverride = copy.TextDimOverride;
+        ValidateCore();
+        ArchitectureScale?.Validate();
     }
 }

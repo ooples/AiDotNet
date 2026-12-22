@@ -205,6 +205,7 @@ internal sealed class MaskDinoNetwork<T>
 {
     private readonly IEngine _engine;
     private readonly List<ILayer<T>> _heads;
+    private readonly List<LayerBase<T>> _builtBackboneLayers;
     private readonly PromptRetrievalHead<T>[] _retrieval = Array.Empty<PromptRetrievalHead<T>>();
 
     /// <param name="engine">The engine.</param>
@@ -213,8 +214,9 @@ internal sealed class MaskDinoNetwork<T>
     /// <param name="random">The initialization source.</param>
     /// <param name="classEmbeddings">The unit class embeddings <c>[TextDim, Classes]</c> a text-space class head scores
     /// against; required when <see cref="MaskDinoNetworkConfiguration.TextDim"/> is positive, unused otherwise.</param>
+    /// <param name="suppliedBackbone">The backbone whose layers the model already holds, or null to build the configuration's.</param>
     public MaskDinoNetwork(IEngine engine, List<LayerBase<T>> layers, MaskDinoNetworkConfiguration configuration, Random random,
-        Tensor<T>? classEmbeddings = null)
+        Tensor<T>? classEmbeddings = null, IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
         Configuration = configuration;
@@ -227,8 +229,8 @@ internal sealed class MaskDinoNetwork<T>
         int backboneStart = layers.Count;
         if (configuration.DenoisingQueries < 0) throw new ArgumentException("The denoising query budget cannot be negative.");
         TrainingRandom = random;
-        Backbone = MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
-        BackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
+        Backbone = suppliedBackbone ?? MultiScaleBackbones.Create(engine, layers, configuration.Pixel.Backbone, random);
+        _builtBackboneLayers = layers.GetRange(backboneStart, layers.Count - backboneStart);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration.Pixel);
         if (configuration.Uninext is { } u)
         {
@@ -315,7 +317,7 @@ internal sealed class MaskDinoNetwork<T>
     public IMultiScaleBackbone<T> Backbone { get; }
 
     /// <summary>The backbone's layers in the model's layer list.</summary>
-    public IReadOnlyList<LayerBase<T>> BackboneLayers { get; }
+    public IReadOnlyList<ILayer<T>> BackboneLayers => (Backbone as SuppliedLayersBackbone<T>)?.Layers ?? _builtBackboneLayers;
 
     /// <summary>The decoder's <c>nn.Embedding</c> tables: the learnable query features and reference boxes and the
     /// denoising label embedding.</summary>

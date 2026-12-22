@@ -9,7 +9,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the DEVA model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class DEVAOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public DEVAOptions()
@@ -32,6 +32,7 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDimensions = other.ChannelDimensions?.ToArray();
@@ -52,6 +53,22 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
     /// A null value uses the selected <see cref="AiDotNet.Enums.DEVAModelSize"/> research configuration (ResNet).
     /// </summary>
     public int[]? ChannelDimensions { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the
+    /// model's backbone. Not read when the architecture supplies no layers.
+    /// </summary>
+    /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers run as a plain chain whose output is the
+    /// per-pixel class scores. <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: DEVA builds its
+    /// image-level pixel and query decoders (the propagation model keeps its own encoders)
+    /// on the layers' feature maps <c>[B, C, H, W]</c>, of any width; missing strides are resized from the maps there are.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
+    public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;
 
     /// <summary>A network configuration that replaces the one the options select (reduced widths for tests).</summary>
     internal DEVAConfiguration? ArchitectureOverride { get; set; }
@@ -188,12 +205,5 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
             throw new ArgumentOutOfRangeException(nameof(MaxMissedMerges), MaxMissedMerges, "At least one missed integration must be allowed.");
         if (!Enum.IsDefined(typeof(DEVATrainingStage), TrainingStage))
             throw new ArgumentOutOfRangeException(nameof(TrainingStage), TrainingStage, "Unknown DEVA training stage.");
-    }
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (DEVAOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
     }
 }

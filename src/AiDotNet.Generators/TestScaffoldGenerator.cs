@@ -649,6 +649,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         {
             "ProtoNetsAlgorithm",
             "PMFAlgorithm",
+            "DeepEMDAlgorithm",
+            "FEATAlgorithm",
+            "MetaBaselineAlgorithm",
         };
 
     /// <summary>
@@ -1846,7 +1849,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // convergence tests to smoke level for every Fp32 member (see the Fp32-gated block that
         // emits TrainingIterations=2 / MemorizationTaskIterations=2), so these must NOT also be
         // listed in HeavyTrainingTimeoutClassNames — that would double-emit the override properties.
-        "PANNs", "PANNsModel", "PSRT", "OneFormer",
+        // OneFormer is NOT floated: its fixture is the CI-scale Swin (widths 8-64, one block a stage), not the
+        // paper's Swin-L that once overran the gate, and at <float> its finite-difference gradient check is
+        // rounding noise (loss deltas ~5e-6 on 1.39; the central difference drifted from -1.7e-2 to -1.8e-3
+        // across the step ladder) while Mask2Former, the same network with a tiny Swin at <double>, passes it.
+        "PANNs", "PANNsModel", "PSRT",
         // IART: PSRT-recurrent's SwinIRFM passes with an implicit warp; floated for the same reason as PSRT.
         "IART",
         // RealViformer: a recurrent transformer U-Net per frame plus a discriminator step.
@@ -7729,13 +7736,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // EoMT is a DINOv2 ViT whose last blocks also process the queries; the fixture keeps every module
                 // (registers, LayerScale, the query blocks' masked attention, the mask MLP and both ScaleBlocks) and
-                // narrows the ViT and the query set (production: ViT-L, 24 blocks, 200 queries, 133 classes).
+                // narrows the query set (production: ViT-L, 24 blocks, 200 queries, 133 classes) and, through the
+                // internal ArchitectureScale, the selected size's ViT (16x narrower, 3x shallower, heads kept), so
+                // ViT-S, ViT-B and ViT-L stay distinct.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.EoMTOptions { " +
-                    "NumClasses = 4, NumQueries = 6, EmbedDim = 32, Depth = 3, Heads = 2, QueryBlocks = 2 })";
+                    "NumClasses = 4, NumQueries = 6, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "SlimSAM" && model.TypeParameterCount == 1)
             {
@@ -8362,45 +8371,46 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // this off the OOM path is untouched.
                 //
                 // Since the port onto the shared Mask2Former network (#3064) the fixture builds the same
-                // backbone -> MSDeformAttn pixel decoder -> masked-attention decoder at test widths through the
-                // internal ArchitectureOverride (a tiny Swin, width 16, 5 queries) on a 32 px image: the
-                // paper-size default built a 47M-parameter Swin-T network and took the run past 16 GB.
+                // backbone -> MSDeformAttn pixel decoder -> masked-attention decoder on a 32 px image: the
+                // paper-size default built a 47M-parameter Swin-T network and took the run past 16 GB. The
+                // internal ArchitectureScale builds the SELECTED size's paper configuration 16x narrower and 3x
+                // shallower (Swin heads kept, so two channels per head; ResNet keeps its 3-4-6-3 / 3-4-23-3
+                // blocks at a sixteenth of torchvision's widths), so every ModelSize still builds its own network.
+                // Drop path is off (DropRate 0), as the fixture's earlier tiny Swin had it.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.Mask2FormerOptions { " +
-                    "NumClasses = 4, NumQueries = 5, ArchitectureOverride = " + TinyMask2FormerNetwork(4, 32) + " })";
+                    "NumClasses = 4, NumQueries = 5, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "OMGSeg" && model.TypeParameterCount == 1)
             {
                 // OMG-Seg's default is the paper's ConvNeXt-L CLIP network (221M). Exercise the same ConvNeXt ->
                 // MSDeformAttn pixel decoder -> masked-attention decoder -> CLIP-space classifier at test widths
-                // through the internal overrides (#3064).
+                // through the internal ArchitectureScale (#3064): the selected size's paper configuration, 16x
+                // narrower (text space included) and 3x shallower, so ConvNeXt-B and ConvNeXt-L stay distinct.
                 pinInitSeed = true;
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.OMGSegOptions { " +
-                    "NumClasses = 4, NumQueries = 5, TextDimOverride = 12, ArchitectureOverride = " +
-                    TinyMask2FormerNetwork(4, 32, "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 1, 1 })") +
-                    " })";
+                    "NumClasses = 4, NumQueries = 5, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "XDecoder" && model.TypeParameterCount == 1)
             {
-                // X-Decoder's default is the 512-wide Swin-T network (98M). Exercise the same backbone ->
+                // X-Decoder's default is the 512-wide FocalNet-T network. Exercise the same backbone ->
                 // transformer-encoder pixel decoder -> masked-attention decoder -> text-space classifier at test
-                // widths through the internal ArchitectureOverride (#3064).
+                // widths through the internal ArchitectureScale (#3064): the selected size's paper configuration,
+                // 16x narrower and 3x shallower, so Tiny, Base and Large stay distinct. Drop path is off.
                 pinInitSeed = true;
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
-                    "NumClasses = 4, NumQueries = 6, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderConfiguration { " +
-                    "Backbone = " + TinySwin(32) + ", Hidden = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32, " +
-                    "DecoderLayers = 3, Queries = 6, TextDim = 12, Classes = 4 } })";
+                    "NumClasses = 4, NumQueries = 6, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "U2Seg" && model.TypeParameterCount == 1)
             {
@@ -12250,6 +12260,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
                     "DropoutRate = 0.0, FreezeBackbone = true })";
             }
+            else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
+            {
+                // The options default to a 512-step context and 768-wide text embeddings (BERT-base). Same patch
+                // encoder -> prototype bank -> forecast head and alignment loss at the scale of its siblings here.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 64, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TESTOptions<double> { " +
+                    "ContextLength = 64, ForecastHorizon = 16, PatchLength = 8, HiddenDimension = 32, " +
+                    "TextEmbeddingDimension = 32, NumPrototypes = 8, NumLayers = 1, NumHeads = 2, " +
+                    "DropoutRate = 0.0, Seed = 42 })";
+            }
             else if (model.ClassName == "TimeLLM" && model.TypeParameterCount == 1)
             {
                 // The full 768-wide generated fixture reproducibly overshoots
@@ -14781,7 +14805,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // this check only inside the supported-family branch silently floated it despite the
         // measured optimizer divergence documented by HeavyTrainingTimeoutClassNames.
         bool isFloatExcluded = model.ClassName is
-            "GraFPrint" or "SambaLanguageModel" or "TabPFNNetwork";
+            "GraFPrint" or "SambaLanguageModel" or "TabPFNNetwork" or "OneFormer";
         // A handful of family bases have NO generic form, so a float scaffold cannot be expressed
         // against them at all: the base would stay non-generic (over double) while the return type,
         // constructor and factory were rewritten to float, and the override no longer matches.
@@ -17876,6 +17900,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // different prefix cannot answer differently. Half a second is a dozen tokens.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 8000 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+                string apScalar = useFloat ? "float" : "double";
+                sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{apScalar}> CreateDistinctProbe(int[] shape, double level)");
+                sb.AppendLine($"        => AiDotNet.Tests.TextToSpeech.AudioPaLMFixture.Tones<{apScalar}>(shape[0] / 16000.0, 180.0 + level * 200.0, 470.0 + level * 300.0);");
             }
             else
             {
@@ -18341,13 +18368,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("        for (int i = 0; i < input.Length; i++)");
                 sb.AppendLine("            input[i] = (i & 1) == 0 ? float.MaxValue : -float.MaxValue;");
                 sb.AppendLine("        var output = network.Predict(input);");
-                sb.AppendLine("        bool anyPositive = false;");
+                // The state is amplitude-encoded, so only the input's direction reaches the circuit: the same signs at unit
+                // scale must give the same finite output, and a state that collapsed to zero would give the zero input's.
+                sb.AppendLine("        var unitInput = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape);");
+                sb.AppendLine("        for (int i = 0; i < unitInput.Length; i++) unitInput[i] = (i & 1) == 0 ? 1.0f : -1.0f;");
+                sb.AppendLine("        var unitOutput = network.Predict(unitInput);");
+                sb.AppendLine("        var zeroOutput = network.Predict(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape));");
+                sb.AppendLine("        Xunit.Assert.Equal(unitOutput.Length, output.Length);");
+                sb.AppendLine("        bool differsFromZeroState = false;");
                 sb.AppendLine("        for (int i = 0; i < output.Length; i++)");
                 sb.AppendLine("        {");
                 sb.AppendLine("            Xunit.Assert.True(IsFinite(output[i]));");
-                sb.AppendLine("            anyPositive |= output[i] > 0;");
+                sb.AppendLine("            Xunit.Assert.Equal(unitOutput[i], output[i], 5);");
+                sb.AppendLine("            differsFromZeroState |= System.Math.Abs(output[i] - zeroOutput[i]) > 1e-9;");
                 sb.AppendLine("        }");
-                sb.AppendLine("        Xunit.Assert.True(anyPositive);");
+                sb.AppendLine("        Xunit.Assert.True(differsFromZeroState);");
                 sb.AppendLine("    }");
                 sb.AppendLine();
 
@@ -19199,6 +19234,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override double TrainingLossReductionTolerance => 0.5;");
         }
 
+        // OneFormer's 32x32 fixture leaves one /32 encoder cell, so the mask is one class distribution for the whole image:
+        // on independent random pixels the cross-entropy cannot go below the class entropy, about ln(4) = 1.386, and the
+        // memorization probe asked for 1.3806.
+        if (family == TestFamily.Segmentation && model.ClassName == "OneFormer")
+        {
+            sb.AppendLine("    protected override int TargetTileSize => 32;");
+        }
+
         // RepViTSAM's ten-step AdamW start-up transient: MEASURED per-step loss on one training
         // sample (untrained 41.39). AMD runners fall smoothly (step 10: 0.24). Intel runners ran an
         // Intel-only table sigmoid, accurate to 2e-6 but numerically different, and Adam amplified
@@ -19827,6 +19870,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine();
                 sb.AppendLine("    protected override int OverfitStepBudget => 160;");
             }
+            if (model.ClassName == "CRAFT")
+            {
+                // The reference's 1e-4 fine-tunes a pretrained VGG16-BN; this fixture trains from random weights. The
+                // step budget and the H-mean floor are the shared ones.
+                sb.AppendLine();
+                sb.AppendLine("    protected override double? FromScratchLearningRate => 1e-3;");
+            }
         }
         if (family == TestFamily.ObjectDetection && model.HasOptionsOnlyConstructor)
         {
@@ -20258,7 +20308,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (testNames.Contains(baseName + "IntegrationTests")) return true;
         if (testNames.Contains(baseName + "UnitTests")) return true;
 
-        // Check if any test class name contains the model name at a word boundary
+        // Check if any test class name contains the model name at a word boundary.
+        // An all-uppercase acronym model name (e.g. FLIP, CLIP, SAM) embedded inside
+        // another identifier as a lowercase/title-case English word (e.g.
+        // SpatialTransformRotationFlipTests) is a coincidence, not a test of the acronym model.
+        // Require an exact-case match for all-uppercase model names when matching inside a longer
+        // test class name (exact "{Name}Tests" matches are already handled case-insensitively above).
+        var substringComparison = IsAllUpperAcronym(baseName)
+            ? System.StringComparison.Ordinal
+            : System.StringComparison.OrdinalIgnoreCase;
         foreach (var testName in testNames)
         {
             // A class cannot be its own test. Without this, a model whose name ends in "Test" is
@@ -20267,7 +20325,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             if (string.Equals(testName, baseName, System.StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            int idx = testName.IndexOf(baseName, System.StringComparison.OrdinalIgnoreCase);
+            int idx = testName.IndexOf(baseName, substringComparison);
             if (idx < 0) continue;
             int afterMatch = idx + baseName.Length;
 
@@ -20291,6 +20349,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
 
         return false;
+    }
+
+    private static bool IsAllUpperAcronym(string name)
+    {
+        bool hasLetter = false;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsLetter(c))
+            {
+                hasLetter = true;
+                if (!char.IsUpper(c))
+                    return false;
+            }
+        }
+
+        return hasLetter;
     }
 
     /// <summary>
@@ -23255,6 +23330,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimeLLM's generated fixture uses the public-options smoke scale
             // above; keep its input contract aligned with ContextLength=64.
             "TimeLLM" => 64,
+            // TEST's generated fixture uses ContextLength=64 and ForecastHorizon=16.
+            "TEST" => 64,
             // MOMENT's paper context is 512, but the generated test builds it at
             // CI-smoke scale (see the MOMENT constructor special-case in
             // EmitGeneratedTestClass): the ~385M-param Base default OOM-kills the
@@ -23377,6 +23454,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "GPT4TS" => "8",
             // TimeLLM's generated fixture uses ForecastHorizon=16.
             "TimeLLM" => "16",
+            "TEST" => "16",
             // MOMENT forecast head outputs [B, ForecastHorizon]. The generated test
             // builds it at CI-smoke scale (ForecastHorizon=16) to avoid the ~385M-param
             // Base default's OOM; keep OutputShape in lockstep with that reduced horizon.
@@ -24215,6 +24293,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (category == AlgorithmCategory.CausalDiscovery && testClassName == "NeuralGrangerAlgorithmTests")
         {
             sb.AppendLine("    protected override bool GuaranteesDAG => false;");
+        }
+
+        // CAM-UV orients an edge by testing which regression residual is independent of its predictors. With the default
+        // noise, a tenth of the signal, the reversed regression's residual is almost as independent as the true one at 200
+        // samples, so the orientation is not identifiable from the data. Disturbances as wide as the root's make it
+        // identifiable; the edges, coefficients and assertions are the shared ones.
+        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "CAMUVAlgorithmTests")
+        {
+            sb.AppendLine("    protected override double KnownStructureNoiseHalfWidth => 1.0;");
         }
 
         // IGCI (Janzing et al. 2012, Artificial Intelligence) is a BIVARIATE information-geometric

@@ -117,8 +117,21 @@ public partial class PointTransformerV3<T> : Common.SemanticSegmentationBase<T>
     /// <remarks>Read from the layer list, so it follows a deserialized or cloned model.</remarks>
     internal PointTransformerV3Encoder<T>? Encoder => _useNativeMode && Layers.Count > 0 ? Layers[0] as PointTransformerV3Encoder<T> : null;
 
-    /// <summary>The data-dependent serialization and pooling indices cannot be fused into a compiled plan.</summary>
-    protected override bool SupportsFusedCompiledTraining => false;
+    /// <inheritdoc />
+    /// <remarks>
+    /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's
+    /// shuffles, never from a weight. The encoder computes them before the step (<see
+    /// cref="PointTransformerV3Encoder{T}.StageTrainingStep"/>) and the compiled plan reads them as inputs.
+    /// </remarks>
+    private protected override bool StagesCompiledTrainingStep => true;
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
+        => Encoder?.StageForward(input);
 
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;

@@ -89,6 +89,10 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OMGSegNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -178,8 +182,15 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         };
 
     private Common.Mask2FormerNetworkConfiguration Configuration()
-        => (_options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels))
-            with { Classes = _numClasses, Queries = _options.NumQueries, LinearClassHead = false, InputProjectionBias = false };
+    {
+        var configuration = _options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels);
+        if (_options.ArchitectureScale is { } scale) configuration = configuration.Scaled(scale);
+        return configuration with { Classes = _numClasses, Queries = _options.NumQueries, LinearClassHead = false, InputProjectionBias = false };
+    }
+
+    /// <summary>The CLIP text-space width: the override, else the size's, narrowed by the architecture scale.</summary>
+    private int TextSpaceDim()
+        => _options.TextDimOverride ?? (_options.ArchitectureScale is { } scale ? scale.Narrow(TextDim(_options.ModelSize)) : TextDim(_options.ModelSize));
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -220,7 +231,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         if (_network is null) return base.CreateDefaultOptimizer();
         var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
         return PaperOptimizerFactory.VerifyHandBuilt(this,
-            _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+            _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
     }
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
@@ -280,19 +291,25 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         int seed = _options.Seed ?? 42;
-        _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), _options.TextDimOverride ?? TextDim(_options.ModelSize),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+        _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), TextSpaceDim(),
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed), supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
@@ -363,10 +380,11 @@ internal sealed class OMGSegNetwork<T>
     private readonly DenseLayer<T> _class2;
     private readonly DenseLayer<T> _class3;
 
-    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random)
+    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random,
+        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random, suppliedBackbone);
         if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

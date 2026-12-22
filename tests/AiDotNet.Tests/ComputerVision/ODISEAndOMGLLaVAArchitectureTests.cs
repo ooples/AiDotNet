@@ -1,10 +1,15 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Diffusion;
 using AiDotNet.ComputerVision.Segmentation.Panoptic;
 using AiDotNet.ComputerVision.Segmentation.Referring;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.Helpers;
 using Xunit;
@@ -110,7 +115,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
         using var model = new ODISESegmentation<double>(Architecture(32, 3), encoder, null, null, options);
         // The category head reads the encoder's (normalized) embeddings of the names.
         var expected = AiDotNet.ComputerVision.Segmentation.Common.TextEmbeddingClassifier.EncodeNormalized(encoder, options.ClassNames);
-        Assert.Equal(expected.ToArray(), model.Network!.ClassEmbeddings.ToArray());
+        Assert.Equal(expected.ToArray(), model.Heads!.ClassEmbeddings.ToArray());
         Assert.Equal(ODISENetwork<double>.ParameterCount(ODISESegmentation<double>.Configuration(options, 3, 3, 24)),
             (long)model.GetParameterCount());
         var output = model.Predict(Pattern(1, 3, 32, 32));
@@ -222,6 +227,180 @@ public class ODISEAndOMGLLaVAArchitectureTests
         Assert.NotEqual(before, after);
         Assert.NotEqual(projection, network.Projections[0].Conv1.GetParameters().ToArray());
         Assert.Equal(unet, network.UNetIn.GetParameters().ToArray());
+    }
+
+    private static ConvolutionalLayer<double> Conv(int channels, int stride)
+        => new(channels, 3, stride, 1, (IActivationFunction<double>)new IdentityActivation<double>());
+
+    private static ODISE<double> CustomODISE(CustomLayerRole role, params ILayer<double>[] layers)
+    {
+        var options = TinyPanopticODISE(3);
+        options.CustomLayerRole = role;
+        return new ODISE<double>(
+            new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+                taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3,
+                layers: layers.ToList()),
+            new DeterministicTextEncoder<double>(16), new DeterministicVisualEncoder<double>(16), options: options);
+    }
+
+    // One full-resolution map; a pyramid of three; the class scores themselves.
+    private static ODISE<double> CustomODISE(string layers) => layers switch
+    {
+        "one map" => CustomODISE(CustomLayerRole.Backbone, Conv(6, 1)),
+        "pyramid" => CustomODISE(CustomLayerRole.Backbone, Conv(4, 2), Conv(6, 2), Conv(8, 2)),
+        "whole network" => CustomODISE(CustomLayerRole.WholeNetwork, Conv(6, 1), Conv(3, 1)),
+        _ => throw new ArgumentOutOfRangeException(nameof(layers)),
+    };
+
+    [Fact]
+    public void ODISEOptions_CustomLayersReplaceTheBackboneByDefault()
+    {
+        Assert.Equal(CustomLayerRole.Backbone, new ODISEOptions().CustomLayerRole);
+        Assert.Equal(CustomLayerRole.WholeNetwork,
+            new ODISEOptions(new ODISEOptions { CustomLayerRole = CustomLayerRole.WholeNetwork }).CustomLayerRole);
+    }
+
+    [Fact]
+    public void SuppliedLayersBackbone_GivesEachStrideTheCoarsestMapThatIsFineEnough()
+    {
+        // 32x32 passes through 16x16 (4 channels), 8x8 (6) and 4x4 (8): stride 4 needs 8x8, the others at most 4x4.
+        var layers = new List<ILayer<double>> { Conv(4, 2), Conv(6, 2), Conv(8, 2) };
+        var backbone = new SuppliedLayersBackbone<double>(layers, 3, new Tensor<double>(new[] { 1, 3, 32, 32 }));
+        Assert.Equal(new[] { 6, 8, 8, 8 }, backbone.Channels);
+        var maps = backbone.Forward(Pattern(2, 3, 32, 32));
+        Assert.Equal(new[] { 8, 4, 2, 1 }, maps.Select(map => map.Shape[2]));
+        Assert.Equal(new[] { 6, 8, 8, 8 }, maps.Select(map => map.Shape[1]));
+
+        // A single map finer than every stride, and one coarser than most, each serve all four.
+        foreach (var only in new[] { Conv(5, 1), Conv(5, 16) })
+        {
+            var single = new SuppliedLayersBackbone<double>(new List<ILayer<double>> { only }, 1, new Tensor<double>(new[] { 1, 3, 32, 32 }));
+            Assert.Equal(new[] { 5, 5, 5, 5 }, single.Channels);
+            Assert.Equal(new[] { 8, 4, 2, 1 }, single.Forward(Pattern(1, 3, 32, 32)).Select(map => map.Shape[2]));
+        }
+    }
+
+    [Theory]
+    [InlineData("one map")]
+    [InlineData("pyramid")]
+    public void ODISEPanoptic_CustomBackbone_KeepsTheQueryDecoderAndTrains(string layers)
+    {
+        using var model = CustomODISE(layers);
+        Assert.Null(model.Network); // no diffusion model is built
+        var heads = model.Heads ?? throw new InvalidOperationException("ODISE built no decoder on the supplied backbone.");
+        var image = Pattern(1, 3, 32, 32);
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = (i / 32) < 16 ? 0 : 2;
+
+        var scores = model.Predict(image);
+        Assert.Equal(new[] { 1, 3, 32, 32 }, scores.Shape.ToArray());
+        var open = model.SegmentPanoptic(image, new[] { "sky" }, new[] { "car", "person", "dog" });
+        Assert.All(open.SemanticMap.ToArray(), v => Assert.InRange(v, -1, 3));
+
+        var supplied = model.Layers[0].GetParameters().ToArray();
+        var decoder = heads.PoolProjection.GetParameters().ToArray();
+        model.Train(image, target);
+        Assert.NotEqual(supplied, model.Layers[0].GetParameters().ToArray());
+        Assert.NotEqual(decoder, heads.PoolProjection.GetParameters().ToArray());
+        Assert.All(model.Predict(image).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+    }
+
+    [Fact]
+    public void ODISEPanoptic_CustomWholeNetwork_SegmentsFromItsClassScores()
+    {
+        using var model = CustomODISE("whole network");
+        Assert.Null(model.Heads);
+        Assert.Equal(2, model.Layers.Count);
+        var image = Pattern(1, 3, 32, 32);
+        var scores = model.Predict(image);
+        Assert.Equal(new[] { 1, 3, 32, 32 }, scores.Shape.ToArray());
+
+        var semantic = model.SegmentPanoptic(image).SemanticMap;
+        for (int i = 0; i < 32 * 32; i++)
+        {
+            int best = 0;
+            for (int c = 1; c < 3; c++)
+                if (scores[0, c, i / 32, i % 32] > scores[0, best, i / 32, i % 32]) best = c;
+            Assert.Equal(best, (int)semantic[i / 32, i % 32]);
+        }
+
+        Assert.Throws<NotSupportedException>(() => model.SegmentPanoptic(image, new[] { "sky" }, new[] { "car" }));
+
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = (i / 32) < 16 ? 0 : 2;
+        var before = model.Layers[0].GetParameters().ToArray();
+        model.Train(image, target);
+        Assert.NotEqual(before, model.Layers[0].GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData("one map")]
+    [InlineData("pyramid")]
+    [InlineData("whole network")]
+    public void ODISEPanoptic_CustomLayers_SurviveSerializationAndClone(string layers)
+    {
+        using var model = CustomODISE(layers);
+        var image = Pattern(1, 3, 32, 32);
+        var prediction = model.Predict(image).ToArray();
+
+        using var restored = CustomODISE(layers);
+        Assert.NotSame(model.Layers[0], restored.Layers[0]);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<ODISE<double>>(model.Clone());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
+        Assert.Equal(model.Heads is null, clone.Heads is null);
+
+        // The clone has its own layers: training it leaves the original as it was.
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        clone.Train(image, target);
+        Assert.NotEqual(prediction, clone.Predict(image).ToArray());
+        Assert.Equal(prediction, model.Predict(image).ToArray());
+    }
+
+    [Fact]
+    public void ODISEPanoptic_CustomLayersThatDoNotFitTheirRole_AreRejectedAtConstruction()
+    {
+        var flat = Assert.Throws<ArgumentException>(() => CustomODISE(CustomLayerRole.Backbone,
+            Conv(4, 2), new FlattenLayer<double>()));
+        Assert.Contains("[B, C, H, W]", flat.Message, StringComparison.Ordinal);
+
+        var pooled = Assert.Throws<ArgumentException>(() => new SuppliedLayersBackbone<double>(
+            new List<ILayer<double>> { Conv(4, 64) }, 1, new Tensor<double>(new[] { 1, 3, 64, 64 })));
+        Assert.Contains("no positions left", pooled.Message, StringComparison.Ordinal);
+
+        var channels = Assert.Throws<ArgumentException>(() => CustomODISE(CustomLayerRole.WholeNetwork, Conv(4, 1)));
+        Assert.Contains("[B, 3, H, W]", channels.Message, StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() => CustomODISE((CustomLayerRole)7, Conv(3, 1)));
+    }
+
+    [Fact]
+    public void ODISEPanoptic_TestWidthNetwork_SurvivesSerializationAndClone()
+    {
+        // A non-paper configuration (the test-width override): the saved state, the unconditional context among it, is
+        // sized for the network that was built, and a clone must rebuild that network rather than the paper's.
+        var architecture = Architecture(32, 3);
+        using var model = new ODISE<double>(architecture, new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: TinyPanopticODISE(3));
+        var network = model.Network ?? throw new InvalidOperationException("ODISE built no native network.");
+        var image = Pattern(1, 3, 32, 32);
+        var context = network.UnconditionalContext.ToArray();
+        var prediction = model.Predict(image).ToArray();
+
+        using var restored = new ODISE<double>(architecture, new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: TinyPanopticODISE(3));
+        restored.Deserialize(model.Serialize());
+        var restoredNetwork = restored.Network ?? throw new InvalidOperationException("The restored ODISE has no native network.");
+        Assert.Equal(context, restoredNetwork.UnconditionalContext.ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<ODISE<double>>(model.Clone());
+        var cloneNetwork = clone.Network ?? throw new InvalidOperationException("The cloned ODISE has no native network.");
+        Assert.Equal(model.GetParameterCount(), clone.GetParameterCount());
+        Assert.Equal(context, cloneNetwork.UnconditionalContext.ToArray());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
     }
 
     [Fact]

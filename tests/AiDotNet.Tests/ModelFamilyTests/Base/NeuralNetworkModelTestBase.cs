@@ -1321,17 +1321,24 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         PrepareForSupervisedTrainingInvariant(network, input);
 
+        // BatchNorm: keep an untrained copy, to re-measure the starting weights under the trained running
+        // statistics (see ContainsBatchNormalization). The statistics are re-estimated BEFORE training as well, as
+        // MoreData_ShouldNotDegrade does: a frozen BatchNorm (Open-Vocabulary SAM's CLIP tower, evaluation mode
+        // throughout) normalizes with its running statistics during training too, so recalibrating it only
+        // afterwards judged the trained head on features it never trained on. A BatchNorm in training mode
+        // normalizes with batch statistics, so the early recalibration does not alter its trajectory.
+        var batchNormBase = network as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        if (batchNormBase is not null && ContainsBatchNormalization(batchNormBase.LayersIncludingComponents()))
+            RecalibrateBatchNormalization(batchNormBase, input, target);
+        else
+            batchNormBase = null;
+
         // Measure initial loss (model's objective — MSE for most families, the model's own loss for
-        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss).
+        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss), after the recalibration above so
+        // the starting and trained losses are judged under the same statistics.
         var initialOutput = network.Predict(input);
         double initialLoss = MeasureLoss(network, input, initialOutput, target);
-
-        // BatchNorm: keep an untrained copy, to re-measure the starting weights under the trained running
-        // statistics (see ContainsBatchNormalization).
-        using var untrained = network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> nnBase
-            && ContainsBatchNormalization(nnBase.LayersIncludingComponents())
-                ? (INeuralNetworkModel<T>)network.Clone()
-                : null;
+        using var untrained = batchNormBase is not null ? (INeuralNetworkModel<T>)network.Clone() : null;
 
         int iterations = ResolveTrainedVersusUntrainedIterations(network, TrainingIterations * 3);
         for (int i = 0; i < iterations; i++)
@@ -4935,6 +4942,12 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             var shape = target.Shape.ToArray();
             int classAxis = ResolveCategoricalClassAxis(network, shape, out int numClasses);
 
+            // A fixture that supplies its own valid class distribution keeps it.
+            if (PreservesCategoricalTargets && classAxis >= 0 && IsAlreadyCategoricalDistribution(target, shape, classAxis, numClasses))
+            {
+                return target;
+            }
+
             var oneHot = new Tensor<T>(shape);
             if (classAxis < 0)
             {
@@ -4969,6 +4982,41 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             return oneHot;
         }
         return target;
+    }
+
+    /// <summary>
+    /// Whether a target the fixture already drew as a class distribution is trained on as it is, instead of being
+    /// replaced by independent per-position classes. See <c>SegmentationTestBase.TargetTileSize</c>.
+    /// </summary>
+    protected virtual bool PreservesCategoricalTargets => false;
+
+    private bool IsAlreadyCategoricalDistribution(Tensor<T> target, int[] shape, int classAxis, int numClasses)
+    {
+        if (numClasses <= 0 || target.Length == 0 || target.Length % numClasses != 0)
+            return false;
+
+        bool valid = true;
+        ForEachCategoricalPosition(
+            shape,
+            classAxis,
+            (baseOffset, classStride) =>
+            {
+                if (!valid) return;
+                double sum = 0.0;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    double v = ConvertToDouble(target[baseOffset + c * classStride]);
+                    if (double.IsNaN(v) || double.IsInfinity(v) || v < -1e-6)
+                    {
+                        valid = false;
+                        return;
+                    }
+                    sum += v;
+                }
+                if (System.Math.Abs(sum - 1.0) > 1e-4)
+                    valid = false;
+            });
+        return valid;
     }
 
     /// <summary>

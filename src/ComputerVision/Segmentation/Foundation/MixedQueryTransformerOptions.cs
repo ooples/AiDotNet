@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// cross-attention to scale across diverse datasets. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class MixedQueryTransformerOptions : PanopticSegmentationOptions
+public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public MixedQueryTransformerOptions()
@@ -36,6 +36,7 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         NumLearnableQueries = other.NumLearnableQueries;

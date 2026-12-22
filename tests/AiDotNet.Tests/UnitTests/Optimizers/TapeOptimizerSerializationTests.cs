@@ -331,6 +331,63 @@ public class TapeOptimizerSerializationTests
         Assert.True(anyChanged, "Cold-started tape state must update parameters on Step, not no-op.");
     }
 
+    private sealed class MomentumOfARelease : MomentumOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        private readonly bool _savesFlatState;
+
+        public MomentumOfARelease(bool savesFlatState)
+            : base(null, new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>()) => _savesFlatState = savesFlatState;
+
+        protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<double> state)
+        {
+            base.RegisterState(state);
+            if (_savesFlatState)
+                state.Declare("MomentumOptimizer._velocity", () => new Vector<double>(new[] { 7.0, 8.0, 9.0 }), _ => { });
+        }
+    }
+
+    private sealed class NadamOfARelease : NadamOptimizer<double, Tensor<double>, Tensor<double>>
+    {
+        private readonly bool _savesFlatState;
+
+        public NadamOfARelease(bool savesFlatState)
+            : base(null, new NadamOptimizerOptions<double, Tensor<double>, Tensor<double>>()) => _savesFlatState = savesFlatState;
+
+        protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<double> state)
+        {
+            base.RegisterState(state);
+            if (!_savesFlatState) return;
+            state.Declare("NadamOptimizer._m", () => new Vector<double>(new[] { 7.0, 8.0, 9.0 }), _ => { });
+            state.DeclareInt32("NadamOptimizer._t", () => 5, _ => { });
+        }
+    }
+
+    /// <summary>
+    /// Checkpoints of earlier releases also hold the state of the flat-vector update. They still load: that part is
+    /// ignored and the next step is the one the saved run would have taken. Momentum has no declared state left at all.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Deserialize_CheckpointWithFlatVectorState_IgnoresThatPart(bool nadam)
+    {
+        IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> Create(bool old) =>
+            nadam ? new NadamOfARelease(old) : new MomentumOfARelease(old);
+        var source = Create(old: true);
+        var parameters = CreateParameters();
+        Step(source, parameters, CreateFirstGradients(parameters));
+        byte[] checkpoint = source.Serialize();
+        var restored = Create(old: false);
+        var resumed = CloneParameters(parameters);
+
+        restored.Deserialize(checkpoint);
+
+        Assert.True(checkpoint.Length > restored.Serialize().Length);
+        Step(source, parameters, CreateSecondGradients(parameters));
+        Step(restored, resumed, CreateSecondGradients(resumed));
+        AssertParametersEqual(nadam ? "Nadam" : "Momentum", parameters, resumed);
+    }
+
     [Fact]
     public void Deserialize_CorruptExtensionTail_LeavesTheOptimizerStateUntouched()
     {

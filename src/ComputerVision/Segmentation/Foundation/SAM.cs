@@ -279,15 +279,8 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        return new[] { SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) => training.Objective(image, mask, _trainingRandom)) };
+        return new[] { training.Declare(input, expectedOutput, _trainingRandom) };
     }
-
-    /// <summary>
-    /// The interactive objective draws each step's prompts on the host (the prompt kind, the rounds without a new point)
-    /// and samples corrective points from the step's own predictions, which a compiled training plan would replay as
-    /// constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
     /// <remarks>Adds the prompt encoder's Fourier matrix, which is not a layer parameter.</remarks>
