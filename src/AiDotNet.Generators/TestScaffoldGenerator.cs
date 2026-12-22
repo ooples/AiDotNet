@@ -23271,9 +23271,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // ForecastHorizon=96.
             "MOIRAI" => "1, 96, 1",
 
-            // LagLlama distribution head outputs 3 params per forecast step
-            // (student-t mu, sigma, nu). ForecastHorizon=24.
-            "LagLlama" => "24, 3",
+            // LagLlama predicts the mean of its distribution. ForecastHorizon=24.
+            "LagLlama" => "1, 24",
 
             // Kronos emits forecastHorizon * numCandlestickFeatures (OHLCV=5).
             // ForecastHorizon=96, numFeatures=5 → flat 480.

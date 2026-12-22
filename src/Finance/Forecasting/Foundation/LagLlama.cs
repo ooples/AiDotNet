@@ -164,7 +164,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     #region Shared Fields
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
+    /// <summary>Whether the caller passed a loss, which is then added to the likelihood.</summary>
+    private readonly bool _hasCustomLoss;
     private readonly LagLlamaOptions<T> _options;
 
     private int _contextLength;
@@ -174,13 +175,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     private int _numHeads;
     private int _intermediateSize;
 
-    // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
-    // Lag-Llama's RMSNorm blocks are scale-invariant, so without restoring the
-    // input level the predicted location (mu) ignores the input's magnitude.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
     private int[] _lagIndices;
     private double _dropout;
     private string _distributionOutput;
@@ -276,7 +270,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _hasCustomLoss = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -323,7 +317,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _hasCustomLoss = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -369,7 +363,9 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                 _contextLength, _forecastHorizon, 1,
                 _lagIndices.Length, _hiddenDimension, _numLayers, _numHeads,
                 _intermediateSize, _dropout));
-
+            // The default head has three outputs per step; a normal distribution has no degrees of freedom.
+            if (IsNormal)
+                Layers[Layers.Count - 1] = new FeedForwardLayer<T>(_forecastHorizon * ParametersPerStep, (IActivationFunction<T>?)null);
             ExtractLayerReferences();
         }
     }
@@ -463,28 +459,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
-        // Validate distribution output - ExtractPointPredictions assumes 3 params per step (mu/sigma/nu)
-        // for StudentT distribution. Other distributions require matching param count.
         var validDistributions = new[] { "StudentT", "Normal" };
         if (!string.IsNullOrEmpty(options.DistributionOutput) &&
             !validDistributions.Contains(options.DistributionOutput, StringComparer.OrdinalIgnoreCase))
         {
             errors.Add($"DistributionOutput must be one of: {string.Join(", ", validDistributions)}. Got: {options.DistributionOutput}");
-        }
-
-        // For StudentT (default), output should be 3 * ForecastHorizon (mu, sigma, nu per step)
-        // For Normal, output should be 2 * ForecastHorizon (mu, sigma per step)
-        // This validation ensures ExtractPointPredictions indexing is correct
-        if (string.IsNullOrEmpty(options.DistributionOutput) ||
-            string.Equals(options.DistributionOutput, "StudentT", StringComparison.OrdinalIgnoreCase))
-        {
-            // StudentT expected - requires 3 params per step (handled by default)
-        }
-        else if (string.Equals(options.DistributionOutput, "Normal", StringComparison.OrdinalIgnoreCase))
-        {
-            // Normal distribution - note: ExtractPointPredictions uses stride of 3,
-            // so Normal would need separate handling or stride adjustment
-            errors.Add("DistributionOutput 'Normal' requires 2 params per step but ExtractPointPredictions assumes 3 (StudentT). Use StudentT or adjust model output.");
         }
 
         if (errors.Count > 0)
@@ -499,61 +478,50 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     public override bool SupportsTraining => _useNativeMode;
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the LagLlama model, Predict produces predictions from input data. This is the main inference step of the LagLlama architecture.
-    /// </para>
-    /// </remarks>
-    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
-    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
+    /// <remarks>The mean of the predicted distribution, [batch, horizon].</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => _useNativeMode ? PredictEachRow(input, PredictSeries) : ForecastOnnx(input);
+        => _useNativeMode ? InInferenceMode(() => PointForecast(input)) : ForecastOnnx(input);
 
-    private Tensor<T> PredictSeries(Tensor<T> input)
+    /// <summary>The mean of the predicted distribution, its location, in the input's scale: [batch, horizon].</summary>
+    private Tensor<T> PointForecast(Tensor<T> input)
     {
-        // Extract mu (point prediction) so Predict's output shape matches
-        // ForwardNativeForTraining — that override slices mu tape-aware via
-        // TensorSliceAxis, and the test harness pairs Train(input, Predict(input))
-        // for loss, so both paths need the same [..., horizon] contract. Raw
-        // distribution params [1, horizon, 3] would break the loss with
-        // "Tensor shapes must match. Got [1, 8] and [1, 8, 12]".
-        var distributionParams = InInferenceMode(() => ForecastNative(input));
-        int paramsAxis = distributionParams.Rank - 1;
-        var mu = Engine.TensorSliceAxis(distributionParams, axis: paramsAxis, index: 0);
-        // RevIN reverse: restore mu to the input's per-instance level/scale.
-        return DenormalizeForecast(mu);
+        PredictDistribution(input, out var location, out _, out _);
+        return location;
     }
 
-    /// <summary>
-    /// Training-mode forward pass. Calls <c>Forward</c> directly (keeping
-    /// training mode on for dropout / attention-mask randomness) and
-    /// extracts the mu parameter using the tape-aware
-    /// <c>Engine.TensorSliceAxis</c> instead of the
-    /// <c>.Data.Span</c>-based <c>ExtractPointPredictions</c>.
-    /// </summary>
+    /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// The default <see cref="FinancialModelBase{T}.ForwardNativeForTraining"/>
-    /// would call <see cref="Forecast"/>, which on this model runs in
-    /// inference mode through <c>ForecastNative</c> and then
-    /// extracts mu via <c>distributionParams.Data.Span[…]</c> — a raw
-    /// memory copy that's invisible to the gradient tape. With that path,
-    /// gradients never reach <c>_distributionHead</c> or the transformer
-    /// stack. Overriding here keeps training mode on and slices mu with
-    /// a tape-tracked op so the head actually learns.
-    /// </para>
+    /// The mean forecast in training mode. Training itself maximizes the likelihood (<see cref="DefineTrainingObjectives"/>).
     /// </remarks>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => PointForecast(input);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The published loss: the negative log-likelihood of the target under the predicted distribution, averaged. A loss
+    /// passed to the constructor is added, on the mean forecast.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        var distributionParams = Forward(input);
-        // mu is the first parameter per forecast step. The params axis is
-        // always the last one — rank-2 for a single forecast window,
-        // rank-3 once a batch dim is present. Slicing at that axis with
-        // index 0 yields the [..., horizon] tensor the loss expects.
-        int paramsAxis = distributionParams.Rank - 1;
-        var mu = Engine.TensorSliceAxis(distributionParams, axis: paramsAxis, index: 0);
-        // RevIN reverse on mu so training targets the input-scale location.
-        return DenormalizeForecast(mu);
+        // A target of another shape gets the standard step and its error.
+        if (!_useNativeMode || target.Length != SeriesCount(input) * _forecastHorizon) return null;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1])) { Optimizer = _optimizer }
+        };
+    }
+
+    private Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        PredictDistribution(input, out var location, out var scale, out var degreesOfFreedom);
+        var actual = Engine.Reshape(target, new[] { location.Shape[0], _forecastHorizon });
+        var logDensity = degreesOfFreedom is null
+            ? ForecastQuantiles<T>.NormalLogDensity(actual, location, scale)
+            : ForecastQuantiles<T>.StudentTLogDensity(actual, degreesOfFreedom, location, scale);
+        var loss = Engine.TensorNegate(Engine.ReduceMean(logDensity, new[] { 0, 1 }, keepDims: false));
+        if (!_hasCustomLoss) return loss;
+
+        var custom = LossFunction.ComputeTapeLoss(location, actual);
+        return Engine.TensorAdd(custom, Engine.Reshape(loss, custom._shape));
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -612,27 +580,31 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the LagLlama model, Forecast produces predictions from input data. This is the main inference step of the LagLlama architecture.
-    /// </para>
+    /// The mean forecast is [batch, horizon]. Quantiles are [batch, horizon, levels], computed from the predicted
+    /// distribution's inverse, for any level between 0 and 1.
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
-        // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
-            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+        if (quantiles is not { Length: > 0 }) return PointForecast(historicalData);
 
-        var output = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
-
-        // If quantiles requested, sample from distribution
-        if (quantiles is not null && quantiles.Length > 0)
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        PredictDistribution(historicalData, out var location, out var scale, out var degreesOfFreedom);
+        int batch = location.Shape[0];
+        int entries = batch * _forecastHorizon;
+        var df = degreesOfFreedom?.Cast<double>().ToArray();
+        var standard = new double[entries * quantiles.Length];
+        for (int i = 0; i < standard.Length; i++)
         {
-            return SampleQuantiles(output, quantiles);
+            double level = quantiles[i % quantiles.Length];
+            standard[i] = df is null
+                ? StatisticalSpecialFunctions.InverseNormal(level)
+                : StatisticalSpecialFunctions.InverseStudentT(level, df[i / quantiles.Length]);
         }
 
-        // Return point predictions (mean of distribution)
-        return ExtractPointPredictions(output);
+        var deviations = new Tensor<double>(new[] { batch, _forecastHorizon, quantiles.Length }, new Vector<double>(standard)).Cast<T>();
+        var perStep = new[] { batch, _forecastHorizon, 1 };
+        return Engine.TensorAdd(
+            Engine.TensorMultiply(deviations, Engine.Reshape(scale, perStep)), Engine.Reshape(location, perStep));
     }
 
     /// <inheritdoc/>
@@ -687,67 +659,36 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the LagLlama model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the LagLlama architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
+    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input) => NormalizeInstanceReversibly(input, out _, out _);
+
+    /// <summary>The number of series: one for [L] and [L, 1], otherwise the leading dimension.</summary>
+    private static int SeriesCount(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && input.Shape[1] == 1) ? 1 : input.Shape[0];
 
     /// <summary>
-    /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the
-    /// predicted location (mu) so the point forecast is on the input's original scale.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
-            return forecast;
-
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
-
-    /// <summary>
-    /// Builds Lag-Llama's lag-feature representation (Rasul et al. 2024 §3.1): for
-    /// each time step t the feature vector is [x_t, x_{t-lag_1}, …, x_{t-lag_L}],
-    /// zero-padded where a lag reaches before the start of the series. Produces a
-    /// rank-3 [1, contextLength, 1 + numLags] tensor for the per-token embedding.
-    /// The input is a constant leaf (already RevIN-normalized), so the manual fill
-    /// does not break the tape — the embedding records its own weight gradients.
+    /// Lag-feature tokens: [batch, L] to [batch, L, 1 + lags]. Each step holds its own value and the values
+    /// <see cref="LagIndices"/> steps before it, zero before the start of the series.
     /// </summary>
     private Tensor<T> BuildLagFeatures(Tensor<T> series)
     {
-        int ctx = series.Length;
-        int numLags = _lagIndices.Length;
-        int featDim = 1 + numLags;
-        var result = new Tensor<T>(new[] { 1, ctx, featDim });
-        var span = result.Data.Span;
-        for (int t = 0; t < ctx; t++)
+        int batch = series.Shape[0];
+        int length = series.Shape[1];
+        var columns = new Tensor<T>[1 + _lagIndices.Length];
+        var column = new[] { batch, length, 1 };
+        columns[0] = Engine.Reshape(series, column);
+        for (int l = 0; l < _lagIndices.Length; l++)
         {
-            int baseIdx = t * featDim;
-            span[baseIdx] = series[t];
-            for (int l = 0; l < numLags; l++)
-            {
-                int src = t - _lagIndices[l];
-                span[baseIdx + 1 + l] = src >= 0 ? series[src] : NumOps.Zero;
-            }
+            int lag = Math.Min(_lagIndices[l], length);
+            var lagged = lag == 0
+                ? series
+                : lag == length
+                    ? new Tensor<T>(new[] { batch, length })
+                    : Engine.TensorConcatenate(
+                        new[] { new Tensor<T>(new[] { batch, lag }), Engine.TensorNarrow(series, 1, 0, length - lag) }, 1);
+            columns[l + 1] = Engine.Reshape(lagged, column);
         }
-        return result;
+
+        return Engine.TensorConcatenate(columns, 2);
     }
 
     /// <inheritdoc/>
@@ -776,41 +717,51 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     #region Forward/Backward Pass
 
+    private bool IsNormal => string.Equals(_distributionOutput, "Normal", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Head outputs per step: location, scale and, for a Student-t distribution, degrees of freedom.</summary>
+    private int ParametersPerStep => IsNormal ? 2 : 3;
+
     /// <summary>
-    /// Performs the forward pass through Lag-Llama.
+    /// The predicted distribution of every step, [batch, horizon] each, in the input's scale. As published, the scale is a
+    /// softplus and the degrees of freedom are 2 plus a softplus; they are null for a normal distribution.
     /// </summary>
-    /// <param name="input">Input tensor with lag features.</param>
-    /// <returns>Output tensor with distribution parameters.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Lag-Llama forward pass:
-    ///
-    /// <b>Step 1: Lag Feature Processing</b>
-    /// - Input includes current values and lagged values
-    /// - Embedded into hidden dimension
-    ///
-    /// <b>Step 2: Transformer Processing</b>
-    /// - Multiple Llama-style blocks
-    /// - Each block: RMSNorm → Attention → RMSNorm → FFN
-    /// - Causal attention (only look at past)
-    ///
-    /// <b>Step 3: Distribution Output</b>
-    /// - Final norm
-    /// - Project to distribution parameters
-    /// - For Student-t: outputs [mu, sigma, nu] for each forecast step
-    /// </para>
-    /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private void PredictDistribution(
+        Tensor<T> input, out Tensor<T> location, out Tensor<T> scale, out Tensor<T>? degreesOfFreedom)
     {
-        if (!_useNativeMode)
-            return ForecastOnnx(input);
+        Vector<T>? mean = null, deviation = null;
+        Tensor<T> output;
+        if (_useNativeMode)
+        {
+            int series = SeriesCount(input);
+            var flat = Engine.Reshape(input, new[] { series, input.Length / series });
+            output = Forward(NormalizeInstanceReversibly(flat, out mean, out deviation));
+        }
+        else
+        {
+            output = ForecastOnnx(input);
+        }
 
-        // RevIN forward: normalize so the RMSNorm-based blocks see a zero-mean
-        // unit-std series; mu is restored to the input scale after slicing.
-        var normalized = ApplyInstanceNormalization(input);
+        int perSeries = _forecastHorizon * ParametersPerStep;
+        if (output.Length == 0 || output.Length % perSeries != 0)
+            throw new InvalidOperationException(
+                $"LagLlama's distribution head produced {output.Length} values; expected {_forecastHorizon} x {ParametersPerStep} per series.");
+        int batch = output.Length / perSeries;
+        var parameters = Engine.Reshape(output, new[] { batch, _forecastHorizon, ParametersPerStep });
+        Tensor<T> Parameter(int index)
+            => Engine.Reshape(Engine.TensorNarrow(parameters, 2, index, 1), new[] { batch, _forecastHorizon });
 
-        // Lag-feature tokenization: [contextLength] → [1, contextLength, 1+numLags].
-        // The embedding then projects each per-step lag vector to the model width.
+        location = Parameter(0);
+        scale = ForecastQuantiles<T>.PositiveScale(Parameter(1));
+        degreesOfFreedom = IsNormal ? null : ForecastQuantiles<T>.DegreesOfFreedom(Parameter(2));
+        if (mean is null || deviation is null) return;
+        location = DenormalizeInstance(location, mean, deviation);
+        scale = DenormalizeInstance(scale, new Vector<T>(batch), deviation);
+    }
+
+    /// <summary>The network on normalized [batch, L] series: the raw head output.</summary>
+    private Tensor<T> Forward(Tensor<T> normalized)
+    {
         var current = BuildLagFeatures(normalized);
 
         // Input embedding
@@ -833,14 +784,9 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (current.Rank == 3)
             current = Engine.ReduceMean(current, new[] { 1 }, keepDims: false);
 
-        // Distribution output head → [1, forecastHorizon * 3]
+        // Distribution output head → [batch, forecastHorizon * parameters]
         if (_distributionHead is not null)
             current = _distributionHead.Forward(current);
-
-        // Reshape to [1, forecastHorizon, 3] (mu, sigma, nu per step) so Predict /
-        // training can slice the location parameter on the last axis.
-        if (current.Rank == 2 && current.Shape[1] == _forecastHorizon * 3)
-            current = Engine.Reshape(current, new[] { current.Shape[0], _forecastHorizon, 3 });
 
         return current;
     }
@@ -858,7 +804,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             return base.GetNamedLayerActivations(input);
 
         var activations = new Dictionary<string, Tensor<T>>();
-        var current = BuildLagFeatures(ApplyInstanceNormalization(input));
+        int series = SeriesCount(input);
+        var current = BuildLagFeatures(ApplyInstanceNormalization(Engine.Reshape(input, new[] { series, input.Length / series })));
         for (int i = 0; i < Layers.Count; i++)
         {
             current = Layers[i].Forward(current);
@@ -870,21 +817,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     #endregion
 
     #region Inference Methods
-
-    /// <summary>
-    /// Performs native mode forecasting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Uses the neural network layers to produce probabilistic forecasts.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ForecastNative(Tensor<T> input)
-    {
-        // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
-        // and a training forward that reaches it must keep dropout and batch normalization in training mode.
-        return Forward(input);
-    }
 
     /// <summary>
     /// Performs ONNX mode forecasting.
@@ -919,217 +851,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, (int)outputTensor.Length), outputData.AsSpan(0, (int)outputTensor.Length));
 
         return new Tensor<T>(outputShape, new Vector<T>(outputData));
-    }
-
-    #endregion
-
-    #region Distribution Processing
-
-    /// <summary>
-    /// Extracts point predictions (means) from distribution parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The model outputs distribution parameters.
-    /// For point predictions, we extract the mean (mu) parameter.
-    /// For Student-t: output is [mu1, sigma1, nu1, mu2, sigma2, nu2, ...]
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ExtractPointPredictions(Tensor<T> distributionParams)
-    {
-        // Output format: [mu, sigma, nu] repeated for each forecast step (3 params per step)
-        // Extract just the mu values (every 3rd value starting at index 0)
-        // Preserve batch dimension if present to avoid downstream misindexing
-
-        int paramsPerStep = 3; // mu, sigma, nu for StudentT
-        int rank = distributionParams.Shape.Length;
-        int batchSize;
-        int totalParams;
-
-        if (rank == 1)
-        {
-            // 1D: [totalParams] - single sample, no batch dimension
-            batchSize = 1;
-            totalParams = distributionParams.Shape[0];
-        }
-        else if (rank == 2)
-        {
-            // 2D: [batchSize, totalParams] - batched distribution params
-            batchSize = distributionParams.Shape[0];
-            totalParams = distributionParams.Shape[1];
-        }
-        else if (rank == 3)
-        {
-            // 3D: [batchSize, forecastHorizon, paramsPerStep]
-            batchSize = distributionParams.Shape[0];
-            // In this case, mu is at index 0 of the last dimension
-            var result3D = new Tensor<T>(new[] { batchSize, _forecastHorizon });
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int i = 0; i < _forecastHorizon && i < distributionParams.Shape[1]; i++)
-                {
-                    int srcIdx = b * distributionParams.Shape[1] * distributionParams.Shape[2] + i * distributionParams.Shape[2];
-                    result3D.Data.Span[b * _forecastHorizon + i] = distributionParams.Data.Span[srcIdx];
-                }
-            }
-            return result3D;
-        }
-        else
-        {
-            // Fallback for other ranks - treat as 1D
-            batchSize = 1;
-            totalParams = distributionParams.Length;
-        }
-
-        // For 1D/2D cases: extract mu values with batch preservation
-        var result = new Tensor<T>(batchSize == 1 ? new[] { _forecastHorizon } : new[] { batchSize, _forecastHorizon });
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            int batchOffset = b * (paramsPerStep * _forecastHorizon);
-            for (int i = 0; i < _forecastHorizon; i++)
-            {
-                int srcIdx = batchOffset + i * paramsPerStep; // mu is at positions 0, 3, 6, ...
-                int dstIdx = b * _forecastHorizon + i;
-                if (srcIdx < distributionParams.Length && dstIdx < result.Length)
-                {
-                    result.Data.Span[dstIdx] = distributionParams.Data.Span[srcIdx];
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Samples quantiles from the predicted distribution.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Given distribution parameters and desired quantiles,
-    /// compute the values at those quantiles. For example, quantile 0.5 gives the median,
-    /// and [0.1, 0.9] gives a 80% prediction interval.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> SampleQuantiles(Tensor<T> distributionParams, double[] quantiles)
-    {
-        // Determine batch size from distribution parameters
-        int paramsPerStep = 3; // mu, sigma, nu for Student-t (or mu, sigma for Normal)
-        int totalParams = distributionParams.Length;
-        int expectedParamsPerBatch = paramsPerStep * _forecastHorizon;
-        int batchSize = Math.Max(1, totalParams / expectedParamsPerBatch);
-
-        // Create batch-aware result tensor
-        var result = new Tensor<T>(batchSize == 1
-            ? new[] { _forecastHorizon, quantiles.Length }
-            : new[] { batchSize, _forecastHorizon, quantiles.Length });
-
-        var pointPreds = ExtractPointPredictions(distributionParams);
-
-        bool isStudentT = string.IsNullOrEmpty(_distributionOutput) ||
-                          string.Equals(_distributionOutput, "StudentT", StringComparison.OrdinalIgnoreCase);
-        bool isNormal = string.Equals(_distributionOutput, "Normal", StringComparison.OrdinalIgnoreCase);
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            int batchOffset = b * expectedParamsPerBatch;
-            int pointBatchOffset = b * _forecastHorizon;
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                double quantile = quantiles[q];
-
-                for (int i = 0; i < _forecastHorizon; i++)
-                {
-                    // Extract mu (mean) for this step
-                    int muIdx = pointBatchOffset + i;
-                    T mu = muIdx < pointPreds.Length ? pointPreds.Data.Span[muIdx] : NumOps.Zero;
-
-                    // Extract sigma (scale) for this step (index 1 in each 3-param group)
-                    int sigmaIdx = batchOffset + i * paramsPerStep + 1;
-                    T sigma = sigmaIdx < distributionParams.Length
-                        ? distributionParams.Data.Span[sigmaIdx]
-                        : NumOps.FromDouble(1.0);
-
-                double adjustmentFactor;
-
-                if (isStudentT)
-                {
-                    // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
-                    int nuIdx = batchOffset + i * paramsPerStep + 2;
-                    double nu = nuIdx < distributionParams.Length
-                        ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
-                        : 3.0; // Default nu = 3 for heavy tails
-
-                    // Student-t quantile: use approximation based on normal with tail adjustment
-                    // For large nu, Student-t approaches Normal; for small nu, tails are heavier
-                    if (nu <= 2.0)
-                    {
-                        // Very heavy tails - variance is undefined, use normal approximation
-                        adjustmentFactor = ApproximateInverseNormal(quantile);
-                    }
-                    else
-                    {
-                        // Approximate Student-t quantile using scaled normal
-                        // t_q ≈ z_q * sqrt(nu / (nu - 2)) for moderate nu
-                        double zScore = ApproximateInverseNormal(quantile);
-                        double tailScale = Math.Sqrt(nu / (nu - 2));
-                        adjustmentFactor = zScore * tailScale;
-                    }
-                }
-                else if (isNormal)
-                {
-                    // Normal distribution: use standard inverse normal (z-score)
-                    adjustmentFactor = ApproximateInverseNormal(quantile);
-                }
-                else
-                {
-                    // Unsupported distribution - throw clear error
-                    throw new NotSupportedException(
-                        $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
-                        $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
-                        $"is expected at index 2 of each 3-param group in distributionParams.");
-                }
-
-                    // quantile_value = mu + adjustment * sigma
-                    T adjustment = NumOps.Multiply(sigma, NumOps.FromDouble(adjustmentFactor));
-
-                    // Batch-aware output index
-                    int outIdx = batchSize == 1
-                        ? i * quantiles.Length + q
-                        : b * _forecastHorizon * quantiles.Length + i * quantiles.Length + q;
-                    if (outIdx < result.Length)
-                        result.Data.Span[outIdx] = NumOps.Add(mu, adjustment);
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Approximates the inverse standard normal CDF.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Converts a probability (like 0.95) to a z-score (like 1.645).
-    /// This is a simplified approximation; full implementation would use proper quantile function.
-    /// </para>
-    /// </remarks>
-    private static double ApproximateInverseNormal(double p)
-    {
-        // Rational approximation for inverse normal (Abramowitz and Stegun)
-        if (p <= 0) return double.NegativeInfinity;
-        if (p >= 1) return double.PositiveInfinity;
-        if (p == 0.5) return 0;
-
-        double t = p < 0.5 ? Math.Sqrt(-2 * Math.Log(p)) : Math.Sqrt(-2 * Math.Log(1 - p));
-        double c0 = 2.515517, c1 = 0.802853, c2 = 0.010328;
-        double d1 = 1.432788, d2 = 0.189269, d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return p < 0.5 ? -z : z;
     }
 
     #endregion
