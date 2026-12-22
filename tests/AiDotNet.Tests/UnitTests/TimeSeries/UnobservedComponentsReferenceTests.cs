@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
 using Xunit;
@@ -62,6 +63,38 @@ public class UnobservedComponentsReferenceTests
         {
             Assert.Equal(expected[h], forecast[h], 1e-8);
         }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void One_step_predictions_step_over_missing_values_as_statsmodels()
+    {
+        // statsmodels 0.15.0, UnobservedComponents(y, level='local linear trend', seasonal=12, use_exact_diffuse=True)
+        // .smooth([1, 2, 50, 16]) on 1949-1953 of the same series with three months missing: fittedvalues,
+        // level.smoothed, forecast(3) and filter_results.nobs_diffuse.
+        double[] y = AiDotNet.Tests.ModelFamilyTests.Base.TimeSeriesReferenceFixture.Get(
+            "statsmodels.tsa.statespace.structural.UnobservedComponents(level='local linear trend', seasonal=12)").Train.Take(60).ToArray();
+        y[5] = y[30] = y[31] = double.NaN;
+        var structure = new StructuralTimeSeriesLikelihood.Structure(12, false, 0.0, 0.0);
+        double[] parameters = { 1.0, 2.0, 50.0, 16.0 };
+        var predictions = new double[60];
+
+        StructuralTimeSeriesLikelihood.Filter(structure, parameters, y, predictions, out double[] state, out _, out int startUp);
+        double[] forecast = StructuralTimeSeriesLikelihood.Forecast(structure, parameters, state, 3);
+        double[][] smoothed = StructuralTimeSeriesLikelihood.Smooth(structure, parameters, y, 1e9);
+
+        Assert.Equal(18, startUp);
+        double[] actual = new[] { 20, 31, 32, 45, 59 }.Select(t => predictions[t]).Concat(forecast).ToArray();
+        double[] expected =
+        {
+            164.16615362018902, 195.82344848153787, 183.49846500772318, 187.27488708128632, 192.7543572754615,
+            193.95837689305594, 185.80029833550546, 210.43803307161193,
+        };
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-8);
+        // The smoother starts from a large variance instead of an unknown level.
+        double[] level = { 121.13095483071166, 167.9910745505638, 170.3429547006571, 189.13939875064435 };
+        int[] times = { 5, 30, 31, 40 };
+        for (int i = 0; i < level.Length; i++) Assert.Equal(level[i], smoothed[times[i]][0], 1e-4);
     }
 
     [Fact]

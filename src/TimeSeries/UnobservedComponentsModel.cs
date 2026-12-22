@@ -249,6 +249,13 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     [FittedParameter]
     private Vector<T> _parameters = Vector<T>.Empty();
 
+    // The number of training values it took to determine the starting level, slope and pattern.
+    private int _startUpRows;
+
+    // The prediction of every training value from the values before it; rebuilt when the parameters change.
+    [Scratch]
+    private double[]? _oneStep;
+
     /// <summary>
     /// Creates a new Unobserved Components Model with the specified options.
     /// </summary>
@@ -269,7 +276,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     public UnobservedComponentsModel(UnobservedComponentsOptions<T, TInput, TOutput>? options = null)
         : base(options ?? new UnobservedComponentsOptions<T, TInput, TOutput>())
     {
-        _ucOptions = options ?? new UnobservedComponentsOptions<T, TInput, TOutput>();
+        _ucOptions = (UnobservedComponentsOptions<T, TInput, TOutput>)Options;
 
         // Initialize model components
         _trend = new Vector<T>(_ucOptions.MaxIterations);
@@ -512,32 +519,53 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     /// but it's useful for many types of time series data.
     /// </remarks>
     internal Vector<T> HodrickPrescottFilter(Vector<T> data, double lambda)
-    {
-        var engine = AiDotNetEngine.Current;
-        int n = data.Length;
+        => ArimaEstimation.ToVector<T>(HodrickPrescottTrend(ArimaEstimation.ToDoubles(data), lambda));
 
-        // Hodrick & Prescott (1997), statsmodels hpfilter: the trend solves (I + lambda D'D) trend = data, with D the
-        // (n - 2) x n second-difference operator (rows [1, -2, 1]). Its rows near the ends differ from the interior
-        // [lambda, -4 lambda, 1 + 6 lambda, -4 lambda, lambda].
-        var identity = Tensor<T>.FromMatrix(Matrix<T>.CreateIdentity(n));
-        Tensor<T> system = identity;
-        if (n > 2)
+    // Hodrick & Prescott (1997), statsmodels hpfilter: the trend solves (I + lambda D'D) trend = data, with D the
+    // (n - 2) x n second-difference operator (rows [1, -2, 1]). The system is symmetric, positive definite and has two
+    // bands below its diagonal, so its LDL' factor does too and the solution takes a few operations per value.
+    private static double[] HodrickPrescottTrend(double[] data, double lambda)
+    {
+        int n = data.Length;
+        double[] diagonal = new double[n], first = new double[n], second = new double[n];
+        for (int i = 0; i < n; i++) diagonal[i] = 1.0;
+        for (int row = 0; row + 2 < n; row++)
         {
-            int rows = n - 2;
-            var secondDifference = engine.TensorAdd(
-                engine.TensorSubtract(
-                    engine.TensorSlice(identity, new[] { 0, 0 }, new[] { rows, n }),
-                    engine.TensorMultiplyScalar(engine.TensorSlice(identity, new[] { 1, 0 }, new[] { rows, n }), NumOps.FromDouble(2.0))),
-                engine.TensorSlice(identity, new[] { 2, 0 }, new[] { rows, n }));
-            system = engine.TensorAdd(identity, engine.TensorMultiplyScalar(
-                engine.TensorMatMul(engine.TensorTranspose(secondDifference), secondDifference), NumOps.FromDouble(lambda)));
+            diagonal[row] += lambda;
+            diagonal[row + 1] += 4.0 * lambda;
+            diagonal[row + 2] += lambda;
+            first[row + 1] -= 2.0 * lambda;
+            first[row + 2] -= 2.0 * lambda;
+            second[row + 2] += lambda;
         }
 
-        Matrix<T> A = HeapMatrix(system);
+        // first[i] and second[i] are the entries (i, i - 1) and (i, i - 2), of the system and then of its factor.
+        var trend = (double[])data.Clone();
+        for (int i = 0; i < n; i++)
+        {
+            double far = i >= 2 ? second[i] / diagonal[i - 2] : 0.0;
+            double near = i >= 1 ? (first[i] - (i >= 2 ? second[i] * first[i - 1] : 0.0)) / diagonal[i - 1] : 0.0;
+            if (i >= 2)
+            {
+                diagonal[i] -= far * far * diagonal[i - 2];
+                trend[i] -= far * trend[i - 2];
+            }
 
-        // Solve the system A * trend = data
-        var decomposition = _ucOptions.Decomposition ?? new LuDecomposition<T>(A);
-        Vector<T> trend = MatrixSolutionHelper.SolveLinearSystem(data, decomposition);
+            if (i >= 1)
+            {
+                diagonal[i] -= near * near * diagonal[i - 1];
+                trend[i] -= near * trend[i - 1];
+            }
+
+            (first[i], second[i]) = (near, far);
+        }
+
+        for (int i = n - 1; i >= 0; i--)
+        {
+            trend[i] /= diagonal[i];
+            if (i + 1 < n) trend[i] -= first[i + 1] * trend[i + 1];
+            if (i + 2 < n) trend[i] -= second[i + 2] * trend[i + 2];
+        }
 
         return trend;
     }
@@ -599,27 +627,12 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
     private static Tensor<T> PadEnd(Tensor<T> values, Tensor<T> padding)
         => padding.Length == 0 ? values : AiDotNetEngine.Current.TensorConcatenate(new[] { values, padding }, 0);
 
-    private static Tensor<T> Filled(int[] shape, T value)
-    {
-        var tensor = new Tensor<T>(shape);
-        AiDotNetEngine.Current.TensorFill(tensor, value);
-        return tensor;
-    }
-
     /// <summary>A plain-heap copy of a 1-D engine result (training-arena buffers are recycled when training ends).</summary>
     private static Vector<T> HeapVector(Tensor<T> values)
     {
         var vector = new Vector<T>(values.Length);
         values.CopyTo(vector.AsWritableSpan());
         return vector;
-    }
-
-    /// <summary>A plain-heap copy of a [rows, columns] engine result.</summary>
-    private static Matrix<T> HeapMatrix(Tensor<T> values)
-    {
-        var matrix = new Matrix<T>(values.Shape[0], values.Shape[1]);
-        values.CopyTo(matrix.AsWritableSpan());
-        return matrix;
     }
 
     /// <summary>The structure the options describe: a local linear trend, the seasonal and the cycle.</summary>
@@ -689,11 +702,35 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         return start;
     }
 
+    // The series with a line through every gap, for the starting values of the search only; the likelihood steps over gaps.
+    private static double[] WithoutGaps(double[] series)
+    {
+        int[] seen = Enumerable.Range(0, series.Length).Where(t => !double.IsNaN(series[t])).ToArray();
+        var complete = (double[])series.Clone();
+        for (int t = 0, next = 0; t < series.Length; t++)
+        {
+            while (next < seen.Length - 1 && seen[next] < t) next++;
+            if (!double.IsNaN(series[t])) continue;
+            int after = seen[next], before = seen[Math.Max(next - 1, 0)];
+            double share = t < after && t > before ? (t - before) / (double)(after - before) : t <= before ? 0.0 : 1.0;
+            complete[t] = series[before] + share * (series[after] - series[before]);
+        }
+
+        return complete;
+    }
+
     private static double Variance(double[] x)
     {
         if (x.Length < 2) return 0.0;
         double mean = x.Average();
         return x.Sum(v => (v - mean) * (v - mean)) / x.Length;
+    }
+
+    // Over the observed values: the remainder of a missing one is not known.
+    private double IrregularDeviation()
+    {
+        var known = new Vector<T>(ArimaEstimation.ToDoubles(_irregular).Where(value => !double.IsNaN(value)).Select(NumOps.FromDouble).ToArray());
+        return NumOps.ToDouble(known.StandardDeviation());
     }
 
     /// <summary>The fitted structural parameters as doubles.</summary>
@@ -712,7 +749,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
 
         // The smoothed states give the components; the filter is started from a variance a million times the
         // series' (numerically diffuse) because the backward recursion needs a proper start.
-        double vague = 1e6 * (Math.Max(Variance(y), 1e-12) + parameters.Take(s.VarianceCount).Sum());
+        double vague = 1e6 * (Math.Max(Variance(WithoutGaps(y)), 1e-12) + parameters.Take(s.VarianceCount).Sum());
         double[][] smoothed = StructuralTimeSeriesLikelihood.Smooth(s, parameters, y, vague);
         var trend = new double[n];
         var seasonal = new double[n];
@@ -762,10 +799,28 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         }
 
         _observationNoise = NumOps.FromDouble(parameters[0]);
-        StructuralTimeSeriesLikelihood.LogLikelihood(s, parameters, y, out double[] state, out double[][] covariance);
+        _oneStep = null;
+        StructuralTimeSeriesLikelihood.Filter(s, parameters, y, null, out double[] state, out double[][] covariance, out _startUpRows);
         _state = ArimaEstimation.ToVector<T>(state);
         _stateCovariance = new Matrix<T>(k, k);
         for (int i = 0; i < k; i++) _stateCovariance.SetRow(i, ArimaEstimation.ToVector<T>(covariance[i]));
+    }
+
+    private double[] OneStepPredictions()
+    {
+        var predictions = new double[_y.Length];
+        StructuralTimeSeriesLikelihood.Filter(
+            FittedStructure(), FittedParameters(), ArimaEstimation.ToDoubles(_y), predictions, out _, out _, out _);
+        return predictions;
+    }
+
+    internal override int StartUpRows => _ucOptions.SmoothTrainingPredictions ? 0 : _startUpRows;
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _oneStep = null;
     }
 
     /// <summary>The forecasts after the first <paramref name="length"/> values of a series, under the fitted model.</summary>
@@ -817,28 +872,23 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
             throw new ArgumentException("Input vector must contain at least one element (time index).", nameof(input));
         }
 
-        // Each row's first column is its time index (as PredictSingle).
+        // Each row's time, counted from the first training observation: its time index when training was given one.
         var engine = AiDotNetEngine.Current;
-        var timeColumn = engine.Reshape(
-            engine.TensorSlice(Tensor<T>.FromMatrix(input), new[] { 0, 0 }, new[] { n, 1 }), new[] { n });
-        var indices = engine.TensorRound(timeColumn).Cast<int>();
-        int first = indices.ToArray().Min();
-        int last = indices.ToArray().Max();
-        if (first < 0)
-        {
-            throw new ArgumentException($"Time index {first} must be non-negative.", nameof(input));
-        }
+        int[] positions = TimePositions(input);
+        int last = positions.Max();
 
-        // In-sample: the smoothed signal (trend + seasonal + cycle). Beyond the fitted span: the model's forecast
-        // from the end of training.
+        // In-sample: the one-step predictions, or the smoothed signal (trend + seasonal + cycle) when asked for. Beyond the
+        // fitted span: the model's forecast from the end of training.
         int fitted = _trend.Length;
-        var series = engine.TensorAdd(_trend.AsTensor(), engine.TensorAdd(_seasonal.AsTensor(), _cycle.AsTensor()));
+        var series = _ucOptions.SmoothTrainingPredictions
+            ? engine.TensorAdd(_trend.AsTensor(), engine.TensorAdd(_seasonal.AsTensor(), _cycle.AsTensor()))
+            : ArimaEstimation.ToVector<T>(_oneStep ??= OneStepPredictions()).AsTensor();
         if (last >= fitted)
         {
             series = engine.TensorConcatenate(new[] { series, Forecast(last - (fitted - 1), fitted - 1).AsTensor() }, 0);
         }
 
-        return engine.TensorTake(series, indices).ToVector();
+        return engine.TensorTake(series, new Tensor<int>(positions, new[] { n })).ToVector();
     }
 
     /// <summary>
@@ -935,16 +985,23 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
 
         var s = Structure();
         double[] series = ArimaEstimation.ToDoubles(_y);
-        if (n <= s.StateCount)
+        if (Array.Exists(series, double.IsInfinity))
+        {
+            throw new ArgumentException("The series holds an infinite value. Use NaN for a missing value.", nameof(y));
+        }
+
+        int observed = series.Count(value => !double.IsNaN(value));
+        if (observed <= s.StateCount)
         {
             throw new ArgumentException(
-                $"The model has {s.StateCount} diffuse states and needs more observations than that; the series has {n}.", nameof(y));
+                $"The model has {s.StateCount} diffuse states and needs more observations than that; the series has {observed}.", nameof(y));
         }
 
         // A first decomposition (moving-average trend, seasonal indices, filtered cycle) gives the variances the
         // likelihood search starts from.
-        InitializeComponents(_y);
-        double scale = Variance(series);
+        double[] complete = WithoutGaps(series);
+        InitializeComponents(ArimaEstimation.ToVector<T>(complete));
+        double scale = Variance(complete);
         if (!(scale > 0.0)) scale = 1.0;
         double[] decomposition = DecompositionStart(s, scale);
         double[] parameters = decomposition;
@@ -1234,6 +1291,8 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
         _processNoise = Matrix<T>.Empty();
         _observationNoise = NumOps.Zero;
         _parameters = Vector<T>.Empty();
+        _startUpRows = 0;
+        _oneStep = null;
     }
 
     /// <summary>
@@ -1287,7 +1346,7 @@ public partial class UnobservedComponentsModel<T, TInput, TOutput> : TimeSeriesM
                 // Include statistical information if available
                 { "TrendMean", _trend.Length > 0 ? Convert.ToDouble(_trend.Average()) : 0.0 },
                 { "SeasonalAmplitude", _seasonal.Length > 0 ? Convert.ToDouble(NumOps.Subtract(_seasonal.Max(), _seasonal.Min())) : 0.0 },
-                { "IrregularStdDev", _irregular.Length > 0 ? Convert.ToDouble(_irregular.StandardDeviation()) : 0.0 },
+                { "IrregularStdDev", _irregular.Length > 0 ? IrregularDeviation() : 0.0 },
 
                 // The fitted variances (statsmodels' names), and the cycle's frequency when there is a cycle.
                 { "IrregularVariance", ParameterOrZero(0) },

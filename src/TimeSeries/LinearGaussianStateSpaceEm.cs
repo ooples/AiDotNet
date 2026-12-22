@@ -25,6 +25,9 @@ internal static class LinearGaussianStateSpaceEm
         internal double[,] R { get; set; } = new double[0, 0];
         internal double LogLikelihood { get; set; } = double.NaN;
         internal double[][] Smoothed { get; set; } = Array.Empty<double[]>();
+
+        /// <summary>The state at every time as predicted from the observations before it.</summary>
+        internal double[][] Predicted { get; set; } = Array.Empty<double[]>();
         internal int Iterations { get; set; }
     }
 
@@ -60,6 +63,7 @@ internal static class LinearGaussianStateSpaceEm
                 R = currentR,
                 LogLikelihood = pass.LogLikelihood,
                 Smoothed = pass.States.Skip(1).ToArray(),
+                Predicted = pass.Predicted.Skip(1).ToArray(),
                 Iterations = iteration,
             };
             if (iteration == passes) break;
@@ -79,6 +83,7 @@ internal static class LinearGaussianStateSpaceEm
         internal double[][] States { get; set; } = Array.Empty<double[]>();      // x_{t|n}, t = 0..n
         internal double[][,] Covariances { get; set; } = Array.Empty<double[,]>(); // P_{t|n}, t = 0..n
         internal double[][,] Lagged { get; set; } = Array.Empty<double[,]>();      // Cov(x_t, x_{t-1} | y), t = 1..n (index t)
+        internal double[][] Predicted { get; set; } = Array.Empty<double[]>();   // x_{t|t-1}, t = 1..n (index t)
     }
 
     private static Pass? Smooth(double[][] y, double[] mean0, double[,] a, double[,] h, double[,] q, double[,] r)
@@ -132,7 +137,7 @@ internal static class LinearGaussianStateSpaceEm
             lagged[t + 1] = Multiply(ps[t + 1], Transpose(j));
         }
 
-        return new Pass { LogLikelihood = logLikelihood, States = xs, Covariances = ps, Lagged = lagged };
+        return new Pass { LogLikelihood = logLikelihood, States = xs, Covariances = ps, Lagged = lagged, Predicted = xp };
     }
 
     private static (double[,], double[,], double[,], double[,])? MStep(double[][] y, double[,] a, Pass pass)

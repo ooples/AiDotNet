@@ -128,46 +128,6 @@ public class StateSpaceModelOptions<T> : TimeSeriesRegressionOptions<T>
     public int ObservationSize { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the learning rate for gradient-based parameter estimation.
-    /// </summary>
-    /// <value>A positive double value, defaulting to 0.01.</value>
-    /// <remarks>
-    /// <para>
-    /// This property specifies the learning rate or step size used in gradient-based optimization algorithms for 
-    /// estimating the parameters of the state space model. The learning rate controls how much the parameter 
-    /// estimates are updated in each iteration based on the computed gradients. A larger learning rate can lead 
-    /// to faster convergence but risks overshooting the optimal values or causing instability. A smaller learning 
-    /// rate provides more stable updates but may require more iterations to converge. The default value of 0.01 
-    /// provides a moderate learning rate suitable for many applications. Adaptive learning rate schedules or 
-    /// optimization algorithms like Adam or RMSProp might adjust this base learning rate during the optimization 
-    /// process. The optimal learning rate can depend on the scale and characteristics of the specific time series 
-    /// being analyzed.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how quickly the model updates its parameters during training.
-    /// 
-    /// The learning rate determines:
-    /// - How large the steps are when updating model parameters
-    /// - The balance between speed of learning and stability
-    /// 
-    /// The default value of 0.01 means:
-    /// - The model takes moderate-sized steps when updating parameters
-    /// - This provides a good balance between learning speed and stability
-    /// 
-    /// Think of it like this:
-    /// - Higher values (e.g., 0.1): Larger steps, faster learning but might overshoot
-    /// - Lower values (e.g., 0.001): Smaller steps, more stable but slower learning
-    /// 
-    /// When to adjust this value:
-    /// - Decrease it if training is unstable or parameters oscillate
-    /// - Increase it if training is too slow to converge
-    /// 
-    /// For example, if your model's error is decreasing very slowly during training,
-    /// you might increase the learning rate to 0.05 to speed up convergence.
-    /// </para>
-    /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
-
-    /// <summary>
     /// Gets or sets the maximum number of iterations for the parameter estimation algorithm.
     /// </summary>
     /// <value>A positive integer, defaulting to 1000.</value>
@@ -246,4 +206,16 @@ public class StateSpaceModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-6;
+
+    /// <summary>
+    /// Gets or sets whether <c>Predict</c> gives the smoothed values for the training times. Default is false.
+    /// </summary>
+    /// <remarks>
+    /// <para>By default each training time gets its one-step prediction, made from the values before it only, as statsmodels'
+    /// <c>fittedvalues</c>; its errors show how well the model forecasts. The smoothed values use the whole series, the value
+    /// itself included, so their errors look better than any forecast. Times after training are not affected.</para>
+    /// <para><b>For Beginners:</b> Leave this off to judge the model. Turn it on to draw a smooth line through your
+    /// data.</para>
+    /// </remarks>
+    public bool SmoothTrainingPredictions { get; set; } = false;
 }
