@@ -49,6 +49,7 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
     private readonly BertNetwork<T> _network;
     private readonly int _maxLength;
     private readonly int _hidden;
+    private readonly string? _weightsPath;
 
     /// <summary>Builds the encoder: loads the tokenizer and, when given, the checkpoint.</summary>
     /// <param name="options">The configuration; validated here.</param>
@@ -70,23 +71,41 @@ public sealed class BertTextEncoder<T> : ITextEncoder<T>, ITokenTextEncoder<T>
             Heads = options.Heads,
             Intermediate = 4 * options.Hidden,
         };
+        _weightsPath = options.WeightsPath;
         _network = new BertNetwork<T>(_engine, new List<LayerBase<T>>(), configuration) { Training = false };
-        if (options.WeightsPath is null)
+        Initialize(_network);
+    }
+
+    /// <summary>
+    /// A trainable copy of the encoder's BERT, its layers added to <paramref name="layers"/>, initialized exactly as this
+    /// encoder's (the checkpoint, or the same seeded draw): a model that fine-tunes BERT (UNINEXT's
+    /// <c>FREEZE_TEXT_ENCODER = False</c>) owns its copy, so training it leaves this encoder unchanged.
+    /// </summary>
+    internal BertNetwork<T> CreateNetwork(IEngine engine, List<LayerBase<T>> layers)
+    {
+        var copy = new BertNetwork<T>(engine, layers, _network.Configuration);
+        Initialize(copy);
+        return copy;
+    }
+
+    /// <summary>Loads the checkpoint into <paramref name="network"/>, or draws BERT's initialization from seed 0.</summary>
+    private void Initialize(BertNetwork<T> network)
+    {
+        if (_weightsPath is null)
         {
-            _network.InitializeLikeReference(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
+            network.InitializeLikeReference(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(0));
+            return;
         }
-        else
-        {
-            using var file = Directory.Exists(options.WeightsPath)
-                ? TorchCheckpointFile.OpenDirectory(options.WeightsPath, strictAxes: true)
-                : TorchCheckpointFile.Open(options.WeightsPath, strictAxes: true);
-            const string embeddings = "embeddings.word_embeddings.weight";
-            string prefix = file.Contains(embeddings) ? string.Empty
-                : file.Contains("bert." + embeddings) ? "bert."
-                : throw new InvalidDataException(
-                    $"The checkpoint {options.WeightsPath} has no '{embeddings}' (nor 'bert.{embeddings}'): it is not a BERT checkpoint.");
-            _network.LoadTorchWeights(file, prefix);
-        }
+
+        using var file = Directory.Exists(_weightsPath)
+            ? TorchCheckpointFile.OpenDirectory(_weightsPath, strictAxes: true)
+            : TorchCheckpointFile.Open(_weightsPath, strictAxes: true);
+        const string embeddings = "embeddings.word_embeddings.weight";
+        string prefix = file.Contains(embeddings) ? string.Empty
+            : file.Contains("bert." + embeddings) ? "bert."
+            : throw new InvalidDataException(
+                $"The checkpoint {_weightsPath} has no '{embeddings}' (nor 'bert.{embeddings}'): it is not a BERT checkpoint.");
+        network.LoadTorchWeights(file, prefix);
     }
 
     /// <inheritdoc />

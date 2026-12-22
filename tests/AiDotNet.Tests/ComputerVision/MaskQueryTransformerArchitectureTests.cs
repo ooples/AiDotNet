@@ -369,6 +369,22 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Same(logits, PromptTokens<double>.ToClasses(engine, logits, null));
     }
 
+    // compute_cost (matcher.py): a class split into several tokens costs the mean of its tokens' focal costs.
+    [Fact]
+    public void SimOtaClassCost_OfATokenCaption_IsTheMeanOverTheClassTokens()
+    {
+        double[] logits = { 0.3, -1.2, 2.0 };
+        var map = new[] { 0.0, 0.5, 0.5 };   // [L = 3, K = 1]: the class is tokens 1 and 2
+        double Cost(double x)
+        {
+            double p = 1 / (1 + Math.Exp(-x));
+            return 0.25 * (1 - p) * (1 - p) * -Math.Log(p + 1e-8) - 0.75 * p * p * -Math.Log(1 - p + 1e-8);
+        }
+
+        Assert.Equal((Cost(-1.2) + Cost(2.0)) / 2, SimOtaMatcher.FocalClassCost(logits, 3, 0, 0, map), 12);
+        Assert.Equal(Cost(2.0), SimOtaMatcher.FocalClassCost(logits, 3, 0, 2, null), 12);
+    }
+
     // ---- BertTextEncoder against Hugging Face BertModel (tools/reference-data/bert_text_encoder_reference.py) ----
 
     private static string ReferenceFile(string name)
@@ -443,7 +459,14 @@ public class MaskQueryTransformerArchitectureTests
         {
             NumClasses = Classes, ClassNames = new[] { "person", "bicycle", "traffic light" }, ArchitectureOverride = TinyUninext(32), Seed = 7,
         });
+        // UNINEXT owns a trainable copy of BERT (FREEZE_TEXT_ENCODER = False), appended to its parameters: the tiny BERT's
+        // embeddings 40*32 + 512*32 + 2*32 + LayerNorm 64, and per layer Q/K/V/O 4*(32*32+32), FFN 32*128+128 + 128*32+32
+        // and two LayerNorms.
+        const int bertParameters = 40 * 32 + 512 * 32 + 2 * 32 + 64 + 2 * (4 * (32 * 32 + 32) + 32 * 128 + 128 + 128 * 32 + 32 + 2 * 64);
+        var configuration = TinyUninext(32);
+        Assert.Equal(configuration.ParameterCount() + configuration.BatchNormStatistics() + bertParameters, model.GetParameterCount());
         Assert.Equal(new[] { 1, Classes, Size, Size }, model.Predict(Image(1)).Shape.ToArray());
+        var encoderBefore = encoder.EncodeTokens("person").tokens.ToArray();
         var before = model.GetParameters().ToArray();
         var result = await new AiDotNet.AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(model)
@@ -455,6 +478,10 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(before.Length, after.Length);
         Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The builder left UNINEXT's parameters unchanged.");
+        // BERT (the last parameters) trained with the model, at LANG_LR; the supplied encoder itself is untouched.
+        Assert.True(before.Skip(before.Length - bertParameters).Zip(after.Skip(after.Length - bertParameters), (a, b) => Math.Abs(a - b)).Max() > 1e-12,
+            "BERT's weights did not change in the training step.");
+        Assert.Equal(encoderBefore, encoder.EncodeTokens("person").tokens.ToArray());
 
         // A referring expression is scored by its [CLS] token.
         var referred = model.SegmentFromExpression(Image(5), "the man in the red shirt");

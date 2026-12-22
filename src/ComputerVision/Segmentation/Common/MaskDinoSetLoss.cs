@@ -75,7 +75,6 @@ internal sealed record MaskDinoLossWeights(
 internal static class MaskDinoSetLoss
 {
     private const double FocalAlpha = 0.25;
-    private const double FocalGamma = 2.0;
 
     /// <summary>UNINEXT's <c>BOX_NOISE_SCALE</c>.</summary>
     private const double UninextBoxNoiseScale = 1.0;
@@ -91,7 +90,12 @@ internal static class MaskDinoSetLoss
         MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null)
     {
         var random = network.TrainingRandom;
-        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, layout);
+        // Training reads the token logits (the class map scores classes in inference only): loss_labelsVL's
+        // token_sigmoid_binary_focal_loss against the positive map (uninext/models/deformable_detr/deformable_detr.py
+        // loss_labelsVL, segmentation.py token_sigmoid_binary_focal_loss).
+        var tokenLayout = layout is { ClassMap: not null } ? TokenTargets.Create(layout) : null;
+        var decodeLayout = tokenLayout is null ? layout : new PromptTokens<T>(layout?.Mask ?? throw new InvalidOperationException(), null);
+        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, decodeLayout);
         var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
         var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
         var c = network.Configuration;
@@ -101,8 +105,8 @@ internal static class MaskDinoSetLoss
                 ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
                 : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
                     random.NextDouble, random.Next);
-        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, layout), truth,
-            weights, denoising, random.NextDouble);
+        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, decodeLayout), truth,
+            weights, denoising, random.NextDouble, tokenLayout);
     }
 
     /// <summary>The summed loss over <paramref name="predictions"/> against a semantic <paramref name="target"/>; the
@@ -118,7 +122,7 @@ internal static class MaskDinoSetLoss
     }
 
     private static Tensor<T> Loss<T>(IReadOnlyList<MaskDinoPrediction<T>> predictions, Targets<T> truth, MaskDinoLossWeights weights,
-        MaskDinoDenoising? denoising, Func<double>? uniform)
+        MaskDinoDenoising? denoising, Func<double>? uniform, TokenTargets? tokens = null)
     {
         if (weights.Points is not null && uniform is null)
             throw new ArgumentException("Point-sampled mask terms need a generator.", nameof(uniform));
@@ -127,9 +131,9 @@ internal static class MaskDinoSetLoss
         Tensor<T>? total = null;
         foreach (var prediction in predictions)
         {
-            total = Add(engine, total, PredictionLoss(engine, prediction, truth, count, weights, null, uniform));
+            total = Add(engine, total, PredictionLoss(engine, prediction, truth, count, weights, null, uniform, tokens));
             if (prediction.Denoising is { } known && denoising is not null)
-                total = Add(engine, total, PredictionLoss(engine, known, truth, count * denoising.Groups, weights, denoising.Pairs, uniform));
+                total = Add(engine, total, PredictionLoss(engine, known, truth, count * denoising.Groups, weights, denoising.Pairs, uniform, tokens));
         }
 
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");
@@ -169,8 +173,46 @@ internal static class MaskDinoSetLoss
         }
     }
 
+    /// <summary>
+    /// The token layout of a class-name caption on the host: the class map <c>[L, K]</c> (<c>1 / n_k</c> on class
+    /// <c>k</c>'s tokens), the positive-map targets <c>[K, L]</c> (<c>positive_map / (positive_map.sum(-1) + 1e-6)</c>,
+    /// <c>coco_dataset_mapper.create_positive_map</c>) and each image's valid-token mask <c>[B, L]</c>.
+    /// </summary>
+    private sealed class TokenTargets
+    {
+        private TokenTargets(double[] map, double[] positive, double[] mask, int tokens, int classes)
+        {
+            Map = map;
+            Positive = positive;
+            Mask = mask;
+            Tokens = tokens;
+            Classes = classes;
+        }
+
+        internal double[] Map { get; }
+        internal double[] Positive { get; }
+        internal double[] Mask { get; }
+        internal int Tokens { get; }
+        internal int Classes { get; }
+
+        internal static TokenTargets Create<T>(PromptTokens<T> layout)
+        {
+            var classMap = layout.ClassMap ?? throw new ArgumentException("The layout has no class map.", nameof(layout));
+            int l = classMap.Shape[0], k = classMap.Shape[1];
+            var map = classMap.Cast<double>().ToArray();
+            var positive = new double[k * l];
+            for (int c = 0; c < k; c++)
+            {
+                int pieces = 0;
+                for (int j = 0; j < l; j++) if (map[j * k + c] > 0) pieces++;
+                for (int j = 0; j < l; j++) if (map[j * k + c] > 0) positive[c * l + j] = 1.0 / (pieces + 1e-6);
+            }
+            return new TokenTargets(map, positive, layout.Mask.Cast<double>().ToArray(), l, k);
+        }
+    }
+
     private static Tensor<T> PredictionLoss<T>(IEngine engine, MaskDinoPrediction<T> prediction, Targets<T> truth, double count,
-        MaskDinoLossWeights w, Func<int, (int[] Segment, int[] Prediction)>? fixedPairs, Func<double>? uniform)
+        MaskDinoLossWeights w, Func<int, (int[] Segment, int[] Prediction)>? fixedPairs, Func<double>? uniform, TokenTargets? tokens = null)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         var segments = truth.Segments;
@@ -179,6 +221,10 @@ internal static class MaskDinoSetLoss
         bool hasMasks = prediction.HasMasks;
         int hw = hasMasks ? prediction.MaskLogits.Shape[2] : 0;
         var points = hasMasks ? w.Points : null;
+        // Token logits [B, N, L] scored against the caption's positive map (the class-agnostic encoder output excepted).
+        var tokenTargets = prediction.ClassAgnostic ? null : tokens;
+        if (tokenTargets is not null && k != tokenTargets.Tokens)
+            throw new ArgumentException($"The prediction scores {k} tokens; the caption has {tokenTargets.Tokens}.", nameof(prediction));
         Tensor<T>? classLoss = null, maskLoss = null, diceLoss = null, l1Loss = null, giouLoss = null, iouLoss = null;
         int pairTotal = 0;
         var sampledRows = new List<Tensor<T>>();
@@ -204,7 +250,8 @@ internal static class MaskDinoSetLoss
                 if (m > 0 && w.SimOta && !prediction.ClassAgnostic)
                 {
                     // HungarianMatcherVL.forward_ota (the class-agnostic encoder output keeps the Hungarian matcher).
-                    (matched, segment) = SimOtaMatcher.Match(cls.Cast<double>().ToArray(), k, box.Cast<double>().ToArray(), classes, truth.Boxes[i]);
+                    (matched, segment) = SimOtaMatcher.Match(cls.Cast<double>().ToArray(), k, box.Cast<double>().ToArray(), classes, truth.Boxes[i],
+                        tokenTargets?.Map);
                 }
                 else if (m > 0)
                 {
@@ -212,7 +259,7 @@ internal static class MaskDinoSetLoss
                     using (new NoGradScope<T>())
                     {
                         cost = MatchingCost(engine, cls, masks is null ? null : MatchingMasks(masks, prediction.Height, prediction.Width, shared, points),
-                            masks is null ? null : MatchingTruth(truth, i, shared, points), box, classes, truth.Boxes[i], w);
+                            masks is null ? null : MatchingTruth(truth, i, shared, points), box, classes, truth.Boxes[i], w, tokenTargets?.Map);
                     }
 
                     (segment, matched) = MaskSetPredictionLoss.Match(cost);
@@ -223,10 +270,23 @@ internal static class MaskDinoSetLoss
                 }
             }
 
-            // Sigmoid focal class loss over every query and class; matched queries target their segment's class.
+            // Sigmoid focal class loss over every query and class; matched queries target their segment's class. With token
+            // logits: every query and valid token, a matched query targeting its class's positive-map row.
             var oneHot = new double[n * k];
-            for (int p = 0; p < segment.Length; p++) oneHot[matched[p] * k + classes[segment[p]]] = 1;
-            classLoss = Add(engine, classLoss, engine.ReduceSum(SigmoidFocal(engine, cls, new Tensor<double>(oneHot, new[] { n, k }).Cast<T>()), null));
+            if (tokenTargets is null)
+            {
+                for (int p = 0; p < segment.Length; p++) oneHot[matched[p] * k + classes[segment[p]]] = 1;
+                classLoss = Add(engine, classLoss, engine.ReduceSum(SigmoidFocal(engine, cls, new Tensor<double>(oneHot, new[] { n, k }).Cast<T>()), null));
+            }
+            else
+            {
+                for (int p = 0; p < segment.Length; p++)
+                    Array.Copy(tokenTargets.Positive, classes[segment[p]] * k, oneHot, matched[p] * k, k);
+                var valid = new double[n * k];
+                for (int q = 0; q < n; q++) Array.Copy(tokenTargets.Mask, i * k, valid, q * k, k);
+                var focal = SigmoidFocal(engine, cls, new Tensor<double>(oneHot, new[] { n, k }).Cast<T>());
+                classLoss = Add(engine, classLoss, engine.ReduceSum(engine.TensorMultiply(focal, new Tensor<double>(valid, new[] { n, k }).Cast<T>()), null));
+            }
             if (segment.Length == 0) continue;
 
             int pairs = segment.Length;
@@ -380,7 +440,7 @@ internal static class MaskDinoSetLoss
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host Hungarian-matching cost of one image; no gradient flows through it.")]
     private static Tensor<T> MatchingCost<T>(IEngine engine, Tensor<T> classLogits, Tensor<double>? maskLogits, Tensor<double>? truthMasks,
-        Tensor<T> boxes, int[] classes, double[] targetBoxes, MaskDinoLossWeights w)
+        Tensor<T> boxes, int[] classes, double[] targetBoxes, MaskDinoLossWeights w, double[]? classMap = null)
     {
         int n = classLogits.Shape[0], k = classLogits.Shape[1], m = classes.Length;
         var logits = classLogits.Cast<double>().ToArray();
@@ -391,12 +451,9 @@ internal static class MaskDinoSetLoss
             int c = classes[s];
             for (int q = 0; q < n; q++)
             {
-                double p = 1 / (1 + Math.Exp(-logits[q * k + c]));
-                double positive = FocalAlpha * Math.Pow(1 - p, FocalGamma) * -Math.Log(p + 1e-8);
-                double negative = (1 - FocalAlpha) * Math.Pow(p, FocalGamma) * -Math.Log(1 - p + 1e-8);
                 double l1 = 0;
                 for (int j = 0; j < 4; j++) l1 += Math.Abs(box[q * 4 + j] - targetBoxes[s * 4 + j]);
-                cost[s * n + q] = w.CostClass * (positive - negative) + w.CostBox * l1
+                cost[s * n + q] = w.CostClass * SimOtaMatcher.FocalClassCost(logits, k, q, c, classMap) + w.CostBox * l1
                     - w.CostGIoU * GeneralizedIoU(box, q * 4, targetBoxes, s * 4);
             }
         }
@@ -511,7 +568,10 @@ internal static class SimOtaMatcher
     /// <param name="classes">Each object's class.</param>
     /// <param name="targets">Each object's (cx, cy, w, h) box <c>[M * 4]</c>.</param>
     [AiDotNet.Attributes.ScalarKernel("Host dynamic-k assignment of one image; no gradient flows through it.")]
-    internal static (int[] Query, int[] Segment) Match(double[] logits, int classCount, double[] boxes, int[] classes, double[] targets)
+    /// <param name="classMap">With token logits (<paramref name="classCount"/> tokens), the caption's class map
+    /// <c>[L, K]</c>: the class cost is the mean of its tokens' costs (<c>compute_cost</c>'s <c>.mean(-1)</c>).</param>
+    internal static (int[] Query, int[] Segment) Match(double[] logits, int classCount, double[] boxes, int[] classes, double[] targets,
+        double[]? classMap = null)
     {
         int n = boxes.Length / 4, m = classes.Length;
         if (m == 0 || n == 0) return (Array.Empty<int>(), Array.Empty<int>());
@@ -534,11 +594,8 @@ internal static class SimOtaMatcher
 
             for (int g = 0; g < m; g++)
             {
-                double p = 1 / (1 + Math.Exp(-logits[q * classCount + classes[g]]));
-                double positive = Alpha * (1 - p) * (1 - p) * -Math.Log(p + 1e-8);
-                double negative = (1 - Alpha) * p * p * -Math.Log(1 - p + 1e-8);
                 ious[q * m + g] = Iou(boxes, q * 4, targets, g * 4);
-                cost[q * m + g] = (positive - negative) - 3.0 * MaskDinoSetLoss.GeneralizedIoU(boxes, q * 4, targets, g * 4)
+                cost[q * m + g] = FocalClassCost(logits, classCount, q, classes[g], classMap) - 3.0 * MaskDinoSetLoss.GeneralizedIoU(boxes, q * 4, targets, g * 4)
                     + (inBoxes[g] && inCenters[g] ? 0 : 100.0);
             }
 
@@ -547,6 +604,32 @@ internal static class SimOtaMatcher
         }
 
         return DynamicK(cost, ious, n, m);
+    }
+
+    /// <summary>
+    /// The focal class cost <c>alpha (1 - p)^2 (-log p) - (1 - alpha) p^2 (-log(1 - p))</c> of query <paramref name="q"/>
+    /// for class <paramref name="c"/> from logits <c>[N, width]</c>: at the class's logit, or, with a class map
+    /// <c>[width, K]</c> over token logits, its weighted sum over the class's tokens (their mean for a map of
+    /// <c>1 / n_k</c>).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host matching cost of one query and class; no gradient flows through it.")]
+    internal static double FocalClassCost(double[] logits, int width, int q, int c, double[]? classMap)
+    {
+        double Cost(double logit)
+        {
+            double p = 1 / (1 + Math.Exp(-logit));
+            return Alpha * (1 - p) * (1 - p) * -Math.Log(p + 1e-8) - (1 - Alpha) * p * p * -Math.Log(1 - p + 1e-8);
+        }
+
+        if (classMap is null) return Cost(logits[q * width + c]);
+        int k = classMap.Length / width;
+        double sum = 0;
+        for (int t = 0; t < width; t++)
+        {
+            double weight = classMap[t * k + c];
+            if (weight != 0) sum += weight * Cost(logits[q * width + t]);
+        }
+        return sum;
     }
 
     /// <summary><c>dynamic_k_matching</c> on the cost and IoU matrices <c>[N, M]</c> (the cost is modified).</summary>

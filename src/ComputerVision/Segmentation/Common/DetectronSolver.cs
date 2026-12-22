@@ -22,8 +22,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <param name="NoNormDecay">Whether normalization parameters take no decay.</param>
 /// <param name="NoEmbeddingDecay">Whether embedding tables take no decay.</param>
 /// <param name="SamplingOffsetMultiplier">The rate multiplier of every deformable attention's sampling offsets.</param>
+/// <param name="LanguageMultiplier">The rate multiplier of a fine-tuned text encoder's parameters (UNINEXT's
+/// <c>LANG_LR / BASE_LR</c>: <c>"text_encoder"</c> keys train at <c>LANG_LR</c>).</param>
 internal sealed record DetectronSolver(double LearningRate, double WeightDecay, double BackboneMultiplier, double ClipValue,
-    bool NoNormDecay, bool NoEmbeddingDecay, double SamplingOffsetMultiplier = 1.0)
+    bool NoNormDecay, bool NoEmbeddingDecay, double SamplingOffsetMultiplier = 1.0, double LanguageMultiplier = 1.0)
 {
     /// <summary>
     /// Builds the optimizer over <paramref name="parameters"/> (every trainable tensor of the model, in any order).
@@ -34,8 +36,9 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
     /// embeddings).</param>
     /// <param name="modules">Every layer and parameter module of the model, walked for normalization layers and deformable
     /// attentions.</param>
+    /// <param name="language">A fine-tuned text encoder's layers (their parameters train at the language multiplier).</param>
     internal AdamWOptimizer<T, Tensor<T>, Tensor<T>> Create<T>(IReadOnlyList<Tensor<T>> parameters, IEnumerable<ILayer<T>> backbone,
-        IEnumerable<ILayer<T>> embeddings, IEnumerable<object?> modules)
+        IEnumerable<ILayer<T>> embeddings, IEnumerable<object?> modules, IEnumerable<ILayer<T>>? language = null)
     {
         var optimizer = new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
@@ -53,6 +56,7 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
 
         var backboneTensors = Set(Training.TapeTrainingStep<T>.CollectParameters(backbone.ToList()));
         var embeddingTensors = Set(Training.TapeTrainingStep<T>.CollectParameters(embeddings.ToList()));
+        var languageTensors = Set(language is null ? Array.Empty<Tensor<T>>() : Training.TapeTrainingStep<T>.CollectParameters(language.ToList()));
         var normTensors = Set(Array.Empty<Tensor<T>>());
         var offsetTensors = Set(Array.Empty<Tensor<T>>());
         var positionTables = Set(Array.Empty<Tensor<T>>());
@@ -64,7 +68,8 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
         var decays = new List<T>();
         foreach (var p in parameters)
         {
-            double rate = backboneTensors.Contains(p) ? BackboneMultiplier : offsetTensors.Contains(p) ? SamplingOffsetMultiplier : 1.0;
+            double rate = backboneTensors.Contains(p) ? BackboneMultiplier : offsetTensors.Contains(p) ? SamplingOffsetMultiplier
+                : languageTensors.Contains(p) ? LanguageMultiplier : 1.0;
             // build_optimizer always takes decay off Swin's relative_position_bias_table (and absolute_pos_embed, which
             // the backbones here do not build), whatever WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED say.
             bool noDecay = (NoNormDecay && normTensors.Contains(p)) || (NoEmbeddingDecay && embeddingTensors.Contains(p))
