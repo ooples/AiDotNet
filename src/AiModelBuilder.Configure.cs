@@ -1511,6 +1511,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
     }
 
+    // No error: a caller may already transform new images.
+    private void NoteTransformedImages(AiModelResult<T, TInput, TOutput> result)
+    {
+        if (_dataLoader is not Data.Vision.ImageClassificationDataset<T> { HasTransform: true }) return;
+        const string notice = "The model was trained on images that the transform of the ImageClassificationDataset changed. " +
+            "Predict does not apply it: give new images the same transform first.";
+        result.GetModelMetadata().SetProperty("NewInputsNotice", notice);
+        Console.WriteLine($"[AiDotNet] Warning: {notice}");
+    }
+
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1595,6 +1605,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is Interfaces.ISelfSupervisedModel)
         {
             result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
+            NoteTransformedImages(result);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1616,6 +1627,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Delegate to the internal supervised training method
             result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+            NoteTransformedImages(result);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
