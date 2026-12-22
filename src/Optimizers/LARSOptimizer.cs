@@ -453,6 +453,9 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private protected override bool CountsStepsPerParameter => false;
 
     /// <inheritdoc />
+    internal override bool ScalesByParameterNorms => true;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
@@ -478,6 +481,25 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         T safeDenomFloor = NumOps.FromDouble(Math.Max(_options.Epsilon, 1e-30));
         double baseLrValue = NumOps.ToDouble(baseLr);
+        var shardNorms = ShardNorms;
+        if (shardNorms is not null)
+        {
+            // Other ranks hold the rest of a split parameter: its local rate needs the norms of all of it.
+            foreach (var param in context.Parameters)
+            {
+                if (param.Length > 0 && shardNorms.IsSplit(param)
+                    && SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
+                {
+                    shardNorms.SetSquares(
+                        param,
+                        SparseEmbeddingOptimizerHelpers.SumOfSquares(param),
+                        SparseEmbeddingOptimizerHelpers.SumOfSquares(grad));
+                }
+            }
+
+            shardNorms.Reduce();
+        }
+
         foreach (var param in context.Parameters)
         {
             if (param.Length == 0)
@@ -507,8 +529,19 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             // LARS scaling: localLr = baseLr * trustCoeff * ||param|| / (||grad|| + weightDecay * ||param|| + eps),
             // falling back to baseLr when either norm < eps. Computed 100% on-device.
-            var paramNorm = ComputeOnDeviceL2Norm(Engine, param);
-            var gradNorm = ComputeOnDeviceL2Norm(Engine, grad);
+            Tensor<T> paramNorm, gradNorm;
+            if (shardNorms is not null && shardNorms.IsSplit(param))
+            {
+                var (wholeParamNorm, wholeGradNorm) = shardNorms.Norms(param);
+                paramNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.FromDouble(wholeParamNorm));
+                gradNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.FromDouble(wholeGradNorm));
+            }
+            else
+            {
+                paramNorm = ComputeOnDeviceL2Norm(Engine, param);
+                gradNorm = ComputeOnDeviceL2Norm(Engine, grad);
+            }
+
             var denom = Engine.TensorAddScalar(
                 Engine.TensorAdd(gradNorm, Engine.TensorMultiplyScalar(paramNorm, weightDecay)),
                 epsilon);

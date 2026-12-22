@@ -533,6 +533,16 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private int _tapeStep;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The reference this class follows (timm's Lamb) keeps one step count per parameter group: a parameter without a
+    /// gradient is skipped, and the bias correction of every parameter uses the group's count.
+    /// </remarks>
+    private protected override bool CountsStepsPerParameter => false;
+
+    /// <inheritdoc />
+    internal override bool ScalesByParameterNorms => true;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
@@ -569,6 +579,8 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         double baseLrValue = NumOps.ToDouble(baseLr);
         double biasCorrection1Value = NumOps.ToDouble(biasCorrection1);
         double biasCorrection2Value = NumOps.ToDouble(biasCorrection2);
+        var shardNorms = ShardNorms;
+        List<(Tensor<T> Parameter, Tensor<T> M, Tensor<T> V, T Decay)>? splitParameters = null;
         foreach (var param in context.Parameters)
         {
             if (param.Length == 0)
@@ -614,16 +626,23 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(v, beta2), Engine.TensorMultiplyScalar(Engine.TensorMultiply(grad, grad), oneMinusBeta2)), v);
 
-            // Bias correction
-            var mHat = Engine.TensorDivideScalar(m, biasCorrection1);
-            var vHat = Engine.TensorDivideScalar(v, biasCorrection2);
-
-            // Adam update + weight decay
-            var adamUpdate = Engine.TensorDivide(mHat, Engine.TensorAddScalar(Engine.TensorSqrt(vHat), epsilon));
             // ExcludeBiasFromWeightDecay: biases and normalization scales/shifts are the rank <= 1 parameters (the same
-            // rule timm uses to build its no-decay group), and they take no decay.
-            T parameterDecay = _options.ExcludeBiasFromWeightDecay && param.Rank <= 1 ? NumOps.Zero : weightDecay;
-            var fullUpdate = Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, parameterDecay));
+            // rule timm uses to build its no-decay group), and they take no decay. A segment of a sharded parameter is
+            // flat, so its parameter's rank decides.
+            int parameterRank = shardNorms?.ParameterRank(param) ?? param.Rank;
+            T parameterDecay = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 ? NumOps.Zero : weightDecay;
+            var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, parameterDecay);
+
+            if (shardNorms is not null && shardNorms.IsSplit(param))
+            {
+                // Other ranks hold the rest of this parameter: the trust ratio needs the norms of all of it.
+                shardNorms.SetSquares(
+                    param,
+                    SparseEmbeddingOptimizerHelpers.SumOfSquares(param),
+                    SparseEmbeddingOptimizerHelpers.SumOfSquares(fullUpdate));
+                (splitParameters ??= new List<(Tensor<T>, Tensor<T>, Tensor<T>, T)>()).Add((param, m, v, parameterDecay));
+                continue;
+            }
 
             // LAMB trust ratio: ||param|| / ||fullUpdate||, falling back to 1 when either norm is zero,
             // computed 100% on-device with zero D2H host sync.
@@ -646,6 +665,28 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var scaledUpdate = Engine.TensorMultiply(fullUpdate, stepScale);
             Engine.TensorSubtractInPlace(param, scaledUpdate);
         }
+
+        if (shardNorms is null) return;
+        shardNorms.Reduce();
+        if (splitParameters is null) return;
+        foreach (var (param, m, v, decay) in splitParameters)
+        {
+            using var scope = TensorScope.Begin();
+            var (paramNorm, updateNorm) = shardNorms.Norms(param);
+            T stepScale = LambStepScale(baseLr, NumOps.FromDouble(paramNorm), NumOps.FromDouble(updateNorm), maxTrustRatio);
+            var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, decay);
+            Engine.TensorSubtractInPlace(param, Engine.TensorMultiplyScalar(fullUpdate, stepScale));
+        }
+    }
+
+    // LAMB's update before the trust ratio: the bias-corrected Adam direction plus weight decay.
+    private Tensor<T> LambUpdate(
+        Tensor<T> param, Tensor<T> m, Tensor<T> v, T biasCorrection1, T biasCorrection2, T epsilon, T weightDecay)
+    {
+        var mHat = Engine.TensorDivideScalar(m, biasCorrection1);
+        var vHat = Engine.TensorDivideScalar(v, biasCorrection2);
+        var adamUpdate = Engine.TensorDivide(mHat, Engine.TensorAddScalar(Engine.TensorSqrt(vHat), epsilon));
+        return Engine.TensorAdd(adamUpdate, Engine.TensorMultiplyScalar(param, weightDecay));
     }
 
     /// <summary>

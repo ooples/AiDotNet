@@ -39,18 +39,31 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         => (AdafactorOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>Per-tensor row sums of squared gradients, for parameters that are factored.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _rows = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeRows = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
     /// <summary>Per-tensor column sums of squared gradients, for parameters that are factored.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _columns = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeColumns = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
     /// <summary>Full second moment, for parameters with too few dimensions to factor.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _full = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeFull = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
     /// <summary>First moment, kept only when the recipe asks for one.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _momentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
-    private int _step;
+    private int _tapeStep;
+
+    /// <inheritdoc />
+    /// <remarks>A factored parameter keeps its row and column sums, not one value per element.</remarks>
+    private protected override int[] TapeStateShape(string fieldName, Tensor<T> parameter)
+    {
+        if (fieldName != nameof(_tapeRows) && fieldName != nameof(_tapeColumns)) return parameter._shape;
+        (int rows, int columns) = AsMatrix(parameter._shape);
+        return [fieldName == nameof(_tapeRows) ? rows : columns];
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Row and column sums cannot be cut along a shard of the flat parameters.</remarks>
+    internal override bool SupportsShardedTapeStateConsolidation => false;
 
     /// <summary>Creates an Adafactor optimizer for a model.</summary>
     public AdafactorOptimizer(
@@ -124,9 +137,9 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
-        _step++;
+        _tapeStep++;
 
-        double beta2 = SecondMomentDecay(_step);
+        double beta2 = SecondMomentDecay(_tapeStep);
         double epsilon = _options.Epsilon;
         double clip = _options.UpdateClippingThreshold;
         double decay = _options.WeightDecay;
@@ -154,16 +167,16 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
                 if (factored)
                 {
                     (int rows, int columns) = AsMatrix(param._shape);
-                    rowState = _rows.GetOrAdd(param, _ => CreateOptimizerStateTensor([rows], gpuResident));
-                    columnState = _columns.GetOrAdd(param, _ => CreateOptimizerStateTensor([columns], gpuResident));
+                    rowState = _tapeRows.GetOrAdd(param, _ => CreateOptimizerStateTensor([rows], gpuResident));
+                    columnState = _tapeColumns.GetOrAdd(param, _ => CreateOptimizerStateTensor([columns], gpuResident));
                 }
                 else
                 {
-                    fullState = _full.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident));
+                    fullState = _tapeFull.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident));
                 }
 
                 Tensor<T>? momentState = keepMomentum
-                    ? _momentum.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident))
+                    ? _tapeMomentum.GetOrAdd(param, _ => CreateOptimizerStateTensor(param._shape, gpuResident))
                     : null;
 
                 using var scope = TensorScope.Begin();
@@ -221,7 +234,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // The first moment averages the clipped update already multiplied by this step's size, as the reference
         // implementations do (transformers' Adafactor: clip, multiply by lr, then average).
         double rate = _options.UseRelativeStepSize
-            ? Math.Min(1e-2, 1.0 / Math.Sqrt(_step))
+            ? Math.Min(1e-2, 1.0 / Math.Sqrt(_tapeStep))
             : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
         bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale
             ? explicitScale
@@ -322,8 +335,8 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         // A flat vector carries no shape, so there is nothing to factor over. That is not a
         // shortcut: the paper keeps a full second moment for parameters it cannot factor, which is
         // exactly this case.
-        _step++;
-        double beta2 = SecondMomentDecay(_step);
+        _tapeStep++;
+        double beta2 = SecondMomentDecay(_tapeStep);
         double epsilon = _options.Epsilon;
         double clip = _options.UpdateClippingThreshold;
 
@@ -345,7 +358,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
 
         var p = parameters.AsTensor();
-        double alpha = StepSize(_step, Rms(p));
+        double alpha = StepSize(_tapeStep, Rms(p));
         update = engine.TensorMultiplyScalar(update, NumOps.FromDouble(scale * alpha));
         if (!double.IsNaN(_options.Beta1))
         {
@@ -381,13 +394,13 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
         // A reused instance must start a fresh run rather than inherit the previous one's moments.
-        _rows.Clear();
-        _columns.Clear();
-        _full.Clear();
-        _momentum.Clear();
+        _tapeRows.Clear();
+        _tapeColumns.Clear();
+        _tapeFull.Clear();
+        _tapeMomentum.Clear();
         _flatState = new Vector<T>(0);
         _flatMomentum = new Vector<T>(0);
-        _step = 0;
+        _tapeStep = 0;
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)

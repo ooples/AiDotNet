@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.IO;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 
@@ -41,40 +41,50 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         public double ParamRms;
         public double ScaleExpAvgSq;
         public double[] ScaleGrads = Array.Empty<double>();
-        // The updates this parameter has taken; a step without its gradient does not count.
         public int Step;
     }
 
-    private readonly ConcurrentDictionary<Tensor<T>, State> _state = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly IndexedTapeState<State> _state;
     private State? _flatState;
     private int _step;
     private double[]? _modelNorms;
     private double? _threshold;
     private int _calls;
-    private readonly Dictionary<Tensor<T>, double[]> _accumulated = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly IndexedTapeState<double[]> _accumulated;
 
     /// <summary>Creates the optimizer.</summary>
     public ScaledAdamOptimizer(IFullModel<T, TInput, TOutput>? model = null, ScaledAdamOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new ScaledAdamOptimizerOptions<T, TInput, TOutput>())
     {
+        _state = new IndexedTapeState<State>(this, state => state.Delta.Length);
+        _accumulated = new IndexedTapeState<double[]>(this, sum => sum.Length);
     }
 
     /// <summary>The steps taken.</summary>
     public int StepCount => _step;
 
     /// <summary>
-    /// Incremental streaming calls <c>Step</c> once per parameter batch of a logical step. With accumulation over several
-    /// calls, each batch would advance the call counter and the firing batch would clear the others' pending sums, so
-    /// accumulation runs one <c>Step</c> per logical step instead; a period of 1 applies each batch correctly.
+    /// Incremental streaming calls <c>Step</c> once per parameter batch of a logical step, but a step needs all
+    /// parameters: the gradient clipping takes one norm over them, accumulation counts the calls, and a parameter
+    /// without a gradient steps too. So streaming runs one <c>Step</c> per logical step.
     /// </summary>
-    internal override bool SupportsIncrementalStreamingStep
-        => Math.Max(1, _options.GradientAccumulationPeriod) == 1 && base.SupportsIncrementalStreamingStep;
+    internal override bool SupportsIncrementalStreamingStep => false;
+
+    /// <inheritdoc />
+    internal override bool StepNeedsEveryParameter => true;
+
+    /// <inheritdoc />
+    /// <remarks>A tensor's rms and learned scale belong to the whole tensor, not to a shard of it.</remarks>
+    internal override bool SupportsShardedTapeStateConsolidation => false;
 
     /// <inheritdoc />
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions() => _options;
 
     /// <inheritdoc />
-    /// <remarks>Each parameter's <see cref="State"/> holds its count; the recent model norms follow the global step.</remarks>
+    /// <remarks>
+    /// The reference takes a missing gradient as zero (<c>torch.zeros_like(p) if p.grad is None else p.grad</c>), so
+    /// every parameter takes every step: its momentum keeps moving it and its count advances.
+    /// </remarks>
     private protected override bool CountsStepsPerParameter => false;
 
     /// <inheritdoc />
@@ -94,7 +104,7 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             {
                 if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient)) continue;
                 var span = gradient.AsSpan();
-                if (!_accumulated.TryGetValue(parameter, out var sum)) _accumulated[parameter] = sum = new double[parameter.Length];
+                var sum = _accumulated.GetOrAdd(parameter, () => new double[parameter.Length]);
                 for (int i = 0; i < sum.Length; i++) sum[i] += NumOps.ToDouble(span[i]);
             }
             if (call == 0 || call % period != 0) return;
@@ -103,24 +113,27 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         var groups = new List<(double[] Values, double[] Gradient, State State)>();
         foreach (var parameter in context.Parameters)
         {
+            if (parameter.Length == 0) continue;
             double[] g;
             if (period > 1)
             {
-                if (!_accumulated.TryGetValue(parameter, out var sum)) continue;
-                g = sum;
+                g = _accumulated.GetOrAdd(parameter, () => new double[parameter.Length]);
             }
             else
             {
-                if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient)) continue;
-                var gradientSpan = gradient.AsSpan();
+                // A parameter without a gradient keeps the zeros.
                 g = new double[parameter.Length];
-                for (int i = 0; i < g.Length; i++) g[i] = NumOps.ToDouble(gradientSpan[i]);
+                if (SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, parameter, Engine, out var gradient))
+                {
+                    var gradientSpan = gradient.AsSpan();
+                    for (int i = 0; i < g.Length; i++) g[i] = NumOps.ToDouble(gradientSpan[i]);
+                }
             }
             var valueSpan = parameter.AsSpan();
             var values = new double[parameter.Length];
             for (int i = 0; i < values.Length; i++) values[i] = NumOps.ToDouble(valueSpan[i]);
             parameters.Add(parameter);
-            groups.Add((values, g, _state.GetOrAdd(parameter, _ => Initial(values))));
+            groups.Add((values, g, _state.GetOrAdd(parameter, () => Initial(values))));
         }
         _accumulated.Clear();
         Step(groups);
@@ -279,6 +292,84 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         if (state.ParamRms < o.ParameterMinRms) scaleStep = 0.0;
         if (state.ParamRms > o.ParameterMaxRms) scaleStep = -sizeLr * period;
         for (int i = 0; i < values.Length; i++) state.Delta[i] += values[i] * scaleStep * (1 - o.Beta1);
+    }
+
+    private const string StateMarker = "ScaledAdamState";
+
+    private sealed class SavedState
+    {
+        public int Step;
+        public int Calls;
+        public double[]? ModelNorms;
+        public double? Threshold;
+        public Dictionary<int, State> States = new();
+        public Dictionary<int, double[]> Accumulated = new();
+    }
+
+    /// <inheritdoc />
+    private protected override void SerializeExtensionData(BinaryWriter writer)
+    {
+        base.SerializeExtensionData(writer);
+        writer.Write(StateMarker);
+        writer.Write(_step);
+        writer.Write(_calls);
+        writer.Write(_modelNorms is not null);
+        if (_modelNorms is not null) WriteDoubles(writer, _modelNorms);
+        writer.Write(_threshold.HasValue);
+        if (_threshold is { } threshold) writer.Write(threshold);
+        _state.Write(writer, static (output, state) =>
+        {
+            WriteDoubles(output, state.Delta);
+            WriteDoubles(output, state.ExpAvgSq);
+            WriteDoubles(output, state.ScaleGrads);
+            output.Write(state.ParamRms);
+            output.Write(state.ScaleExpAvgSq);
+            output.Write(state.Step);
+        });
+        _accumulated.Write(writer, WriteDoubles);
+    }
+
+    /// <inheritdoc />
+    private protected override Action StageExtensionData(BinaryReader reader, out bool hasFallibleCommit)
+    {
+        var applyBaseState = base.StageExtensionData(reader, out hasFallibleCommit);
+        var saved = ReadOwnSection(reader, StateMarker, ReadState) ?? new SavedState();
+        return () =>
+        {
+            applyBaseState();
+            _flatState = null;
+            _step = saved.Step;
+            _calls = saved.Calls;
+            _modelNorms = saved.ModelNorms;
+            _threshold = saved.Threshold;
+            _state.Restore(saved.States);
+            _accumulated.Restore(saved.Accumulated);
+        };
+    }
+
+    private static SavedState ReadState(BinaryReader reader)
+    {
+        var saved = new SavedState { Step = reader.ReadInt32(), Calls = reader.ReadInt32() };
+        if (reader.ReadBoolean()) saved.ModelNorms = ReadDoubles(reader);
+        if (reader.ReadBoolean()) saved.Threshold = reader.ReadDouble();
+        saved.States = IndexedTapeState<State>.Read(reader, static input => new State
+        {
+            Delta = ReadDoubles(input),
+            ExpAvgSq = ReadDoubles(input),
+            ScaleGrads = ReadDoubles(input),
+            ParamRms = input.ReadDouble(),
+            ScaleExpAvgSq = input.ReadDouble(),
+            Step = input.ReadInt32(),
+        });
+        saved.Accumulated = IndexedTapeState<double[]>.Read(reader, ReadDoubles);
+        if (saved.Step < 0 || saved.Calls < 0
+            || saved.States.Values.Any(state => state.Step < 0 || state.ExpAvgSq.Length != state.Delta.Length
+                || (state.ScaleGrads.Length > 0) != (state.Delta.Length > 1)))
+        {
+            throw new InvalidOperationException("The ScaledAdam checkpoint is inconsistent.");
+        }
+
+        return saved;
     }
 
     /// <inheritdoc />

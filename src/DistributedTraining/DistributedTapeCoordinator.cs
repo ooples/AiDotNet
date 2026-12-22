@@ -76,6 +76,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private Tensor<T>[]? _syncedParamSnapshot;
     private OwnedSegment[]? _ownedSegments;
     private Tensor<T>[]? _ownedSegmentValues;
+    private (Tensor<T>[] Parameters, OwnedSegment[] Segments, ShardedParameterNorms<T> Norms)? _shardNorms;
     private Dictionary<Tensor<T>, Tensor<T>>? _segmentGradients;
     private Tensor<T>[]? _lastShardedParamsRef;
     private int[]? _lastShardedParamVersions;
@@ -1144,6 +1145,12 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 if (ownedSegments.Length > 0) regularizeGradients?.Invoke(OwnedSegmentValues(ownedSegments), segmentGradients);
             }
 
+            // LAMB and LARS scale each parameter by whole-parameter norms: the ranks that share one sum their squares.
+            var shardNorms = gradOptBase is { ScalesByParameterNorms: true }
+                ? EnsureShardNorms(uniqueParams, ownedSegments, shardSize)
+                : null;
+            shardNorms?.BeginStep();
+
             if (ownedSegments.Length > 0)
             {
                 var segmentValues = OwnedSegmentValues(ownedSegments);
@@ -1172,13 +1179,17 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                         gradOptBase.MarkGradientsClippedAhead(segmentGradients);
                     }
 
-                    effectiveOptimizer.Step(shardContext);
+                    if (shardNorms is not null && gradOptBase is not null) gradOptBase.StepSegments(shardContext, shardNorms);
+                    else effectiveOptimizer.Step(shardContext);
                 }
                 else
                 {
                     executeFullParameterStep?.Invoke(shardContext);
                 }
             }
+
+            // A rank without a segment takes part in the reduction too; after a step that ran it, this does nothing.
+            shardNorms?.Reduce();
 
             if (shardSize > 0 && totalElements > 0)
             {
@@ -1310,11 +1321,10 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         {
             string stateKey = stateKeys[f];
             var localShard = new Vector<T>(WorldSize <= 1 ? totalElements : shardSize);
-            bool hasLocal = CopySegmentStates(gradOpt, stateKey, ownedSegments, localShard);
-            if (!(WorldSize > 1 ? AllReduceAnyRankFlag(hasLocal) : hasLocal))
-            {
-                continue;
-            }
+            var hasState = new Vector<T>(uniqueParams.Length);
+            CopySegmentStates(gradOpt, stateKey, ownedSegments, localShard, hasState);
+            if (WorldSize > 1) Backend.AllReduce(hasState, ReductionOperation.Max);
+            if (!AnySet(hasState)) continue;
 
             Vector<T> fullMoment = WorldSize > 1 ? Backend.AllGather(localShard) : localShard;
             if (Rank == 0 && consolidatedPerField is not null)
@@ -1325,9 +1335,14 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 for (int pIdx = 0; pIdx < uniqueParams.Length; pIdx++)
                 {
                     var param = uniqueParams[pIdx];
-                    var paramMoment = new Tensor<T>(param._shape);
-                    gatheredSpan.Slice(offset, param.Length).CopyTo(paramMoment.AsWritableSpan());
-                    perParamDict[pIdx] = paramMoment;
+                    // No state is not zero state: ScheduleFree's iterates start at the weights.
+                    if (IsSet(hasState, pIdx))
+                    {
+                        var paramMoment = new Tensor<T>(param._shape);
+                        gatheredSpan.Slice(offset, param.Length).CopyTo(paramMoment.AsWritableSpan());
+                        perParamDict[pIdx] = paramMoment;
+                    }
+
                     offset += param.Length;
                 }
 
@@ -1345,16 +1360,18 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         return gradOpt.SerializeWithConsolidatedTapeStates(consolidatedPerField, missedSteps);
     }
 
-    // Writes the state tensors of this rank's segments into the shard's layout, zeros where a segment has none yet.
-    private static bool CopySegmentStates(
+    // Writes the state tensors of this rank's segments into the shard's layout, and flags the parameters that have one.
+    private static void CopySegmentStates(
         GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer,
         string stateKey,
         OwnedSegment[] segments,
-        Vector<T> shard)
+        Vector<T> shard,
+        Vector<T> hasState)
     {
-        bool any = false;
         Span<T> target = shard.AsWritableSpan();
         target.Clear();
+        Span<T> flags = hasState.AsWritableSpan();
+        T one = NumOps.One;
         for (int s = 0; s < segments.Length; s++)
         {
             var segment = segments[s];
@@ -1363,15 +1380,23 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             try
             {
                 state.AsSpan().Slice(0, segment.Length).CopyTo(target.Slice(segment.ShardOffset, segment.Length));
-                any = true;
+                flags[segment.ParameterIndex] = one;
             }
             finally
             {
                 if (dispose) state.Dispose();
             }
         }
+    }
 
-        return any;
+    private static bool IsSet(Vector<T> flags, int index)
+        => !EqualityComparer<T>.Default.Equals(flags.AsSpan()[index], NumOps.Zero);
+
+    private static bool AnySet(Vector<T> flags)
+    {
+        for (int i = 0; i < flags.Length; i++)
+            if (IsSet(flags, i)) return true;
+        return false;
     }
 
     // Every rank knows the step counts of the parameters its shard touches; ranks sharing a parameter agree on it.
@@ -1394,13 +1419,6 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         ReadOnlySpan<T> gathered = encoded.AsSpan();
         for (int p = 0; p < parameterCount; p++) missed[p] = ReadIntFromU7Chunks(gathered, p * chunks);
         return missed;
-    }
-
-    private bool AllReduceAnyRankFlag(bool hasLocal)
-    {
-        _singleElementBuffer.AsWritableSpan()[0] = NumOps.FromDouble(hasLocal ? 1.0 : 0.0);
-        Backend.AllReduce(_singleElementBuffer, ReductionOperation.Max);
-        return NumOps.ToDouble(_singleElementBuffer.AsSpan()[0]) > 0.0;
     }
 
     /// <summary>
@@ -2080,6 +2098,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         _ownedSegments = null;
         _ownedSegmentValues = null;
         _segmentGradients = null;
+        _shardNorms = null;
         _lastShardedParamsRef = null;
         foreach (var segment in segments)
         {
@@ -2162,6 +2181,17 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     // One list instance per layout: the optimizer's step keys its index fast path on it.
     private Tensor<T>[] OwnedSegmentValues(OwnedSegment[] segments)
         => _ownedSegmentValues ??= Array.ConvertAll(segments, segment => segment.Value);
+
+    private ShardedParameterNorms<T> EnsureShardNorms(Tensor<T>[] uniqueParams, OwnedSegment[] segments, int shardSize)
+    {
+        if (_shardNorms is { } cached && ReferenceEquals(cached.Parameters, uniqueParams) && ReferenceEquals(cached.Segments, segments))
+            return cached.Norms;
+
+        var norms = new ShardedParameterNorms<T>(Backend, uniqueParams, shardSize);
+        foreach (var segment in segments) norms.AddSegment(segment.Value, segment.ParameterIndex);
+        _shardNorms = (uniqueParams, segments, norms);
+        return norms;
+    }
 
     private void CopyOwnedSegmentsToVector(OwnedSegment[] segments, Vector<T> destination)
     {

@@ -45,7 +45,7 @@ namespace AiDotNet.Optimizers;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
-public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
+public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
 {
     /// <summary>
     /// Whether <paramref name="backing"/> holds all <paramref name="length"/> elements from <paramref name="offset"/>.
@@ -680,6 +680,12 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
             or ADMMOptimizer<T, TInput, TOutput>
             or CoordinateDescentOptimizer<T, TInput, TOutput>);
 
+    /// <summary>
+    /// Whether a step must name every trained parameter, not only those with a gradient: ScaledAdam steps a parameter
+    /// without a gradient too, and ScheduleFree reports the average of all parameters after a step.
+    /// </summary>
+    internal virtual bool StepNeedsEveryParameter => false;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]>
         s_stepCounterFieldsCache = new();
 
@@ -1044,13 +1050,20 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
                 // to the canonical index BeginStep registered, whatever order the gradients were staged in. Ending it
                 // first would rebuild the index from the staged order, and a checkpoint would then store one
                 // parameter's moments under another's index.
-                _owner.Step(new TapeStepContext<T>(parameters, gradDict, _staged.StepLoss));
+                IReadOnlyList<Tensor<T>> stepped = parameters;
+                if (_owner.StepNeedsEveryParameter
+                    && (_stepModelParameters ?? _owner.TryGetModelTrainableParameters()) is { Count: > 0 } modelParameters)
+                {
+                    stepped = Training.TapeTrainingStepper<T>.StepParameters(modelParameters.Concat(parameters).ToList());
+                }
+
+                _owner.Step(new TapeStepContext<T>(stepped, gradDict, _staged.StepLoss));
 
                 if (_owner.Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine sg)
                 {
-                    for (int i = 0; i < parameters.Count; i++)
+                    for (int i = 0; i < stepped.Count; i++)
                     {
-                        var p = parameters[i];
+                        var p = stepped[i];
                         if (!p.HasPendingGpuData && !sg.IsDeviceAuthoritative(p))
                             sg.InvalidateResidentWeightBuffer(p);
                     }
@@ -3363,6 +3376,8 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
         base.Reset();
         GradientCache.ClearCache();
         ClearSerializedTapeState();
+        // The moments and the step count of their bias correction start over together.
+        foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
         DisposeCachedGpuGradBuffers();
         SetLastDeviceGradientNorm(null);
         _lastStepGradientNormSq = null;
@@ -5199,6 +5214,13 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
                 .FirstOrDefault(candidate => candidate.Name == tapeStep.Name && candidate.FieldType == typeof(int));
             field?.SetValue(this, tapeStep.Value);
         }
+        else
+        {
+            // Written by a version whose optimizer did not save its count (nor its state): both start over together.
+            EnumerateOptimizerFields()
+                .FirstOrDefault(candidate => candidate.Name == "_tapeStep" && candidate.FieldType == typeof(int))
+                ?.SetValue(this, 0);
+        }
         lock (_tapeStateSync)
         {
             foreach (var (fieldName, entries) in parsed.TensorStates)
@@ -5768,16 +5790,21 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
                 continue;
             }
 
-            if (restoredState.Length != parameter.Length)
+            int[] stateShape = TapeStateShape(field.Name, parameter);
+            int stateLength = ReferenceEquals(stateShape, parameter._shape)
+                ? parameter.Length
+                : stateShape.Aggregate(1, (product, dimension) => product * dimension);
+            if (restoredState.Length != stateLength)
             {
                 throw new InvalidOperationException(
                     $"Checkpoint optimizer state for {GetType().Name}.{field.Name}[{parameterIndex}] has length " +
-                    $"{restoredState.Length}, but the current parameter has length {parameter.Length}.");
+                    $"{restoredState.Length}, but the current parameter has length {parameter.Length}" +
+                    (stateLength == parameter.Length ? "." : $" (state length {stateLength})."));
             }
 
-            if (!restoredState._shape.SequenceEqual(parameter._shape))
+            if (!restoredState._shape.SequenceEqual(stateShape))
             {
-                var reshapedState = new Tensor<T>(parameter._shape);
+                var reshapedState = new Tensor<T>(stateShape);
                 restoredState.AsSpan().CopyTo(reshapedState.AsWritableSpan());
                 restoredState = reshapedState;
             }
@@ -7879,6 +7906,457 @@ public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : O
         return bestPoint;
     }
 
+    // torch.optim keeps state["step"] per parameter and advances it only when that parameter has a gradient, so bias
+    // correction (and every other formula of the step count) sees the number of updates the parameter really took.
+    // An optimizer here has one counter field. This part of the base class keeps, per parameter, how many of the
+    // counted steps the parameter missed, and runs StepCore with the counter set to the parameter's own count. The
+    // field itself always holds the optimizer's global step between steps.
+
+    /// <summary>The steps one parameter missed, and the step that last updated it.</summary>
+    private sealed class ParameterStepCount
+    {
+        public int Missed;
+        public long UpdatedAt;
+    }
+
+    private readonly Dictionary<Tensor<T>, ParameterStepCount> _parameterStepCounts =
+        new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    // Missed steps restored from a checkpoint by parameter index, until a step names the parameters.
+    private Dictionary<int, int>? _pendingMissedSteps;
+
+    // The steps missed by a parameter that has not been updated yet. A fresh optimizer starts at 0 and every accepted
+    // step adds one, so a parameter first seen at step n starts from count 0. A checkpoint without per-parameter counts
+    // also starts at 0, which gives every parameter the saved global step.
+    private int _missedByUnseenParameter;
+
+    // The counter after the last step. Another value means the counter was reset without Reset(), so the counts are
+    // stale; null means the counter was just restored and its value is taken as it is.
+    private int? _stepCounterAfterLastStep;
+
+    // Identifies the logical step that marks parameters as updated; 0 marks none.
+    private long _stepStamp;
+
+    private bool _steppingParameterGroup;
+    private int _missedByActiveParameters;
+    private IReadOnlyList<Tensor<T>>? _groupedStepParameters;
+    private int? _streamingStepTarget;
+
+    /// <summary>
+    /// Whether this optimizer's formulas use the step count of each parameter, as torch.optim's do. An optimizer whose
+    /// reference implementation counts steps once for all parameters, that keeps the counts itself, or whose counter
+    /// enters no formula returns false. Optimizers without a counter field are unaffected.
+    /// </summary>
+    private protected virtual bool CountsStepsPerParameter => true;
+
+    /// <summary>
+    /// The optimizer's global step for <paramref name="counter"/>, the counter field read inside
+    /// <see cref="StepCore"/>. Anything that follows the training schedule and not a parameter's own history uses this.
+    /// </summary>
+    private protected int GlobalStep(int counter) => counter + _missedByActiveParameters;
+
+    /// <summary>
+    /// All parameters of the running step. <see cref="StepCore"/> receives only some of them when they have different
+    /// step counts; anything laid out over the whole list (AdamW's masks) uses this.
+    /// </summary>
+    private protected IReadOnlyList<Tensor<T>> AllStepParameters(TapeStepContext<T> context)
+        => _groupedStepParameters ?? context.Parameters;
+
+    /// <summary>Runs <see cref="StepCore"/> with the counter at each parameter's own step count.</summary>
+    private void StepWithParameterCounts(TapeStepContext<T> context)
+    {
+        var fields = CountsStepsPerParameter ? GetStepCounterFields() : Array.Empty<FieldInfo>();
+        if (fields.Length == 0)
+        {
+            StepCore(context);
+            return;
+        }
+
+        var counter = fields[0];
+        int step = ReadCounter(counter);
+        DropStaleStepCounts(step);
+        PrepareTapeState(context);
+        if (!_inIncrementalStreamingStep) _stepStamp++;
+
+        var updated = new List<(Tensor<T> Parameter, ParameterStepCount Count)>(context.Parameters.Count);
+        int missed = 0;
+        bool mixed = false;
+        for (int i = 0; i < context.Parameters.Count; i++)
+        {
+            var parameter = context.Parameters[i];
+            if (parameter is null || !ReceivesGradient(context, parameter)) continue;
+            if (!_parameterStepCounts.TryGetValue(parameter, out var count))
+                _parameterStepCounts[parameter] = count = new ParameterStepCount { Missed = _missedByUnseenParameter };
+            if (updated.Count == 0) missed = count.Missed;
+            else mixed |= count.Missed != missed;
+            updated.Add((parameter, count));
+        }
+
+        try
+        {
+            if (mixed) StepParameterGroups(context, updated, counter, step);
+            else RunStepCoreAt(context, counter, step, missed);
+        }
+        finally
+        {
+            int after = ReadCounter(counter);
+            _stepCounterAfterLastStep = after;
+            // An optimizer that rejects the step (non-finite gradients) leaves its counter, and then no count changes.
+            if (after != step)
+            {
+                foreach (var (_, count) in updated) count.UpdatedAt = _stepStamp;
+                if (_inIncrementalStreamingStep) _streamingStepTarget = after;
+                else CountMissedSteps();
+            }
+        }
+    }
+
+    // The parameters have different step counts: one StepCore call per count. Everything a step does once over all
+    // gradients is done here first; the groups share the gradient dictionary, so an anomaly guard sees every gradient
+    // and rejects all groups or none.
+    private void StepParameterGroups(
+        TapeStepContext<T> context, List<(Tensor<T> Parameter, ParameterStepCount Count)> updated, FieldInfo counter, int step)
+    {
+        if (ClipsGradientsInStepCore && !GradientsClippedAhead && GradientOptions.EnableGradientClipping)
+        {
+            SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
+            ApplyConfiguredTapeGradientClipping(context);
+        }
+        GradientsClippedAhead = true;
+
+        var groups = new SortedDictionary<int, List<Tensor<T>>>();
+        foreach (var (parameter, count) in updated)
+        {
+            if (!groups.TryGetValue(count.Missed, out var group)) groups[count.Missed] = group = new List<Tensor<T>>();
+            group.Add(parameter);
+        }
+
+        _groupedStepParameters = context.Parameters;
+        _steppingParameterGroup = true;
+        try
+        {
+            foreach (var group in groups)
+            {
+                if (!RunStepCoreAt(new TapeStepContext<T>(group.Value, context.Gradients, context.Loss), counter, step, group.Key))
+                    break;
+            }
+        }
+        finally
+        {
+            _steppingParameterGroup = false;
+            _groupedStepParameters = null;
+        }
+    }
+
+    // Returns whether StepCore took the step. The counter ends at the global step again, advanced as StepCore advanced it.
+    private bool RunStepCoreAt(TapeStepContext<T> context, FieldInfo counter, int step, int missed)
+    {
+        int own = step - missed;
+        if (missed != 0) counter.SetValue(this, own);
+        _missedByActiveParameters = missed;
+        try
+        {
+            StepCore(context);
+            return ReadCounter(counter) != own;
+        }
+        finally
+        {
+            _missedByActiveParameters = 0;
+            if (missed != 0) counter.SetValue(this, ReadCounter(counter) + missed);
+        }
+    }
+
+    private int ReadCounter(FieldInfo counter) => counter.GetValue(this) is int value ? value : 0;
+
+    private static bool ReceivesGradient(TapeStepContext<T> context, Tensor<T> parameter)
+        => (context.Gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
+           || SparseEmbeddingOptimizerHelpers.HasSparseEmbeddingGrad(parameter);
+
+    // Closes an accepted step: every known parameter it did not update missed it.
+    private void CountMissedSteps()
+    {
+        _missedByUnseenParameter++;
+        foreach (var count in _parameterStepCounts.Values)
+            if (count.UpdatedAt != _stepStamp) count.Missed++;
+    }
+
+    private void DropStaleStepCounts(int step)
+    {
+        if (_stepCounterAfterLastStep is { } expected && expected != step) ClearStepCounts();
+    }
+
+    private void ClearStepCounts()
+    {
+        _parameterStepCounts.Clear();
+        _pendingMissedSteps = null;
+        _missedByUnseenParameter = 0;
+        _stepCounterAfterLastStep = null;
+    }
+
+    // A logical streaming step delivers its parameters in batches, each through Step. The parameters no batch updated
+    // are known only when the logical step ends.
+    private void BeginStreamingStepCounts()
+    {
+        _stepStamp++;
+        _streamingStepTarget = null;
+    }
+
+    private void EndStreamingStepCounts()
+    {
+        if (_streamingStepTarget is not { } target) return;
+        _streamingStepTarget = null;
+        CountMissedSteps();
+        // A rejected last batch leaves the counter where the logical step began, although earlier batches were applied.
+        var fields = GetStepCounterFields();
+        if (fields.Length > 0) fields[0].SetValue(this, target);
+        _stepCounterAfterLastStep = target;
+    }
+
+    private bool HasPendingMissedSteps => _pendingMissedSteps is { Count: > 0 };
+
+    private void BindPendingMissedSteps(int parameterIndex, Tensor<T> parameter)
+    {
+        if (_pendingMissedSteps is null || !_pendingMissedSteps.TryGetValue(parameterIndex, out int missed)) return;
+        _parameterStepCounts[parameter] = new ParameterStepCount { Missed = missed };
+        _pendingMissedSteps.Remove(parameterIndex);
+    }
+
+    /// <summary>
+    /// The number of the optimizer's <paramref name="step"/> steps that updated <paramref name="parameter"/>.
+    /// </summary>
+    private int UpdatesOf(Tensor<T> parameter, int step)
+    {
+        if (!CountsStepsPerParameter) return step;
+        DropStaleStepCounts(step);
+        return step - MissedStepsOf(parameter);
+    }
+
+    private int MissedStepsOf(Tensor<T> parameter)
+        => _parameterStepCounts.TryGetValue(parameter, out var count) ? count.Missed : _missedByUnseenParameter;
+
+    /// <summary>
+    /// The steps <paramref name="parameter"/> missed, or those restored for index <paramref name="parameterIndex"/> when
+    /// no step has bound them yet. A sharded run saves them per canonical parameter.
+    /// </summary>
+    internal int MissedStepsOf(Tensor<T> parameter, int parameterIndex)
+        => _pendingMissedSteps is not null && _pendingMissedSteps.TryGetValue(parameterIndex, out int missed)
+            ? missed
+            : MissedStepsOf(parameter);
+
+    // Restores counts that are known by parameter index: a checkpoint's, or a compiled plan's.
+    private void RestoreStepCounts(Dictionary<int, int> missedByIndex, int missedByUnseen)
+    {
+        ClearStepCounts();
+        _pendingMissedSteps = missedByIndex;
+        _missedByUnseenParameter = missedByUnseen;
+    }
+
+    private void WriteStepCounts(System.IO.BinaryWriter writer)
+    {
+        var missedByIndex = new SortedDictionary<int, int>();
+        int missedByUnseen = 0;
+        var fields = CountsStepsPerParameter ? GetStepCounterFields() : Array.Empty<FieldInfo>();
+        // Counts mean something only next to the counter they belong to, and the payload carries only "_tapeStep".
+        if (fields.Length > 0 && fields[0].Name == "_tapeStep")
+        {
+            lock (_tapeStateSync)
+            {
+                DropStaleStepCounts(ReadCounter(fields[0]));
+                missedByUnseen = _missedByUnseenParameter;
+                if (_pendingMissedSteps is not null)
+                    foreach (var entry in _pendingMissedSteps) missedByIndex[entry.Key] = entry.Value;
+                foreach (var entry in _parameterStepCounts)
+                    if (_tapeParameterIndices.TryGetValue(entry.Key, out int index)) missedByIndex[index] = entry.Value.Missed;
+            }
+        }
+
+        writer.Write(missedByUnseen);
+        writer.Write(missedByIndex.Count);
+        foreach (var entry in missedByIndex)
+        {
+            writer.Write(entry.Key);
+            writer.Write(entry.Value);
+        }
+    }
+
+    private static (Dictionary<int, int> MissedByIndex, int MissedByUnseen) ReadStepCounts(System.IO.BinaryReader reader, int step)
+    {
+        int missedByUnseen = reader.ReadInt32();
+        int entries = reader.ReadInt32();
+        long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+        if (missedByUnseen < 0 || missedByUnseen > step || entries < 0 || entries > remaining / (2 * sizeof(int)))
+        {
+            throw new InvalidOperationException(
+                $"Optimizer checkpoint declares invalid per-parameter step counts ({entries} entries, default {missedByUnseen}).");
+        }
+
+        var missedByIndex = new Dictionary<int, int>(entries);
+        for (int i = 0; i < entries; i++)
+        {
+            int index = reader.ReadInt32();
+            int missed = reader.ReadInt32();
+            if (index < 0 || missed < 0 || missed > step || missedByIndex.ContainsKey(index))
+            {
+                throw new InvalidOperationException(
+                    $"Optimizer checkpoint has an invalid per-parameter step count (parameter {index}, {missed} missed steps).");
+            }
+            missedByIndex[index] = missed;
+        }
+        return (missedByIndex, missedByUnseen);
+    }
+
+    /// <summary>
+    /// Whether the update of a parameter depends on the norm of the whole parameter (LAMB's and LARS's trust ratio), so
+    /// a sharded step, which hands this optimizer segments of the parameters, must give it <see cref="ShardNorms"/>.
+    /// </summary>
+    internal virtual bool ScalesByParameterNorms => false;
+
+    /// <summary>The whole-parameter norms of the sharded step that is running, or null outside one.</summary>
+    private protected DistributedTraining.ShardedParameterNorms<T>? ShardNorms { get; private set; }
+
+    /// <summary>Runs <see cref="Step(TapeStepContext{T})"/> over segments of the parameters.</summary>
+    internal void StepSegments(TapeStepContext<T> context, DistributedTraining.ShardedParameterNorms<T> norms)
+    {
+        ShardNorms = norms;
+        try
+        {
+            Step(context);
+        }
+        finally
+        {
+            ShardNorms = null;
+        }
+    }
+
+    /// <summary>
+    /// Per-parameter state that is not one tensor per parameter (the base class saves only <c>_tape*</c> tensor
+    /// dictionaries). It is saved by the parameter's index in the step's parameter list and bound to the parameter
+    /// again when it is next stepped.
+    /// </summary>
+    private protected sealed class IndexedTapeState<TState>
+    {
+        private readonly GradientBasedOptimizerBase<T, TInput, TOutput> _owner;
+        private readonly Func<TState, int> _length;
+        private readonly ConcurrentDictionary<Tensor<T>, TState> _active = new(TensorReferenceComparer<Tensor<T>>.Instance);
+        private Dictionary<int, TState> _restored = new();
+
+        /// <param name="owner">The optimizer whose tape index names the parameters.</param>
+        /// <param name="length">The elements of the parameter a state belongs to.</param>
+        public IndexedTapeState(GradientBasedOptimizerBase<T, TInput, TOutput> owner, Func<TState, int> length)
+        {
+            _owner = owner;
+            _length = length;
+        }
+
+        /// <summary>The state of <paramref name="parameter"/>: live, restored for its index, or created.</summary>
+        public TState GetOrAdd(Tensor<T> parameter, Func<TState> create)
+        {
+            if (_active.TryGetValue(parameter, out var state)) return state;
+            if (_restored.Count > 0
+                && _owner.TryGetTapeParameterIndex(parameter, out int index)
+                && _restored.TryGetValue(index, out var restored))
+            {
+                if (_length(restored) != parameter.Length)
+                {
+                    throw new InvalidOperationException(
+                        $"Checkpoint optimizer state for {_owner.GetType().Name} parameter {index} has length " +
+                        $"{_length(restored)}, but the current parameter has length {parameter.Length}.");
+                }
+
+                _restored.Remove(index);
+                _active[parameter] = restored;
+                return restored;
+            }
+
+            return _active[parameter] = create();
+        }
+
+        public void Clear()
+        {
+            _active.Clear();
+            _restored.Clear();
+        }
+
+        /// <summary>Replaces all state by what a checkpoint holds.</summary>
+        public void Restore(Dictionary<int, TState> states)
+        {
+            Clear();
+            _restored = states;
+        }
+
+        public void Write(BinaryWriter writer, Action<BinaryWriter, TState> writeState)
+        {
+            var byIndex = new SortedDictionary<int, TState>(_restored);
+            foreach (var entry in _active)
+                if (_owner.TryGetTapeParameterIndex(entry.Key, out int index)) byIndex[index] = entry.Value;
+            writer.Write(byIndex.Count);
+            foreach (var entry in byIndex)
+            {
+                writer.Write(entry.Key);
+                writeState(writer, entry.Value);
+            }
+        }
+
+        public static Dictionary<int, TState> Read(BinaryReader reader, Func<BinaryReader, TState> readState)
+        {
+            int count = reader.ReadInt32();
+            if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(int))
+                throw new InvalidOperationException($"Optimizer checkpoint declares {count} parameter states.");
+            var states = new Dictionary<int, TState>(count);
+            for (int i = 0; i < count; i++)
+            {
+                int index = reader.ReadInt32();
+                if (index < 0 || states.ContainsKey(index))
+                    throw new InvalidOperationException($"Optimizer checkpoint has an invalid parameter index {index}.");
+                states[index] = readState(reader);
+            }
+
+            return states;
+        }
+    }
+
+    private protected static void WriteDoubles(BinaryWriter writer, double[] values)
+    {
+        writer.Write(values.Length);
+        foreach (double value in values) writer.Write(value);
+    }
+
+    private protected static double[] ReadDoubles(BinaryReader reader)
+    {
+        int length = reader.ReadInt32();
+        if (length < 0 || length > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(double))
+            throw new InvalidOperationException($"Optimizer checkpoint declares a state of {length} elements.");
+        var values = new double[length];
+        for (int i = 0; i < length; i++) values[i] = reader.ReadDouble();
+        return values;
+    }
+
+    /// <summary>
+    /// Reads the section an optimizer appends after the base payload under <paramref name="marker"/>. A checkpoint
+    /// written before the optimizer saved its state has none and returns the default.
+    /// </summary>
+    private protected static TSection? ReadOwnSection<TSection>(
+        BinaryReader reader, string marker, Func<BinaryReader, TSection> read) where TSection : class
+    {
+        if (!TryConsumeMarker(reader, marker)) return null;
+        try
+        {
+            return read(reader);
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or IOException)
+        {
+            throw new InvalidOperationException($"Optimizer checkpoint section '{marker}' is truncated or corrupted.", ex);
+        }
+    }
+
+    /// <summary>
+    /// The shape of the state kept in <paramref name="fieldName"/> for <paramref name="parameter"/>. One value per
+    /// parameter element unless the optimizer keeps less (Adafactor's row and column sums).
+    /// </summary>
+    private protected virtual int[] TapeStateShape(string fieldName, Tensor<T> parameter) => parameter._shape;
+
+    /// <summary>Whether tensor state restored from a checkpoint is still waiting for the parameters it belongs to.</summary>
+    private protected bool HasRestoredTapeTensorState => _pendingTapeTensorStates.Count > 0;
 }
 
 internal static class TapeClipNormThreadCache

@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.IO;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 
@@ -26,8 +26,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
 {
     private DAdaptAdamOptimizerOptions<T, TInput, TOutput> _options => (DAdaptAdamOptimizerOptions<T, TInput, TOutput>)Options;
 
-    private readonly ConcurrentDictionary<Tensor<T>, (double[] S, double[] M, double[] V)> _state =
-        new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly IndexedTapeState<(double[] S, double[] M, double[] V)> _state;
     private (double[] S, double[] M, double[] V)? _flatState;
     private double _distance;
     private double _gsqWeighted;
@@ -37,7 +36,12 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     public DAdaptAdamOptimizer(IFullModel<T, TInput, TOutput>? model = null, DAdaptAdamOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new DAdaptAdamOptimizerOptions<T, TInput, TOutput>())
     {
+        _state = new IndexedTapeState<(double[] S, double[] M, double[] V)>(this, state => state.S.Length);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The distance estimate sums over all parameters, which one shard does not have.</remarks>
+    internal override bool SupportsShardedTapeStateConsolidation => false;
 
     /// <summary>The current distance estimate d.</summary>
     public double Distance => _distanceInitialized ? _distance : _options.InitialDistance;
@@ -66,7 +70,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
                 values[i] = NumOps.ToDouble(valueSpan[i]);
             }
             parameters.Add(parameter);
-            groups.Add((values, g, _state.GetOrAdd(parameter, p => (new double[p.Length], new double[p.Length], new double[p.Length]))));
+            groups.Add((values, g, _state.GetOrAdd(parameter, () => (new double[g.Length], new double[g.Length], new double[g.Length]))));
         }
         if (!Step(groups)) return;
         for (int k = 0; k < parameters.Count; k++)
@@ -147,6 +151,63 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             }
         }
         return true;
+    }
+
+    private const string StateMarker = "DAdaptAdamState";
+
+    private sealed class SavedState
+    {
+        public bool DistanceInitialized;
+        public double Distance;
+        public double GsqWeighted;
+        public Dictionary<int, (double[] S, double[] M, double[] V)> States = new();
+    }
+
+    /// <inheritdoc />
+    private protected override void SerializeExtensionData(BinaryWriter writer)
+    {
+        base.SerializeExtensionData(writer);
+        writer.Write(StateMarker);
+        writer.Write(_distanceInitialized);
+        writer.Write(_distance);
+        writer.Write(_gsqWeighted);
+        _state.Write(writer, static (output, state) =>
+        {
+            WriteDoubles(output, state.S);
+            WriteDoubles(output, state.M);
+            WriteDoubles(output, state.V);
+        });
+    }
+
+    /// <inheritdoc />
+    private protected override Action StageExtensionData(BinaryReader reader, out bool hasFallibleCommit)
+    {
+        var applyBaseState = base.StageExtensionData(reader, out hasFallibleCommit);
+        var saved = ReadOwnSection(reader, StateMarker, ReadState) ?? new SavedState();
+        return () =>
+        {
+            applyBaseState();
+            _flatState = null;
+            _distanceInitialized = saved.DistanceInitialized;
+            _distance = saved.Distance;
+            _gsqWeighted = saved.GsqWeighted;
+            _state.Restore(saved.States);
+        };
+    }
+
+    private static SavedState ReadState(BinaryReader reader)
+    {
+        var saved = new SavedState
+        {
+            DistanceInitialized = reader.ReadBoolean(),
+            Distance = reader.ReadDouble(),
+            GsqWeighted = reader.ReadDouble(),
+            States = IndexedTapeState<(double[] S, double[] M, double[] V)>.Read(
+                reader, static input => (ReadDoubles(input), ReadDoubles(input), ReadDoubles(input))),
+        };
+        if (saved.States.Values.Any(state => state.M.Length != state.S.Length || state.V.Length != state.S.Length))
+            throw new InvalidOperationException("The DAdaptAdam checkpoint is inconsistent.");
+        return saved;
     }
 
     /// <inheritdoc />

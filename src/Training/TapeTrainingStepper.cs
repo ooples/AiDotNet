@@ -537,7 +537,10 @@ internal sealed class TapeTrainingStepper<T>
                 var engine = AiDotNetEngine.Current;
                 using var noGrad = new NoGradScope<T>();
                 foreach (var parameter in context.Parameters)
-                    engine.TensorSubtractInPlace(parameter, engine.TensorMultiplyScalar(context.Gradients[parameter], learningRate));
+                {
+                    if (context.Gradients.TryGetValue(parameter, out var gradient))
+                        engine.TensorSubtractInPlace(parameter, engine.TensorMultiplyScalar(gradient, learningRate));
+                }
                 RetainedOutputCapture<T>.MarkUpdateAccepted();
             },
             placeholder,
@@ -678,7 +681,7 @@ internal sealed class TapeTrainingStepper<T>
 
             var placeholder = new Tensor<T>(new[] { 1 });
             OptimizerUpdate(optimizer)(new TapeStepContext<T>(
-                reached, accumulated, meanLoss, placeholder, placeholder,
+                StepParameters(parameters), accumulated, meanLoss, placeholder, placeholder,
                 (_, _) => MeanObjective(), (value, _) => value, parameterBuffer: null));
             if (ownerNet is not null && mpCtx is not null)
             {
@@ -691,6 +694,21 @@ internal sealed class TapeTrainingStepper<T>
         {
             NeuralNetworks.NeuralNetworkBase<T>.RestoreMixedPrecisionMasterWeights(mpSnapshots, mpTargets, ref mpRestored);
         }
+    }
+
+    /// <summary>
+    /// The parameters a step hands to its optimizer: every parameter being trained, also one without a gradient this
+    /// step. The optimizer decides what a missing gradient means (torch.optim leaves the parameter alone, ScaledAdam
+    /// takes it as zero), and it saves its state by position in this list, which must not depend on which parameters
+    /// one batch reached.
+    /// </summary>
+    internal static IReadOnlyList<Tensor<T>> StepParameters(IReadOnlyList<Tensor<T>> parameters)
+    {
+        var seen = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        var unique = new List<Tensor<T>>(parameters.Count);
+        foreach (var parameter in parameters)
+            if (parameter is not null && seen.Add(parameter)) unique.Add(parameter);
+        return unique.Count == parameters.Count ? parameters : unique;
     }
 
     /// <summary>
@@ -869,7 +887,7 @@ internal sealed class TapeTrainingStepper<T>
         using var updateOutcome = RetainedOutputCapture<T>.BeginEagerUpdate();
 
         update(new TapeStepContext<T>(
-            reached, gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+            StepParameters(parameters), gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
         if (updateOutcome?.Accepted == true)
             RetainedOutputCapture<T>.PublishEager(tape);
 
@@ -1475,7 +1493,7 @@ internal sealed class TapeTrainingStepper<T>
                 hooks.BeforeUpdate?.Invoke();
 
                 update(new TapeStepContext<T>(
-                    termReached, termGradients, totalLoss, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+                    StepParameters(termParameters), termGradients, totalLoss, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
                 mpNet.InvalidateLayerWeightCaches();
                 return totalLoss;
             }
@@ -1514,7 +1532,7 @@ internal sealed class TapeTrainingStepper<T>
             using var updateOutcome = RetainedOutputCapture<T>.BeginEagerUpdate();
 
             update(new TapeStepContext<T>(
-                reached, gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
+                StepParameters(parameters), gradients, lossValue, input, target, recomputeForward, recomputeLoss, parameterBuffer: null));
             mpNet.InvalidateLayerWeightCaches();
             if (updateOutcome?.Accepted == true)
                 RetainedOutputCapture<T>.PublishEager(tape);
