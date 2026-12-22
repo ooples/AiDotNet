@@ -78,9 +78,9 @@ internal sealed class SegGPTInContextLoss<T> : LossFunctionBase<T>
         var (weights, count) = MaskedPixelWeights(h, w, _patchSize);
         var loss = Engine.TensorMultiply(SmoothL1(predicted, target), Engine.TensorBroadcastTo(weights, predicted.Shape.ToArray()));
         var sum = Engine.ReduceSum(loss, new[] { 0, 1, 2, 3 }, keepDims: false);
-        // SegGptLoss divides by mask.sum() of the default bool_masked_pos, which has batch size 1 (modeling_seggpt.py
-        // L721-L727, L804-L808): the batch's summed loss over one image's masked pixels, not the per-pixel batch mean.
-        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / ((double)count * c)));
+        // SegGptLoss divides by mask.sum() (modeling_seggpt.py L721-L727): with one mask per image, the mean over every
+        // image's masked pixels, so the loss and its gradients do not grow with the batch.
+        return Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / ((double)count * predicted.Shape[0] * c)));
     }
 
     private Tensor<T> SmoothL1(Tensor<T> predicted, Tensor<T> target)
