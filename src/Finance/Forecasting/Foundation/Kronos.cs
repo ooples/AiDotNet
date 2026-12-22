@@ -339,7 +339,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         return (history, calendar);
     }
 
-    [ScalarKernel("Validates a few small integers per candle.")]
+    [AiDotNet.Attributes.ScalarKernel("Validates a few small integers per candle.")]
     private void RequireCalendar(Tensor<T> calendar)
     {
         var values = calendar.ToArray();
@@ -529,7 +529,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     }
 
     // One code per row of logits [rows, codes], as [rows, 1]. Rows of one series share its stream.
-    [ScalarKernel("Draws one code per row on the host; sorting and sampling dominate.")]
+    [AiDotNet.Attributes.ScalarKernel("Draws one code per row on the host; sorting and sampling dominate.")]
     private Tensor<T> Draw(Tensor<T> logits, Random[] random)
     {
         int rows = logits.Shape[0], codes = logits.Shape[1], perStream = rows / random.Length;
@@ -622,7 +622,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     }
 
     // A hash of the coarse head's first weights: training or loading the forecaster changes it.
-    [ScalarKernel("Hashes 64 values.")]
+    [AiDotNet.Attributes.ScalarKernel("Hashes 64 values.")]
     private long ForecasterFingerprint()
     {
         var weights = Output.ReferenceParameters().ElementAt(1);
@@ -753,7 +753,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     }
 
     // One code per row from the logits as they are, without temperature or cut-offs.
-    [ScalarKernel("Draws one code per row on the host; the exponentials dominate.")]
+    [AiDotNet.Attributes.ScalarKernel("Draws one code per row on the host; the exponentials dominate.")]
     private Tensor<T> DrawPlain(Tensor<T> logits, Random random, int[] shape)
     {
         int rows = logits.Shape[0], codes = logits.Shape[1];

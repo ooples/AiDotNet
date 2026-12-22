@@ -160,7 +160,7 @@ internal sealed partial class KronosTokenizerLayer<T> : LayerBase<T>, IShapeCont
     }
 
     /// <summary>The bits <c>[batch, length, bits]</c> of codes, as <see cref="Bits"/> gives them.</summary>
-    [ScalarKernel("Fills a small table of code bits, one row per code.")]
+    [AiDotNet.Attributes.ScalarKernel("Fills a small table of code bits, one row per code.")]
     internal Tensor<T> BitsOf(Tensor<T> coarse, Tensor<T> fine)
     {
         Tensor<T> Expand(Tensor<T> codes, int count)

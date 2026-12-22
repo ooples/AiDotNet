@@ -36,7 +36,7 @@ internal static class DecoderOps<T>
     }
 
     /// <summary>PyTorch's default for a linear layer's weight and bias: uniform within 1 / sqrt(inputs) of zero.</summary>
-    [ScalarKernel("Fills a parameter once, at construction, from a sequential random stream.")]
+    [AiDotNet.Attributes.ScalarKernel("Fills a parameter once, at construction, from a sequential random stream.")]
     public static void FillFanInUniform(Tensor<T> parameter, int inputs, Random random)
     {
         double bound = 1.0 / Math.Sqrt(inputs);
@@ -86,7 +86,7 @@ internal sealed class RotaryTables<T>
     public Tensor<T> CausalMask { get; }
 
     /// <summary>Builds the tables outside any step's memory arena, because a layer keeps them between steps.</summary>
-    [ScalarKernel("Fills small position tables once per sequence length; the cosine and sine calls dominate.")]
+    [AiDotNet.Attributes.ScalarKernel("Fills small position tables once per sequence length; the cosine and sine calls dominate.")]
     public static RotaryTables<T> Build(int length, int headDimension)
     {
         using var arena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
