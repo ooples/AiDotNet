@@ -57,7 +57,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// is set. Shared by the in-memory and streaming distillation loops; the
     /// student's <see cref="NeuralNetworks.NeuralNetworkBase{T}"/> distillation step runs it on every step.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is outside [0, 1].</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is out of range.</exception>
+    /// <exception cref="ArgumentException"><c>AttentionWeightSchedule</c> follows a metric.</exception>
     /// <exception cref="NotSupportedException">The student or the teacher cannot provide features.</exception>
     private static FeatureDistillationObjective<T>? AttachFeatureDistillation(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
@@ -66,6 +67,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         var pairs = kd.FeatureLayerPairs?.ToArray() ?? Array.Empty<string>();
         var attentionLayers = kd.AttentionLayers?.ToArray() ?? Array.Empty<string>();
+        kd.ValidateAttentionWeightSchedule();
         if (pairs.Length == 0 && attentionLayers.Length == 0)
             return null;
 
@@ -110,7 +112,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return new FeatureDistillationObjective<T>(
-            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeight);
+            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeightAt(0));
     }
 
     /// <summary>
@@ -152,32 +154,91 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + $"neural-network student over Tensor<T>; got '{student.GetType().Name}'.");
         }
 
-        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>)
+        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>
+            && network is Pruning.IStructuredSlimmingNetwork<T>)
         {
             throw new NotSupportedException(
-                "SelfDistillationGenerations above 1 is not supported with structured pruning: a generation's newly drawn "
-                + "weights would undo the pruning, whose schedule runs once.");
-        }
-
-        if (_loraConfiguration is not null)
-        {
-            throw new NotSupportedException(
-                "SelfDistillationGenerations above 1 is not supported with LoRA: each generation starts from newly drawn "
-                + "weights, which would discard the base model the adapters extend.");
+                $"SelfDistillationGenerations above 1 is not supported when pruning {network.GetType().Name}: it is narrowed from "
+                + "pretrained weights, which a generation's newly drawn weights would discard.");
         }
 
         return network;
     }
 
-    /// <summary>
-    /// Copies the trained student as the next generation's teacher, then draws the student's weights again and starts the
-    /// optimizer over. Returns the teacher.
-    /// </summary>
-    private static IFullModel<T, TInput, TOutput> BeginNextGeneration(
-        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput, int generation)
+    /// <summary>What a student was before its first training step and a later generation needs again.</summary>
+    private sealed class GenerationStart
     {
+        internal GenerationStart(NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? weights, NeuralNetworks.NeuralNetworkBase<T>? unpruned)
+        {
+            Weights = weights;
+            Unpruned = unpruned;
+        }
+
+        /// <summary>The weights every generation of a LoRA student returns to; null without LoRA.</summary>
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Weights { get; }
+
+        /// <summary>A copy at the full width every generation of a pruned student starts from; null without pruning.</summary>
+        internal NeuralNetworks.NeuralNetworkBase<T>? Unpruned { get; }
+    }
+
+    /// <summary>Keeps what a later generation needs of the untrained student, or null when it draws all weights again.</summary>
+    private GenerationStart? CaptureGenerationStart(NeuralNetworks.NeuralNetworkBase<T> student, Tensor<T> sampleInput)
+    {
+        bool pruned = student.PruningSchedule is not null;
+        if (_loraConfiguration is null && !pruned) return null;
+        // Layers without an adapter may still be waiting for their first input.
+        using (new NoGradScope<T>())
+            _ = student.Predict(sampleInput);
+        // Multi-token heads may be attached already; they belong to one generation, not to its start.
+        var copy = (NeuralNetworks.NeuralNetworkBase<T>)student.DeepCopy();
+        bool keepsCopy = false;
+        try
+        {
+            copy.DetachAuxiliaryTrainingHeads();
+            var start = new GenerationStart(_loraConfiguration is null ? null : copy.CaptureWeights(), pruned ? copy : null);
+            keepsCopy = pruned;
+            return start;
+        }
+        finally
+        {
+            if (!keepsCopy) (copy as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Copies the trained student as the next generation's teacher, then draws the student's weights again (under LoRA
+    /// only its adapters, on the pretrained weights) and starts the optimizer over. A pruned student ends its pruning
+    /// first, so the teacher is the pruned network, and starts the next generation at full width with the schedule at its
+    /// first step. Returns the teacher.
+    /// </summary>
+    private IFullModel<T, TInput, TOutput> BeginNextGeneration(
+        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput,
+        GenerationStart? start, int generation)
+    {
+        var pruning = student.PruningSchedule;
+        CompleteConfiguredPruning(pruning, student);
         var teacher = (IFullModel<T, TInput, TOutput>)(object)student.DeepCopy();
-        student.ReinitializeParameters(sampleInput, generation);
+        if (pruning is not null)
+        {
+            student.RestorePrunedChannels(
+                start?.Unpruned ?? throw new InvalidOperationException("The student's full width was not kept."));
+        }
+
+        if (_loraConfiguration is { } lora)
+        {
+            student.ReinitializeAdapters(
+                lora,
+                start?.Weights ?? throw new InvalidOperationException("The weights the LoRA student started from were not kept."),
+                generation);
+        }
+        else
+        {
+            student.ReinitializeParameters(sampleInput, generation);
+        }
+
+        pruning?.Restart(student);
+        // The next step gives every rank the weights rank 0 drew.
+        student.DistributedCoordinator?.ResetParameterSync();
         optimizer?.Reset();
         return teacher;
     }
@@ -189,6 +250,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private int _distillationGeneration;
     private IFullModel<T, TInput, TOutput>? _generationTeacher;
     private Tensor<T>? _generationSample;
+    private GenerationStart? _generationStart;
 
     private const int DistillationStateVersion = 1;
 
@@ -199,7 +261,66 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         internal long AverageUpdates { get; set; }
         internal int? Generation { get; set; }
         internal Tensor<T>? Sample { get; set; }
-        internal Vector<T>? Teacher { get; set; }
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Start { get; set; }
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Teacher { get; set; }
+    }
+
+    private static void WriteSample(BinaryWriter writer, Tensor<T>? sample)
+    {
+        writer.Write(sample is not null);
+        if (sample is null) return;
+        writer.Write(sample.Rank);
+        foreach (int dimension in sample.Shape.ToArray()) writer.Write(dimension);
+        SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
+    }
+
+    private static Tensor<T>? ReadSample(BinaryReader reader)
+    {
+        if (!reader.ReadBoolean()) return null;
+        var shape = new int[reader.ReadInt32()];
+        for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
+        return new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
+    }
+
+    /// <summary>
+    /// The first row of the batch, or null when it is empty. With several ranks it is rank 0's row on all of them, so a
+    /// rank without data of its own can size its student too; every rank must call this for the same batch.
+    /// </summary>
+    private static Tensor<T>? FirstRow(TInput[] inputs, DistributedTraining.DistributedTapeCoordinator<T>? coordinator)
+    {
+        Tensor<T>? row = inputs.Length > 0 && inputs[0] is Tensor<T> first && TryStackTensorBatch(new[] { first }, out var stacked)
+            ? stacked
+            : null;
+        if (coordinator is null) return row;
+
+        byte[]? bytes = null;
+        if (coordinator.Rank == 0)
+        {
+            using var written = new MemoryStream();
+            using (var writer = new BinaryWriter(written, System.Text.Encoding.UTF8, leaveOpen: true)) WriteSample(writer, row);
+            bytes = written.ToArray();
+        }
+
+        using var reader = new BinaryReader(new MemoryStream(coordinator.BroadcastBytePayload(bytes, root: 0)), System.Text.Encoding.UTF8);
+        return ReadSample(reader);
+    }
+
+    private static void WriteWeights(BinaryWriter writer, NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? weights)
+    {
+        writer.Write(weights is not null);
+        if (weights is null) return;
+        SerializationHelper<T>.SerializeVector(writer, weights.Parameters);
+        writer.Write(weights.LayerExtras.Length);
+        foreach (var extras in weights.LayerExtras) SerializationHelper<T>.SerializeVector(writer, extras);
+    }
+
+    private static NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? ReadWeights(BinaryReader reader)
+    {
+        if (!reader.ReadBoolean()) return null;
+        var parameters = SerializationHelper<T>.DeserializeVector(reader);
+        var extras = new Vector<T>[reader.ReadInt32()];
+        for (int i = 0; i < extras.Length; i++) extras[i] = SerializationHelper<T>.DeserializeVector(reader);
+        return new NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot(parameters, extras);
     }
 
     /// <summary>Writes the averaged weights, their step count, and the current generation with its teacher.</summary>
@@ -219,17 +340,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         writer.Write(generations);
         if (!generations) return;
         writer.Write(_distillationGeneration);
-        writer.Write(_generationSample is not null);
-        if (_generationSample is { } sample)
-        {
-            writer.Write(sample.Rank);
-            foreach (int dimension in sample.Shape.ToArray()) writer.Write(dimension);
-            SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
-        }
-
-        writer.Write(_generationTeacher is not null);
-        if (_generationTeacher is { } teacher)
-            SerializationHelper<T>.SerializeVector(writer, InterfaceGuard.Parameterizable(teacher).GetParameters());
+        WriteSample(writer, _generationSample);
+        WriteWeights(writer, _generationStart?.Weights);
+        WriteWeights(writer, (_generationTeacher as NeuralNetworks.NeuralNetworkBase<T>)?.CaptureWeights());
     }
 
     /// <summary>Reads what <see cref="WriteDistillationState"/> wrote with the resumed checkpoint.</summary>
@@ -237,6 +350,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         string checkpoint = _resumedCheckpointId ?? throw new InvalidOperationException("No checkpoint was resumed.");
         using var stream = (_checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>)?.OpenTrainingState(checkpoint);
+        return ReadDistillationState(stream, checkpoint, needsAverage, needsGeneration);
+    }
+
+    /// <summary>Gives every rank the state rank 0 read from the resumed checkpoint.</summary>
+    private DistillationRunState ShareDistillationState(
+        DistillationRunState? state, DistributedTraining.DistributedTapeCoordinator<T> coordinator, bool needsAverage)
+    {
+        byte[]? bytes = null;
+        if (coordinator.Rank == 0)
+        {
+            string checkpoint = _resumedCheckpointId ?? throw new InvalidOperationException("No checkpoint was resumed.");
+            using var saved = (_checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>)?.OpenTrainingState(checkpoint)
+                ?? throw new InvalidOperationException($"Checkpoint '{checkpoint}' holds no distillation state.");
+            using var copy = new MemoryStream();
+            saved.CopyTo(copy);
+            bytes = copy.ToArray();
+        }
+
+        bytes = coordinator.BroadcastBytePayload(bytes, root: 0);
+        return state ?? ReadDistillationState(new MemoryStream(bytes), "from rank 0", needsAverage, needsGeneration: true);
+    }
+
+    private DistillationRunState ReadDistillationState(Stream? stream, string checkpoint, bool needsAverage, bool needsGeneration)
+    {
         var state = new DistillationRunState();
         if (stream is not null)
         {
@@ -255,14 +392,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (reader.ReadBoolean())
             {
                 state.Generation = reader.ReadInt32();
-                if (reader.ReadBoolean())
-                {
-                    var shape = new int[reader.ReadInt32()];
-                    for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
-                    state.Sample = new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
-                }
-
-                if (reader.ReadBoolean()) state.Teacher = SerializationHelper<T>.DeserializeVector(reader);
+                state.Sample = ReadSample(reader);
+                state.Start = ReadWeights(reader);
+                state.Teacher = ReadWeights(reader);
             }
         }
 
@@ -270,7 +402,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException(
                 $"Cannot resume from checkpoint '{checkpoint}' with UseEMA: it holds no averaged student weights. It was "
                 + "written without UseEMA, or by a version that did not save them. Restart the run, or turn UseEMA off.");
-        if (needsGeneration && (state.Generation is not { } generation || state.Sample is null || (generation > 0 && state.Teacher is null)))
+        if (needsGeneration && (state.Generation is not { } generation || state.Sample is null || (generation > 0 && state.Teacher is null)
+            || (_loraConfiguration is not null && state.Start is null)))
             throw new InvalidOperationException(
                 $"Cannot resume from checkpoint '{checkpoint}' with SelfDistillationGenerations above 1: it does not hold the "
                 + "generation in progress and its teacher. It was written by a run with one generation, or by a version that "
@@ -305,6 +438,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>
     private VisionLanguage.EmaTeacher<T>? _studentWeightAverage;
 
+    /// <summary>Sets what the streaming distillation step changes from epoch to epoch, given the epoch in its generation.</summary>
+    private Action<int>? _startDistillationEpoch;
+
     /// <summary>The average of the student's weights that <c>UseEMA</c> asks for, or null when it is off.</summary>
     private static VisionLanguage.EmaTeacher<T>? CreateStudentWeightAverage(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd, IFullModel<T, TInput, TOutput>? student)
@@ -335,6 +471,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         endDistillationSession = null;
         accumulator = null;
         _studentWeightAverage = null;
+        _startDistillationEpoch = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -422,6 +559,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var featureObjective = AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        if (featureObjective is not null)
+            _startDistillationEpoch = epoch => featureObjective.AttentionWeight = kd.AttentionWeightAt(epoch);
         var promptObjective = AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
         // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
         // run's (each batch's sampling noise is seeded from the seed and the batch index).

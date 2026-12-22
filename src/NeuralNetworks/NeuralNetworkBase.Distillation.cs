@@ -324,13 +324,117 @@ public abstract partial class NeuralNetworkBase<T>
 
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
                 _ = fresh.Predict(sampleInput);
-            SetParameters(AiDotNet.Helpers.InterfaceGuard.Parameterizable(fresh).GetParameters());
+            if (fresh is NeuralNetworkBase<T> drawn)
+                RestoreWeights(drawn.CaptureWeights());
+            else
+                SetParameters(AiDotNet.Helpers.InterfaceGuard.Parameterizable(fresh).GetParameters());
             ResetState();
         }
         finally
         {
             (fresh as IDisposable)?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A network's parameters and what its layers keep beside them: batch-normalization statistics, and the frozen
+    /// layers under LoRA adapters.
+    /// </summary>
+    internal sealed class WeightSnapshot
+    {
+        internal WeightSnapshot(Vector<T> parameters, Vector<T>[] layerExtras)
+        {
+            Parameters = parameters;
+            LayerExtras = layerExtras;
+        }
+
+        internal Vector<T> Parameters { get; }
+
+        /// <summary>One entry per layer of <see cref="Layers"/>; empty for a layer that keeps nothing.</summary>
+        internal Vector<T>[] LayerExtras { get; }
+    }
+
+    /// <summary>Copies the weights; <see cref="RestoreWeights"/> puts them back.</summary>
+    internal WeightSnapshot CaptureWeights()
+    {
+        var extras = new Vector<T>[Layers.Count];
+        for (int i = 0; i < extras.Length; i++)
+        {
+            extras[i] = Layers[i] is ILayerSerializationExtras<T> { ExtraParameterCount: > 0 } layer
+                ? new Vector<T>(layer.GetExtraParameters().ToArray())
+                : Vector<T>.Empty();
+        }
+
+        return new WeightSnapshot(new Vector<T>(GetParameters().ToArray()), extras);
+    }
+
+    /// <summary>Writes weights that <see cref="CaptureWeights"/> copied from this network or from a copy of it.</summary>
+    internal void RestoreWeights(WeightSnapshot weights)
+    {
+        if (weights is null) throw new ArgumentNullException(nameof(weights));
+        if (weights.LayerExtras.Length != Layers.Count)
+        {
+            throw new ArgumentException(
+                $"The weights are those of a network of {weights.LayerExtras.Length} layers; this one has {Layers.Count}.", nameof(weights));
+        }
+
+        for (int i = 0; i < weights.LayerExtras.Length; i++)
+        {
+            if (weights.LayerExtras[i].Length > 0 && Layers[i] is ILayerSerializationExtras<T> layer)
+                layer.SetExtraParameters(weights.LayerExtras[i]);
+        }
+
+        // Last: it also drops everything the network derived from its earlier weights.
+        SetParameters(weights.Parameters);
+    }
+
+    /// <summary>
+    /// Wraps layers in LoRA adapters. Each adapter draws from a sequence derived from this network's seed and the
+    /// generation, so a seeded network gets the same adapters in every run and other ones in every generation.
+    /// </summary>
+    internal void WithAdapterSeeds(int generation, Action wrapLayers)
+    {
+        if (wrapLayers is null) throw new ArgumentNullException(nameof(wrapLayers));
+        var sequence = LayerInitializationSeedScope.ComponentSequence(EffectiveRandomSeed, $"lora-adapters-{generation}");
+        if (sequence is null)
+        {
+            wrapLayers();
+            return;
+        }
+
+        var scope = LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            LayerInitializationSeedScope.ResumeSequence(sequence);
+            wrapLayers();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(scope);
+        }
+    }
+
+    /// <summary>
+    /// Starts a LoRA student over for a born-again generation: the pretrained weights return to
+    /// <paramref name="start"/> and every adapter is replaced by a newly drawn one.
+    /// </summary>
+    internal void ReinitializeAdapters(ILoRAConfiguration<T> configuration, WeightSnapshot start, int generation)
+    {
+        if (configuration is null) throw new ArgumentNullException(nameof(configuration));
+        // Before the adapters are replaced: some are initialized from the layer they wrap.
+        RestoreWeights(start);
+        WithAdapterSeeds(generation, () =>
+        {
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                // A new adapter, not only new weights: adapters also keep state such as ranks, masks and step counts.
+                if (Layers[i] is ILoRAAdapter<T> adapter && configuration.ApplyLoRA(adapter.BaseLayer) is ILoRAAdapter<T> redrawn)
+                    Layers[i] = redrawn;
+            }
+        });
+        InvalidateParameterCountCache();
+        InvalidateCachesAfterParameterWrite();
+        ResetState();
     }
 
     /// <summary>

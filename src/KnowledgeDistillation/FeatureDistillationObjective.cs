@@ -44,7 +44,6 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     private readonly NeuralNetworkBase<T>? _teacherNetwork;
     private readonly (string Teacher, string Student, bool Attention)[] _pairs;
     private readonly double _featureWeight;
-    private readonly double _attentionWeight;
     private readonly bool _studentNeedsObserver;
     private readonly bool _teacherNeedsObserver;
 
@@ -89,7 +88,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
                 "Feature distillation needs at least one \"teacher:student\" feature pair or attention layer.", nameof(layerPairs));
         // A term without pairs is absent, whatever its weight says.
         _featureWeight = _pairs.Any(p => !p.Attention) ? weight : 0.0;
-        _attentionWeight = attentionWeight;
+        AttentionWeight = attentionWeight;
         _studentNeedsObserver = _pairs.Any(p => p.Student.StartsWith(LayerPrefix, StringComparison.Ordinal));
         _teacherNeedsObserver = _pairs.Any(p => p.Teacher.StartsWith(LayerPrefix, StringComparison.Ordinal));
         _markTrainingForward = () => _trainingCallsStart = _studentObserver?.Calls.Count ?? 0;
@@ -105,6 +104,9 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
             throw new ArgumentException($"A feature layer pair is \"teacher_feature:student_feature\"; got \"{pair}\".", nameof(pair));
         return (parts[0].Trim(), parts[1].Trim(), attention);
     }
+
+    /// <summary>The factor of the attention loss, which a schedule changes between epochs.</summary>
+    internal double AttentionWeight { get; set; }
 
     /// <inheritdoc />
     public double MainLossWeight => 1.0 - _featureWeight;
@@ -226,7 +228,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
             if (attention)
             {
                 var distance = engine.TensorMultiplyScalar(
-                    AttentionMapDistance(engine, s, t, $"{teacherName}:{studentName}"), numOps.FromDouble(_attentionWeight));
+                    AttentionMapDistance(engine, s, t, $"{teacherName}:{studentName}"), numOps.FromDouble(AttentionWeight));
                 total = total is null ? distance : engine.TensorAdd(total, engine.Reshape(distance, total.Shape.ToArray()));
                 continue;
             }

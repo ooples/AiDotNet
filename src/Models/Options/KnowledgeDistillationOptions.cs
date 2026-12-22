@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
 
 namespace AiDotNet.Models.Options;
@@ -397,6 +398,55 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double AttentionWeight { get; set; } = 1000.0;
 
     /// <summary>
+    /// Gets or sets how <see cref="AttentionWeight"/> changes from epoch to epoch, or <c>null</c> (the default) to keep it
+    /// constant, as the authors' code does.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Zagoruyko and Komodakis (2017) decay β when attention transfer is combined with distillation, "in order to simplify
+    /// learning harder examples", without giving the schedule. Any schedule of the learning-rate kind can be used: it sets
+    /// only the shape. Epoch <c>e</c>, counted from 0, uses <c>AttentionWeight · rate(e) / BaseLearningRate</c>, so the
+    /// schedule's own base rate does not matter. The schedule is only read, never stepped, and starts over with each of
+    /// <see cref="SelfDistillationGenerations"/>.
+    /// </para>
+    /// <para>
+    /// A schedule that follows a metric (<see cref="ReduceOnPlateauScheduler"/>, <see cref="AdaptiveFitnessScheduler"/>, or a
+    /// <see cref="SequentialLRScheduler"/> containing one) has no rate for a given epoch and is refused.
+    /// </para>
+    /// <para><b>For Beginners:</b> Early on, copying where the teacher looks helps most. A decaying schedule, such as
+    /// <c>new CosineAnnealingLRScheduler(1.0, tMax: epochs)</c>, lets the student rely on its own view later.</para>
+    /// </remarks>
+    public ILearningRateScheduler? AttentionWeightSchedule { get; set; }
+
+    /// <summary>The factor of the attention loss in an epoch, counted from 0 within a generation.</summary>
+    internal double AttentionWeightAt(int epoch)
+    {
+        if (AttentionWeightSchedule is not { } schedule) return AttentionWeight;
+        double weight = AttentionWeight * (schedule.GetLearningRateAtStep(epoch) / schedule.BaseLearningRate);
+        return !double.IsNaN(weight) && !double.IsInfinity(weight) && weight >= 0
+            ? weight
+            : throw new InvalidOperationException(
+                $"AttentionWeightSchedule gives epoch {epoch} the attention weight {weight}; it must be finite and not negative.");
+    }
+
+    /// <summary>
+    /// Throws when <see cref="AttentionWeightSchedule"/> follows a metric; the training paths check this even when
+    /// <see cref="Validate"/> is not called.
+    /// </summary>
+    internal void ValidateAttentionWeightSchedule()
+    {
+        if (AttentionWeightSchedule is { } schedule && FollowsAMetric(schedule))
+            throw new ArgumentException(
+                $"AttentionWeightSchedule needs a schedule whose rate depends on the step alone; {schedule.GetType().Name} "
+                + "changes it by a metric. Use for example CosineAnnealingLRScheduler, ExponentialLRScheduler or LambdaLRScheduler.",
+                nameof(AttentionWeightSchedule));
+    }
+
+    private static bool FollowsAMetric(ILearningRateScheduler schedule)
+        => schedule is ReduceOnPlateauScheduler or AdaptiveFitnessScheduler
+            || (schedule is SequentialLRScheduler sequence && sequence.Schedulers.Any(FollowsAMetric));
+
+    /// <summary>
     /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
     /// returned (default false).
     /// </summary>
@@ -444,9 +494,24 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// student layer from both models, since the teacher is then a copy of the student.
     /// </para>
     /// <para>
-    /// More than one generation needs a neural-network student without LoRA. It is not supported with a privileged teacher,
-    /// with structured pruning, or with a streaming run that is distributed or quantization-aware. A streaming run's
-    /// checkpoints hold the current teacher, so it can be resumed in any generation.
+    /// With LoRA, a generation draws only the adapters again: every one starts from the pretrained weights the student
+    /// had before training, whether or not the adapters freeze them.
+    /// </para>
+    /// <para>
+    /// A <see cref="PrivilegedTeacher"/> teaches the first generation only. The later ones learn from the student before
+    /// them by plain distillation, with <see cref="Alpha"/> and <see cref="Temperature"/>.
+    /// </para>
+    /// <para>
+    /// With structured pruning, every generation starts at full width and runs the pruning schedule from its first step; its
+    /// teacher is the pruned student before it. SlimSAM, which is narrowed from pretrained weights, trains one generation only.
+    /// </para>
+    /// <para>
+    /// In a quantization-aware streaming run, every generation starts its quantization over, warm-up epochs included, and its
+    /// teacher is the student before it with quantized weights.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student. In a distributed run every rank trains the weights rank 0 draws, and keeps its own
+    /// copy of the teacher. A streaming run's checkpoints hold the current teacher, so it can be resumed in any generation.
     /// </para>
     /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
     /// three generations are typical; each one costs a full training run.</para>
@@ -539,7 +604,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     {
         if (PrivilegedFeatureCount < 0)
             throw new ArgumentOutOfRangeException(nameof(PrivilegedFeatureCount), PrivilegedFeatureCount, "Cannot be negative.");
-        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0))
+        // A later generation has no privileged teacher any more, but validation inputs still carry the columns to drop.
+        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0) && !_taughtByPreviousGeneration)
             throw new ArgumentException(
                 "PrivilegedTeacher and a positive PrivilegedFeatureCount must be set together.", nameof(PrivilegedTeacher));
         if (PrivilegedTeacher is not null
@@ -569,8 +635,6 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     {
         if (SelfDistillationGenerations < 1)
             throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
-        if (SelfDistillationGenerations > 1 && (PrivilegedTeacher is not null || PrivilegedFeatureCount > 0))
-            throw new NotSupportedException("More than one generation is not supported with a privileged teacher.");
         return SelfDistillationGenerations;
     }
 
@@ -590,7 +654,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         return options;
     }
 
-    /// <summary>The options a later generation trains with: the previous generation is its only teacher.</summary>
+    private bool _taughtByPreviousGeneration;
+
+    /// <summary>
+    /// The options a later generation trains with: the previous generation is its only teacher. After a privileged
+    /// teacher this is plain distillation, because a strategy that weights imitation by what the teacher knows and the
+    /// student cannot see has nothing to weight: both now read the same columns.
+    /// </summary>
     internal KnowledgeDistillationOptions<T, TInput, TOutput> ForNextGeneration(IFullModel<T, TInput, TOutput> previous)
     {
         var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
@@ -599,6 +669,9 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         options.EnsembleWeights = null;
         options.TeacherForward = null;
         options.SparseTeacherForward = null;
+        options.PrivilegedTeacher = null;
+        if (options.Strategy is IImitationGapWeightedDistillationStrategy<T>) options.Strategy = null;
+        options._taughtByPreviousGeneration = true;
         options.TeacherModel = previous;
         options.FreezeTeacher = true;
         options.FeatureLayerPairs = StudentLayers(FeatureLayerPairs);
@@ -680,6 +753,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException("FeatureWeight must be between 0 and 1", nameof(FeatureWeight));
         if (double.IsNaN(AttentionWeight) || double.IsInfinity(AttentionWeight) || AttentionWeight < 0)
             throw new ArgumentException("AttentionWeight must be finite and not negative", nameof(AttentionWeight));
+        ValidateAttentionWeightSchedule();
         if (EMADecay < 0 || EMADecay > 1)
             throw new ArgumentException("EMADecay must be between 0 and 1", nameof(EMADecay));
         if (LabelSmoothingFactor < 0 || LabelSmoothingFactor > 1)

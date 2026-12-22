@@ -2422,6 +2422,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         /// <summary>
+        /// Leaves <paramref name="model"/> with the fake-quantized weights the next update's forward pass would use, or as
+        /// it is while quantization is not active yet.
+        /// </summary>
+        internal void QuantizeWeights(IFullModel<T, TInput, TOutput> model) => _ = BeginStep(model);
+
+        /// <summary>
         /// Runs one optimizer update on fake-quantized weights: <see cref="BeginStep"/>, the update, then
         /// <see cref="CommitStep"/> (also when the update throws).
         /// </summary>
