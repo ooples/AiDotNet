@@ -99,4 +99,20 @@ public class StateSpaceModelEmTests
         Assert.NotEqual(Field(oneStep, "_transitionMatrix")[0, 0], Field(full, "_transitionMatrix")[0, 0]);
         Assert.NotEqual(Field(oneStep, "_processNoise")[0, 0], Field(full, "_processNoise")[0, 0]);
     }
+
+    [Fact]
+    public void A_missing_value_in_another_observed_series_is_refused()
+    {
+        var x = new Matrix<double>(30, 1);
+        var y = new Vector<double>(30);
+        for (int t = 0; t < 30; t++)
+        {
+            x[t, 0] = Math.Cos(t);
+            y[t] = Math.Sin(t);
+        }
+
+        x[4, 0] = double.NaN;
+        var model = new StateSpaceModel<double>(new StateSpaceModelOptions<double> { ObservationSize = 2 });
+        Assert.Contains("row 4, column 0", Assert.Throws<ArgumentException>(() => model.Train(x, y)).Message);
+    }
 }

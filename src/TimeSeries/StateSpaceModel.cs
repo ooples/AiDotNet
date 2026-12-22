@@ -481,6 +481,17 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 nameof(x));
         }
 
+        for (int t = 0; t < x.Rows && _observationSize > 1; t++)
+        {
+            for (int k = 0; k < x.Columns; k++)
+            {
+                double value = NumOps.ToDouble(x[t, k]);
+                if (!double.IsNaN(value) && !double.IsInfinity(value)) continue;
+                throw new ArgumentException(
+                    $"The value in row {t}, column {k} is missing or infinite. This model needs every observation of every series.", nameof(x));
+            }
+        }
+
         // The fit is not a training step that recurs, and the fitted matrices and smoothed states outlive the call.
         // Under the base Train's TensorArena every temporary of every EM pass stayed alive for the whole fit (about
         // 600 passes on a 200-point series took 25 s against 3 s without), and the arena could reissue the kept
