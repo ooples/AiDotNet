@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers;
@@ -19,10 +20,11 @@ internal interface IGraphPreparingLayer<T> : IDirectedGraphLayer
 
 /// <summary>What a graph convolution does to a graph: direction, then self-loops, scaling and diagonal enhancement.</summary>
 internal readonly record struct GraphPreparation(
-    GraphAggregationDirection Direction, bool AddSelfLoops, GraphNormalization Normalization, double DiagonalEnhancement)
+    GraphAggregationDirection Direction, bool AddSelfLoops, GraphNormalization Normalization, double DiagonalEnhancement,
+    bool ConnectionsOnly = false)
 {
     /// <summary>Whether the graph is used exactly as it was given, apart from its direction.</summary>
-    internal bool KeepsWeights => !AddSelfLoops && Normalization == GraphNormalization.None && DiagonalEnhancement == 0.0;
+    internal bool KeepsWeights => !AddSelfLoops && !ConnectionsOnly && Normalization == GraphNormalization.None && DiagonalEnhancement == 0.0;
 }
 
 /// <summary>
@@ -75,6 +77,9 @@ internal sealed class GraphPreparationCache<T>
     private static Tensor<T> Compute(Tensor<T> graph, bool isDirected, GraphPreparation preparation, IGraphNormalization<T>? custom)
     {
         var result = isDirected ? graph : GraphNeighborhood<T>.Directed(graph, preparation.Direction);
+        // Attention reads only which entries are not zero. Weights of 1 keep a self-loop from cancelling a weight of -1.
+        if (preparation.ConnectionsOnly)
+            result = Engine.TensorSubtract(Ones(result), Engine.TensorEquals(result, NumOps.Zero));
         if (preparation.AddSelfLoops)
             result = Engine.TensorAdd(result, Identity(graph));
         result = preparation.Normalization switch

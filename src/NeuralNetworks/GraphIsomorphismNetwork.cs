@@ -233,6 +233,16 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The default layers are sized when they are created. They are not a chain, because every score layer reads the output of
+    /// another graph layer, so sizing them one after the other would give the score layers wrong widths.
+    /// </remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (HasCustomLayers) base.ResolveLazyLayerShapes();
+    }
+
     /// <summary>
     /// Predicts one graph without changing the graph that <c>Predict</c> and training use.
     /// </summary>
@@ -785,6 +795,10 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
         return RunInput(input);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>A compiled prediction runs the same steps as an eager one: it installs the graph and adds up the scores of every layer.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => PredictCore(input);
+
     /// <summary>The forward pass that a recorded training step runs when the loss brings no objective of its own.</summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunInput(input);
 
@@ -902,4 +916,5 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
         };
     }
 
+    #endregion
 }

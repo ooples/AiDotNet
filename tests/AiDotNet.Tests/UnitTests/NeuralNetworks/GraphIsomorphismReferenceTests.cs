@@ -96,6 +96,24 @@ public class GraphIsomorphismReferenceTests
     private static double[] Scores(GraphIsomorphismNetwork<double> network)
         => Features().Zip(Graphs(), (features, graph) => Flat(network.Forward(features, graph))).SelectMany(row => row).ToArray();
 
+    // The trained tensors. GetParameters also holds the running statistics of batch normalization.
+    private static IEnumerable<Tensor<double>> WeightTensors(GraphIsomorphismNetwork<double> network)
+        => network.Layers.SelectMany(WeightTensors);
+
+    private static IEnumerable<Tensor<double>> WeightTensors(ILayer<double> layer)
+        => AiDotNet.Regularization.SelectedWeightsL2Regularization<double>.WeightsOf(layer)
+            .Concat(((LayerBase<double>)layer).GetSubLayers().SelectMany(WeightTensors));
+
+    private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> PlainSteps(
+        GraphIsomorphismNetwork<double> network, double learningRate)
+        => new(network, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = learningRate, EnableGradientClipping = false,
+        });
+
+    private static double[] Weights(GraphIsomorphismNetwork<double> network)
+        => WeightTensors(network).SelectMany(tensor => tensor.ToVector().ToArray()).ToArray();
+
     private static GraphIsomorphismNetwork<double> CreateReference(JsonElement reference)
     {
         static GraphPooling Pooling(string? name) => name switch
@@ -116,7 +134,15 @@ public class GraphIsomorphismReferenceTests
             LearningRateDecaySteps = reference.GetProperty("decay").GetInt32(),
             FinalDropoutRate = 0.0,
         });
-        network.SetParameters(new Vector<double>(Values(reference.GetProperty("weights"))));
+        var weights = Values(reference.GetProperty("weights"));
+        int used = 0;
+        foreach (var tensor in WeightTensors(network))
+        {
+            weights.AsSpan(used, tensor.Length).CopyTo(tensor.AsWritableSpan());
+            used += tensor.Length;
+        }
+
+        Assert.Equal(weights.Length, used);
         return network;
     }
 
@@ -138,7 +164,7 @@ public class GraphIsomorphismReferenceTests
         }
 
         AssertClose(Values(reference.GetProperty("losses")), losses.ToArray(), "loss");
-        AssertClose(Values(reference.GetProperty("after")), network.GetParameters().ToArray(), "weight after three steps");
+        AssertClose(Values(reference.GetProperty("after")), Weights(network), "weight after three steps");
         AssertClose(Values(reference.GetProperty("scoresAfter")), Scores(network), "scores after three steps");
     }
 
@@ -149,15 +175,11 @@ public class GraphIsomorphismReferenceTests
         var reference = Fixture.Value.GetProperty("cases")[index];
         var network = CreateReference(reference);
         // One plain gradient step with rate 1 moves every weight by its gradient.
-        network.SetBaseTrainOptimizer(new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(
-            network, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
-            {
-                InitialLearningRate = 1.0, EnableGradientClipping = false,
-            }));
-        var before = network.GetParameters().ToArray();
+        network.SetBaseTrainOptimizer(PlainSteps(network, 1.0));
+        var before = Weights(network);
         network.TrainOnGraphs(Features(), Graphs(), Labels(), epochs: 1);
         AssertClose(
-            Values(reference.GetProperty("gradients")), before.Zip(network.GetParameters().ToArray(), (x, y) => x - y).ToArray(), "gradient");
+            Values(reference.GetProperty("gradients")), before.Zip(Weights(network), (x, y) => x - y).ToArray(), "gradient");
     }
 
     [Fact]
@@ -349,6 +371,8 @@ public class GraphIsomorphismReferenceTests
             try
             {
                 var network = Create();
+                // Biases in front of batch normalization have a gradient of zero up to rounding. Adam would enlarge the rounding.
+                network.SetBaseTrainOptimizer(PlainSteps(network, 0.05));
                 for (int step = 0; step < 6; step++)
                     network.TrainOnGraph(Part(features, step % 3), Part(graphs, step % 3), labels, epochs: 1);
                 return network.GetParameters().ToArray();

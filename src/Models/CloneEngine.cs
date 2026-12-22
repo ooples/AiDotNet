@@ -362,6 +362,7 @@ public static partial class CloneEngine
                 foreach (var entry in optionPlan.Entries)
                     pending.Add((entry, entry.Property.GetValue(sourceValue)));
                 Assign(sourceValue.GetType(), destinationValue, pending);
+                if (destinationValue is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(sourceValue);
             }
         }
     }
