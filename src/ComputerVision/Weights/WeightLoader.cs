@@ -109,7 +109,8 @@ public class WeightLoader
     /// through persistent ids <c>('storage', storage type, key, location, numel)</c>, and one raw storage per key in
     /// <c>&lt;name&gt;/data/&lt;key&gt;</c>. Each tensor is a view (<c>_rebuild_tensor_v2(storage, offset, size, stride, …)</c>)
     /// into its storage, so it is materialized through its own offset and strides; several tensors may share a storage.
-    /// Nested dictionaries (a checkpoint holding <c>{"state_dict": …}</c>) are flattened with dotted names.
+    /// Nested dictionaries (a checkpoint holding <c>{"state_dict": …}</c>) are flattened with dotted names, and a pickled
+    /// <c>nn.Module</c> gives the names of its <c>state_dict()</c>. No Python code in the file is executed.
     /// </remarks>
     private Dictionary<string, Tensor<float>> LoadPyTorchZipFormat(string filePath, Func<string, bool>? includeTensor = null)
     {
@@ -157,6 +158,15 @@ public class WeightLoader
         if (node is TensorData bare && prefix.Length == 0)
         {
             tensors.Add((string.Empty, bare));
+            return;
+        }
+        if (node is PickleParser.NewObjResult { State: { } state } && state.ContainsKey("_modules"))
+        {
+            // A pickled nn.Module (torch.save(model), as ultralytics saves its checkpoints): its own parameters and
+            // buffers, then its children, under the names state_dict() gives them.
+            CollectTensors(state.TryGetValue("_parameters", out var parameters) ? parameters : null, prefix, tensors);
+            CollectTensors(state.TryGetValue("_buffers", out var buffers) ? buffers : null, prefix, tensors);
+            CollectTensors(state["_modules"], prefix, tensors);
             return;
         }
         if (node is not Dictionary<string, object?> dict) return;
@@ -1121,6 +1131,12 @@ internal class PickleParser
             {
                 return HandleRebuildTensor(args);
             }
+            if (gref.Module == "torch._utils" && (gref.Name == "_rebuild_parameter" || gref.Name == "_rebuild_parameter_with_state") &&
+                args is object?[] parameter && parameter.Length > 0)
+            {
+                // nn.Parameter of a pickled module: (tensor, requires_grad, hooks[, state]).
+                return parameter[0];
+            }
             if (gref.Module == "torch" && gref.Name == "FloatStorage")
             {
                 return HandleStorageRef(args, "float32");
@@ -1177,6 +1193,11 @@ internal class PickleParser
 
     private void HandleBuild(object? obj, object? state)
     {
+        if (obj is NewObjResult instance)
+        {
+            instance.State = state as Dictionary<string, object?>;
+            return;
+        }
         if (obj is Dictionary<string, object?> dict && state is Dictionary<string, object?> stateDict)
         {
             foreach (var kvp in stateDict)
@@ -1250,10 +1271,12 @@ internal class PickleParser
         public object? Args { get; set; }
     }
 
-    private class NewObjResult
+    /// <summary>An object the parser did not construct: its class, constructor arguments and attribute dictionary.</summary>
+    internal class NewObjResult
     {
         public object? Class { get; set; }
         public object? Args { get; set; }
+        public Dictionary<string, object?>? State { get; set; }
     }
 
     private class StorageRef
