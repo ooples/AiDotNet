@@ -84,14 +84,19 @@ public class SurvivalMedianAndImportanceTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ParametricModels_ImportanceIsCoefficientTimesSpread_WhateverTheUnits(bool weibull)
+    [InlineData("LogNormal")]
+    [InlineData("Weibull")]
+    [InlineData("Cox")]
+    public void ImportanceIsCoefficientTimesSpread_WhateverTheUnits(string name)
     {
-        var (x, weeks, arrests) = RossiRecidivismData.Load();
-        var model = Fit(weibull, x, weeks, arrests);
-        var coefficients = (model as WeibullAFT<double>)?.Coefficients ?? (model as LogNormalAFT<double>)?.Coefficients;
-        Assert.NotNull(coefficients);
+        var (model, x) = FitRossi<double>(name);
+        var coefficients = model switch
+        {
+            WeibullAFT<double> weibull => weibull.Coefficients,
+            LogNormalAFT<double> logNormal => logNormal.Coefficients,
+            CoxProportionalHazards<double> cox => cox.GetCoefficients(),
+            _ => null
+        } ?? throw new InvalidOperationException("No coefficients.");
         var importance = model.GetFeatureImportance().Values.ToArray();
 
         for (int j = 0; j < x.Columns; j++)
@@ -99,16 +104,19 @@ public class SurvivalMedianAndImportanceTests
             var column = Enumerable.Range(0, x.Rows).Select(i => x[i, j]).ToArray();
             double mean = column.Average();
             double spread = Math.Sqrt(column.Average(v => (v - mean) * (v - mean)));
-            Assert.Equal(Math.Abs(coefficients is null ? double.NaN : coefficients[j]) * spread, importance[j], 9);
+            Assert.Equal(Math.Abs(coefficients[j]) * spread, importance[j], 9);
         }
 
         // The same data with the second column in other units.
+        var (_, weeks, arrests) = RossiRecidivismData.Load();
         var scaled = x.Clone();
         for (int i = 0; i < x.Rows; i++) scaled[i, 1] = x[i, 1] * 12.0;
-        var rescaled = Fit(weibull, scaled, weeks, arrests).GetFeatureImportance().Values.ToArray();
+        var other = Create<double>(name);
+        other.FitSurvival(scaled, weeks, arrests);
+        var rescaled = other.GetFeatureImportance().Values.ToArray();
         for (int j = 0; j < x.Columns; j++) Assert.Equal(importance[j], rescaled[j], 4);
 
-        SurvivalModelBase<double> loaded = weibull ? new WeibullAFT<double>() : new LogNormalAFT<double>();
+        var loaded = Create<double>(name);
         loaded.Deserialize(model.Serialize());
         Assert.Equal(importance, loaded.GetFeatureImportance().Values.ToArray());
     }
@@ -264,10 +272,26 @@ public class SurvivalMedianAndImportanceTests
         var copy = Assert.IsType<RandomSurvivalForest<double>>(model.Clone());
         Assert.Equal(importance, copy.GetFeatureImportance().Values.ToArray());
 
-        // Saved files hold no training rows.
+        // The file holds the scores instead of the training rows, also when nobody asked for them before saving.
+        var unasked = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 20, MaxFeatures = 3, Seed = 1 });
+        unasked.FitSurvival(x, times, events);
         var loaded = new RandomSurvivalForest<double>();
-        loaded.Deserialize(model.Serialize());
-        Assert.Contains("training rows", Assert.Throws<InvalidOperationException>(() => loaded.GetFeatureImportance()).Message);
+        loaded.Deserialize(unasked.Serialize());
+        Assert.Equal(importance, loaded.GetFeatureImportance().Values.ToArray());
+        Assert.Equal(importance, loaded.Clone().GetFeatureImportance().Values.ToArray());
+
+        // Loading into a fitted model replaces its scores too.
+        for (int i = 0; i < n; i++) (x[i, 0], x[i, 1]) = (x[i, 1], x[i, 0]);
+        var reused = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 20, MaxFeatures = 3, Seed = 1 });
+        reused.FitSurvival(x, times, events);
+        Assert.NotEqual(importance, reused.GetFeatureImportance().Values.ToArray());
+        reused.Deserialize(unasked.Serialize());
+        Assert.Equal(importance, reused.GetFeatureImportance().Values.ToArray());
+
+        // Another training measures again.
+        loaded.FitSurvival(x, times, events);
+        var swapped = loaded.GetFeatureImportance().Values.ToArray();
+        Assert.True(swapped[1] > 0.2 && swapped[0] < 0.05, $"{swapped[0]} {swapped[1]}");
     }
 
     [Theory]
@@ -289,7 +313,14 @@ public class SurvivalMedianAndImportanceTests
     private static (SurvivalModelBase<T> Model, Matrix<T> X) FitRossi<T>(string name)
     {
         var (x, weeks, arrests) = RossiRecidivismData.Load();
-        SurvivalModelBase<T> model = name switch
+        var model = Create<T>(name);
+        var covariates = Tensor<double>.FromMatrix(x).Cast<T>().ToMatrix();
+        model.FitSurvival(covariates, new Tensor<double>(weeks.ToArray(), new[] { weeks.Length }).Cast<T>().ToVector(), arrests);
+        return (model, covariates);
+    }
+
+    private static SurvivalModelBase<T> Create<T>(string name)
+        => name switch
         {
             "LogNormal" => new LogNormalAFT<T>(),
             "Weibull" => new WeibullAFT<T>(),
@@ -299,21 +330,10 @@ public class SurvivalMedianAndImportanceTests
             "NelsonAalen" => new NelsonAalenEstimator<T>(),
             _ => throw new ArgumentOutOfRangeException(nameof(name))
         };
-        var covariates = Tensor<double>.FromMatrix(x).Cast<T>().ToMatrix();
-        model.FitSurvival(covariates, new Tensor<double>(weeks.ToArray(), new[] { weeks.Length }).Cast<T>().ToVector(), arrests);
-        return (model, covariates);
-    }
 
     private static Vector<T> Row<T>(Matrix<T> x, int row)
         => new(Enumerable.Range(0, x.Columns).Select(j => x[row, j]).ToArray());
 
     private static void AssertRelative(double expected, double actual, double tolerance)
         => Assert.True(Math.Abs(actual - expected) <= tolerance * Math.Abs(expected), $"Expected {expected}, got {actual}.");
-
-    private static SurvivalModelBase<double> Fit(bool weibull, Matrix<double> x, Vector<double> times, Vector<int> events)
-    {
-        SurvivalModelBase<double> model = weibull ? new WeibullAFT<double>() : new LogNormalAFT<double>();
-        model.FitSurvival(x, times, events);
-        return model;
-    }
 }

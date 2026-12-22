@@ -358,25 +358,27 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override Vector<T> MedianFromFormula(Matrix<T> features) => Predict(features);
-
-    /// <inheritdoc/>
     private protected override Vector<T>? LinearCoefficients => Coefficients;
 
     /// <summary>
-    /// Predicts median survival time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
+
+    /// <inheritdoc/>
+    private protected override Vector<T> TimeFromFormula(Matrix<T> features, double share)
     {
         EnsureFitted();
 
         // Accepts either the covariates alone or the [event | covariates] design matrix Train takes.
-        input = ExtractCovariates(input);
+        features = ExtractCovariates(features);
 
         var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
 
-        // Median survival time for log-normal: exp(mu)
-        return ExpAsFiniteNumeric(LinearPredictor(Tensor<T>.FromMatrix(input), coefficients, Intercept)).ToVector();
+        // S(t) = share at t = exp(mu - sigma * z), with z the standard normal quantile of share; z is 0 for the median.
+        T intercept = NumOps.Subtract(Intercept,
+            NumOps.Multiply(Scale, NumOps.FromDouble(StatisticalSpecialFunctions.InverseNormal(share))));
+        return ExpAsFiniteNumeric(LinearPredictor(Tensor<T>.FromMatrix(features), coefficients, intercept)).ToVector();
     }
 
     /// <inheritdoc />

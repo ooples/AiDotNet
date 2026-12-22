@@ -30269,6 +30269,15 @@ AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumn.set -> void
 AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.get -> string?
 AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.EventColumnName.set -> void
 AiDotNet.Models.Options.SurvivalModelOptions
+AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.Risk = 1 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalProbability = 2 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Enums.SurvivalPredictionType.SurvivalTime = 0 -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.get -> double?
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionTime.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.get -> AiDotNet.Enums.SurvivalPredictionType
+AiDotNet.Models.Options.SurvivalModelOptions.PredictionType.set -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateIntegratedBrierScore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, AiDotNet.Tensors.LinearAlgebra.Vector<T>? evaluationTimes = null) -> T
 AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.get -> int?
 AiDotNet.Models.Options.SurvivalModelOptions.EventColumn.set -> void
 AiDotNet.Models.Options.SurvivalModelOptions.EventColumnName.get -> string?

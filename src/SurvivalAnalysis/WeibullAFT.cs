@@ -281,29 +281,29 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
         => PredictHazardRatio(differences);
 
     /// <inheritdoc/>
-    private protected override Vector<T> MedianFromFormula(Matrix<T> features) => Predict(features);
-
-    /// <inheritdoc/>
     private protected override Vector<T>? LinearCoefficients => Coefficients;
 
     /// <summary>
-    /// Predicts median survival time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
+
+    /// <inheritdoc/>
+    private protected override Vector<T> TimeFromFormula(Matrix<T> features, double share)
     {
         EnsureFitted();
 
         // Accepts either the covariates alone or the [event | covariates] design matrix Train takes.
-        input = ExtractCovariates(input);
+        features = ExtractCovariates(features);
 
         var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
         var engine = AiDotNetEngine.Current;
         T shape = NumOps.Divide(NumOps.One, Scale);
 
-        // Median survival time: t_median = scale * (ln(2))^(1/shape)
-        T medianFactor = NumOps.Power(NumOps.FromDouble(Math.Log(2)), NumOps.Divide(NumOps.One, shape));
-        var scale = engine.TensorExp(LinearPredictor(Tensor<T>.FromMatrix(input), coefficients, Intercept));
-        return engine.TensorMultiplyScalar(scale, medianFactor).ToVector();
+        // S(t) = share at t = scale * (-ln(share))^(1/shape)
+        T factor = NumOps.Power(NumOps.FromDouble(-Math.Log(share)), NumOps.Divide(NumOps.One, shape));
+        var scale = engine.TensorExp(LinearPredictor(Tensor<T>.FromMatrix(features), coefficients, Intercept));
+        return engine.TensorMultiplyScalar(scale, factor).ToVector();
     }
 
     /// <inheritdoc />

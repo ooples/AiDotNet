@@ -1,9 +1,11 @@
+using AiDotNet.Enums;
 using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// The settings every survival model shares: which column of the training data says whether the event happened.
+/// The settings every survival model shares: which column of the training data says whether the event happened, and what
+/// <c>Predict</c> returns.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -33,6 +35,8 @@ public class SurvivalModelOptions : ModelOptions
         _eventColumn = other._eventColumn;
         EventColumnSpecified = other.EventColumnSpecified;
         EventColumnName = other.EventColumnName;
+        PredictionType = other.PredictionType;
+        PredictionTime = other.PredictionTime;
     }
 
     /// <summary>
@@ -80,6 +84,29 @@ public class SurvivalModelOptions : ModelOptions
     public string? EventColumnName { get; set; }
 
     /// <summary>
+    /// Gets or sets what <c>Predict</c> returns.
+    /// </summary>
+    /// <value><see cref="SurvivalPredictionType.SurvivalTime"/>, the median survival time, by default.</value>
+    /// <remarks>
+    /// <para>
+    /// The survival curve itself comes from <c>PredictSurvivalProbability</c>, whatever this is.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With the default, a prediction is in the same unit as the times you trained with. Choose the
+    /// risk to rank subjects, or the survival probability to ask how many are still without the event at one time.
+    /// </para>
+    /// </remarks>
+    public SurvivalPredictionType PredictionType { get; set; } = SurvivalPredictionType.SurvivalTime;
+
+    /// <summary>
+    /// Gets or sets the time for which <c>Predict</c> returns the survival probability.
+    /// </summary>
+    /// <value>
+    /// Null by default. Needed with <see cref="SurvivalPredictionType.SurvivalProbability"/>, and refused without it.
+    /// </value>
+    public double? PredictionTime { get; set; }
+
+    /// <summary>
     /// Checks the settings.
     /// </summary>
     /// <exception cref="ArgumentException">A setting is out of range, or two settings contradict each other.</exception>
@@ -90,6 +117,8 @@ public class SurvivalModelOptions : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(EventColumn), EventColumn,
                 "EventColumn is a column number counted from 0, or null if every event happened.");
         }
+
+        ValidatePrediction();
 
         if (EventColumnName is null) return;
 
@@ -105,6 +134,38 @@ public class SurvivalModelOptions : ModelOptions
                 $"EventColumn is null, which means that every event happened, but EventColumnName is " +
                 $"'{EventColumnName}'. Set only one of them.",
                 nameof(EventColumnName));
+        }
+    }
+
+    private void ValidatePrediction()
+    {
+        if (!Enum.IsDefined(typeof(SurvivalPredictionType), PredictionType))
+        {
+            throw new ArgumentOutOfRangeException(nameof(PredictionType), PredictionType, "Unknown prediction type.");
+        }
+
+        if (PredictionType != SurvivalPredictionType.SurvivalProbability)
+        {
+            if (PredictionTime is not null)
+            {
+                throw new ArgumentException(
+                    $"PredictionTime is only used when PredictionType is SurvivalProbability, but it is {PredictionType}.",
+                    nameof(PredictionTime));
+            }
+
+            return;
+        }
+
+        if (PredictionTime is not double time)
+        {
+            throw new ArgumentException(
+                "PredictionType is SurvivalProbability, so set PredictionTime to the time you want the probability for.",
+                nameof(PredictionTime));
+        }
+
+        if (double.IsNaN(time) || double.IsInfinity(time) || time <= 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(PredictionTime), time, "PredictionTime must be positive and finite.");
         }
     }
 }

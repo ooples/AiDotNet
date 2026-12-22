@@ -206,15 +206,12 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Predicts survival probability at median event time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
-        EnsureFitted();
-
-        // Use median survival as prediction
-        return PredictMedianSurvivalTime(input);
-    }
+    /// <remarks>
+    /// <para>There is one curve for all subjects, so every row gets the same value.</para>
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)

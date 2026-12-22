@@ -321,12 +321,13 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Standard prediction - returns hazard ratios.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> x)
-    {
-        return PredictHazardRatio(x);
-    }
+    /// <remarks>
+    /// <para>For the hazard ratios, use <see cref="PredictHazardRatio"/> or set the prediction type to
+    /// <see cref="SurvivalPredictionType.Risk"/>.</para>
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> x) => PredictAsConfigured(x);
 
     /// <summary>
     /// Gets the estimated coefficients (log hazard ratios).
@@ -384,27 +385,16 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     private protected override Vector<T>? LinearCoefficients => _coefficients;
 
     /// <summary>
-    /// Gets the feature importance scores based on coefficient magnitudes.
+    /// Gets the importance of each covariate: the size of its coefficient times the spread of its column.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In Cox models, feature importance is often measured by the
-    /// absolute value of coefficients - larger magnitudes mean stronger effects on survival.
+    /// <b>For Beginners:</b> A coefficient is per unit of its column, so the coefficient of an age in years can't be compared
+    /// with that of a yes or no column. Multiplied by the standard deviation of the column in the training data, they can be
+    /// compared. The coefficients themselves come from <see cref="GetCoefficients"/>.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> GetFeatureImportance()
-    {
-        var result = new Dictionary<string, T>();
-        if (_coefficients is null) return result;
-
-        var importances = AiDotNetEngine.Current.Abs(_coefficients).ToArray();
-        for (int i = 0; i < importances.Length; i++)
-        {
-            result[CovariateName(i)] = importances[i];
-        }
-
-        return result;
-    }
+    public override Dictionary<string, T> GetFeatureImportance() => base.GetFeatureImportance();
 
     #endregion
 }

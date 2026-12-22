@@ -678,13 +678,9 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Predicts median survival time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    /// <remarks>
-    /// <para>The same as <see cref="SurvivalModelBase{T}.PredictMedianSurvivalTime"/>: the first event time at which the
-    /// ensemble survival curve is at or below 0.5, or infinity if the curve never gets there.</para>
-    /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input) => PredictMedianSurvivalTime(input);
+    public override Vector<T> Predict(Matrix<T> input) => PredictAsConfigured(input);
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)

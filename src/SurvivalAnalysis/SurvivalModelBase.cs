@@ -45,7 +45,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     public virtual void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
     {
         AiDotNet.Models.Parameters.ParameterChunkRestore<T>.Restore(
-            this, typeof(SurvivalModelBase<T>), chunks, Registry, SetParameters, OnParametersRestored);
+            this, typeof(SurvivalModelBase<T>), chunks, Registry, SetParameters, AfterParametersRestored);
     }
 
     // --- declared state (ModelStateRegistry) ---
@@ -224,6 +224,13 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         if (!Registry.HasComponents) return;
         Registry.SetParameters(parameters);
+        AfterParametersRestored();
+    }
+
+    private void AfterParametersRestored()
+    {
+        // The scores were measured with the parameters just replaced.
+        _measuredImportance = null;
         OnParametersRestored();
     }
 
@@ -251,6 +258,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         SurvivalOptions = options ?? new SurvivalModelOptions();
         SurvivalOptions.Validate();
         _defaultLossFunction = new MeanSquaredErrorLoss<T>();
+        _lastTrainingTime = NumOps.Zero;
     }
 
     /// <summary>The one place the settings live: <see cref="EventColumn"/> and the options can't differ.</summary>
@@ -268,8 +276,16 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// </summary>
     private Vector<T>? _covariateSpread;
 
+    // The Kaplan-Meier curve of the censoring in the last training, and where that training ended.
+    private Vector<T>? _censoringTimes;
+    private Vector<T>? _censoringSurvival;
+    private T _lastTrainingTime;
+
     // Readonly, so that the generated state leaves the training rows out of saved files.
     private readonly ImportanceSample _importanceSample = new();
+
+    // The measured importance of each covariate, kept so that a saved file can hold it instead of the rows.
+    private Vector<T>? _measuredImportance;
 
     // The rows the importance is measured on, and how often each column is shuffled.
     private const int ImportanceRows = 1000;
@@ -431,7 +447,17 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             features = new Matrix<T>(1, NumFeatures > 0 ? NumFeatures : 1);
         }
 
-        if (MedianFromFormula(features) is Vector<T> exact)
+        return SurvivalTimes(features, 0.5);
+    }
+
+    /// <summary>
+    /// Returns the time at which each subject's survival curve comes down to a share, or infinity if it never does.
+    /// </summary>
+    /// <param name="features">The subjects, in either layout that a prediction accepts.</param>
+    /// <param name="share">The part that has not had the event yet: 0.5 for the median.</param>
+    private Vector<T> SurvivalTimes(Matrix<T> features, double share)
+    {
+        if (TimeFromFormula(features, share) is Vector<T> exact)
         {
             return exact;
         }
@@ -444,7 +470,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         if (TrainedEventTimes.Length == 0)
         {
             // No event was observed, so the curve stays at 1.
-            return Vector<T>.CreateDefault(features.Rows, NeverReached());
+            return Vector<T>.CreateDefault(features.Rows, NeverReached(share));
         }
 
         var survivalProbs = PredictSurvivalProbability(features, TrainedEventTimes);
@@ -452,11 +478,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         int n = survivalProbs.Rows;
         int m = TrainedEventTimes.Length;
 
-        // Median as lifelines defines it (qth_survival_time with q = 0.5): the first event time at
-        // which S(t) <= 0.5, with no interpolation, and +infinity when the curve never
-        // reaches 0.5. The survival curve is non-increasing, so the number of leading points with
-        // S(t) > 0.5 indexes that time; summing the matching time steps reads it off per subject.
-        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs), NumOps.FromDouble(0.5));
+        // The time as lifelines defines it (qth_survival_time with q = share): the first event time at which
+        // S(t) <= share, with no interpolation, and +infinity when the curve never gets there. The survival curve is
+        // non-increasing, so the number of leading points with S(t) > share indexes that time; summing the matching time
+        // steps reads it off per subject. The tolerance is for a curve that reaches the share exactly, such as 12 events
+        // among 24 subjects: its product of fractions can end at 0.5000000000000001, which would give the event after it.
+        var above = engine.TensorGreaterThan(Tensor<T>.FromMatrix(survivalProbs), NumOps.FromDouble(share + 1e-9));
         var times = TrainedEventTimes.AsTensor();
         var median = Tensor<T>.CreateDefault(new[] { n }, TrainedEventTimes[0]);
         if (m > 1)
@@ -477,15 +504,16 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             return median.ToVector();
         }
 
-        return engine.TensorWhere(neverReached, Tensor<T>.CreateDefault(new[] { n }, NeverReached()), median)
+        return engine.TensorWhere(neverReached, Tensor<T>.CreateDefault(new[] { n }, NeverReached(share)), median)
             .ToVector();
     }
 
     /// <summary>
-    /// Returns the exact medians of a model that has a formula for them, or null to read them off the survival curve.
+    /// Returns the exact survival times of a model that has a formula for them, or null to read them off the survival curve.
     /// </summary>
     /// <param name="features">The subjects, in either layout that a prediction accepts.</param>
-    private protected virtual Vector<T>? MedianFromFormula(Matrix<T> features) => null;
+    /// <param name="share">The part that has not had the event yet: 0.5 for the median.</param>
+    private protected virtual Vector<T>? TimeFromFormula(Matrix<T> features, double share) => null;
 
     /// <summary>
     /// The coefficients of a model that is linear in its covariates, or null for a model that has none.
@@ -508,7 +536,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// <summary>
     /// The time of an event that the survival curve never reaches: infinity.
     /// </summary>
-    private T NeverReached()
+    private T NeverReached(double share)
     {
         try
         {
@@ -524,7 +552,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         }
 
         throw new InvalidOperationException(
-            $"A survival curve never reaches 0.5, so its median survival time is infinite, and {typeof(T).Name} has no " +
+            $"A survival curve never comes down to {share}, so its survival time is infinite, and {typeof(T).Name} has no " +
             "infinity. Use a model of double or float, or read the curve with PredictSurvivalProbability.");
     }
 
@@ -559,6 +587,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         FitSurvivalCore(x, times, events);
         _covariateSpread = LinearCoefficients is null ? null : ColumnSpread(x);
         KeepImportanceSample(x, times, events);
+        KeepCensoringCurve(times, events);
 
         // Events that came separately were never in x. A matrix with one column more is then read in the default layout.
         _trainedEventColumn = 0;
@@ -758,9 +787,29 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     }
 
     /// <summary>
-    /// Standard prediction - returns hazard ratios or survival at median time.
+    /// Predicts one number per subject: what <see cref="SurvivalModelOptions.PredictionType"/> asks for, the median
+    /// survival time by default.
     /// </summary>
     public abstract Vector<T> Predict(Matrix<T> input);
+
+    /// <summary>Returns what <see cref="SurvivalModelOptions.PredictionType"/> asks for.</summary>
+    private protected Vector<T> PredictAsConfigured(Matrix<T> input)
+    {
+        EnsureFitted();
+        SurvivalOptions.Validate();
+
+        if (SurvivalOptions.PredictionType == SurvivalPredictionType.Risk)
+        {
+            return RiskScores(input);
+        }
+
+        if (SurvivalOptions.PredictionTime is double time)
+        {
+            return PredictSurvivalProbability(input, new Vector<T>(1) { [0] = NumOps.FromDouble(time) }).GetColumn(0);
+        }
+
+        return SurvivalTimes(input, 0.5);
+    }
 
     /// <summary>
     /// Calculates the concordance index (C-index) for model evaluation.
@@ -791,6 +840,175 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         double comparable = engine.Sum(new Vector<double>(blocks.Select(block => block.Comparable)));
         if (comparable == 0) return NumOps.FromDouble(0.5);
         return NumOps.FromDouble(engine.Sum(new Vector<double>(blocks.Select(block => block.Concordant))) / comparable);
+    }
+
+    /// <summary>
+    /// Calculates the integrated Brier score: the mean squared error of the predicted survival probabilities, weighted for
+    /// censoring and averaged over time. Lower is better.
+    /// </summary>
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <param name="times">Their observed times.</param>
+    /// <param name="events">Their events: 0 for censored, anything else for an event.</param>
+    /// <param name="evaluationTimes">
+    /// The times to compare the probabilities at. At least two, not before the first of <paramref name="times"/> and before
+    /// the last. Null takes the event times of the training data in that range.
+    /// </param>
+    /// <returns>The score, 0 for perfect predictions. Always predicting 0.5 gives about 0.25.</returns>
+    /// <remarks>
+    /// <para>
+    /// The same as <c>integrated_brier_score</c> of scikit-survival, with the training data of this model for the weights:
+    /// each row counts by the inverse of the probability of not being censored by then (Graf et al., 1999), estimated by
+    /// Kaplan-Meier. A row whose probability is 0 doesn't count.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The concordance index only looks at the order of the subjects. This score also punishes
+    /// probabilities that are too high or too low.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">The lengths differ, or the evaluation times are too few or out of range.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not fitted, it was loaded from a file of an earlier version, or fewer than two training event times lie
+    /// in the range of <paramref name="times"/>.
+    /// </exception>
+    public T CalculateIntegratedBrierScore(
+        Matrix<T> x, Vector<T> times, Vector<int> events, Vector<T>? evaluationTimes = null)
+    {
+        EnsureFitted();
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (times is null) throw new ArgumentNullException(nameof(times));
+        if (events is null) throw new ArgumentNullException(nameof(events));
+        if (x.Rows == 0 || times.Length != x.Rows || events.Length != x.Rows)
+        {
+            throw new ArgumentException(
+                $"One time and one event per row are needed: {x.Rows} rows, {times.Length} times and {events.Length} events.",
+                nameof(times));
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var grid = ScoringGrid(times, evaluationTimes);
+        int n = x.Rows;
+        var rowTimes = times.AsTensor().Cast<double>().Reshape(n, 1);
+        var hadEvent = engine.TensorGreaterThan(engine.TensorAbs(events.AsTensor().Cast<double>()), 0.0);
+        var caseWeights = engine.TensorMultiply(hadEvent, CensoringWeights(times)).Reshape(n, 1);
+        var controlWeights = CensoringWeights(grid);
+
+        // Times are processed in blocks so that the tensors stay at about 4M entries.
+        int blockSize = Math.Max(1, (1 << 22) / n);
+        var scores = new List<Tensor<double>>();
+        for (int start = 0; start < grid.Length; start += blockSize)
+        {
+            int length = Math.Min(blockSize, grid.Length - start);
+            var block = new[] { n, length };
+            var blockTimes = engine.TensorSlice(grid.AsTensor(), new[] { start }, new[] { length });
+            var survival = Tensor<T>.FromMatrix(PredictSurvivalProbability(x, blockTimes.ToVector())).Cast<double>();
+            var happened = engine.TensorLessEqual(
+                engine.TensorBroadcastTo(rowTimes, block),
+                engine.TensorBroadcastTo(blockTimes.Cast<double>().Reshape(1, length), block));
+            var ones = engine.TensorOnesLike(happened);
+            var missed = engine.TensorSubtract(ones, survival);
+
+            // The event has happened: the probability should be 0. It hasn't yet: it should be 1. Censored before: unknown.
+            var cases = engine.TensorMultiply(engine.TensorMultiply(survival, survival),
+                engine.TensorMultiply(happened, engine.TensorBroadcastTo(caseWeights, block)));
+            var controls = engine.TensorMultiply(engine.TensorMultiply(missed, missed),
+                engine.TensorMultiply(engine.TensorSubtract(ones, happened), engine.TensorBroadcastTo(
+                    engine.TensorSlice(controlWeights, new[] { start }, new[] { length }).Reshape(1, length), block)));
+            scores.Add(engine.TensorDivideScalar(
+                engine.ReduceSum(engine.TensorAdd(cases, controls), new[] { 0 }, keepDims: false), (double)n));
+        }
+
+        return NumOps.FromDouble(MeanOverTime(engine.TensorConcatenate(scores.ToArray(), 0), grid.AsTensor().Cast<double>()));
+    }
+
+    /// <summary>The mean of a curve over time, by the trapezoidal rule.</summary>
+    private static double MeanOverTime(Tensor<double> values, Tensor<double> times)
+    {
+        var engine = AiDotNetEngine.Current;
+        int steps = times.Length - 1;
+        var first = new[] { 0 };
+        var second = new[] { 1 };
+        var length = new[] { steps };
+        var widths = engine.TensorSubtract(engine.TensorSlice(times, second, length), engine.TensorSlice(times, first, length));
+        var heights = engine.TensorAdd(engine.TensorSlice(values, second, length), engine.TensorSlice(values, first, length));
+        return engine.TensorSum(engine.TensorMultiply(widths, heights)) / (2.0 * engine.TensorSum(widths));
+    }
+
+    /// <summary>The sorted times a score is calculated at, inside the follow-up of the scored rows and of the training data.</summary>
+    private Vector<T> ScoringGrid(Vector<T> times, Vector<T>? evaluationTimes)
+    {
+        var engine = AiDotNetEngine.Current;
+        double first = NumOps.ToDouble(engine.TensorMinValue(times.AsTensor()));
+        double last = NumOps.ToDouble(engine.TensorMaxValue(times.AsTensor()));
+        if (evaluationTimes is null)
+        {
+            var trained = TrainedEventTimes ?? throw new InvalidOperationException("Model has no event times stored.");
+            double[] inside = trained.AsTensor().Cast<double>().ToArray().Where(time => time >= first && time < last).ToArray();
+            if (inside.Length < 2)
+            {
+                throw new InvalidOperationException(
+                    "Fewer than two event times of the training data lie in the follow-up of these rows, so there is no " +
+                    "time span to average over. Score more rows, or pass evaluationTimes.");
+            }
+
+            return new Tensor<double>(inside, new[] { inside.Length }).Cast<T>().ToVector();
+        }
+
+        double[] grid = evaluationTimes.AsTensor().Cast<double>().ToArray().Distinct().OrderBy(time => time).ToArray();
+        if (grid.Length < 2)
+        {
+            throw new ArgumentException("At least two different evaluation times are needed.", nameof(evaluationTimes));
+        }
+
+        double final = grid[grid.Length - 1];
+        if (!(grid[0] >= first && final < last && final <= NumOps.ToDouble(_lastTrainingTime)))
+        {
+            throw new ArgumentException(
+                $"The evaluation times must lie in the follow-up of the scored rows, from {first} up to but not including " +
+                $"{last}, and not after the last training time, {_lastTrainingTime}.", nameof(evaluationTimes));
+        }
+
+        return new Tensor<double>(grid, new[] { grid.Length }).Cast<T>().ToVector();
+    }
+
+    /// <summary>
+    /// Keeps the Kaplan-Meier estimate of not being censored: the weights of the scores for censored data.
+    /// </summary>
+    private void KeepCensoringCurve(Vector<T> times, Vector<int> events)
+    {
+        // At equal times events come before censorings, as in scikit-survival, so those events are no longer at risk.
+        var engine = AiDotNetEngine.Current;
+        _lastTrainingTime = engine.TensorMaxValue(times.AsTensor());
+        var censorings = engine.TensorEquals(events.AsTensor().Cast<double>(), 0.0).Cast<int>().ToVector();
+        var steps = GetUniqueEventTimes(times, censorings);
+        _censoringTimes = steps;
+        if (steps.Length == 0)
+        {
+            _censoringSurvival = new Vector<T>(0);
+            return;
+        }
+
+        var (atRisk, censored) = CountAtRiskAndEvents(times, censorings, steps);
+        var (_, happened) = CountAtRiskAndEvents(times, events, steps);
+        var kept = engine.TensorSubtract(Tensor<double>.CreateDefault(new[] { steps.Length }, 1.0),
+            engine.TensorDivide(censored, engine.TensorSubtract(atRisk, happened)));
+        _censoringSurvival = engine.TensorCumProd(kept, 0).Cast<T>().ToVector();
+    }
+
+    /// <summary>The inverse of the probability of not being censored by each time, or 0 where that probability is 0.</summary>
+    private Tensor<double> CensoringWeights(Vector<T> times)
+    {
+        if (_censoringTimes is not Vector<T> steps || _censoringSurvival is not Vector<T> survival)
+        {
+            throw new InvalidOperationException(
+                "This score needs the censoring of the training data, which files of earlier versions don't hold. " +
+                "Fit the model again to get it.");
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var probability = EvaluateStepFunction(times, steps, survival, NumOps.One).Cast<double>();
+        var usable = engine.TensorGreaterThan(probability, 0.0);
+        var divisor = engine.TensorWhere(usable, probability, engine.TensorOnesLike(probability));
+        return engine.TensorDivide(usable, divisor);
     }
 
     /// <summary>
@@ -1181,6 +1399,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+        if (_importanceSample.X is not null)
+        {
+            // The file leaves the training rows out, so it gets the scores measured on them.
+            MeasuredImportance();
+        }
+
         return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
     }
 
@@ -1217,6 +1441,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        ClearImportance();
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         DeserializeInternalUnchecked(modelData);
     }
@@ -1257,7 +1482,9 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         var parameterValues = modelDataObj["Parameters"]?.ToObject<double[]>();
         if (parameterValues is not null && parameterValues.Length > 0)
         {
+            var measured = _measuredImportance;
             SetParameters(new Tensor<double>(parameterValues, new[] { parameterValues.Length }).Cast<T>().ToVector());
+            _measuredImportance = measured;
         }
     }
 
@@ -1302,18 +1529,20 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// </summary>
     /// <returns>One score per covariate; a higher score means more influence.</returns>
     /// <remarks>
-    /// For <see cref="WeibullAFT{T}"/> and <see cref="LogNormalAFT{T}"/> the score is the size of the coefficient times the
-    /// standard deviation of its column in the training data: how far a typical difference in that column moves the
-    /// logarithm of the survival time. It doesn't depend on the units of the column.
+    /// For <see cref="CoxProportionalHazards{T}"/>, <see cref="WeibullAFT{T}"/> and <see cref="LogNormalAFT{T}"/> the score
+    /// is the size of the coefficient times the standard deviation of its column in the training data: how far a typical
+    /// difference in that column moves the logarithm of the hazard (Cox) or of the survival time. It doesn't depend on the
+    /// units of the column.
     /// <para>
     /// For models without coefficients, such as <see cref="RandomSurvivalForest{T}"/>, the score is measured when you ask for
     /// it: how much the concordance index falls, on up to 1000 training rows, when the values of that column are shuffled
-    /// (the mean of 5 shuffles). About 0, or slightly below, means the model doesn't need the column.
+    /// (the mean of 5 shuffles). About 0, or slightly below, means the model doesn't need the column. Saving the model
+    /// measures the scores first and stores them, so that a loaded model gives the same ones. The file holds no training rows.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The model is not fitted, or it was loaded from a file that lacks what the score needs: files leave the training rows
-    /// out, and files of earlier versions also lack the spread of the columns.
+    /// The model is not fitted, its parameters were replaced after loading it, or it was loaded from a file of an earlier
+    /// version, which lacks what the scores need.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The model gives every subject the same curve (<see cref="KaplanMeierEstimator{T}"/>,
@@ -1344,8 +1573,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             return result;
         }
 
-        double[] falls = Enumerable.Range(0, NumFeatures).Select(MeasureImportance).ToArray();
-        var measured = new Tensor<double>(falls, new[] { falls.Length }).Cast<T>().ToArray();
+        var measured = MeasuredImportance().ToArray();
         for (int i = 0; i < measured.Length; i++)
         {
             result[CovariateName(i)] = measured[i];
@@ -1359,9 +1587,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     /// </summary>
     private void KeepImportanceSample(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
-        _importanceSample.X = null;
-        _importanceSample.Times = null;
-        _importanceSample.Events = null;
+        ClearImportance();
         if (!UsesCovariates || LinearCoefficients is not null)
         {
             return;
@@ -1375,6 +1601,27 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         _importanceSample.Events = engine.TensorIndexSelect(events.AsTensor(), rows, 0).ToVector();
     }
 
+    /// <summary>Forgets the scores and rows of an earlier training.</summary>
+    private void ClearImportance()
+    {
+        _importanceSample.X = null;
+        _importanceSample.Times = null;
+        _importanceSample.Events = null;
+        _measuredImportance = null;
+    }
+
+    /// <summary>Returns the measured importance of every covariate, measuring it the first time.</summary>
+    private Vector<T> MeasuredImportance()
+    {
+        if (_measuredImportance is null)
+        {
+            double[] falls = Enumerable.Range(0, NumFeatures).Select(MeasureImportance).ToArray();
+            _measuredImportance = new Tensor<double>(falls, new[] { falls.Length }).Cast<T>().ToVector();
+        }
+
+        return _measuredImportance;
+    }
+
     /// <summary>Returns how much the concordance index falls when one covariate is shuffled.</summary>
     private double MeasureImportance(int covariate)
     {
@@ -1382,7 +1629,8 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
             || _importanceSample.Events is not Vector<int> events)
         {
             throw new InvalidOperationException(
-                "Feature importance is measured on training rows, which saved files leave out. Fit the model again to get it.");
+                "Feature importance is measured on training rows, and this model has none: it was loaded from a file of an " +
+                "earlier version, or its parameters were replaced after loading. Fit the model again to get it.");
         }
 
         var engine = AiDotNetEngine.Current;
@@ -1439,6 +1687,8 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
                 {
                     AiDotNet.Models.Parameters.ParameterTransfer.Copy(this, copyBase);
                 }
+
+                copyBase._measuredImportance = _measuredImportance;
             }
             else
             {

@@ -246,24 +246,12 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Standard prediction - returns survival probability at a reference time.
+    /// Predicts what <see cref="SurvivalModelOptions.PredictionType"/> asks for: the median survival time by default.
     /// </summary>
-    public override Vector<T> Predict(Matrix<T> x)
-    {
-        EnsureFitted();
-
-        // Return survival at median observed time
-        if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
-        {
-            return Vector<T>.CreateDefault(x.Rows, NumOps.One);
-        }
-
-        int medianIdx = TrainedEventTimes.Length / 2;
-        var time = new Vector<T>(1) { [0] = TrainedEventTimes[medianIdx] };
-        var probs = PredictSurvivalProbability(x, time);
-
-        return probs.GetColumn(0);
-    }
+    /// <remarks>
+    /// <para>There is one curve for all subjects, so every row gets the same value.</para>
+    /// </remarks>
+    public override Vector<T> Predict(Matrix<T> x) => PredictAsConfigured(x);
 
     /// <summary>
     /// Gets the number at risk at each event time.
