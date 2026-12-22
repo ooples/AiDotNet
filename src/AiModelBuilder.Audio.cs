@@ -127,7 +127,7 @@ public static class AudioBuilderExtensions
     /// <code>
     /// // Only detect safety-related sounds
     /// var result = builder.DetectSpecificAudioEvents(audio,
-    ///     new[] { "Gunshot", "Glass breaking", "Siren" });
+    ///     new[] { "Gunshot, gunfire", "Shatter", "Siren" });
     /// </code>
     /// </para>
     /// </remarks>
@@ -234,7 +234,7 @@ public static class AudioBuilderExtensions
     /// </summary>
     /// <typeparam name="T">The numeric type used for calculations.</typeparam>
     /// <param name="builder">The builder with a configured audio event detection model.</param>
-    /// <returns>List of supported event type names (e.g., "Speech", "Dog barking", "Music").</returns>
+    /// <returns>List of supported event type names (e.g., "Speech", "Bark", "Music").</returns>
     public static IReadOnlyList<string> GetSupportedAudioEvents<T>(
         this AiModelBuilder<T, Tensor<T>, Tensor<T>> builder)
     {

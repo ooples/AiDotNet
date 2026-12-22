@@ -153,6 +153,7 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
 
         _options = options ?? new ASTOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         _options.ModelPath = modelPath;
@@ -177,6 +178,7 @@ public partial class AST<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         : base(architecture, new BinaryCrossEntropyWithLogitsLoss<T>(), maxGradNorm: options?.MaxGradNorm ?? 1.0)
     {
         _options = options ?? new ASTOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         base.SampleRate = _options.SampleRate;

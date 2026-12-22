@@ -58,6 +58,8 @@ public class PANNsOptions : ModelOptions
         BaseChannels = other.BaseChannels;
         EmbeddingDim = other.EmbeddingDim;
         DropoutRate = other.DropoutRate;
+        TimeMaskWidth = other.TimeMaskWidth;
+        FrequencyMaskWidth = other.FrequencyMaskWidth;
         Threshold = other.Threshold;
         WindowSize = other.WindowSize;
         WindowOverlap = other.WindowOverlap;
@@ -65,8 +67,10 @@ public class PANNsOptions : ModelOptions
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
+#pragma warning disable CS0618
         WarmUpSteps = other.WarmUpSteps;
         LabelSmoothing = other.LabelSmoothing;
+#pragma warning restore CS0618
     }
 
     #region Audio Preprocessing
@@ -144,6 +148,14 @@ public class PANNsOptions : ModelOptions
     /// </summary>
     public double DropoutRate { get; set; } = 0.2;
 
+    /// <summary>Gets or sets the most frames that each of the two masks in time hides in training. 0 for no masks.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only random masks in training read it. PANNsPaperTests.Training_UpdatesEveryTensor trains with it.")]
+    public int TimeMaskWidth { get; set; } = 64;
+
+    /// <summary>Gets or sets the most mel bands that each of the two masks in frequency hides in training. 0 for no masks.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only random masks in training read it. PANNsPaperTests.Training_UpdatesEveryTensor trains with it.")]
+    public int FrequencyMaskWidth { get; set; } = 8;
+
     #endregion
 
     #region Classification
@@ -194,11 +206,13 @@ public class PANNsOptions : ModelOptions
     /// <summary>
     /// Gets or sets the warm-up steps.
     /// </summary>
+    [Obsolete("CNN14 trains with a constant learning rate and plain labels. This value is ignored.")]
     public int WarmUpSteps { get; set; } = 1000;
 
     /// <summary>
     /// Gets or sets the label smoothing factor.
     /// </summary>
+    [Obsolete("CNN14 trains with a constant learning rate and plain labels. This value is ignored.")]
     public double LabelSmoothing { get; set; } = 0.1;
 
     #endregion

@@ -162,6 +162,12 @@ internal static class AudioEventDetectionOps
     internal static Tensor<T> Flatten<T>(IEngine engine, Tensor<T> x)
         => x.Shape.Length == 1 ? x : engine.Reshape(x, new[] { x.Length });
 
+    /// <summary>Refuses an overlap that would leave no step from one window to the next.</summary>
+    internal static void CheckWindowOverlap(double overlap)
+    {
+        if (!(overlap >= 0 && overlap < 1)) throw new ArgumentOutOfRangeException("WindowOverlap", overlap, "WindowOverlap must lie in [0, 1).");
+    }
+
     /// <summary>
     /// Splits audio into windows of <paramref name="windowSamples"/> every <paramref name="hopSamples"/>
     /// samples. A trailing remainder of more than <paramref name="minTailSamples"/> samples becomes one more
@@ -654,5 +660,66 @@ internal static class AudioEventDetectionOps
             };
         }
         return stats;
+    }
+
+    /// <summary>
+    /// The events of a window with their own times: an event that the clip's probability confirms lasts for as long as its frames' probabilities
+    /// stay above the threshold.
+    /// </summary>
+    /// <param name="clip">Every event's probability in the window.</param>
+    /// <param name="frames">Every event's probability in every frame, frame by frame.</param>
+    /// <param name="labels">The events' names.</param>
+    /// <param name="startTime">Where the window starts, in seconds.</param>
+    /// <param name="step">Seconds from one frame to the next.</param>
+    /// <param name="totalDuration">Where the recording ends, in seconds.</param>
+    /// <param name="threshold">The probability from which on an event counts.</param>
+    /// <param name="medianFrames">Frames that the median filter reads.</param>
+    internal static IEnumerable<AudioEvent<T>> EventsInFrames<T>(double[] clip, double[] frames, IReadOnlyList<string> labels, double startTime,
+        double step, double totalDuration, double threshold, int medianFrames)
+    {
+        int classes = clip.Length, count = frames.Length / classes;
+        var values = new Tensor<double>(frames, new[] { frames.Length }).Cast<T>().ToArray();
+        for (int c = 0; c < classes; c++)
+        {
+            if (clip[c] < threshold) continue;
+            var active = MedianFiltered(Enumerable.Range(0, count).Select(t => frames[(t * classes) + c] > threshold).ToArray(), medianFrames);
+            for (int start = 0; start < count; start++)
+            {
+                if (!active[start]) continue;
+                int end = start, peak = start;
+                for (; end < count && active[end]; end++)
+                    if (frames[(end * classes) + c] > frames[(peak * classes) + c]) peak = end;
+                double from = Math.Min(totalDuration, startTime + (start * step)), to = Math.Min(totalDuration, startTime + (end * step));
+                yield return new AudioEvent<T>
+                {
+                    EventType = labels[c],
+                    Confidence = values[(peak * classes) + c],
+                    StartTime = from,
+                    EndTime = to,
+                    PeakTime = Math.Min(to, startTime + ((peak + 0.5) * step)),
+                };
+                start = end;
+            }
+        }
+    }
+
+    /// <summary>Every frame's most common state among <paramref name="length"/> frames around it. The ends are mirrored.</summary>
+    internal static bool[] MedianFiltered(bool[] active, int length)
+    {
+        int count = active.Length, before = length / 2;
+        var result = new bool[count];
+        for (int t = 0; t < count; t++)
+        {
+            int on = 0;
+            for (int i = t - before; i < t - before + length; i++)
+            {
+                int at = ((i % (2 * count)) + (2 * count)) % (2 * count);
+                if (active[at < count ? at : (2 * count) - 1 - at]) on++;
+            }
+
+            result[t] = 2 * on > length;
+        }
+
+        return result;
     }
 }

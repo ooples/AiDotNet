@@ -42,6 +42,8 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelTask(ModelTask.Denoising)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("Towards Ultra-Low-Power Neuromorphic Speech Enhancement with Spiking-FullSubNet", "https://arxiv.org/abs/2410.04785", Year = 2024, Authors = "Xiang Hao, Chenxiang Ma, Qu Yang, Jibin Wu, Kay Chen Tan")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 0.01,
                 Source = "Hao et al. 2024, and the authors' training code: AdamW with a learning rate of 1e-3.")]

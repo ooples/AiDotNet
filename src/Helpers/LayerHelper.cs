@@ -6804,75 +6804,16 @@ public static partial class LayerHelper<T>
         int numClasses = 527,
         int maxSequenceLength = 600,
         double dropoutRate = 0.1)
+        // The position embedding reaches any length, so nothing depends on the longest sequence.
+        => CreateBEATsLayers(Math.Max(1, (int)Math.Round(Math.Sqrt(patchFeatureSize))), Math.Max(1, (int)Math.Round(Math.Sqrt(patchFeatureSize))), 512,
+            embeddingDim, numEncoderLayers, numAttentionHeads, feedForwardDim, numClasses, dropoutRate, dropoutRate, 0.05, 1);
+
+    /// <summary>BEATs' network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateBEATsLayers(int patch, int stride, int patchWidth, int width, int blocks, int heads, int hidden, int classes,
+        double dropoutRate, double attentionDropoutRate, double layerDropRate, double gradientDecay)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // 1. Patch Projection Layer
-        // Projects each flattened spectrogram patch (patchSize^2 values) into the Transformer
-        // embedding space. This is the audio equivalent of ViT's patch embedding.
-        // BEATs paper: "We use a linear projection to embed each patch into a d-dimensional space."
-        yield return new DenseLayer<T>(embeddingDim, identityActivation);
-
-        // 2. Pre-Layer Normalization
-        // BEATs uses Pre-LN Transformer (normalize before attention, not after), which provides
-        // more stable gradients during training and faster convergence than Post-LN.
-        yield return new LayerNormalizationLayer<T>();
-
-        if (dropoutRate > 0)
-        {
-            yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // 3. Positional Encoding
-        // Adds learnable position information so the Transformer knows the temporal and frequency
-        // ordering of patches. Without this, the model would treat patches as an unordered set.
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDim);
-
-        // 4. Transformer Encoder Stack
-        // Each layer applies multi-head self-attention (allowing each patch to attend to all
-        // other patches) followed by a feed-forward network. Layer norm and residual connections
-        // are applied within each TransformerEncoderLayer.
-        // BEATs_iter3 uses 12 layers, matching BERT-base and ViT-Base architectures.
-        for (int i = 0; i < numEncoderLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (embeddingDim) / (numAttentionHeads));
-
-            yield return new LayerNormalizationLayer<T>();
-
-            // Position-wise Feed-Forward Network (FFN):
-            // Expand to feedForwardDim (4x), apply GELU, then project back.
-            // GELU is used instead of ReLU following the original Transformer and BERT.
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(embeddingDim, identityActivation);
-
-            yield return new LayerNormalizationLayer<T>();
-
-            if (dropoutRate > 0)
-            {
-                yield return new DropoutLayer<T>(dropoutRate);
-            }
-        }
-
-        // 5. Post-Layer Normalization
-        // Final normalization before the classification head to stabilize the distribution
-        // of features across different input lengths and content.
-        yield return new LayerNormalizationLayer<T>();
-
-        // 6. Classification Head
-        // Two-layer MLP: embedding_dim -> embedding_dim -> num_classes
-        // The first layer with ReLU adds nonlinearity for richer feature combination.
-        // The second layer projects to class logits (sigmoid applied externally for multi-label).
-        yield return new DenseLayer<T>(embeddingDim, reluActivation);
-
-        if (dropoutRate > 0)
-        {
-            yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        yield return new DenseLayer<T>(numClasses, identityActivation);
-        // Sigmoid activation is applied in the model's PostprocessOutput() for multi-label classification.
-        // This is intentional: BEATs detects multiple overlapping events, so each class is independent.
+        yield return new AiDotNet.Audio.Classification.BeatsNetworkLayer<T>(patch, stride, patchWidth, width, blocks, heads, hidden, classes, dropoutRate,
+            attentionDropoutRate, layerDropRate, gradientDecay);
     }
 
     /// <summary>
@@ -6894,59 +6835,89 @@ public static partial class LayerHelper<T>
         int numClasses = 527,
         int maxSequenceLength = 1024,
         double dropoutRate = 0.0)
+        // The image is square, with four groups of 64 mel bands above each other as published.
+        => CreateHTSATLayers(64, 4, Math.Max(1, (int)Math.Round(Math.Sqrt(patchFeatureSize))), embeddingDim,
+            (numLayersPerStage ?? [2, 2, 6, 2]).Take(numStages).ToArray(),
+            Enumerable.Range(0, Math.Min(numStages, numLayersPerStage?.Length ?? 4)).Select(i => (embeddingDim % 24 == 0 ? embeddingDim / 24 : 1) << i).ToArray(),
+            8, 4, 0.1, dropoutRate, 64, 8, true, numClasses);
+
+    /// <summary>HTS-AT's network: spectrograms <c>[B, 1, T, F]</c> to every event's score at every step in time.</summary>
+    internal static IEnumerable<ILayer<T>> CreateHTSATLayers(int bins, int groups, int patchSize, int embeddingDim, int[] depths, int[] heads,
+        int windowSize, double feedForwardRatio, double dropPathRate, double dropoutRate, int timeMaskWidth, int frequencyMaskWidth, bool tokenSemantic,
+        int classes)
     {
-        numLayersPerStage ??= [2, 2, 6, 2];
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
+        Guard.Positive(bins, nameof(bins));
+        Guard.Positive(groups, nameof(groups));
+        Guard.Positive(patchSize, nameof(patchSize));
+        Guard.Positive(embeddingDim, nameof(embeddingDim));
+        Guard.Positive(windowSize, nameof(windowSize));
+        if (depths is null || depths.Length == 0 || depths.Any(d => d <= 0)) throw new ArgumentException("Every stage needs at least one block.", nameof(depths));
+        if (heads is null || heads.Length != depths.Length) throw new ArgumentException($"{depths.Length} stages need {depths.Length} numbers of heads.", nameof(heads));
+        if (!(feedForwardRatio >= 1) || feedForwardRatio != Math.Floor(feedForwardRatio)) throw new ArgumentException("The feed-forward ratio must be a whole number.", nameof(feedForwardRatio));
+        int side = bins * groups, merged = patchSize << (depths.Length - 1);
+        if (side % (merged * groups) != 0)
+            throw new ArgumentException($"{groups} groups of {bins} mel bands do not divide into patches of {patchSize} that merge {depths.Length - 1} times.", nameof(bins));
+        return HTSATLayers(bins, groups, patchSize, embeddingDim, depths, heads, windowSize, (int)feedForwardRatio, dropPathRate, dropoutRate,
+            timeMaskWidth, frequencyMaskWidth, tokenSemantic, classes);
+    }
 
-        // 1. Initial Patch Embedding
-        yield return new DenseLayer<T>(embeddingDim, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
+    private static IEnumerable<ILayer<T>> HTSATLayers(int bins, int groups, int patchSize, int embeddingDim, int[] depths, int[] heads, int windowSize,
+        int feedForwardRatio, double dropPathRate, double dropoutRate, int timeMaskWidth, int frequencyMaskWidth, bool tokenSemantic, int classes)
+    {
+        foreach (var layer in HTSATFrontLayers(bins, bins * groups, timeMaskWidth, timeMaskWidth > 0 ? 2 : 0, frequencyMaskWidth, frequencyMaskWidth > 0 ? 2 : 0))
+            yield return layer;
+        var embed = new SwinPatchEmbeddingLayer<T>(patchSize, embeddingDim);
+        embed.ResolveFromShape(new[] { 1, 1, bins * groups, bins * groups });
+        yield return embed;
+        if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
+        foreach (var layer in HTSATStageLayers(bins * groups / patchSize, embeddingDim, depths, heads, windowSize, feedForwardRatio, dropPathRate)) yield return layer;
+        int width = embeddingDim << (depths.Length - 1);
+        yield return new LayerNormalizationLayer<T>(width);
+        yield return new AiDotNet.Audio.Classification.TokenSemanticLayer<T>(width, classes, (bins * groups / patchSize) >> (depths.Length - 1), groups, tokenSemantic);
+    }
 
-        // 2. Hierarchical Swin Transformer Stages
-        int currentDim = embeddingDim;
-        int seqLen = maxSequenceLength;
-        for (int stage = 0; stage < numStages && stage < numLayersPerStage.Length; stage++)
+    // What HTS-AT does to a spectrogram before its first patch.
+    private static IEnumerable<ILayer<T>> HTSATFrontLayers(int bins, int side, int timeDropWidth, int timeStripes, int frequencyDropWidth, int frequencyStripes)
+    {
+        // bn0: BatchNorm over the mel bins, reading the mel axis last.
+        yield return new BatchNormalizationLayer<T>(bins) { Layout = BatchNormDataLayout.ChannelsLast };
+        // SpecAugment: time and frequency stripes zeroed while training.
+        yield return new SpectrogramStripeDropLayer<T>(Math.Max(1, timeDropWidth), timeStripes, Math.Max(1, frequencyDropWidth), frequencyStripes);
+        // reshape_wav2img: stretch and fold the spectrogram into a square image.
+        yield return new HtsatSpectrogramImageLayer<T>(side, side / bins);
+    }
+
+    // HTS-AT's Swin stages over a square of tokens, with a patch merging between two stages.
+    private static IEnumerable<ILayer<T>> HTSATStageLayers(int resolution, int width, int[] depths, int[] heads, int windowSize, int mlpRatio, double dropPathRate)
+    {
+        int totalBlocks = depths.Sum();
+        int block = 0;
+        for (int stage = 0; stage < depths.Length; stage++)
         {
-            int numHeads = Math.Max(1, currentDim / 32);
-            int ffDim = currentDim * 4;
-
-            for (int layer = 0; layer < numLayersPerStage[stage]; layer++)
+            bool fitsInOneWindow = resolution <= windowSize;
+            int stageWindow = fitsInOneWindow ? resolution : windowSize;
+            for (int i = 0; i < depths[stage]; i++)
             {
-                // Residual Swin/Transformer block: the built-in skip connections around
-                // attention and FFN prevent the uniform-collapse the bare
-                // MHA->LN->FFN->Dense->LN stack produced (distinct inputs mapped to identical
-                // outputs after training). Embedding size is pinned to the current stage dim.
-                yield return new TransformerEncoderLayer<T>(numHeads, ffDim, currentDim);
-                if (dropoutRate > 0)
-                {
-                    yield return new DropoutLayer<T>(dropoutRate);
-                }
+                // torch.linspace(0, drop_path_rate, sum(depths)).
+                double rate = totalBlocks > 1 ? dropPathRate * block / (totalBlocks - 1) : 0.0;
+                int shift = fitsInOneWindow || i % 2 == 0 ? 0 : windowSize / 2;
+                // Swin block: windowed attention, shifted on every second block of a stage.
+                var swin = new SwinTransformerBlockLayer<T>(width, heads[stage], stageWindow, shift, mlpRatio, rate,
+                    exactGelu: true, inputHeight: resolution, inputWidth: resolution);
+                swin.ResolveFromShape(new[] { 1, resolution * resolution, width });
+                yield return swin;
+                block++;
             }
-
-            // Patch merging: double channels, halve sequence at stage boundary (except last stage)
-            if (stage < numStages - 1)
+            if (stage < depths.Length - 1)
             {
-                int nextDim = currentDim * 2;
-                yield return new DenseLayer<T>(nextDim, identityActivation);
-                yield return new LayerNormalizationLayer<T>();
-                currentDim = nextDim;
-                seqLen = Math.Max(1, seqLen / 2);
+                // Patch merging: halve the resolution, double the width.
+                var merge = new SwinPatchMergingLayer<T>(width, resolution, resolution);
+                merge.ResolveFromShape(new[] { 1, resolution * resolution, width });
+                yield return merge;
+                resolution /= 2;
+                width *= 2;
             }
         }
-
-        // 3. Final normalization and classification head
-        yield return new LayerNormalizationLayer<T>();
-        yield return new DenseLayer<T>(currentDim, reluActivation);
-        if (dropoutRate > 0)
-        {
-            yield return new DropoutLayer<T>(dropoutRate);
-        }
-        // Multi-label AudioSet head: per-class sigmoid event probabilities (HTS-AT Chen et al.
-        // 2022, §3.3). Sigmoid scores are non-negative by construction, matching the audio
-        // classifier contract.
-        yield return new DenseLayer<T>(numClasses, sigmoidActivation);
     }
 
     /// <summary>
@@ -6970,29 +6941,15 @@ public static partial class LayerHelper<T>
         int numClasses = 527,
         int maxSequenceLength = 600,
         double dropoutRate = 0.1)
+        // The positions are computed for any length, so nothing depends on the longest sequence.
+        => CreateEATLayers(Math.Max(1, (int)Math.Round(Math.Sqrt(patchFeatureSize))), Math.Max(1, (int)Math.Round(Math.Sqrt(patchFeatureSize))),
+            embeddingDim, numEncoderLayers, numAttentionHeads, feedForwardDim, numClasses, dropoutRate, dropoutRate, 0.1);
+
+    /// <summary>EAT's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateEATLayers(int patch, int stride, int width, int blocks, int heads, int hidden, int classes,
+        double dropoutRate, double attentionDropoutRate, double dropPathRate)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        yield return new DenseLayer<T>(embeddingDim, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
-        if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDim);
-
-        for (int i = 0; i < numEncoderLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (embeddingDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(embeddingDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        yield return new LayerNormalizationLayer<T>();
-        yield return new DenseLayer<T>(embeddingDim, reluActivation);
-        if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        yield return new DenseLayer<T>(numClasses, identityActivation);
+        yield return new AiDotNet.Audio.Classification.EatNetworkLayer<T>(patch, stride, width, blocks, heads, hidden, classes, dropoutRate, attentionDropoutRate, dropPathRate);
     }
 
     /// <summary>
@@ -7091,6 +7048,10 @@ public static partial class LayerHelper<T>
         yield return new BatchNormalizationLayer<T>(numMels);
         yield return new TransposeLayer<T>(new[] { 2, 1, 0 });
 
+        // Every weight starts Glorot-uniform, and the convolutions have no bias, as the authors' init_layer and
+        // ConvBlock have it.
+        var glorot = new Initialization.GlorotUniformInitializationStrategy<T>();
+
         // CNN14: each paper block is Conv(3x3) -> BN -> ReLU ->
         // Conv(3x3) -> BN -> ReLU -> AvgPool(2x2). The public width/depth
         // options scale that same topology; their defaults reproduce the
@@ -7099,11 +7060,13 @@ public static partial class LayerHelper<T>
         for (int block = 0; block < numBlocks; block++)
         {
             yield return new ConvolutionalLayer<T>(
-                outputDepth: channels, kernelSize: 3, stride: 1, padding: 1);
+                outputDepth: channels, kernelSize: 3, stride: 1, padding: 1,
+                activationFunction: null, initializationStrategy: glorot, biasMode: BiasMode.Never);
             yield return new BatchNormalizationLayer<T>();
             yield return new ActivationLayer<T>(reluActivation);
             yield return new ConvolutionalLayer<T>(
-                outputDepth: channels, kernelSize: 3, stride: 1, padding: 1);
+                outputDepth: channels, kernelSize: 3, stride: 1, padding: 1,
+                activationFunction: null, initializationStrategy: glorot, biasMode: BiasMode.Never);
             yield return new BatchNormalizationLayer<T>();
             yield return new ActivationLayer<T>(reluActivation);
             // CNN14 downsamples in blocks 1-5; the sixth/paper-final block uses
@@ -7123,12 +7086,12 @@ public static partial class LayerHelper<T>
         // max-over-time + mean-over-time, preserving the convolution channels.
         yield return new PANNsPoolingLayer<T>();
         if (headDropoutRate > 0.0) yield return new DropoutLayer<T>(headDropoutRate);
-        yield return new DenseLayer<T>(embeddingDim, reluActivation);
+        yield return new DenseLayer<T>(embeddingDim, reluActivation, glorot);
         if (headDropoutRate > 0.0) yield return new DropoutLayer<T>(headDropoutRate);
 
         // Return logits during training so BCE-with-logits is numerically
         // stable. PANNs.PredictCore applies the paper's sigmoid exactly once.
-        yield return new DenseLayer<T>(numClasses, identityActivation);
+        yield return new DenseLayer<T>(numClasses, identityActivation, glorot);
     }
 
     /// <summary>
@@ -21539,6 +21502,7 @@ public static partial class LayerHelper<T>
     #region Foundations Batch 23
 
     /// <summary>Creates default layers for data2vec 2.0.</summary>
+    [Obsolete("Data2Vec2<T> builds the published network itself. These layers are a generic transformer without convolutions, positions or residual sums.")]
     public static IEnumerable<ILayer<T>> CreateDefaultData2Vec2Layers(
         int hiddenDim = 768, int numLayers = 12,
         int numHeads = 12, int feedForwardDim = 3072,
@@ -21890,47 +21854,16 @@ public static partial class LayerHelper<T>
         int numFrequencyGroups = 4, int rnnHiddenSize = 128,
         int numRNNLayers = 2, int numClasses = 527,
         int numMels = 128, double dropoutRate = 0.2)
+        // The recurrent layers read the last block's channels, so no embedding comes in between.
+        => CreateFDYSEDLayers(numMels, cnnChannels ?? [32, 64, 128, 256, 256, 256, 256], numFrequencyGroups, 31,
+            Math.Min(2, cnnChannels?.Length ?? 2), rnnHiddenSize, numRNNLayers, numClasses, dropoutRate);
+
+    /// <summary>FDY-SED's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateFDYSEDLayers(int bins, int[] channels, int kernels, double temperature, int timePoolings, int units,
+        int recurrentLayers, int classes, double dropoutRate)
     {
-        cnnChannels ??= [16, 32, 64, 128, 256];
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-
-        // Frequency-dynamic CNN blocks (kernel generation + convolution)
-        int currentDim = numMels;
-        foreach (int ch in cnnChannels)
-        {
-            // Frequency-dynamic kernel generation (per-group FC)
-            for (int g = 0; g < numFrequencyGroups; g++)
-            {
-                yield return new FullyConnectedLayer<T>(
-                    ch / numFrequencyGroups, reluActivation);
-            }
-            // The per-group projections run in sequence, so the width reaching the normalization
-            // is one group's width, not the whole block's. Size it explicitly: these blocks emit a
-            // BATCHED SEQUENCE, [batch, frames, width], and BatchNormalizationLayer's lazy resolver
-            // reads rank 3 as an UNBATCHED [C, H, W], so it would take the batch axis as the
-            // channel count and allocate a single gamma/beta for the whole feature map instead of
-            // one per feature -- a parameter count that also moves with the batch size.
-            yield return new BatchNormalizationLayer<T>(numFeatures: ch / numFrequencyGroups);
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentDim = ch;
-        }
-
-        // Embedding projection
-        yield return new FullyConnectedLayer<T>(embeddingDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Bidirectional GRU layers
-        int rnnOutputDim = rnnHiddenSize * 2;
-        for (int i = 0; i < numRNNLayers; i++)
-        {
-            int inputDim = i == 0 ? embeddingDim : rnnOutputDim;
-            yield return new FullyConnectedLayer<T>(rnnOutputDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Frame-level classifier
-        yield return new FullyConnectedLayer<T>(numClasses, (IActivationFunction<T>?)null);
+        yield return new AiDotNet.Audio.Classification.FrequencyDynamicNetworkLayer<T>(bins, channels, kernels, temperature,
+            Math.Min(timePoolings, channels.Length), units, recurrentLayers, classes, dropoutRate);
     }
 
     /// <summary>
@@ -34010,13 +33943,8 @@ public static partial class LayerHelper<T>
         int specAugmentFreqDropWidth,
         int specAugmentFreqStripes)
     {
-        // bn0: BatchNorm over the mel bins, reading the mel axis last.
-        yield return new BatchNormalizationLayer<T>(numMelBands) { Layout = BatchNormDataLayout.ChannelsLast };
-        // SpecAugment: time and frequency stripes zeroed while training.
-        yield return new SpectrogramStripeDropLayer<T>(specAugmentTimeDropWidth, specAugmentTimeStripes,
-            specAugmentFreqDropWidth, specAugmentFreqStripes);
-        // reshape_wav2img: stretch and fold the spectrogram into a square image.
-        yield return new HtsatSpectrogramImageLayer<T>(specSize, specSize / numMelBands);
+        foreach (var layer in HTSATFrontLayers(numMelBands, specSize, specAugmentTimeDropWidth, specAugmentTimeStripes, specAugmentFreqDropWidth, specAugmentFreqStripes))
+            yield return layer;
 
         // Patch embedding, with the fusion of the three local views when enabled (§3.3).
         if (featureFusion)
@@ -34032,36 +33960,8 @@ public static partial class LayerHelper<T>
             yield return embed;
         }
 
-        int totalBlocks = stageDepths.Sum();
-        int block = 0;
-        int resolution = specSize / patchSize;
-        int width = embedDim;
-        for (int stage = 0; stage < stageDepths.Length; stage++)
-        {
-            bool fitsInOneWindow = resolution <= windowSize;
-            int stageWindow = fitsInOneWindow ? resolution : windowSize;
-            for (int i = 0; i < stageDepths[stage]; i++)
-            {
-                // torch.linspace(0, drop_path_rate, sum(depths)).
-                double rate = totalBlocks > 1 ? dropPathRate * block / (totalBlocks - 1) : 0.0;
-                int shift = fitsInOneWindow || i % 2 == 0 ? 0 : windowSize / 2;
-                // Swin block: windowed attention, shifted on every second block of a stage.
-                var swin = new SwinTransformerBlockLayer<T>(width, stageHeads[stage], stageWindow, shift, mlpRatio, rate,
-                    exactGelu: true, inputHeight: resolution, inputWidth: resolution);
-                swin.ResolveFromShape(new[] { 1, resolution * resolution, width });
-                yield return swin;
-                block++;
-            }
-            if (stage < stageDepths.Length - 1)
-            {
-                // Patch merging: halve the resolution, double the width.
-                var merge = new SwinPatchMergingLayer<T>(width, resolution, resolution);
-                merge.ResolveFromShape(new[] { 1, resolution * resolution, width });
-                yield return merge;
-                resolution /= 2;
-                width *= 2;
-            }
-        }
+        int width = embedDim << (stageDepths.Length - 1);
+        foreach (var layer in HTSATStageLayers(specSize / patchSize, embedDim, stageDepths, stageHeads, windowSize, mlpRatio, dropPathRate)) yield return layer;
 
         // Final LayerNorm and the mean over tokens: the embedding CLAP reads.
         yield return new LayerNormalizationLayer<T>(width);

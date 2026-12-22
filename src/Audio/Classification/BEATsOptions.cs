@@ -70,8 +70,11 @@ public class BEATsOptions : ModelOptions
     public BEATsOptions(BEATsOptions other)
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
         SampleRate = other.SampleRate;
+#pragma warning disable CS0618 // Copied for callers that still set it.
         FftSize = other.FftSize;
+#pragma warning restore CS0618
         HopLength = other.HopLength;
         NumMels = other.NumMels;
         FMin = other.FMin;
@@ -79,11 +82,14 @@ public class BEATsOptions : ModelOptions
         PatchSize = other.PatchSize;
         PatchStride = other.PatchStride;
         EmbeddingDim = other.EmbeddingDim;
+        PatchEmbeddingDim = other.PatchEmbeddingDim;
         NumEncoderLayers = other.NumEncoderLayers;
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardDim = other.FeedForwardDim;
         DropoutRate = other.DropoutRate;
         AttentionDropoutRate = other.AttentionDropoutRate;
+        LayerDropRate = other.LayerDropRate;
+        LayerGradientDecay = other.LayerGradientDecay;
         MaskProbability = other.MaskProbability;
         MinMaskSpanLength = other.MinMaskSpanLength;
         TokenizerIterations = other.TokenizerIterations;
@@ -112,14 +118,12 @@ public class BEATsOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
-    /// Gets or sets the FFT window size for spectrogram computation.
+    /// Gets or sets an FFT size that is not used.
     /// </summary>
     /// <remarks>
-    /// <para>BEATs uses a 25ms window at 16 kHz, which is 400 samples. This provides good
-    /// frequency resolution while maintaining sufficient temporal detail.</para>
-    /// <para><b>For Beginners:</b> FFT size controls the trade-off between frequency and time resolution.
-    /// Larger values give better frequency detail but coarser time detail.</para>
+    /// <para>BEATs reads Kaldi's filterbanks: windows of 25 ms, padded to the next power of two.</para>
     /// </remarks>
+    [Obsolete("Windows last 25 ms and are padded to the next power of two. This value is ignored.")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>
@@ -149,10 +153,9 @@ public class BEATsOptions : ModelOptions
     /// Gets or sets the minimum frequency for the mel filterbank in Hz.
     /// </summary>
     /// <remarks>
-    /// <para>Setting to 0 Hz ensures the model captures the full frequency range, including
-    /// low-frequency environmental sounds like traffic rumble and bass instruments.</para>
+    /// <para>Kaldi's filterbanks, which BEATs was trained on, start at 20 Hz.</para>
     /// </remarks>
-    public int FMin { get; set; } = 0;
+    public int FMin { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the maximum frequency for the mel filterbank in Hz.
@@ -202,6 +205,11 @@ public class BEATsOptions : ModelOptions
     /// Larger values can capture more detail but need more computation and data to train.</para>
     /// </remarks>
     public int EmbeddingDim { get; set; } = 768;
+
+    /// <summary>
+    /// Gets or sets the number of features of a patch before it becomes a token of <see cref="EmbeddingDim"/> features.
+    /// </summary>
+    public int PatchEmbeddingDim { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the number of Transformer encoder layers.
@@ -261,6 +269,20 @@ public class BEATsOptions : ModelOptions
     /// patterns and prevents the model from relying too heavily on specific positions.</para>
     /// </remarks>
     public double AttentionDropoutRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets how often training skips a transformer block.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a two-block network rarely skip a block. BEATsPaperTests.LayerDrop_SkipsBlocks checks it.")]
+    public double LayerDropRate { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets what every transformer block passes on of the gradient, so that early blocks change less than late ones.
+    /// </summary>
+    /// <remarks>
+    /// <para>The authors fine-tune their pre-trained models with 0.6. Training from random weights needs 1.</para>
+    /// </remarks>
+    public double LayerGradientDecay { get; set; } = 1.0;
 
     #endregion
 
@@ -403,13 +425,12 @@ public class BEATsOptions : ModelOptions
     public int WarmUpSteps { get; set; } = 32000;
 
     /// <summary>
-    /// Gets or sets the label smoothing factor for classification.
+    /// Gets or sets how far labels move from 0 and 1 toward one half in training.
     /// </summary>
     /// <remarks>
-    /// <para>Label smoothing prevents the model from becoming overconfident by
-    /// softening the target distribution. BEATs uses 0.1 label smoothing for fine-tuning.</para>
+    /// <para>The authors do not smooth their labels.</para>
     /// </remarks>
-    public double LabelSmoothing { get; set; } = 0.1;
+    public double LabelSmoothing { get; set; } = 0.0;
 
     #endregion
 }

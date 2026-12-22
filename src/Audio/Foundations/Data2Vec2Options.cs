@@ -27,6 +27,9 @@ public class Data2Vec2Options : ModelOptions
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 16000;
 
+    /// <summary>Gets or sets whether every waveform is brought to mean 0 and variance 1 first, as the published models expect.</summary>
+    public bool NormalizeWaveform { get; set; } = true;
+
     #endregion
 
     #region Architecture
@@ -52,21 +55,45 @@ public class Data2Vec2Options : ModelOptions
     /// <summary>Gets or sets the convolutional feature extractor kernel sizes.</summary>
     public int[] ConvKernels { get; set; } = [10, 3, 3, 3, 3, 2, 2];
 
+    /// <summary>Gets or sets the convolutional feature extractor strides.</summary>
+    public int[] ConvStrides { get; set; } = [5, 2, 2, 2, 2, 2, 2];
+
     #endregion
 
     #region Self-Distillation
 
-    /// <summary>Gets or sets the teacher EMA decay rate.</summary>
+    /// <summary>Gets or sets the teacher EMA decay rate at the start of training.</summary>
     public double EMADecay { get; set; } = 0.999;
 
-    /// <summary>Gets or sets the masking probability for training.</summary>
-    public double MaskProbability { get; set; } = 0.65;
+    /// <summary>Gets or sets the teacher EMA decay rate after <see cref="EMADecaySteps"/> steps.</summary>
+    public double EMAEndDecay { get; set; } = 0.99999;
 
-    /// <summary>Gets or sets the mask span length.</summary>
-    public int MaskSpanLength { get; set; } = 10;
+    /// <summary>Gets or sets the number of steps over which the decay rate moves from <see cref="EMADecay"/> to <see cref="EMAEndDecay"/>.</summary>
+    public int EMADecaySteps { get; set; } = 75000;
+
+    /// <summary>Gets or sets the share of the frames that masked spans cover, before overlaps.</summary>
+    public double MaskProbability { get; set; } = 0.5;
+
+    /// <summary>Gets or sets the mask span length in frames.</summary>
+    public int MaskSpanLength { get; set; } = 5;
+
+    /// <summary>Gets or sets how many differently masked copies of a clip one training step uses.</summary>
+    /// <remarks>
+    /// <para>The teacher and the convolutions run once for all of them, which is much of what makes version 2.0 fast.</para>
+    /// </remarks>
+    public int MaskedCopies { get; set; } = 8;
 
     /// <summary>Gets or sets the number of top-k layers averaged for teacher targets.</summary>
     public int TopKLayers { get; set; } = 8;
+
+    /// <summary>Gets or sets the channels of the decoder that predicts the masked frames.</summary>
+    public int DecoderDim { get; set; } = 384;
+
+    /// <summary>Gets or sets the number of the decoder's convolutions.</summary>
+    public int NumDecoderLayers { get; set; } = 4;
+
+    /// <summary>Gets or sets the kernel size of the decoder's convolutions.</summary>
+    public int DecoderKernelSize { get; set; } = 7;
 
     #endregion
 
@@ -83,10 +110,26 @@ public class Data2Vec2Options : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 5e-4;
+    public double LearningRate { get; set; } = 7.5e-4;
 
-    /// <summary>Gets or sets the dropout rate.</summary>
+    /// <summary>Gets or sets the dropout rate, for the attention's shares as well.</summary>
     public double DropoutRate { get; set; } = 0.1;
 
+    /// <summary>Gets or sets how often training skips a transformer layer.</summary>
+    public double LayerDropRate { get; set; } = 0.05;
+
     #endregion
+
+    internal Wav2Vec2Configuration ToConfiguration() => new()
+    {
+        ConvDims = ConvChannels, ConvKernels = ConvKernels, ConvStrides = ConvStrides, LayerNormFeatureEncoder = true, HiddenSize = HiddenDim, Layers = NumLayers,
+        Heads = NumHeads, IntermediateSize = FeedForwardDim, PositionalConvLayers = 5, PositionalConvKernel = 19, DistanceBias = true, HiddenDropout = DropoutRate,
+        AttentionDropout = DropoutRate, ActivationDropout = 0, LayerDrop = LayerDropRate, MaskTimeProbability = 0,
+    };
+
+    internal Data2Vec2PretrainingConfiguration ToPretrainingConfiguration() => new()
+    {
+        MaskProbability = MaskProbability, MaskSpan = MaskSpanLength, Copies = MaskedCopies, TopLayers = TopKLayers, Decay = EMADecay, FinalDecay = EMAEndDecay,
+        DecaySteps = EMADecaySteps, DecoderWidth = DecoderDim, DecoderLayers = NumDecoderLayers, DecoderKernel = DecoderKernelSize, DecoderDropout = DropoutRate,
+    };
 }

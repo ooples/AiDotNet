@@ -94,6 +94,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         : base(architecture, new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new AudioSepOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -116,6 +117,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         : base(architecture, new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new AudioSepOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer

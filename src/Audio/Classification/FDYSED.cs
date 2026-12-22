@@ -26,11 +26,10 @@ namespace AiDotNet.Audio.Classification;
 /// <para>
 /// <b>Architecture:</b>
 /// <list type="number">
-/// <item><b>Frequency-dynamic CNN</b>: 5 CNN blocks with frequency-dynamic convolutions. Each block
-/// generates different kernels for different frequency groups, allowing specialized processing
-/// for bass, mid, and treble ranges.</item>
-/// <item><b>Bidirectional GRU</b>: 2 layers of bidirectional GRU for temporal modeling across frames.</item>
-/// <item><b>Frame-level classifier</b>: Sigmoid-activated linear layer for multi-label frame-level detection.</item>
+/// <item><b>Frequency-dynamic CNN</b>: 7 blocks, of which all but the first mix a few basis kernels into one kernel per
+/// frequency. Context gating follows each of them.</item>
+/// <item><b>Bidirectional GRU</b>: 2 layers that follow the sounds through time.</item>
+/// <item><b>Classifier</b>: the probability of every event in every frame, and an attention that sums them up for the clip.</item>
 /// </list>
 /// </para>
 /// <para>
@@ -57,13 +56,29 @@ namespace AiDotNet.Audio.Classification;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a one-channel [batch, 1, frames, mels] image of log-mel features before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("Frequency Dynamic Convolution: Frequency-Adaptive Pattern Recognition for Sound Event Detection", "https://arxiv.org/abs/2203.15296", Year = 2022, Authors = "Hyeonuk Nam, Seong-Hu Kim, Byeong-Yun Ko, Yong-Hwa Park")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3,
+                Source = "Nam et al. 2022, and the authors' training code: Adam with a learning rate of 1e-3.")]
 public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 {
+    /// <inheritdoc />
+    /// <remarks>The options set the mel bands and the events.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    // The authors' feature extraction: the smallest amplitude, and the range of its decibels.
+    private const double LeastAmplitude = 1e-5;
+    private const double LeastDecibels = -50;
+    private const double MostDecibels = 80;
+
     #region Fields
 
     private readonly FDYSEDOptions _options;
-    private MelSpectrogram<T>? _melSpectrogram;
+    private readonly MelSpectrogram<T> _melSpectrogram;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     // True when the layers came from Architecture.Layers: Detect gives them the flattened window, as it always has.
@@ -79,16 +94,16 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 
     /// <summary>Creates an FDY-SED model for ONNX inference mode.</summary>
     public FDYSED(NeuralNetworkArchitecture<T> architecture, string modelPath, FDYSEDOptions? options = null)
-        : base(architecture)
+        : base(architecture, new FDYSEDLoss<T>((options ?? new FDYSEDOptions()).LabelSmoothing))
     {
         _options = options ?? new FDYSEDOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         ValidateOptions(_options);
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
-        _melSpectrogram = new MelSpectrogram<T>(sampleRate: _options.SampleRate, nMels: _options.NumMels,
-            nFft: _options.FftSize, hopLength: _options.HopLength, fMin: _options.FMin, fMax: _options.FMax, logMel: true);
+        _melSpectrogram = MelFor(_options);
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
@@ -114,25 +129,28 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     public FDYSED(NeuralNetworkArchitecture<T> architecture, FDYSEDOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>())
+        : base(architecture, lossFunction ?? new FDYSEDLoss<T>((options ?? new FDYSEDOptions()).LabelSmoothing))
     {
         _options = options ?? new FDYSEDOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         ValidateOptions(_options);
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
-        _melSpectrogram = new MelSpectrogram<T>(sampleRate: _options.SampleRate, nMels: _options.NumMels,
-            nFft: _options.FftSize, hopLength: _options.HopLength, fMin: _options.FMin, fMax: _options.FMax, logMel: true);
+        _melSpectrogram = MelFor(_options);
         InitializeLayers();
     }
+
+    // Mel bands of the magnitudes, as torchaudio builds them.
+    private static MelSpectrogram<T> MelFor(FDYSEDOptions options) => new(sampleRate: options.SampleRate, nMels: options.NumMels,
+        nFft: options.FftSize, hopLength: options.HopLength, fMin: options.FMin, fMax: options.FMax,
+        windowFunction: new AiDotNet.WindowFunctions.HammingWindow<T>(), logMel: false, normalization: MelFilterNormalization.None);
 
     internal static async Task<FDYSED<T>> CreateAsync(FDYSEDOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -145,7 +163,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             options.ModelPath = mp;
         }
         int outputSize = (options.CustomLabels ?? AudioSetLabels).Length;
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.EmbeddingDim, outputSize: outputSize);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: outputSize);
         return new FDYSED<T>(arch, mp, options);
     }
 
@@ -182,10 +200,14 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         for (int windowIdx = 0; windowIdx < windows.Count; windowIdx++)
         {
             double startTime = windowIdx * TimeResolution;
-            var melSpec = _melSpectrogram?.Forward(windows[windowIdx]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            var scores = ClassifyWindow(melSpec);
+            var features = Features(windows[windowIdx]);
+            if (_useNativeMode && IsPublishedNetwork)
+            {
+                allEvents.AddRange(EventsIn(features, startTime, totalDuration, NumOps.ToDouble(threshold)));
+                continue;
+            }
 
+            var scores = ClassifyWindow(features);
             foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, scores, ClassLabels.Count, threshold))
             {
                 allEvents.Add(new AudioEvent<T>
@@ -242,9 +264,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         var rows = new List<Tensor<T>>(windows.Count);
         for (int w = 0; w < windows.Count; w++)
         {
-            var melSpec = _melSpectrogram?.Forward(windows[w]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(melSpec), ClassLabels.Count));
+            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(Features(windows[w])), ClassLabels.Count));
         }
         return AudioEventDetectionOps.StackScoreRows(Engine, rows, ClassLabels.Count);
     }
@@ -266,11 +286,8 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (!_useNativeMode) return;
         _customWindowLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
         if (_customWindowLayers) Layers.AddRange(Architecture.Layers!);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultFDYSEDLayers(
-            cnnChannels: _options.CNNChannels, embeddingDim: _options.EmbeddingDim,
-            numFrequencyGroups: _options.NumFrequencyGroups, rnnHiddenSize: _options.RNNHiddenSize,
-            numRNNLayers: _options.NumRNNLayers, numClasses: ClassLabels.Count,
-            numMels: _options.NumMels, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateFDYSEDLayers(_options.NumMels, _options.CNNChannels, _options.NumFrequencyGroups,
+            _options.AttentionTemperature, _options.NumTimePoolings, _options.RNNHiddenSize, _options.NumRNNLayers, ClassLabels.Count, _options.DropoutRate));
     }
 
     /// <inheritdoc />
@@ -278,11 +295,33 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        // Per-class logits, then a per-class sigmoid: sound event detection is multi-label, so inference returns
-        // each event's presence probability, which Detect compares with Options.Threshold. Training runs on the raw
-        // logits with BCE-with-logits (the train-on-logits, predict-with-sigmoid pattern of AudioEventDetector).
-        var current = input; foreach (var layer in Layers) current = layer.Forward(current);
-        return Engine.Sigmoid(current);
+        // Several events can sound at once, so each has a probability of its own.
+        var output = Scores(input);
+        if (!IsPublishedNetwork) return Engine.Sigmoid(output);
+        var probabilities = Engine.Sigmoid(FrequencyDynamicNetworkLayer<T>.Frames(output));
+        return input.Rank > 2 ? probabilities : Engine.Reshape(probabilities, new[] { probabilities.Shape[1], probabilities.Shape[2] });
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Scores before the sigmoid. The published loss also needs the shares of the frames; any other gets the scores alone.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!IsPublishedNetwork) return base.ForwardForTraining(input);
+        var output = base.ForwardForTraining(Clips(input));
+        return LossFunction is FDYSEDLoss<T> ? output : FrequencyDynamicNetworkLayer<T>.Frames(output);
+    }
+
+    private Tensor<T> Scores(Tensor<T> input) => base.PredictCore(IsPublishedNetwork ? Clips(input) : input);
+
+    // Layers of the caller's own take and return what they like.
+    private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is FrequencyDynamicNetworkLayer<T>;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    private Tensor<T> Clips(Tensor<T> input)
+    {
+        if (input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        return Engine.Reshape(input, new[] { batch, 1, input.Length / batch / _options.NumMels, _options.NumMels });
     }
 
     /// <inheritdoc />
@@ -293,8 +332,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// <inheritdoc />
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        if (_melSpectrogram is null) throw new InvalidOperationException("MelSpectrogram not initialized.");
-        return _melSpectrogram.Forward(rawAudio);
+        return Features(rawAudio);
     }
 
     /// <inheritdoc />
@@ -311,7 +349,6 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             Complexity = _options.CNNChannels.Length + _options.NumRNNLayers
         };
         m.AdditionalInfo["Variant"] = _options.Variant;
-        m.AdditionalInfo["EmbeddingDim"] = _options.EmbeddingDim.ToString();
         m.AdditionalInfo["NumFrequencyGroups"] = _options.NumFrequencyGroups.ToString();
         m.AdditionalInfo["NumClasses"] = ClassLabels.Count.ToString();
         return m;
@@ -331,20 +368,55 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             throw new ArgumentException("SampleRate must be positive.", nameof(options));
         if (options.DetectionWindowSize <= 0)
             throw new ArgumentException("DetectionWindowSize must be positive.", nameof(options));
+        if (options.MedianFilterFrames <= 0)
+            throw new ArgumentException("MedianFilterFrames must be positive.", nameof(options));
+    }
+
+    /// <summary>
+    /// The network's input <c>[T, F]</c> for a recording: mel bands in decibels, each scaled to reach from 0 to 1 within the clip.
+    /// </summary>
+    internal Tensor<T> Features(Tensor<T> audio)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var x = Engine.Reshape(audio, new[] { audio.Length });
+        var peak = NumOps.ToDouble(Engine.ReduceMax(Engine.TensorAbs(x), new[] { 0 }, keepDims: false).ToArray()[0]);
+        _melSpectrogram.STFT.MagnitudeAndPhase(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(1 / (peak + 1e-10))), out var magnitude, out _);
+        var bands = Engine.TensorMax(_melSpectrogram.FromPowerSpectrogram(magnitude), NumOps.FromDouble(LeastAmplitude));
+        bands = Engine.TensorClamp(Engine.TensorMultiplyScalar(Engine.TensorLog(bands), NumOps.FromDouble(20 / Math.Log(10))),
+            NumOps.FromDouble(LeastDecibels), NumOps.FromDouble(MostDecibels));
+        var time = new[] { 0 };
+        var shape = bands.Shape.ToArray();
+        var least = Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(bands), time, keepDims: true));
+        var range = Engine.TensorAddScalar(Engine.TensorSubtract(Engine.ReduceMax(bands, time, keepDims: true), least), NumOps.FromDouble(1e-8));
+        return Engine.TensorDivide(Engine.TensorSubtract(bands, Engine.TensorBroadcastTo(least, shape)), Engine.TensorBroadcastTo(range, shape));
+    }
+
+    /// <summary>
+    /// The events of a window with their own times: an event that the clip's probability confirms lasts for as long as its frames' probabilities
+    /// stay above the threshold.
+    /// </summary>
+    private IEnumerable<AudioEvent<T>> EventsIn(Tensor<T> features, double startTime, double totalDuration, double threshold)
+    {
+        var output = Scores(features);
+        double[] clip = FrequencyDynamicNetworkLayer<T>.Clip(output).Present.Cast<double>().ToArray();
+        double[] frames = Engine.Sigmoid(FrequencyDynamicNetworkLayer<T>.Frames(output)).Cast<double>().ToArray();
+        double step = (double)_options.HopLength * (1 << _options.NumTimePoolings) / _options.SampleRate;
+        return AudioEventDetectionOps.EventsInFrames<T>(clip, frames, ClassLabels, startTime, step, totalDuration, threshold, _options.MedianFilterFrames);
     }
 
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
-        // The default layers act on each frame's mel bins, so the window goes in as [frames, bins] and comes out as
-        // frame-level probabilities; a class's window score is its largest frame probability. (Flattening the
-        // window into one vector fed frames x bins values to layers sized for bins.) Custom layers from the
-        // architecture keep the flattened window they have always been given, as do default layers a Predict on a
-        // flattened window has already sized for it.
+        // Layers of the caller's own get the flattened window they have always been given.
         var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
         Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
         {
             probabilities = Engine.Sigmoid(OnnxEncoder.Run(Engine.Reshape(frames, [1, 1, frames.Shape[0], frames.Shape[1]])));
+        }
+        else if (_useNativeMode && IsPublishedNetwork)
+        {
+            // The clip's own probabilities.
+            return AudioEventDetectionOps.HeadScores(Engine, FrequencyDynamicNetworkLayer<T>.Clip(Scores(melSpec)).Present, ClassLabels.Count);
         }
         else if (_useNativeMode)
         {
@@ -427,9 +499,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 while (_buffer.Count >= _windowSamples)
                 {
                     var window = new Tensor<T>(_buffer.GetRange(0, _windowSamples).ToArray(), [_windowSamples]);
-                    var melSpec = _detector._melSpectrogram?.Forward(window) ??
-                        throw new InvalidOperationException("MelSpectrogram not initialized.");
-                    var scores = _detector.ClassifyWindow(melSpec);
+                    var scores = _detector.ClassifyWindow(_detector.Features(window));
                     int classCount = Math.Min(scores.Length, _detector.ClassLabels.Count);
                     for (int i = 0; i < classCount; i++)
                         _currentState[_detector.ClassLabels[i]] = scores[i];

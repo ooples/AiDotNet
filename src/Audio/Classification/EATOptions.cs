@@ -36,8 +36,12 @@ public class EATOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
-    /// Gets or sets the FFT window size.
+    /// Gets or sets an FFT size that is not used.
     /// </summary>
+    /// <remarks>
+    /// <para>EAT reads Kaldi's filterbanks: windows of 25 ms, padded to the next power of two.</para>
+    /// </remarks>
+    [Obsolete("Windows last 25 ms and are padded to the next power of two. This value is ignored.")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>
@@ -53,7 +57,10 @@ public class EATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the minimum frequency for mel filterbank.
     /// </summary>
-    public int FMin { get; set; } = 0;
+    /// <remarks>
+    /// <para>Kaldi's filterbanks, which EAT was trained on, start at 20 Hz.</para>
+    /// </remarks>
+    public int FMin { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the maximum frequency for mel filterbank.
@@ -100,12 +107,23 @@ public class EATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
-    public double DropoutRate { get; set; } = 0.1;
+    /// <remarks>
+    /// <para>The authors use none: they leave out whole branches instead, see <see cref="DropPathRate"/>.</para>
+    /// </remarks>
+    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the attention dropout rate.
     /// </summary>
-    public double AttentionDropoutRate { get; set; } = 0.1;
+    public double AttentionDropoutRate { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets how often training leaves a branch of the last transformer block out for a clip.
+    /// </summary>
+    /// <remarks>
+    /// <para>The rate rises evenly from 0 in the first block to this value in the last.</para>
+    /// </remarks>
+    public double DropPathRate { get; set; } = 0.1;
 
     #endregion
 
@@ -180,7 +198,10 @@ public class EATOptions : ModelOptions
     /// <summary>
     /// Gets or sets the initial learning rate.
     /// </summary>
-    public double LearningRate { get; set; } = 5e-4;
+    /// <remarks>
+    /// <para>The authors fine-tune with 0.00005. Their 0.0005 is for pre-training without labels.</para>
+    /// </remarks>
+    public double LearningRate { get; set; } = 5e-5;
 
     /// <summary>
     /// Gets or sets the number of warm-up steps.
@@ -188,9 +209,12 @@ public class EATOptions : ModelOptions
     public int WarmUpSteps { get; set; } = 8000;
 
     /// <summary>
-    /// Gets or sets the label smoothing factor.
+    /// Gets or sets how far labels move from 0 and 1 toward one half in training.
     /// </summary>
-    public double LabelSmoothing { get; set; } = 0.1;
+    /// <remarks>
+    /// <para>The authors do not smooth their labels.</para>
+    /// </remarks>
+    public double LabelSmoothing { get; set; } = 0.0;
 
     #endregion
 }

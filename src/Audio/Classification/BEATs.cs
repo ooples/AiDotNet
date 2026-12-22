@@ -100,7 +100,7 @@ namespace AiDotNet.Audio.Classification;
 /// <b>Usage with a pre-trained ONNX model (recommended for most users):</b>
 /// <code>
 /// // Load a pre-trained BEATs model for instant sound detection
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 768, outputSize: 527);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 128, outputSize: 527);
 /// var beats = new BEATs&lt;float&gt;(architecture, "beats_iter3.onnx");
 ///
 /// // Detect sounds in an audio clip
@@ -123,7 +123,7 @@ namespace AiDotNet.Audio.Classification;
 ///     NumEncoderLayers = 12,
 ///     CustomLabels = new[] { "machine_normal", "machine_anomaly", "silence" }
 /// };
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 768, outputSize: 3);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 128, outputSize: 3);
 /// var beats = new BEATs&lt;float&gt;(architecture, options);
 ///
 /// // Train on your labeled data
@@ -148,14 +148,28 @@ namespace AiDotNet.Audio.Classification;
 [ModelTask(ModelTask.FeatureExtraction)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a one-channel [batch, 1, frames, mels] image of log-mel features before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("BEATs: Audio Pre-Training with Acoustic Tokenizers", "https://arxiv.org/abs/2212.09058", Year = 2023, Authors = "Sanyuan Chen, Yu Wu, Chengyi Wang, Shujie Liu, Daniel Tompkins, Zhuo Chen, Furu Wei")]
 public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 {
+    /// <inheritdoc />
+    /// <remarks>The options set the mel bands and the events.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    // What the authors scale the filterbanks by: AudioSet's mean and standard deviation, for samples of 16 bits.
+    private const double SampleScale = 32768;
+    private const double FeatureMean = 15.41663;
+    private const double FeatureDeviation = 6.55582;
+
     #region Fields
 
     private readonly BEATsOptions _options;
 
-    private MelSpectrogram<T>? _melSpectrogram;
+    private readonly AiDotNet.Audio.Features.KaldiFbank<T> _fbank;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -165,9 +179,11 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is a representative subset of AudioSet's 527 classes. The full AudioSet ontology
+    /// These are AudioSet's 527 classes in the order of its class_labels_indices.csv, which is the order that models
+    /// trained on AudioSet score them in. The full AudioSet ontology
     /// (developed by Google Research) covers a comprehensive taxonomy of everyday sounds,
-    /// organized hierarchically. AudioSet was created by manually labeling 2 million 10-second
+    /// organized hierarchically. The authors' fine-tuned checkpoints of BEATs carry an order of their own in <c>label_dict</c>:
+    /// give it as <see cref="BEATsOptions.CustomLabels"/> when loading one. AudioSet was created by manually labeling 2 million 10-second
     /// YouTube video clips, making it the largest public audio classification dataset.
     /// </para>
     /// <para>
@@ -180,84 +196,70 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// </remarks>
     public static readonly string[] AudioSetLabels =
     [
-        // Human sounds - speech, vocalizations, and body sounds
-        "Speech", "Male speech", "Female speech", "Child speech",
-        "Conversation", "Narration", "Laughter", "Baby laughter",
-        "Crying", "Baby cry", "Whimper", "Cough", "Sneeze",
-        "Breathing", "Sigh", "Yawn", "Snoring", "Gasp", "Hiccup",
-        "Clapping", "Cheering", "Crowd", "Footsteps", "Chewing",
-
-        // Musical instruments - acoustic, electric, and electronic
-        "Music", "Musical instrument", "Guitar", "Electric guitar",
-        "Bass guitar", "Acoustic guitar", "Piano", "Keyboard",
-        "Organ", "Synthesizer", "Drums", "Drum kit", "Snare drum",
-        "Bass drum", "Hi-hat", "Cymbal", "Tambourine",
-        "Violin", "Cello", "Harp", "Flute", "Clarinet", "Saxophone",
-        "Trumpet", "Trombone", "French horn", "Harmonica", "Accordion",
-
-        // Singing and vocal music
-        "Singing", "Choir", "Rapping", "Humming", "Whistling",
-        "Yodeling",
-
-        // Animal sounds - domestic, wild, and insects
-        "Dog", "Dog barking", "Dog howl", "Dog whimper",
-        "Cat", "Cat meowing", "Cat purring", "Cat hissing",
-        "Bird", "Bird song", "Bird call", "Chirp", "Tweet",
-        "Crow", "Rooster", "Duck", "Goose", "Owl",
-        "Horse", "Cow", "Pig", "Sheep", "Goat",
-        "Frog", "Cricket", "Insect", "Bee", "Mosquito",
-
-        // Nature and environment - weather and natural phenomena
-        "Rain", "Raindrop", "Thunder", "Thunderstorm",
-        "Wind", "Howling wind", "Rustling leaves",
-        "Water", "Stream", "Waterfall", "Ocean", "Waves",
-        "Fire", "Crackling fire",
-
-        // Vehicles and transport - cars, trains, aircraft
-        "Car", "Car engine", "Car horn", "Tire squeal",
-        "Truck", "Bus", "Motorcycle", "Bicycle",
-        "Train", "Train horn", "Train wheels",
-        "Airplane", "Helicopter", "Jet engine",
-        "Boat", "Ship horn", "Siren", "Ambulance siren",
-        "Police siren", "Fire truck siren",
-
-        // Household sounds - appliances and everyday objects
-        "Door", "Doorbell", "Door knock", "Door slam",
-        "Clock", "Clock tick", "Clock alarm", "Alarm",
-        "Telephone", "Telephone ring", "Telephone dialing",
-        "Television", "Radio",
-        "Microwave", "Blender", "Vacuum cleaner", "Washing machine",
-        "Toilet flush", "Water tap", "Dishes", "Cutlery",
-
-        // Office and technology
-        "Keyboard typing", "Mouse click", "Printer",
-        "Computer fan", "Camera shutter",
-
-        // Tools and machinery
-        "Hammer", "Saw", "Drill", "Chainsaw",
-        "Engine", "Motor", "Power tool",
-        "Construction", "Jackhammer",
-
-        // Impact and action sounds
-        "Knock", "Tap", "Bang", "Crash", "Thud",
-        "Glass breaking", "Wood cracking",
-        "Explosion", "Gunshot", "Fireworks",
-        "Splash", "Drip",
-
-        // Signals and alarms
-        "Bell", "Church bell", "Chime",
-        "Buzzer", "Beep", "Ring",
-        "Whistle", "Horn", "Foghorn",
-
-        // Background and noise
-        "Silence", "Noise", "Static", "White noise",
-        "Pink noise", "Hum", "Buzz", "Hiss",
-        "Echo", "Reverberation",
-
-        // Music genres (for classification fine-tuning)
-        "Rock music", "Pop music", "Hip hop music",
-        "Jazz", "Classical music", "Electronic music",
-        "Country music", "Blues", "Reggae", "Folk music"
+        "Speech", "Male speech, man speaking", "Female speech, woman speaking", "Child speech, kid speaking", "Conversation",
+        "Narration, monologue", "Babbling", "Speech synthesizer", "Shout", "Bellow", "Whoop", "Yell", "Battle cry", "Children shouting",
+        "Screaming", "Whispering", "Laughter", "Baby laughter", "Giggle", "Snicker", "Belly laugh", "Chuckle, chortle", "Crying, sobbing",
+        "Baby cry, infant cry", "Whimper", "Wail, moan", "Sigh", "Singing", "Choir", "Yodeling", "Chant", "Mantra", "Male singing",
+        "Female singing", "Child singing", "Synthetic singing", "Rapping", "Humming", "Groan", "Grunt", "Whistling", "Breathing", "Wheeze",
+        "Snoring", "Gasp", "Pant", "Snort", "Cough", "Throat clearing", "Sneeze", "Sniff", "Run", "Shuffle", "Walk, footsteps",
+        "Chewing, mastication", "Biting", "Gargling", "Stomach rumble", "Burping, eructation", "Hiccup", "Fart", "Hands", "Finger snapping",
+        "Clapping", "Heart sounds, heartbeat", "Heart murmur", "Cheering", "Applause", "Chatter", "Crowd",
+        "Hubbub, speech noise, speech babble", "Children playing", "Animal", "Domestic animals, pets", "Dog", "Bark", "Yip", "Howl",
+        "Bow-wow", "Growling", "Whimper (dog)", "Cat", "Purr", "Meow", "Hiss", "Caterwaul", "Livestock, farm animals, working animals",
+        "Horse", "Clip-clop", "Neigh, whinny", "Cattle, bovinae", "Moo", "Cowbell", "Pig", "Oink", "Goat", "Bleat", "Sheep", "Fowl",
+        "Chicken, rooster", "Cluck", "Crowing, cock-a-doodle-doo", "Turkey", "Gobble", "Duck", "Quack", "Goose", "Honk", "Wild animals",
+        "Roaring cats (lions, tigers)", "Roar", "Bird", "Bird vocalization, bird call, bird song", "Chirp, tweet", "Squawk", "Pigeon, dove",
+        "Coo", "Crow", "Caw", "Owl", "Hoot", "Bird flight, flapping wings", "Canidae, dogs, wolves", "Rodents, rats, mice", "Mouse",
+        "Patter", "Insect", "Cricket", "Mosquito", "Fly, housefly", "Buzz", "Bee, wasp, etc.", "Frog", "Croak", "Snake", "Rattle",
+        "Whale vocalization", "Music", "Musical instrument", "Plucked string instrument", "Guitar", "Electric guitar", "Bass guitar",
+        "Acoustic guitar", "Steel guitar, slide guitar", "Tapping (guitar technique)", "Strum", "Banjo", "Sitar", "Mandolin", "Zither",
+        "Ukulele", "Keyboard (musical)", "Piano", "Electric piano", "Organ", "Electronic organ", "Hammond organ", "Synthesizer", "Sampler",
+        "Harpsichord", "Percussion", "Drum kit", "Drum machine", "Drum", "Snare drum", "Rimshot", "Drum roll", "Bass drum", "Timpani",
+        "Tabla", "Cymbal", "Hi-hat", "Wood block", "Tambourine", "Rattle (instrument)", "Maraca", "Gong", "Tubular bells",
+        "Mallet percussion", "Marimba, xylophone", "Glockenspiel", "Vibraphone", "Steelpan", "Orchestra", "Brass instrument", "French horn",
+        "Trumpet", "Trombone", "Bowed string instrument", "String section", "Violin, fiddle", "Pizzicato", "Cello", "Double bass",
+        "Wind instrument, woodwind instrument", "Flute", "Saxophone", "Clarinet", "Harp", "Bell", "Church bell", "Jingle bell",
+        "Bicycle bell", "Tuning fork", "Chime", "Wind chime", "Change ringing (campanology)", "Harmonica", "Accordion", "Bagpipes",
+        "Didgeridoo", "Shofar", "Theremin", "Singing bowl", "Scratching (performance technique)", "Pop music", "Hip hop music",
+        "Beatboxing", "Rock music", "Heavy metal", "Punk rock", "Grunge", "Progressive rock", "Rock and roll", "Psychedelic rock",
+        "Rhythm and blues", "Soul music", "Reggae", "Country", "Swing music", "Bluegrass", "Funk", "Folk music", "Middle Eastern music",
+        "Jazz", "Disco", "Classical music", "Opera", "Electronic music", "House music", "Techno", "Dubstep", "Drum and bass", "Electronica",
+        "Electronic dance music", "Ambient music", "Trance music", "Music of Latin America", "Salsa music", "Flamenco", "Blues",
+        "Music for children", "New-age music", "Vocal music", "A capella", "Music of Africa", "Afrobeat", "Christian music", "Gospel music",
+        "Music of Asia", "Carnatic music", "Music of Bollywood", "Ska", "Traditional music", "Independent music", "Song",
+        "Background music", "Theme music", "Jingle (music)", "Soundtrack music", "Lullaby", "Video game music", "Christmas music",
+        "Dance music", "Wedding music", "Happy music", "Funny music", "Sad music", "Tender music", "Exciting music", "Angry music",
+        "Scary music", "Wind", "Rustling leaves", "Wind noise (microphone)", "Thunderstorm", "Thunder", "Water", "Rain", "Raindrop",
+        "Rain on surface", "Stream", "Waterfall", "Ocean", "Waves, surf", "Steam", "Gurgling", "Fire", "Crackle", "Vehicle",
+        "Boat, Water vehicle", "Sailboat, sailing ship", "Rowboat, canoe, kayak", "Motorboat, speedboat", "Ship", "Motor vehicle (road)",
+        "Car", "Vehicle horn, car horn, honking", "Toot", "Car alarm", "Power windows, electric windows", "Skidding", "Tire squeal",
+        "Car passing by", "Race car, auto racing", "Truck", "Air brake", "Air horn, truck horn", "Reversing beeps",
+        "Ice cream truck, ice cream van", "Bus", "Emergency vehicle", "Police car (siren)", "Ambulance (siren)",
+        "Fire engine, fire truck (siren)", "Motorcycle", "Traffic noise, roadway noise", "Rail transport", "Train", "Train whistle",
+        "Train horn", "Railroad car, train wagon", "Train wheels squealing", "Subway, metro, underground", "Aircraft", "Aircraft engine",
+        "Jet engine", "Propeller, airscrew", "Helicopter", "Fixed-wing aircraft, airplane", "Bicycle", "Skateboard", "Engine",
+        "Light engine (high frequency)", "Dental drill, dentist's drill", "Lawn mower", "Chainsaw", "Medium engine (mid frequency)",
+        "Heavy engine (low frequency)", "Engine knocking", "Engine starting", "Idling", "Accelerating, revving, vroom", "Door", "Doorbell",
+        "Ding-dong", "Sliding door", "Slam", "Knock", "Tap", "Squeak", "Cupboard open or close", "Drawer open or close",
+        "Dishes, pots, and pans", "Cutlery, silverware", "Chopping (food)", "Frying (food)", "Microwave oven", "Blender",
+        "Water tap, faucet", "Sink (filling or washing)", "Bathtub (filling or washing)", "Hair dryer", "Toilet flush", "Toothbrush",
+        "Electric toothbrush", "Vacuum cleaner", "Zipper (clothing)", "Keys jangling", "Coin (dropping)", "Scissors",
+        "Electric shaver, electric razor", "Shuffling cards", "Typing", "Typewriter", "Computer keyboard", "Writing", "Alarm", "Telephone",
+        "Telephone bell ringing", "Ringtone", "Telephone dialing, DTMF", "Dial tone", "Busy signal", "Alarm clock", "Siren",
+        "Civil defense siren", "Buzzer", "Smoke detector, smoke alarm", "Fire alarm", "Foghorn", "Whistle", "Steam whistle", "Mechanisms",
+        "Ratchet, pawl", "Clock", "Tick", "Tick-tock", "Gears", "Pulleys", "Sewing machine", "Mechanical fan", "Air conditioning",
+        "Cash register", "Printer", "Camera", "Single-lens reflex camera", "Tools", "Hammer", "Jackhammer", "Sawing", "Filing (rasp)",
+        "Sanding", "Power tool", "Drill", "Explosion", "Gunshot, gunfire", "Machine gun", "Fusillade", "Artillery fire", "Cap gun",
+        "Fireworks", "Firecracker", "Burst, pop", "Eruption", "Boom", "Wood", "Chop", "Splinter", "Crack", "Glass", "Chink, clink",
+        "Shatter", "Liquid", "Splash, splatter", "Slosh", "Squish", "Drip", "Pour", "Trickle, dribble", "Gush", "Fill (with liquid)",
+        "Spray", "Pump (liquid)", "Stir", "Boiling", "Sonar", "Arrow", "Whoosh, swoosh, swish", "Thump, thud", "Thunk", "Electronic tuner",
+        "Effects unit", "Chorus effect", "Basketball bounce", "Bang", "Slap, smack", "Whack, thwack", "Smash, crash", "Breaking",
+        "Bouncing", "Whip", "Flap", "Scratch", "Scrape", "Rub", "Roll", "Crushing", "Crumpling, crinkling", "Tearing", "Beep, bleep",
+        "Ping", "Ding", "Clang", "Squeal", "Creak", "Rustle", "Whir", "Clatter", "Sizzle", "Clicking", "Clickety-clack", "Rumble", "Plop",
+        "Jingle, tinkle", "Hum", "Zing", "Boing", "Crunch", "Silence", "Sine wave", "Harmonic", "Chirp tone", "Sound effect", "Pulse",
+        "Inside, small room", "Inside, large room or hall", "Inside, public space", "Outside, urban or manmade",
+        "Outside, rural or natural", "Reverberation", "Echo", "Noise", "Environmental noise", "Static", "Mains hum", "Distortion",
+        "Sidetone", "Cacophony", "White noise", "Pink noise", "Throbbing", "Vibration", "Television", "Radio", "Field recording",
     ];
 
     #endregion
@@ -292,7 +294,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     ///
     /// Example:
     /// <code>
-    /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 768, outputSize: 527);
+    /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 128, outputSize: 527);
     /// var beats = new BEATs&lt;float&gt;(arch, "path/to/beats_iter3.onnx");
     /// var result = beats.Detect(audioTensor);
     /// </code>
@@ -302,13 +304,14 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         BEATsOptions? options = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new BEATsOptions()).LabelSmoothing))
     {
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options = options ?? new BEATsOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _options.ModelPath = modelPath;
         _useNativeMode = false;
@@ -319,14 +322,8 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         // Initialize mel spectrogram for converting raw audio waveforms to time-frequency
         // representations that BEATs expects as input. Uses 128 mel bands (finer frequency
         // resolution than typical 64/80 bands) to capture subtle spectral differences.
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: _options.FftSize,
-            hopLength: _options.HopLength,
-            fMin: _options.FMin,
-            fMax: _options.FMax,
-            logMel: true);
+        _fbank = new AiDotNet.Audio.Features.KaldiFbank<T>(Engine, _options.SampleRate, _options.NumMels, AiDotNet.Audio.Features.WindowType.Povey,
+            frameShiftMilliseconds: (_options.HopLength + 0.5) * 1000 / _options.SampleRate, lowFrequency: _options.FMin, highFrequency: _options.FMax);
 
         // Load the pre-trained ONNX model containing all BEATs weights
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
@@ -376,7 +373,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     ///     NumEncoderLayers = 12,
     ///     CustomLabels = new[] { "normal_operation", "bearing_fault", "motor_overload" }
     /// };
-    /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 768, outputSize: 3);
+    /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 128, outputSize: 3);
     /// var beats = new BEATs&lt;float&gt;(arch, options);
     /// beats.Train(spectrogramFeatures, labels);
     /// </code>
@@ -386,9 +383,10 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         NeuralNetworkArchitecture<T> architecture,
         BEATsOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new BEATsOptions()).LabelSmoothing))
     {
         _options = options ?? new BEATsOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -405,14 +403,8 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
 
         // Initialize mel spectrogram for audio-to-spectrogram conversion during training
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: _options.FftSize,
-            hopLength: _options.HopLength,
-            fMin: _options.FMin,
-            fMax: _options.FMax,
-            logMel: true);
+        _fbank = new AiDotNet.Audio.Features.KaldiFbank<T>(Engine, _options.SampleRate, _options.NumMels, AiDotNet.Audio.Features.WindowType.Povey,
+            frameShiftMilliseconds: (_options.HopLength + 0.5) * 1000 / _options.SampleRate, lowFrequency: _options.FMin, highFrequency: _options.FMax);
 
         InitializeLayers();
     }
@@ -467,7 +459,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         }
 
         var architecture = new NeuralNetworkArchitecture<T>(
-            inputFeatures: options.EmbeddingDim,
+            inputFeatures: options.NumMels,
             outputSize: (options.CustomLabels ?? AudioSetLabels).Length);
 
         return new BEATs<T>(architecture, modelPath, options);
@@ -563,7 +555,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// }
     ///
     /// // Check for specific sounds
-    /// var dogEvents = result.GetEventsByType("Dog barking");
+    /// var dogEvents = result.GetEventsByType("Bark");
     /// if (dogEvents.Any())
     /// {
     ///     Console.WriteLine("A dog was detected barking!");
@@ -628,8 +620,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             // Convert raw audio window to mel spectrogram.
             // This transforms the waveform into a 2D time-frequency representation
             // that BEATs' Transformer encoder expects as input.
-            var melSpec = _melSpectrogram?.Forward(window) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
+            var melSpec = Features(window);
 
             // Run the BEATs model (ONNX or native) to get per-class probabilities.
             // The model applies its full pipeline: patch embedding -> Transformer -> classification head.
@@ -711,14 +702,14 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// but the results are filtered to only include the sounds you asked for. This is useful
     /// when you have a specific use case like:
     /// <list type="bullet">
-    /// <item><b>Smart home</b>: Only detect "Doorbell", "Dog barking", "Glass breaking"</item>
+    /// <item><b>Smart home</b>: Only detect "Doorbell", "Bark", "Shatter"</item>
     /// <item><b>Wildlife monitoring</b>: Only detect "Bird song", "Frog", "Cricket"</item>
     /// <item><b>Safety</b>: Only detect "Gunshot", "Explosion", "Siren"</item>
     /// </list>
     ///
     /// Example:
     /// <code>
-    /// var safetyEvents = new[] { "Gunshot", "Explosion", "Glass breaking", "Siren" };
+    /// var safetyEvents = new[] { "Gunshot", "Explosion", "Shatter", "Siren" };
     /// var result = beats.DetectSpecific(audio, safetyEvents);
     /// if (result.Events.Count > 0)
     /// {
@@ -825,8 +816,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         for (int windowIdx = 0; windowIdx < windows.Count; windowIdx++)
         {
             var window = windows[windowIdx];
-            var melSpec = _melSpectrogram?.Forward(window) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
+            var melSpec = Features(window);
 
             rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(melSpec), ClassLabels.Count));
         }
@@ -967,15 +957,9 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             // Priority 2: Create the standard BEATs_iter3 architecture from the paper
             // All parameters are taken from the options, which default to paper values
-            Layers.AddRange(LayerHelper<T>.CreateDefaultBEATsLayers(
-                patchFeatureSize: _options.PatchSize * _options.PatchSize,
-                embeddingDim: _options.EmbeddingDim,
-                numEncoderLayers: _options.NumEncoderLayers,
-                numAttentionHeads: _options.NumAttentionHeads,
-                feedForwardDim: _options.FeedForwardDim,
-                numClasses: ClassLabels.Count,
-                maxSequenceLength: 600,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateBEATsLayers(_options.PatchSize, _options.PatchStride, _options.PatchEmbeddingDim,
+                _options.EmbeddingDim, _options.NumEncoderLayers, _options.NumAttentionHeads, _options.FeedForwardDim, ClassLabels.Count,
+                _options.DropoutRate, _options.AttentionDropoutRate, _options.LayerDropRate, _options.LayerGradientDecay));
         }
     }
 
@@ -1016,7 +1000,31 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             return PostprocessOutput(OnnxEncoder.Run(input));
         }
 
-        return PostprocessOutput(base.PredictCore(input));
+        var scores = PostprocessOutput(base.PredictCore(Clips(input)));
+        return IsPublishedNetwork && input.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(input));
+
+    // Layers of the caller's own take and return what they like.
+    private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is BeatsNetworkLayer<T>;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    private Tensor<T> Clips(Tensor<T> input)
+    {
+        if (!IsPublishedNetwork || input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        return Engine.Reshape(input, new[] { batch, 1, input.Length / batch / _options.NumMels, _options.NumMels });
+    }
+
+    /// <summary>The network's input <c>[T, F]</c> for a recording: Kaldi's log mel filterbanks, scaled as for AudioSet.</summary>
+    internal Tensor<T> Features(Tensor<T> audio)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var bands = _fbank.Forward(Engine.TensorMultiplyScalar(Engine.Reshape(audio, new[] { audio.Length }), NumOps.FromDouble(SampleScale)));
+        return Engine.TensorMultiplyScalar(Engine.TensorAddScalar(bands, NumOps.FromDouble(-FeatureMean)), NumOps.FromDouble(1 / (2 * FeatureDeviation)));
     }
 
     /// <inheritdoc />
@@ -1052,10 +1060,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// </remarks>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        if (_melSpectrogram is null)
-            throw new InvalidOperationException("MelSpectrogram not initialized.");
-
-        return _melSpectrogram.Forward(rawAudio);
+        return Features(rawAudio);
     }
 
     /// <summary>
@@ -1295,7 +1300,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// <para>
     /// <b>Why merging is needed:</b> Because BEATs processes overlapping windows (e.g., window 1
     /// covers 0-10s and window 2 covers 5-15s), a continuous dog bark from 4s to 8s would be
-    /// detected in both windows. Without merging, you would get two separate "Dog barking" events.
+    /// detected in both windows. Without merging, you would get two separate "Bark" events.
     /// Merging combines them into a single event from 4s to 8s with the higher confidence score.
     /// </para>
     /// <para>
@@ -1483,8 +1488,7 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                     var window = new Tensor<T>(_buffer.GetRange(0, _windowSamples).ToArray(), [_windowSamples]);
 
                     // Run BEATs: mel spectrogram extraction + classification
-                    var melSpec = _detector._melSpectrogram?.Forward(window) ??
-                        throw new InvalidOperationException("MelSpectrogram not initialized.");
+                    var melSpec = _detector.Features(window);
                     var scores = _detector.ClassifyWindow(melSpec);
 
                     // Check each class against the threshold
