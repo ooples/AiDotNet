@@ -2173,10 +2173,9 @@ public static class StatisticsHelper<T>
         }
 
         // The rounded mean of identical values can differ from them, which leaves a variance of rounding errors.
-        T first = values[0];
-        if (values.All(value => _numOps.Equals(value, first)))
+        if (!values.Distinct().Skip(1).Any())
         {
-            location = first;
+            location = values[0];
             variance = 0.0;
         }
 
