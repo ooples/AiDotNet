@@ -657,19 +657,6 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
         return _options;
     }
 
-    /// <summary>
-    /// GPU parameter update is handled by the tape-based Step(TapeStepContext) method.
-    /// Tensor&lt;T> is natively GPU-resident — no separate GPU update path needed.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        // Handled by Step(TapeStepContext) which uses Reevaluate() for trust region
-        // radius adjustment. Tensor<T> GPU residency handles GPU acceleration.
-        throw new NotSupportedException(
-            "Use Step(TapeStepContext) instead. Trust Region with Hessian-vector products " +
-            "is implemented via TapeStepContext.HessianVectorProduct().");
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

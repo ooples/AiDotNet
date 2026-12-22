@@ -6578,49 +6578,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     public virtual bool SupportsGpuUpdate => false;
 
-    /// <summary>
-    /// GPU-resident optimizer state. Derived classes override to store their specific state.
-    /// </summary>
-    protected IGpuBuffer? _gpuState;
-
-    /// <summary>
-    /// Whether GPU state has been initialized.
-    /// </summary>
-    protected bool _gpuStateInitialized;
-
-    /// <summary>
-    /// Updates parameters on the GPU using optimizer-specific GPU kernels.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The base implementation throws since there's no generic GPU kernel.
-    /// Derived classes that support GPU updates override this method.</para>
-    /// </remarks>
-    /// <param name="parameters">GPU buffer containing parameters to update (modified in-place).</param>
-    /// <param name="gradients">GPU buffer containing gradients.</param>
-    /// <param name="parameterCount">Number of parameters.</param>
-    /// <param name="backend">The GPU backend to use for execution.</param>
-    public virtual void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            $"GPU parameter updates are not supported by {GetType().Name}. " +
-            $"Check SupportsGpuUpdate before calling this method, or use CPU-based UpdateParameters instead.");
-    }
-
-    /// <summary>
-    /// Initializes optimizer state on the GPU for a given parameter count.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The base implementation does nothing. Derived classes that
-    /// maintain optimizer state (like momentum or adaptive learning rates) override this.</para>
-    /// </remarks>
-    /// <param name="parameterCount">Number of parameters to initialize state for.</param>
-    /// <param name="backend">The GPU backend to use for memory allocation.</param>
-    public virtual void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        // Base implementation - no state to initialize
-        _gpuStateInitialized = true;
-    }
-
     private readonly GpuOptimizerScalarBuffer _gpuScalarBuffer = new();
 
     /// <summary>Gets the fixed-address GPU scalar buffer carrying per-step optimizer hyperparameters and anomaly flags.</summary>
@@ -6630,15 +6587,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// Disposes GPU-allocated optimizer state.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The base implementation disposes _gpuState if set.
+    /// <para><b>For Beginners:</b> The base implementation frees the buffers its GPU step cached.
     /// Derived classes with multiple state buffers should override.</para>
     /// </remarks>
     public virtual void DisposeGpuState()
     {
         _gpuScalarBuffer.Dispose();
-        _gpuState?.Dispose();
-        _gpuState = null;
-        _gpuStateInitialized = false;
         DisposeCachedGpuBuffersCore();
         SetLastDeviceGradientNorm(null);
     }
@@ -6683,11 +6637,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // Exactly Length long, without the copy-on-write write guard: the caller uploads it and never writes it.
         return AiDotNet.Tensors.Helpers.ReadOnlyKernelArray.OfExact(tensor.ReadRealized());
     }
-
-    private static AiDotNet.Tensors.Engines.Gpu.GpuSyncPoint CreateGpuWriteSyncPoint(IDirectGpuBackend backend)
-        => backend is AiDotNet.Tensors.Engines.Gpu.IAsyncGpuBackend asyncBackend
-            ? asyncBackend.CreateSyncPoint()
-            : AiDotNet.Tensors.Engines.Gpu.GpuSyncPoint.CreateComplete();
 
     private protected Tensor<T> GetOrCreateShapedOptimizerStateTensor(
         ConcurrentDictionary<Tensor<T>, Tensor<T>> stateTable,

@@ -425,23 +425,6 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
         return _options;
     }
 
-    /// <summary>
-    /// Updates parameters using GPU-accelerated Newton's Method.
-    /// </summary>
-    /// <remarks>
-    /// Newton's method requires computing the full Hessian matrix (second derivatives).
-    /// GPU implementation is not yet available due to the O(n^2) memory requirements
-    /// and matrix inversion needed for the Hessian.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated Newton's method is not yet implemented. " +
-            "Newton's method requires computing and inverting the Hessian matrix which is " +
-            "memory-intensive (O(n^2)) and complex on GPU. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

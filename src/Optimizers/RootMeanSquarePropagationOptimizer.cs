@@ -623,7 +623,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         _tapeMeanGrad.Clear();
         _tapeVelocity.Clear();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
-        DisposeGpuState();
     }
 
     /// <summary>
@@ -741,68 +740,10 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for squared gradient moving average.
-    /// </summary>
-    private IGpuBuffer? _gpuSquaredAvg;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// The available kernel is uncentered and has no velocity state.
     /// </summary>
     public override bool SupportsGpuUpdate => !_options.Centered;
-
-    /// <summary>
-    /// Initializes RMSprop optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuSquaredAvg != null)
-            return;
-
-        ValidateInitialMeanSquare();
-        var initial = new float[parameterCount];
-        if (_options.InitialMeanSquare > 0.0)
-            for (int i = 0; i < initial.Length; i++) initial[i] = (float)_options.InitialMeanSquare;
-        _gpuSquaredAvg = backend.AllocateBuffer(initial);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the RMSprop kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!SupportsGpuUpdate)
-            throw new NotSupportedException("The GPU RMSProp kernel does not support centered RMSProp.");
-
-
-        if (!_gpuStateInitialized || _gpuSquaredAvg == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.RmspropUpdate(
-            parameters,
-            gradients,
-            (_gpuSquaredAvg ?? throw new InvalidOperationException("_gpuSquaredAvg is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Decay,
-            (float)_options.Epsilon,
-            0.0f, // RMSprop doesn't have weight decay in these options
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuSquaredAvg?.Dispose();
-        _gpuSquaredAvg = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }

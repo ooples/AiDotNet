@@ -637,56 +637,5 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
 
     #region GPU Training Support
 
-    private IGpuBuffer? _gpuM;
-    private IGpuBuffer? _gpuU;
-
-    /// <inheritdoc />
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        _gpuM?.Dispose();
-        _gpuU?.Dispose();
-
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuU = backend.AllocateBuffer(zeros);
-
-        base.InitializeGpuState(parameterCount, backend);
-    }
-
-    /// <inheritdoc />
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuU == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        backend.AdamaxUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuU ?? throw new InvalidOperationException("_gpuU is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            1e-8f,
-            0.0f, // AdaMax doesn't have weight decay in these options
-            _t,
-            parameterCount
-        );
-    }
-
-    /// <inheritdoc />
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuU?.Dispose();
-        _gpuM = null;
-        _gpuU = null;
-        base.DisposeGpuState();
-    }
-
     #endregion
 }

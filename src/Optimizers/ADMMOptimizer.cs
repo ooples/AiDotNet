@@ -450,24 +450,6 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates parameters using GPU-accelerated ADMM.
-    /// </summary>
-    /// <remarks>
-    /// ADMM (Alternating Direction Method of Multipliers) requires maintaining dual variables
-    /// and performing alternating minimization steps.
-    /// GPU implementation is not yet available due to the multi-step iterative nature
-    /// of the algorithm.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated ADMM is not yet implemented. " +
-            "ADMM requires alternating optimization steps and dual variable updates " +
-            "which don't map well to single-pass GPU kernels. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
-    /// <summary>
     /// Generates a unique key for caching gradients based on the current state of the optimizer and input data.
     /// </summary>
     /// <param name="model">The symbolic model being optimized.</param>

@@ -1229,76 +1229,10 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for first moment estimates (m).
-    /// </summary>
-    private IGpuBuffer? _gpuM;
-
-    /// <summary>
-    /// GPU buffer for second moment estimates (v).
-    /// </summary>
-    private IGpuBuffer? _gpuV;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate =>
         _options.WeightDecayMask is null && _options.MomentStorage == OptimizerMomentStorage.Float32;
-
-    /// <summary>
-    /// Initializes AdamW optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_options.MomentStorage != OptimizerMomentStorage.Float32)
-            throw new NotSupportedException("The scalar GPU AdamW kernel supports only Float32 moments. Use the eager optimizer path for compressed moments.");
-
-        if (_gpuStateInitialized && _gpuM != null && _gpuV != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the AdamW kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_options.MomentStorage != OptimizerMomentStorage.Float32)
-            throw new NotSupportedException("The scalar GPU AdamW kernel supports only Float32 moments. Use the eager optimizer path for compressed moments.");
-
-        if (GetValidatedWeightDecayMask(parameterCount) is not null)
-        {
-            throw new NotSupportedException(
-                "The scalar GPU AdamW kernel cannot apply an elementwise weight-decay mask. " +
-                "Use the eager optimizer update path for masked decay.");
-        }
-
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        backend.AdamWUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuV ?? throw new InvalidOperationException("_gpuV is null where it is required.")),
-            (float)_options.InitialLearningRate,
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            (float)_options.Epsilon,
-            (float)_options.WeightDecay,
-            _t,
-            parameterCount
-        );
-    }
 
     /// <summary>
     /// Disposes GPU-allocated optimizer state.
@@ -1329,11 +1263,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         }
         finally
         {
-            _gpuM?.Dispose();
-            _gpuM = null;
-            _gpuV?.Dispose();
-            _gpuV = null;
-            _gpuStateInitialized = false;
             base.DisposeGpuState();
         }
         if (failures is { Count: 1 })
