@@ -96,16 +96,16 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
-    /// <value>The number of layers, defaulting to 2.</value>
+    /// <value>The number of layers, defaulting to 1.</value>
     /// <remarks>
     /// <para>
     /// Each layer is an interpretable multi-head attention with its gated skip connection, followed by a gated residual
-    /// network. The paper and its official code use one.
+    /// network. The default is that of the paper and its official code.
     /// </para>
     /// <para><b>For Beginners:</b> Each layer adds one attention block and one gated residual network, so the model
     /// gets deeper. More layers increase capacity, computation and memory use; too many can overfit small series.</para>
     /// </remarks>
-    public int NumLayers { get; set; } = 2;
+    public int NumLayers { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the dropout rate for regularization.
