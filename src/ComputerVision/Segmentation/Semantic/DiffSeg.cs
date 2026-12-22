@@ -39,6 +39,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 /// decoder: the only weights are the VAE's and the U-Net's (SD v1.4: 34,163,664 + 859,520,964).
 /// </para>
 /// <para>
+/// <b>Pretrained weights:</b> native mode starts from random VAE and U-Net weights and a zero empty-prompt context, so
+/// its masks mean nothing until a saved DiffSeg state is loaded. It does not import the released Stable Diffusion v1.4
+/// files. For pretrained masks without a saved state, export the pipeline to ONNX and use the ONNX constructor.
+/// </para>
+/// <para>
 /// Channel k holds the log of merged map k,
 /// so the argmax over channels is DiffSeg's segmentation; channels past the last map read below every map. The empty
 /// prompt's CLIP embedding is model state (zeros until a checkpoint provides it), and the reference's optional
@@ -94,7 +99,8 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
     #region Constructors
 
-    /// <summary>Builds the DiffSeg pipeline (SD v1.4 VAE and U-Net, attention aggregation, merging and NMS).</summary>
+    /// <summary>Builds the DiffSeg pipeline (SD v1.4 VAE and U-Net, attention aggregation, merging and NMS) with
+    /// randomly initialized weights; load a saved state before reading its masks.</summary>
     /// <param name="architecture">The input shape; custom layers are not supported.</param>
     /// <param name="optimizer">Unused: DiffSeg is training-free.</param>
     /// <param name="lossFunction">Unused: DiffSeg is training-free.</param>
