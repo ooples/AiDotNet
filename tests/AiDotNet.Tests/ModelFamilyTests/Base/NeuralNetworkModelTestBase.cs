@@ -1321,11 +1321,6 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         PrepareForSupervisedTrainingInvariant(network, input);
 
-        // Measure initial loss (model's objective — MSE for most families, the model's own loss for
-        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss).
-        var initialOutput = network.Predict(input);
-        double initialLoss = MeasureLoss(network, input, initialOutput, target);
-
         // BatchNorm: keep an untrained copy, to re-measure the starting weights under the trained running
         // statistics (see ContainsBatchNormalization). The statistics are re-estimated BEFORE training as well, as
         // MoreData_ShouldNotDegrade does: a frozen BatchNorm (Open-Vocabulary SAM's CLIP tower, evaluation mode
@@ -1337,6 +1332,12 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             RecalibrateBatchNormalization(batchNormBase, input, target);
         else
             batchNormBase = null;
+
+        // Measure initial loss (model's objective — MSE for most families, the model's own loss for
+        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss), after the recalibration above so
+        // the starting and trained losses are judged under the same statistics.
+        var initialOutput = network.Predict(input);
+        double initialLoss = MeasureLoss(network, input, initialOutput, target);
         using var untrained = batchNormBase is not null ? (INeuralNetworkModel<T>)network.Clone() : null;
 
         int iterations = ResolveTrainedVersusUntrainedIterations(network, TrainingIterations * 3);
