@@ -81,6 +81,9 @@ internal sealed class ProphetDesign
     /// <summary>How far apart most training rows are.</summary>
     internal double Spacing { get; private set; }
 
+    /// <summary>The number of training rows that had a value.</summary>
+    internal int TrainingRows { get; private set; }
+
     internal int RegressorCount => _regressors.Count;
 
     /// <summary>The number of feature columns: at least one, as in prophet.</summary>
@@ -130,7 +133,7 @@ internal sealed class ProphetDesign
         int[] kept = Enumerable.Range(0, series.Length).Where(i => !double.IsNaN(series[i])).ToArray();
         if (kept.Length < 2) throw new ArgumentException($"Prophet needs at least 2 observed values; the series has {kept.Length}.");
 
-        var design = new ProphetDesign { Growth = settings.Growth, ChangepointPrior = settings.ChangepointPriorScale };
+        var design = new ProphetDesign { Growth = settings.Growth, ChangepointPrior = settings.ChangepointPriorScale, TrainingRows = kept.Length };
         bool logistic = settings.Growth == ProphetGrowth.Logistic;
         design._capacity = settings.Capacity ?? double.NaN;
         design._capacityColumn = settings.CapacityColumn ?? -1;
@@ -514,6 +517,7 @@ internal sealed class ProphetDesign
         writer.Write(Span);
         writer.Write(Scale);
         writer.Write(Spacing);
+        writer.Write(TrainingRows);
         writer.Write(ChangepointPrior);
         writer.Write(NoChangepoints);
         writer.Write(_country);
@@ -571,6 +575,7 @@ internal sealed class ProphetDesign
             Span = reader.ReadDouble(),
             Scale = reader.ReadDouble(),
             Spacing = reader.ReadDouble(),
+            TrainingRows = reader.ReadInt32(),
             ChangepointPrior = reader.ReadDouble(),
             NoChangepoints = reader.ReadBoolean(),
             _country = reader.ReadString(),

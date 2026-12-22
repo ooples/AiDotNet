@@ -77,6 +77,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     // The standard deviation of the noise, on the scale of the fit.
     private double _noise;
 
+    // How precisely training determined the coefficients above (ProphetFit.Curvature); empty when it was not asked for.
+    private double[] _curvature = Array.Empty<double>();
+
     // What training learned about the data (scales, changepoints, feature columns); saved by SerializeCore.
     [Scratch]
     private ProphetDesign? _design;
@@ -133,7 +136,20 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         Holidays = _prophetOptions.Holidays,
         Regressors = _prophetOptions.Regressors,
         CountryHolidays = _prophetOptions.CountryHolidays,
+        CurveUncertainty = CurveUncertainty(),
     };
+
+    private bool CurveUncertainty()
+    {
+        if (_prophetOptions.MatchProphetPredictions && _prophetOptions.IncludeCurveUncertainty == true)
+        {
+            throw new ArgumentException(
+                "IncludeCurveUncertainty and MatchProphetPredictions cannot both be true: prophet's intervals leave the uncertainty " +
+                "of the curve out.");
+        }
+
+        return _prophetOptions.IncludeCurveUncertainty ?? !_prophetOptions.MatchProphetPredictions;
+    }
 
     /// <summary>
     /// Fits the model: finds the most likely coefficients and, with <c>McmcSamples</c>, draws from their distribution.
@@ -157,6 +173,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         _delta = ArimaEstimation.ToVector<T>(fit.Coefficients.Skip(ProphetPosterior.FirstChange).Take(changes).ToArray());
         _seasonalComponents = ArimaEstimation.ToVector<T>(fit.Coefficients.Skip(ProphetPosterior.FirstChange + changes).ToArray());
         _noise = fit.Noise;
+        _curvature = fit.Curvature;
         _trainedCoefficients = CurrentCoefficients();
         _draws = new Matrix<T>(0, 0);
         if (fit.Draws is { } draws)
@@ -181,13 +198,15 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     private ProphetForecaster Forecaster(ProphetDesign design)
     {
         double[] coefficients = CurrentCoefficients();
-        if (_draws.Rows > 0 && coefficients.SequenceEqual(_trainedCoefficients))
+        bool asProphet = _prophetOptions.MatchProphetPredictions, asTrained = coefficients.SequenceEqual(_trainedCoefficients);
+        if (_draws.Rows > 0 && asTrained)
         {
             return new ProphetForecaster(
-                design, Enumerable.Range(0, _draws.Rows).Select(row => ArimaEstimation.ToDoubles(_draws.GetRow(row))).ToArray());
+                design, Enumerable.Range(0, _draws.Rows).Select(row => ArimaEstimation.ToDoubles(_draws.GetRow(row))).ToArray(), asProphet);
         }
 
-        return new ProphetForecaster(design, new[] { coefficients.Concat(new[] { _noise }).ToArray() });
+        return new ProphetForecaster(
+            design, new[] { coefficients.Concat(new[] { _noise }).ToArray() }, asProphet, CurveUncertainty() && asTrained ? _curvature : null);
     }
 
     private Vector<T> Guarded(double[] values)
@@ -392,6 +411,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         _draws = new Matrix<T>(0, 0);
         _trainedCoefficients = Array.Empty<double>();
         _noise = 0.0;
+        _curvature = Array.Empty<double>();
         _design = null;
         _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;
@@ -405,7 +425,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         writer.Write(CurrentStateFormat);
 
         writer.Write(_prophetOptions.Changepoints.Count);
-        foreach (double changepoint in Settings().Changepoints) writer.Write(changepoint);
+        foreach (T changepoint in _prophetOptions.Changepoints) writer.Write(NumOps.ToDouble(changepoint));
         writer.Write(_prophetOptions.Seasonalities.Count);
         foreach (ProphetSeasonality seasonality in _prophetOptions.Seasonalities)
         {

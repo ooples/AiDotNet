@@ -30187,6 +30187,10 @@ AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.get -> A
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetRegressor!>!
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Regressors.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.get -> bool?
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.IncludeCurveUncertainty.set -> void
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.get -> bool
+AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.MatchProphetPredictions.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.get -> int
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.McmcSamples.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.UncertaintySamples.get -> int

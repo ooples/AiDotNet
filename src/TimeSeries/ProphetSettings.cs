@@ -30,6 +30,7 @@ internal sealed class ProphetSettings
     internal IReadOnlyList<ProphetHoliday> Holidays { get; set; } = Array.Empty<ProphetHoliday>();
     internal IReadOnlyList<ProphetRegressor> Regressors { get; set; } = Array.Empty<ProphetRegressor>();
     internal string? CountryHolidays { get; set; }
+    internal bool CurveUncertainty { get; set; }
 
     /// <summary>Checks everything that can be checked without the data.</summary>
     /// <exception cref="ArgumentException">A setting has a value the model cannot use.</exception>

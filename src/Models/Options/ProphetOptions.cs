@@ -54,6 +54,8 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
         McmcSamples = other.McmcSamples;
         PredictionIntervalWidth = other.PredictionIntervalWidth;
         UncertaintySamples = other.UncertaintySamples;
+        IncludeCurveUncertainty = other.IncludeCurveUncertainty;
+        MatchProphetPredictions = other.MatchProphetPredictions;
         EnableAnomalyDetection = other.EnableAnomalyDetection;
         AnomalyThresholdSigma = other.AnomalyThresholdSigma;
         Changepoints = new List<T>(other.Changepoints);
@@ -287,6 +289,34 @@ public class ProphetOptions<T, TInput, TOutput> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     [PaperDefault(1000, Source = "prophet 1.6.0, Prophet(): uncertainty_samples=1000")]
     public int UncertaintySamples { get; set; } = 1000;
+
+    /// <summary>
+    /// Gets or sets whether prediction intervals include how uncertain the fitted curve itself is. Null, the default, includes
+    /// it unless <see cref="MatchProphetPredictions"/> is set; true together with that setting is refused.
+    /// </summary>
+    /// <remarks>
+    /// <para>prophet leaves this uncertainty out unless it samples, so its intervals hold fewer values than they promise: about
+    /// 75% instead of 80% in our simulations of weekly data, against 79 to 81% with it. It is taken from the curvature of the
+    /// density at its maximum and learned in training, so a change applies from the next one. With <see cref="McmcSamples"/> the
+    /// draws carry it already and this setting does nothing.</para>
+    /// <para>Intervals stay too narrow either way when the trend keeps changing strongly: with a rate that moved at every step,
+    /// an 80% interval held 39% of the values.</para>
+    /// <para><b>For Beginners:</b> The model does not know the pattern exactly, it estimates it from your data. With this on, the
+    /// range of a forecast accounts for that.</para>
+    /// </remarks>
+    public bool? IncludeCurveUncertainty { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether predictions and intervals repeat what prophet 1.6.0 does where it departs from its own model.
+    /// Default is false.
+    /// </summary>
+    /// <remarks>
+    /// <para>There are two such places. prophet's <c>predict</c> multiplies the floor by the multiplicative effects, which its
+    /// fit does not; and its default intervals let the trend change only at the dates you ask for, taken as evenly spaced,
+    /// which goes wrong for a few dates far apart.</para>
+    /// <para><b>For Beginners:</b> Turn this on only to compare the results with prophet's.</para>
+    /// </remarks>
+    public bool MatchProphetPredictions { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether training also learns how large an ordinary error is, for <c>DetectAnomalies</c>.

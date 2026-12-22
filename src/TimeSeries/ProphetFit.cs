@@ -5,8 +5,8 @@ namespace AiDotNet.TimeSeries;
 /// <summary>A fitted Prophet: the design learned from the data and the coefficients.</summary>
 internal sealed class ProphetFit
 {
-    internal ProphetFit(ProphetDesign design, double[] coefficients, double noise, double[][]? draws, double logDensity)
-        => (Design, Coefficients, Noise, Draws, LogDensity) = (design, coefficients, noise, draws, logDensity);
+    internal ProphetFit(ProphetDesign design, double[] coefficients, double noise, double[][]? draws, double[] curvature, double logDensity)
+        => (Design, Coefficients, Noise, Draws, Curvature, LogDensity) = (design, coefficients, noise, draws, curvature, logDensity);
 
     internal ProphetDesign Design { get; }
 
@@ -17,6 +17,12 @@ internal sealed class ProphetFit
 
     /// <summary>The draws from the posterior (the coefficients, then the noise), or null when only its maximum was found.</summary>
     internal double[][]? Draws { get; }
+
+    /// <summary>
+    /// The rows, one after another, of the lower triangular factor of the coefficients' precision, when the settings ask for
+    /// the uncertainty of the curve and there are no draws, which carry it themselves; otherwise empty.
+    /// </summary>
+    internal double[] Curvature { get; }
 
     /// <summary>The log density at the maximum, without constants, as Stan reports it.</summary>
     internal double LogDensity { get; }
@@ -70,6 +76,9 @@ internal sealed class ProphetFit
             noise = draws.Average(draw => draw[posterior.Count]);
         }
 
-        return new ProphetFit(design, coefficients, noise, draws, density);
+        double[] curvature = settings.CurveUncertainty && draws is null
+            ? posterior.CurvatureFactor(posterior.Linearise(coefficients).Normal, noise).SelectMany(row => row).ToArray()
+            : Array.Empty<double>();
+        return new ProphetFit(design, coefficients, noise, draws, curvature, density);
     }
 }
