@@ -478,15 +478,6 @@ namespace AiDotNet.NeuralNetworks
         }
 
         /// <summary>
-        /// Applies gradient clipping and uses the optimizer to update layer parameters.
-        /// </summary>
-        private void UpdateParameters(List<Tensor<T>> gradients)
-        {
-            ClipGradients(gradients);
-            _optimizer.UpdateParameters(Layers);
-        }
-
-        /// <summary>
         /// Encodes a single string into a normalized embedding vector by averaging its word vectors.
         /// </summary>
         public Vector<T> Embed(string text)

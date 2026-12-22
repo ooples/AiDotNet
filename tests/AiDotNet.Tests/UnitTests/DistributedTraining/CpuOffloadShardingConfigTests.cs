@@ -414,7 +414,6 @@ public class CpuOffloadShardingConfigTests
         // ── IGradientBasedOptimizer members outside this double's contract ──
         public Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient) => throw new NotSupportedException();
         public Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient) => throw new NotSupportedException();
-        public void UpdateParameters(List<ILayer<T>> layers) => throw new NotSupportedException();
         public double GetCurrentLearningRate() => throw new NotSupportedException();
         public void Step(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T> context) => throw new NotSupportedException();
         public Vector<T> LastComputedGradients => throw new NotSupportedException();

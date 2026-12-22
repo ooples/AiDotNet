@@ -99,36 +99,6 @@ public interface IGradientBasedOptimizer<T, TInput, TOutput> : IOptimizer<T, TIn
     Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient);
 
     /// <summary>
-    /// Updates the parameters of all layers in a model based on their calculated gradients.
-    /// </summary>
-    /// <param name="layers">A list of layers in the model whose parameters need to be updated.</param>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method adjusts the settings (parameters) of each part (layer) of your model to make it better at its task.
-    /// 
-    /// What this method does:
-    /// 1. Goes through each layer of your model
-    /// 2. For each layer that can be trained:
-    ///    - Looks at how the layer's current settings are contributing to errors (the gradients)
-    ///    - Decides how much to change each setting to reduce errors
-    ///    - Updates the layer's settings with these new values
-    /// 
-    /// Think of it like tuning a complex machine with many knobs:
-    /// - Each layer is a set of knobs
-    /// - The gradients tell you which way to turn each knob
-    /// - This method goes through and adjusts all the knobs to make the machine work better
-    /// 
-    /// This method is crucial in the training process because:
-    /// - It applies the learning from the backward pass to actually improve the model
-    /// - It handles the intricacies of updating different types of layers (e.g., convolutional, recurrent)
-    /// - It ensures that all trainable parts of your model are updated consistently
-    /// 
-    /// Different optimizers may implement this method differently, using various strategies to determine
-    /// the best way to update parameters based on the gradients and potentially other factors like
-    /// momentum or adaptive learning rates.
-    /// </remarks>
-    void UpdateParameters(List<ILayer<T>> layers);
-
-    /// <summary>
     /// Gets the optimizer's current learning rate, which may have been adjusted by a scheduler.
     /// </summary>
     double GetCurrentLearningRate();

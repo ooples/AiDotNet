@@ -292,10 +292,6 @@ internal sealed class ResetTrackingOptimizer : IGradientBasedOptimizer<double, M
         return parameters;
     }
 
-    public void UpdateParameters(List<ILayer<double>> layers)
-    {
-    }
-
     public Vector<double> ReverseUpdate(Vector<double> updatedParameters, Vector<double> appliedGradients)
     {
         return updatedParameters;

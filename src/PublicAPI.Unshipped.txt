@@ -29966,6 +29966,8 @@ override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterCo
 *REMOVED*override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.DisposeGpuState() -> void
 *REMOVED*AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>._gpuState -> AiDotNet.Tensors.Engines.DirectGpu.IGpuBuffer?
 *REMOVED*AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>._gpuStateInitialized -> bool
+*REMOVED*AiDotNet.Interfaces.IGradientBasedOptimizer<T, TInput, TOutput>.UpdateParameters(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+*REMOVED*virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.UpdateParameters(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.get -> int
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.set -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AttentionHeads.get -> int

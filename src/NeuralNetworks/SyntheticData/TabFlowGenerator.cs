@@ -266,21 +266,6 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         return currentOutput;
     }
 
-    /// <summary>
-    /// Updates the parameters of all layers in the network based on computed gradients.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After backpropagation computes how much each parameter
-    /// contributed to the error, this method uses the optimizer to adjust all parameters
-    /// to improve predictions.
-    /// </para>
-    /// </remarks>
-    private void UpdateNetworkParameters()
-    {
-        _optimizer.UpdateParameters(Layers);
-    }
-
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
     #endregion
