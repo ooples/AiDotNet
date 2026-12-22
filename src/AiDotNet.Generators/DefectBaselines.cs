@@ -549,7 +549,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Diffusion.TextToImage.SANAModel<T>",
             "global::AiDotNet.Diffusion.TextToImage.SDXLModel<T>",
             "global::AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>",
-            "global::AiDotNet.Diffusion.TextToImage.StableDiffusion15Model<T>",
             "global::AiDotNet.Diffusion.TextToImage.StableDiffusion2Model<T>",
             "global::AiDotNet.Diffusion.ThreeD.DreamFusionModel<T>",
             "global::AiDotNet.Diffusion.ThreeD.DreamGaussianModel<T>",

@@ -30577,3 +30577,10 @@ AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP1.ge
 AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP2.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.Transformer.get -> AiDotNet.Diffusion.NoisePredictors.MMDiTOptions?
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.Transformer.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options() -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.UnconditionalProbability.get -> double
+AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.UnconditionalProbability.set -> void
