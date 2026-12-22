@@ -57,135 +57,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          sparse-checkout: tools/CommitLint
+          persist-credentials: false
 
-      - name: Auto-fix PR title to conventional commits format
+      # The repository merges by squash only, so the title becomes the commit header on master. This is the strict
+      # check of that header; commitlint.yml only warns about long commit headers inside the PR.
+      - name: Fix or reject the PR title
         id: fix
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v7
         with:
           script: |
-            const prTitle = context.payload.pull_request.title;
-            const pattern = /^(feat|fix|docs|refactor|perf|test|chore|ci|style|deps)(\(.+\))?!?: .+/;
-
-            if (pattern.test(prTitle)) {
-              core.info(`✅ PR title already valid: ${prTitle}`);
-              return;
-            }
-
-            const files = await github.rest.pulls.listFiles({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number
-            });
-
-            const filenames = files.data.map(f => f.filename);
-            core.info(`Files changed: ${filenames.join(', ')}`);
-
-            let type = 'chore';
-            let reasoning = 'default type';
-
-            const hasDocsFiles = filenames.some(f => f.match(/\.(md|txt)$/) || f.includes('README') || f.includes('CONTRIBUTING'));
-            const hasTestFiles = filenames.some(f => f.includes('test') || f.includes('Test') || f.includes('.spec.') || f.includes('.test.'));
-            const hasCIFiles = filenames.some(f => f.startsWith('.github/workflows/') || f.includes('ci/') || f.includes('.yml'));
-            const hasSrcFiles = filenames.some(f => f.match(/\.(cs|js|ts|py|java|cpp|c|h)$/));
-
-            const lowerTitle = prTitle.toLowerCase();
-
-            if (lowerTitle.match(/^(add|implement|create|introduce)/)) {
-              type = 'feat';
-              reasoning = 'title starts with add/implement/create/introduce';
-            } else if (lowerTitle.match(/^(fix|correct|resolve|patch)/)) {
-              type = 'fix';
-              reasoning = 'title starts with fix/correct/resolve/patch';
-            } else if (lowerTitle.match(/^(update|improve|enhance|optimize)/)) {
-              if (hasDocsFiles) {
-                type = 'docs';
-                reasoning = 'updating documentation files';
-              } else {
-                type = 'refactor';
-                reasoning = 'title suggests improvement/enhancement';
-              }
-            } else if (lowerTitle.match(/^(refactor|restructure|reorganize)/)) {
-              type = 'refactor';
-              reasoning = 'title starts with refactor/restructure/reorganize';
-            } else if (lowerTitle.match(/^(deps|dependency|bump)/)) {
-              type = 'deps';
-              reasoning = 'title mentions dependency update';
-            } else if (hasDocsFiles && filenames.length === filenames.filter(f => f.match(/\.(md|txt)$/)).length) {
-              type = 'docs';
-              reasoning = 'only documentation files changed';
-            } else if (hasTestFiles && !hasSrcFiles) {
-              type = 'test';
-              reasoning = 'only test files changed';
-            } else if (hasCIFiles) {
-              type = 'ci';
-              reasoning = 'CI/workflow files changed';
-            } else if (lowerTitle.includes('document') || lowerTitle.includes('readme')) {
-              type = 'docs';
-              reasoning = 'title mentions documentation';
-            } else if (lowerTitle.includes('test')) {
-              type = 'test';
-              reasoning = 'title mentions tests';
-            } else if (lowerTitle.includes('perf') || lowerTitle.includes('performance') || lowerTitle.includes('optimi')) {
-              type = 'perf';
-              reasoning = 'title mentions performance';
-            }
-
-            let description = prTitle.trim();
-            description = description.charAt(0).toLowerCase() + description.slice(1);
-            const newTitle = `${type}: ${description}`;
-
-            core.info(`Original: ${prTitle}`);
-            core.info(`New: ${newTitle}`);
-            core.info(`Type: ${type} (${reasoning})`);
-
-            await github.rest.pulls.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-              title: newTitle
-            });
-
-            let versionBump = 'No release';
-            if (['feat', 'fix', 'docs', 'refactor', 'perf'].includes(type)) {
-              versionBump = 'MINOR version bump (0.1.0 → 0.2.0)';
-            }
-
-            const comment = `🤖 **PR Title Auto-Fixed**
-
-            Your PR title was automatically updated to follow [Conventional Commits](https://www.conventionalcommits.org/) format.
-
-            **Original title:**
-            \`${prTitle}\`
-
-            **New title:**
-            \`${newTitle}\`
-
-            **Detected type:** \`${type}:\` (${reasoning})
-            **Version impact:** ${versionBump}
-
-            ---
-
-            **Valid types and their effects:**
-            - \`feat:\` - New feature (MINOR bump: 0.1.0 → 0.2.0)
-            - \`fix:\` - Bug fix (MINOR bump)
-            - \`docs:\` - Documentation (MINOR bump)
-            - \`refactor:\` - Code refactoring (MINOR bump)
-            - \`perf:\` - Performance improvement (MINOR bump)
-            - \`test:\` - Tests only (no release)
-            - \`chore:\` - Build/tooling (no release)
-            - \`ci:\` - CI/CD changes (no release)
-            - \`style:\` - Code formatting (no release)
-            - \`deps:\` - Dependency update (no release)
-
-            If the detected type is incorrect, you can manually edit the PR title.`;
-
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
-              body: comment
-            });
+            const { pathToFileURL } = require('node:url');
+            const script = pathToFileURL(`${process.env.GITHUB_WORKSPACE}/tools/CommitLint/pr-title.mjs`).href;
+            const { checkPullRequestTitle } = await import(script);
+            await checkPullRequestTitle({ github, context, core });
 
       - name: Record self-hosted success
         id: mark
@@ -194,96 +79,10 @@ jobs:
 
   auto-fix-pr-title:
     needs: [select-runner, auto-fix-pr-title-self-hosted]
-    if: ${{ always() && !cancelled() && (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) && (github.event.action != 'edited' || github.event.changes.title != null) }}
+    # Skipped, which counts as passed, once the self-hosted attempt has accepted the title: a hosted job that only
+    # repeats that would wait in the hosted queue. A rejected title fails here, because the attempt above cannot.
+    if: ${{ always() && !cancelled() && needs.auto-fix-pr-title-self-hosted.outputs.passed != 'true' && (github.event.pull_request.draft != true) && (!startsWith(github.head_ref, 'release-please--')) && (github.event.action != 'edited' || github.event.changes.title != null) }}
     name: Auto-Fix PR Title
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    steps:
-      - name: Skip hosted fallback when self-hosted succeeded
-        if: needs.auto-fix-pr-title-self-hosted.outputs.passed == 'true'
-        run: echo "Auto-Fix PR Title already succeeded on self-hosted runner."
-
-      - name: Checkout code (ubuntu-latest fallback)
-        if: needs.auto-fix-pr-title-self-hosted.outputs.passed != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Auto-fix PR title to conventional commits format (ubuntu-latest fallback)
-        if: needs.auto-fix-pr-title-self-hosted.outputs.passed != 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v7
-        with:
-          script: |
-            const prTitle = context.payload.pull_request.title;
-            const pattern = /^(feat|fix|docs|refactor|perf|test|chore|ci|style|deps)(\(.+\))?!?: .+/;
-
-            if (pattern.test(prTitle)) {
-              core.info(`✅ PR title already valid: ${prTitle}`);
-              return;
-            }
-
-            const files = await github.rest.pulls.listFiles({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number
-            });
-
-            const filenames = files.data.map(f => f.filename);
-            let type = 'chore';
-            let reasoning = 'default type';
-
-            const hasDocsFiles = filenames.some(f => f.match(/\.(md|txt)$/) || f.includes('README') || f.includes('CONTRIBUTING'));
-            const hasTestFiles = filenames.some(f => f.includes('test') || f.includes('Test') || f.includes('.spec.') || f.includes('.test.'));
-            const hasCIFiles = filenames.some(f => f.startsWith('.github/workflows/') || f.includes('ci/') || f.includes('.yml'));
-            const hasSrcFiles = filenames.some(f => f.match(/\.(cs|js|ts|py|java|cpp|c|h)$/));
-            const lowerTitle = prTitle.toLowerCase();
-
-            if (lowerTitle.match(/^(add|implement|create|introduce)/)) {
-              type = 'feat'; reasoning = 'title starts with add/implement/create/introduce';
-            } else if (lowerTitle.match(/^(fix|correct|resolve|patch)/)) {
-              type = 'fix'; reasoning = 'title starts with fix/correct/resolve/patch';
-            } else if (lowerTitle.match(/^(update|improve|enhance|optimize)/)) {
-              type = hasDocsFiles ? 'docs' : 'refactor';
-              reasoning = hasDocsFiles ? 'updating documentation files' : 'title suggests improvement/enhancement';
-            } else if (lowerTitle.match(/^(refactor|restructure|reorganize)/)) {
-              type = 'refactor'; reasoning = 'title starts with refactor/restructure/reorganize';
-            } else if (lowerTitle.match(/^(deps|dependency|bump)/)) {
-              type = 'deps'; reasoning = 'title mentions dependency update';
-            } else if (hasDocsFiles && filenames.length === filenames.filter(f => f.match(/\.(md|txt)$/)).length) {
-              type = 'docs'; reasoning = 'only documentation files changed';
-            } else if (hasTestFiles && !hasSrcFiles) {
-              type = 'test'; reasoning = 'only test files changed';
-            } else if (hasCIFiles) {
-              type = 'ci'; reasoning = 'CI/workflow files changed';
-            } else if (lowerTitle.includes('document') || lowerTitle.includes('readme')) {
-              type = 'docs'; reasoning = 'title mentions documentation';
-            } else if (lowerTitle.includes('test')) {
-              type = 'test'; reasoning = 'title mentions tests';
-            } else if (lowerTitle.includes('perf') || lowerTitle.includes('performance') || lowerTitle.includes('optimi')) {
-              type = 'perf'; reasoning = 'title mentions performance';
-            }
-
-            let description = prTitle.trim();
-            description = description.charAt(0).toLowerCase() + description.slice(1);
-            const newTitle = `${type}: ${description}`;
-
-            await github.rest.pulls.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-              title: newTitle
-            });
-
-            let versionBump = 'No release';
-            if (['feat', 'fix', 'docs', 'refactor', 'perf'].includes(type)) {
-              versionBump = 'MINOR version bump (0.1.0 → 0.2.0)';
-            }
-
-            const comment = `🤖 **PR Title Auto-Fixed**\n\nYour PR title was automatically updated to follow [Conventional Commits](https://www.conventionalcommits.org/) format.\n\n**Original title:** \`${prTitle}\`\n**New title:** \`${newTitle}\`\n**Detected type:** \`${type}:\` (${reasoning})\n**Version impact:** ${versionBump}`;
-
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
-              body: comment
-            });
+    steps: *pr-title-steps
