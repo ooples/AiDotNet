@@ -55,6 +55,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
         _pendingLaggedGraph = null;
         if (lagged is null) return;
         lagged.SetFeatureNames(graph.FeatureNames);
+        graph.IsLaggedSummary = true;
         LaggedGraph = lagged;
     }
 

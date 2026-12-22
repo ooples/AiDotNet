@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.CausalDiscovery;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
@@ -285,21 +286,13 @@ public class CausalGraphTests
     }
 
     [Fact]
-    public void CausalGraph_InterventionalFallback_FloatLargeMeanKeepsUnitSlope()
+    public void CausalGraph_InterventionalDistribution_CyclicGraphThrows()
     {
-        // A Cyclic graph (directed cycle X -> Y -> Z -> X) uses the regression fallback. Observations x = [10000, 10001],
-        // y = [0, 1] give the exact fit y = x - 10000, so do(x = 10002) yields samples of 2. In float,
-        // sum(x^2) - n mean(x)^2 cancels to the 1e-10 guard and inflates the slope; the
-        // centered moments keep it at 1.
-        var adj = new Matrix<float>(new float[,] { { 0f, 1f, 0f }, { 0f, 0f, 1f }, { 1f, 0f, 0f } });
-        var graph = new CausalGraph<float>(adj, ["X", "Y", "Z"]);
-        var data = new Matrix<float>(new float[,] { { 10000f, 0f, 0f }, { 10001f, 1f, 0f } });
-
-        var dist = graph.ComputeInterventionalDistribution(0, 10002f, 1, data);
-
-        Assert.Equal(2, dist.SampleCount);
-        foreach (double sample in dist.Samples)
-            Assert.Equal(2.0, sample, 2);
+        // A regression of the target on the intervened variable used to stand in for the effect.
+        var adj = new Matrix<double>(new double[,] { { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } });
+        var graph = new CausalGraph<double>(adj, ["X", "Y", "Z"]);
+        Assert.Throws<InvalidOperationException>(
+            () => graph.ComputeInterventionalDistribution(0, 1.0, 1, new Matrix<double>(3, 3)));
     }
 
     #endregion

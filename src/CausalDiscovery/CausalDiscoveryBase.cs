@@ -75,6 +75,7 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
             ResetRunResults();
+            ReleaseStatistics();
             DiscoveredEdgeMarks = null;
             DiscoveredEntryMarks = null;
             var adjacency = DiscoverStructureCore(data);
@@ -99,6 +100,7 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
             }
 
             OnStructureDiscovered(data, graph);
+            ReleaseStatistics();
         }
 
         return graph;
@@ -369,6 +371,15 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         {
             throw new ArgumentException("Data must have at least 2 variables.", nameof(data));
         }
+
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!double.IsNaN(values[i]) && !double.IsInfinity(values[i])) continue;
+            throw new ArgumentException(
+                $"Data must be finite, but row {i / data.Columns}, column {i % data.Columns} is {values[i]}. " +
+                "Remove or impute missing values first.", nameof(data));
+        }
     }
 
     /// <summary>
@@ -597,6 +608,92 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         var safeDenom = Engine.TensorWhere(validPair, denom, Engine.TensorOnesLike(denom));
         var correlation = Engine.TensorAbs(Engine.TensorDivide(gram, safeDenom));
         return Engine.TensorWhere(validPair, correlation, Engine.TensorZerosLike(correlation)).ToMatrix();
+    }
+
+    private Matrix<T>? _statisticsSource;
+    private GaussianStatistics? _statistics;
+
+    private void ReleaseStatistics()
+    {
+        _statisticsSource = null;
+        _statistics = null;
+    }
+
+    /// <summary>
+    /// <see cref="ComputeStatistics"/> of <paramref name="data"/>, computed once per run and data set.
+    /// </summary>
+    private protected GaussianStatistics StatisticsOf(Matrix<T> data)
+    {
+        if (_statistics is { } cached && ReferenceEquals(_statisticsSource, data)) return cached;
+        var statistics = ComputeStatistics(data);
+        _statisticsSource = data;
+        _statistics = statistics;
+        return statistics;
+    }
+
+    /// <summary>The scales and correlations of the columns of <paramref name="data"/>, in double precision.</summary>
+    private protected static GaussianStatistics ComputeStatistics(Matrix<T> data)
+        => new(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, data.Columns);
+
+    /// <summary>
+    /// Edge weights as signed linear effects in the units of the data, for the edges described by
+    /// <paramref name="pairMarks"/> ([i, j] = the mark at the j end of the edge between i and j).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every variable is regressed on its parents, so in a DAG the weights are the coefficients of the linear
+    /// structural equations and an intervention computed from them has the right sign and size. The direction of an
+    /// undirected, bidirected or circle edge i — j is not known: [i, j] is then the slope of i when j is regressed on
+    /// its known parents and i, the effect that i has if the edge is i -&gt; j, and [j, i] the same the other way
+    /// round. The two generally differ.
+    /// </para>
+    /// </remarks>
+    private protected static Matrix<T> StructuralWeights(GaussianStatistics statistics, EdgeEndpoint[,] pairMarks)
+    {
+        int d = statistics.Variables;
+        var weights = new double[d * d];
+        for (int j = 0; j < d; j++)
+        {
+            var parents = new List<int>();
+            var unresolved = new List<int>();
+            for (int i = 0; i < d; i++)
+            {
+                if (i == j || pairMarks[i, j] == EdgeEndpoint.None) continue;
+                if (pairMarks[i, j] == EdgeEndpoint.Arrow && pairMarks[j, i] == EdgeEndpoint.Tail) parents.Add(i);
+                else if (pairMarks[i, j] != EdgeEndpoint.Tail || pairMarks[j, i] != EdgeEndpoint.Arrow) unresolved.Add(i);
+            }
+
+            var slopes = statistics.RegressionCoefficients(j, parents.ToArray());
+            for (int p = 0; p < slopes.Length; p++) weights[parents[p] * d + j] = slopes[p];
+            foreach (int i in unresolved)
+            {
+                var withCandidate = new List<int>(parents) { i };
+                weights[i * d + j] = statistics.RegressionCoefficients(j, withCandidate.ToArray())[parents.Count];
+            }
+        }
+
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
+    }
+
+    /// <summary>
+    /// <see cref="StructuralWeights(GaussianStatistics, EdgeEndpoint[,])"/> for a row-major [d x d] edge mask in
+    /// which an entry set in one direction is a directed edge and one set in both directions an undirected edge.
+    /// </summary>
+    private protected static Matrix<T> StructuralWeights(GaussianStatistics statistics, bool[] edgeMask)
+    {
+        int d = statistics.Variables;
+        var marks = new EdgeEndpoint[d, d];
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                bool forward = edgeMask[i * d + j], backward = edgeMask[j * d + i];
+                if (i == j || (!forward && !backward)) continue;
+                marks[i, j] = forward && !backward ? EdgeEndpoint.Arrow : EdgeEndpoint.Tail;
+            }
+        }
+
+        return StructuralWeights(statistics, marks);
     }
 
     /// <summary>
@@ -993,7 +1090,7 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         return dag.Reshape(new[] { d, d }).ToMatrix();
     }
 
-    private static bool HasDirectedPath(bool[,] graph, int start, int target)
+    private protected static bool HasDirectedPath(bool[,] graph, int start, int target)
     {
         if (start == target) return true;
 

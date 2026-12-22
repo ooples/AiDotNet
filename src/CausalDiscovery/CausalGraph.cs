@@ -538,8 +538,8 @@ public class CausalGraph<T>
     /// <exception cref="InvalidOperationException">
     /// If the graph has undirected, bidirected or PAG edges (<see cref="Kind"/> is Cpdag, Admg or Pag): the
     /// effect of an intervention is not determined by such a graph. Orient the edges first, for example with
-    /// <see cref="SetDirectedEdge(int, int, T)"/>. A <see cref="CausalGraphKind.Cyclic"/> graph uses a
-    /// regression fallback.
+    /// <see cref="SetDirectedEdge(int, int, T)"/>. Also if the graph has a directed cycle, or is the summary of a
+    /// time-lagged graph, whose weights relate different points in time.
     /// </exception>
     public InterventionalDistribution<T> ComputeInterventionalDistribution(
         int interventionVariable, T interventionValue,
@@ -547,8 +547,13 @@ public class CausalGraph<T>
     {
         ValidateIndex(interventionVariable);
         ValidateIndex(targetVariable);
-        if (Kind != CausalGraphKind.Cyclic)
-            RequireDagKind("used to compute an interventional distribution");
+        if (IsLaggedSummary)
+        {
+            throw new InvalidOperationException(
+                "The summary of a time-lagged graph has no same-time effects to compute an interventional distribution from.");
+        }
+
+        RequireDagKind("used to compute an interventional distribution");
 
         if (observationalData.Columns != NumVariables)
         {
@@ -561,28 +566,20 @@ public class CausalGraph<T>
         int d = NumVariables;
 
         // Get topological order for forward propagation
-        var topoOrder = DirectedTopologicalOrder();
-        if (topoOrder is null)
-        {
-            // Graph has cycles — fall back to simple linear regression estimate
-            return ComputeInterventionalFallback(
-                interventionVariable, interventionValue, targetVariable, observationalData);
-        }
+        var topoOrder = TopologicalSort();
 
         // Compute observational mean of target for ACE calculation
         var data = Tensor<T>.FromMatrix(observationalData);
         T obsTargetMean = Engine.TensorMean(Engine.TensorSliceAxis(data, 1, targetVariable));
 
-        // Edge weights whose magnitude exceeds 1e-10; the diagonal is excluded when computing noise.
+        // The diagonal holds no edges.
         var weights = Tensor<T>.FromMatrix(AdjacencyMatrix);
-        var significant = Engine.TensorGreaterThan(Engine.TensorAbs(weights), _numOps.FromDouble(1e-10));
-        var activeWeights = Engine.TensorWhere(significant, weights, Engine.TensorZerosLike(weights));
         var offDiagonal = Engine.TensorSubtract(Engine.TensorOnesLike(weights), Engine.TensorEye<T>(d));
-        var noiseWeights = Engine.TensorMultiply(activeWeights, offDiagonal);
+        var activeWeights = Engine.TensorMultiply(weights, offDiagonal);
 
         // Pre-compute residuals (noise) for each variable using observational data:
         // ε_j = X_j - Σ_{i≠j} W[i,j] * X_i for every sample at once.
-        var residuals = Engine.TensorSubtract(data, Engine.TensorMatMul(data, noiseWeights)).ToMatrix();
+        var residuals = Engine.TensorSubtract(data, Engine.TensorMatMul(data, activeWeights)).ToMatrix();
 
         // Simulate the intervention for all samples together: start from the observational values,
         // force the intervention variable, then propagate forward in topological order.
@@ -646,45 +643,9 @@ public class CausalGraph<T>
             GetIndex(targetVariableName), observationalData);
     }
 
-    /// <summary>
-    /// Fallback for computing interventional distribution when the graph is not a DAG.
-    /// Uses simple linear regression of target on intervention variable.
-    /// </summary>
-    private InterventionalDistribution<T> ComputeInterventionalFallback(
-        int interventionVariable, T interventionValue,
-        int targetVariable, Matrix<T> observationalData)
-    {
-        var data = Tensor<T>.FromMatrix(observationalData);
-        var x = Engine.TensorSliceAxis(data, 1, interventionVariable);
-        var y = Engine.TensorSliceAxis(data, 1, targetVariable);
-
-        // Simple OLS: target = a + b * intervention + noise, with the slope from the centered
-        // moments sum(dx dy) / (sum(dx^2) + 1e-10). Centering first avoids the cancellation of
-        // sum(x^2) - n mean(x)^2 when the intervention variable has a large mean.
-        T mx = Engine.TensorMean(x), my = Engine.TensorMean(y);
-        var dx = Engine.TensorSubtractScalar(x, mx);
-        var dy = Engine.TensorSubtractScalar(y, my);
-        T b = _numOps.Divide(
-            Engine.TensorSum(Engine.TensorMultiply(dx, dy)),
-            _numOps.Add(Engine.TensorSum(Engine.TensorSquare(dx)), _numOps.FromDouble(1e-10)));
-        T a = _numOps.Subtract(my, _numOps.Multiply(b, mx));
-
-        // Generate interventional samples using the regression residuals:
-        // sample = a + b * value + (y - (a + b * x))
-        var yPred = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(x, b), a);
-        var noise = Engine.TensorSubtract(y, yPred);
-        T intervened = _numOps.Add(a, _numOps.Multiply(b, interventionValue));
-        var samples = Engine.TensorAddScalar(noise, intervened).Cast<double>().ToArray();
-
-        return new InterventionalDistribution<T>(
-            interventionVariableIndex: interventionVariable,
-            interventionVariableName: FeatureNames[interventionVariable],
-            interventionValue: interventionValue,
-            targetVariableIndex: targetVariable,
-            targetVariableName: FeatureNames[targetVariable],
-            samples: samples,
-            observationalMean: _numOps.ToDouble(my));
-    }
+    /// <summary>Whether the weights summarize a time-lagged graph instead of relating values of the same time.</summary>
+    [JsonProperty("LaggedSummary")]
+    internal bool IsLaggedSummary { get; set; }
 
     private bool IsZero(T value)
     {
