@@ -1,0 +1,51 @@
+name: CI script tests
+
+# Tests of the scripts behind the PR title check, commitlint and the outdated-run sweep, whenever one of them or its
+# workflow changes. They need no build and take seconds, so they run hosted: this executes the pull request's own code,
+# which for a fork must never reach a self-hosted runner.
+on:
+  pull_request:
+    paths:
+      - 'tools/CommitLint/**'
+      - 'commitlint.config.mjs'
+      - 'tools/TestImpact/Stop-OutdatedRuns.ps1'
+      - '.github/workflows/cancel-outdated-runs.yml'
+      - '.github/workflows/ci-script-tests.yml'
+      - '.github/workflows/commitlint.yml'
+      - '.github/workflows/commitlint-fix.yml'
+      - '.github/workflows/pr-title-lint.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-script-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: CI script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            tools/CommitLint
+            tools/TestImpact
+          persist-credentials: false
+
+      # The image commitlint.yml runs, so the tests use the commitlint version the check does. No network, read-only.
+      - name: Title and commitlint tests
+        run: |
+          docker run --rm --network none --entrypoint node \
+            --volume "$GITHUB_WORKSPACE:/github/workspace:ro" \
+            --workdir /github/workspace \
+            wagoid/commitlint-github-action@sha256:86a04e0a99128551a7555c269d2b675c3c85f61358cf7dd558f6b873b66f561a \
+            --test tools/CommitLint/pr-title.test.mjs tools/CommitLint/lint-pr-commits.test.mjs
+
+      - name: Outdated-run sweep self-test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tools/TestImpact/Stop-OutdatedRuns.ps1 -SelfTest

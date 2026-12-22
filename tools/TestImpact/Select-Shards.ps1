@@ -203,7 +203,7 @@ $script:IndependentToolPaths = @(
 #     order; a listed path with no file is allowed.
 #   - cancel and report helpers: cancel-on-pr-close, cancel-outdated-runs and cancel-superseded-merged-runs only cancel runs;
 #     cancellation-report runs after a cancelled run and explains it. None can make a shard pass or be skipped.
-#   - separate checks with their own jobs and triggers: layer-factory-architecture, recurrent-foundations,
+#   - separate checks with their own jobs and triggers: ci-script-tests, layer-factory-architecture, recurrent-foundations,
 #     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch), and
 #     converter-tests (Python only: the Hugging Face converter's unittest under tools/converters).
 #   - tensors-validation-preflight only checks candidate restore in its own push/dispatch job; it is not called
@@ -218,6 +218,7 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/cancel-outdated-runs.yml',
     '.github/workflows/cancel-superseded-merged-runs.yml',
     '.github/workflows/cancellation-report.yml',
+    '.github/workflows/ci-script-tests.yml',
     '.github/workflows/ci-website.yml',
     '.github/workflows/codacy.yml',
     '.github/workflows/codeql.yml',
