@@ -38,8 +38,8 @@ public class TtsModelOptions : ModelOptions
         DropoutRate = other.DropoutRate;
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
+        _learningRate = other._learningRate;
+        _weightDecay = other._weightDecay;
     }
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
@@ -185,13 +185,41 @@ public class TtsModelOptions : ModelOptions
     /// <summary>Gets or sets ONNX runtime options.</summary>
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
-    /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-4;
+    private double? _learningRate;
+    private double? _weightDecay;
+
+    /// <summary>
+    /// Gets or sets the learning rate a model given no optimizer trains with. A model whose paper states one uses that
+    /// until this is set. Under a warm-up schedule that computes its own rate, such as FastSpeech's, a rate set here is the
+    /// peak at the end of the warm-up.
+    /// </summary>
+    public double LearningRate
+    {
+        get => _learningRate ?? 1e-4;
+        set => _learningRate = value;
+    }
 
     /// <summary>Gets or sets the weight decay.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Tacotron trains with plain Adam and no weight decay (§4); the inherited decay has no part to act on.", ModelType = typeof(Classic.Tacotron<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SpeedySpeech trains with Adam at its default parameters and no weight decay (Vainer and Dusek 2020, section 4.3).", ModelType = typeof(Classic.SpeedySpeech<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("EmotiVoice's released recipe trains with Adam (0.5, 0.9, 1e-9) and no weight decay.", ModelType = typeof(StyleEmotion.EmotiVoice<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("ProDiff trains with Adam (0.9, 0.98, 1e-9) on the rsqrt schedule and no weight decay (Huang et al. 2022, section 4.1).", ModelType = typeof(Classic.ProDiff<>))]
-    public double WeightDecay { get; set; } = 0.01;
+    public double WeightDecay
+    {
+        get => _weightDecay ?? 0.01;
+        set => _weightDecay = value;
+    }
+
+    /// <summary>The learning rate that was set, or null when nobody set one and the paper's applies.</summary>
+    internal double? SetLearningRate => _learningRate;
+
+    /// <summary>The weight decay that was set, or null.</summary>
+    internal double? SetWeightDecay => _weightDecay;
+
+    /// <summary>The Noam schedule that peaks at the learning rate that was set, or null when none was.</summary>
+    internal AiDotNet.LearningRateSchedulers.ILearningRateScheduler? SetNoamSchedule(int warmupSteps)
+        // The schedule peaks at factor / sqrt(dimension x warm-up).
+        => _learningRate is { } peak && peak > 0.0
+            ? new AiDotNet.LearningRateSchedulers.NoamSchedule(HiddenDim, warmupSteps, peak * Math.Sqrt((double)HiddenDim * warmupSteps))
+            : null;
 }

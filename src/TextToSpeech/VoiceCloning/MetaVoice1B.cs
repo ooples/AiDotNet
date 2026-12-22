@@ -67,7 +67,8 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     {
         _options = options ?? new MetaVoice1BOptions(); Options = _options;
         _useNativeMode = true; _usesDefaultOptimizer = optimizer is null; _random = new Random(InitializationSeed());
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.SetLearningRate, weightDecayOverride: _options.SetWeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         ConfigureProperties(); InitializeLayers();
     }

@@ -77,7 +77,8 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 1);
         _useNativeMode = true; ApplyBaseOptions(); InitializePaperModel();
         if (IsCodecStage) EnsureCodecTraining();
-        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+        _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.SetLearningRate, weightDecayOverride: _options.SetWeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
     }
 

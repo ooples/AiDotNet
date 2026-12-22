@@ -96,7 +96,9 @@ public partial class FastSpeech<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMo
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.SetLearningRate, weightDecayOverride: _options.SetWeightDecay,
+                learningRateSchedulerOverride: _options.SetNoamSchedule(warmupSteps: 4000))
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.SampleRate = _options.SampleRate;
         base.MelChannels = _options.MelChannels;

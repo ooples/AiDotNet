@@ -103,7 +103,11 @@ public partial class OpenVoice<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceClon
         _options = options ?? new OpenVoiceOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay,
+            });
         _usesDefaultOptimizer = optimizer is null;
         base.SampleRate = _options.SampleRate;
         base.MelChannels = _options.MelChannels;
