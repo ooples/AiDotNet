@@ -189,6 +189,10 @@ public class CrossValidationResult<T, TInput, TOutput>
         }
     }
 
+    /// <summary>A copy with the statistics of every fold but without the values and row numbers of its data.</summary>
+    internal CrossValidationResult<T, TInput, TOutput> WithoutRows()
+        => new(FoldResults.Select(fold => fold.WithoutRows()).ToList(), TotalTime);
+
     /// <summary>
     /// Combines feature importance scores from all folds and calculates statistics.
     /// </summary>

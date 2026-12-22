@@ -5,9 +5,14 @@ namespace AiDotNet.Models.Options;
 /// </summary>
 /// <remarks>
 /// <para>
-/// By default a saved model holds only what prediction needs: the trained model, the preprocessing and postprocessing
-/// fitted with it, the selected feature indices and the model's metadata. The rows it was trained and evaluated on are
-/// left out, and its size follows the model rather than the dataset.
+/// By default a saved model holds the trained model, the preprocessing and postprocessing fitted with it, the selected
+/// feature indices, the model's metadata and the statistics of its training run. The rows it was trained and evaluated
+/// on, and everything with one value per row, are left out, and its size follows the model rather than the dataset.
+/// </para>
+/// <para>
+/// <b>Statistics can reveal single values.</b> The smallest and largest value, the median, the quartiles and the
+/// largest error are values of single rows, and with few rows most statistics come close to that. If even those are
+/// confidential, do not share the file.
 /// </para>
 /// <para>
 /// <b>Time-series models are the exception.</b> A forecasting model predicts by continuing the series it was fitted
@@ -42,15 +47,19 @@ public class ModelSaveOptions : ModelOptions
     }
 
     /// <summary>
-    /// Gets or sets whether the file also holds the training, validation and test rows with the predictions, error
-    /// lists and statistics computed from them, the selected feature columns, and the per-fold cross-validation
-    /// results.
+    /// Gets or sets whether the file also holds the training, validation and test rows and everything with one value
+    /// per row: the predictions, the residuals, the selected feature columns, and the values and row numbers of the
+    /// cross-validation folds.
     /// </summary>
-    /// <value><c>true</c> to include them; <c>false</c> (the default) for a prediction-only file.</value>
+    /// <value><c>true</c> to include them; <c>false</c> (the default) for a file without them.</value>
     /// <remarks>
     /// <para>
     /// Anyone who can read the file can read those rows. Turn this on only for files that stay where the data is
     /// allowed to be.
+    /// </para>
+    /// <para>
+    /// In a result loaded from a file without them, reading one of these values throws an
+    /// <see cref="InvalidOperationException"/> that names this setting. The statistics are available either way.
     /// </para>
     /// <para><b>For Beginners:</b> Leave this off to share or deploy a model. Turn it on when you want to reopen a
     /// training run later and look at exactly what it was trained and tested on.</para>

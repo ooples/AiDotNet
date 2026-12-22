@@ -372,7 +372,9 @@ public partial class BasicStats<T>
         InterquartileRange = _numOps.Zero;
         MAD = _numOps.Zero;
 
-        _deferredValues = inputs.Values;
+        // Without values there is nothing to compute later, and a computation would overwrite statistics that were
+        // restored from a file.
+        _deferredValues = inputs.Values is { Length: > 0 } ? inputs.Values : null;
     }
 
     [AiDotNet.Attributes.TrainableParameter]

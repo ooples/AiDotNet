@@ -6056,6 +6056,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy._clusteringScores = _clusteringScores;
         return copy;
     }
 
@@ -6085,7 +6086,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <remarks>
     /// <para>
     /// This method serializes the AiModelResult object: the model, what prediction needs of the optimization results
-    /// (not the training rows or the diagnostics computed from them; see <see cref="Serialize(ModelSaveOptions?)"/>),
+    /// (not the training rows or anything with one value per row; see <see cref="Serialize(ModelSaveOptions?)"/>),
     /// normalization information, and metadata. The model is serialized using its own Serialize() method, 
     /// ensuring that model-specific serialization logic is properly applied. The other components are 
     /// serialized using JSON. This approach ensures that each component of the AiModelResult is 
@@ -6113,11 +6114,16 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// <returns>A byte array containing the serialized model.</returns>
     /// <remarks>
     /// <para>
-    /// By default the bytes hold only what prediction needs. The training, validation and test rows, the predictions,
-    /// error lists and statistics computed from them, the selected feature columns and the per-fold cross-validation
-    /// results are left out: a model trained on private data would otherwise carry every training row to whoever
-    /// receives the file, and the file would grow with the dataset instead of with the model.
-    /// <see cref="ModelSaveOptions.IncludeTrainingData"/> puts them back for debugging.
+    /// By default the bytes hold the model and the statistics of its training run. The training, validation and test
+    /// rows and everything with one value per row (predictions, residuals, selected feature columns, the values and
+    /// row numbers of the cross-validation folds) are left out: a model trained on private data would otherwise carry
+    /// every training row to whoever receives the file, and the file would grow with the dataset instead of with the
+    /// model. <see cref="ModelSaveOptions.IncludeTrainingData"/> puts them back. Reading a value that was left out
+    /// after loading throws an error that names this setting.
+    /// </para>
+    /// <para>
+    /// The statistics include the smallest and largest value, the median, the quartiles and the largest error, which
+    /// are values of single rows. See <see cref="ModelSaveOptions"/>.
     /// </para>
     /// <para>
     /// One exception is inherent to the model: a time-series model forecasts by continuing the series it was fitted
@@ -6175,7 +6181,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 ContractResolver = new AiModelResultContractResolver()
             };
 
-            // Prediction-only by default: the JSON is written from a view of this result that holds no data rows.
+            // The scores of a clustering need the rows, so they are computed before the view without rows replaces them.
+            if (Model is AiDotNet.Clustering.Interfaces.IClustering<T>)
+            {
+                _ = Evaluation;
+            }
+
+            // Without the training data by default: the JSON is written from a view of this result that holds no rows.
             // The view is swapped in for the write only; the finally below puts the full results back.
             if (!includeTrainingData)
             {
@@ -6191,7 +6203,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                         keepForecastTarget: forecasts && !multivariate);
                 }
 
-                CrossValidationResult = null;
+                CrossValidationResult = fullCrossValidationResult?.WithoutRows();
             }
 
             // Serialize the object to JSON bytes
@@ -6274,6 +6286,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (deserializedObject != null)
             {
                 OptimizationResult = deserializedObject.OptimizationResult;
+                _cachedEvaluation = null;
+                _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
                 ModelMetaData = deserializedObject.ModelMetaData;
                 BiasDetector = deserializedObject.BiasDetector;
