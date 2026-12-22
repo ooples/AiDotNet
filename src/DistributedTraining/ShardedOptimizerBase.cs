@@ -279,6 +279,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (gradients.Length != totalParams)
             throw new InvalidOperationException(
                 $"ZeRO: gradient length {gradients.Length} does not match parameter count {totalParams}.");
+        var gradientRuns = AgreeOnGradientPresence(model);
 
         // 2. Reduce across ranks; select this rank's gradient shard. CpuOffloadGradients must make the
         //    buffer that is actually COMMUNICATED CPU-resident, so offload BEFORE the collective.
@@ -314,6 +315,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (updatedShard.Length != shardSize)
             throw new InvalidOperationException(
                 $"ZeRO: wrapped optimizer returned an updated shard of length {updatedShard.Length}, expected {shardSize}.");
+        KeepParametersWithoutGradient(gradientRuns, myParamShard, updatedShard, myStart);
 
         // 4. AllGather the shards -> full (padded) params -> trim padding -> write back.
         var gathered = worldSize > 1
@@ -396,6 +398,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (gradients.Length != originalParams.Length)
             throw new InvalidOperationException(
                 $"Data-parallel: gradient length {gradients.Length} does not match parameter count {originalParams.Length}.");
+        var gradientRuns = AgreeOnGradientPresence(model);
 
         // Optional per-rank transform on the communicated buffer (e.g. gradient compression).
         if (transformGradientBeforeReduce is not null)
@@ -418,6 +421,8 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         {
             updated = gradOpt.ApplyGradients(originalParams, gradients, model);
         }
+
+        KeepParametersWithoutGradient(gradientRuns, originalParams, updated);
 
         OffloadParamsToCpu(updated);
         return new OptimizationResult<T, TInput, TOutput> { BestSolution = updated };

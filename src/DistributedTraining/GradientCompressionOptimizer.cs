@@ -153,6 +153,8 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
             if (localGradients == null || localGradients.Length == 0)
                 return new OptimizationResult<T, TInput, TOutput> { BestSolution = model };
 
+            var gradientRuns = AgreeOnGradientPresence(model);
+
             // Compress the gradient — this is the buffer that is actually communicated.
             var compressedGradients = CompressGradients(localGradients);
 
@@ -174,6 +176,8 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
             {
                 updated = gradientOptimizer.ApplyGradients(originalParams, averagedGradients, model);
             }
+
+            KeepParametersWithoutGradient(gradientRuns, originalParams, updated);
 
             OffloadParamsToCpu(updated);
             return new OptimizationResult<T, TInput, TOutput> { BestSolution = updated };
