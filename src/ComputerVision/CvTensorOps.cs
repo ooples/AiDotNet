@@ -208,6 +208,84 @@ internal static class CvTensorOps<T>
             ? x
             : Interpolate(x, HalfPixelTaps(x.Shape[3], targetW), HalfPixelTaps(x.Shape[2], targetH));
 
+    /// <summary>
+    /// Resizes images as OpenCV's <c>cv2.resize(INTER_LINEAR)</c> resizes the 8-bit images detectors are published with:
+    /// in 11-bit fixed point, so every result is a whole pixel value. An image that holds anything else than whole values
+    /// from 0 to 255 has no 8-bit form and is interpolated exactly by <see cref="ResizeBilinearHalfPixel"/>.
+    /// </summary>
+    public static Tensor<T> ResizePixels(Tensor<T> image, int targetH, int targetW)
+    {
+        int srcH = image.Shape[2], srcW = image.Shape[3];
+        if (srcH == targetH && srcW == targetW) return image;
+
+        var values = image.Contiguous().Cast<double>().ToArray();
+        var pixels = new int[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            double value = values[i];
+            if (!(value >= 0 && value <= 255) || value != Math.Floor(value)) return ResizeBilinearHalfPixel(image, targetH, targetW);
+            pixels[i] = (int)value;
+        }
+
+        int planes = image.Shape[0] * image.Shape[1];
+        var result = new double[planes * targetH * targetW];
+        // OpenCV averages whole 2x2 blocks when both sides halve exactly.
+        bool halves = srcH == 2 * targetH && srcW == 2 * targetW;
+        var (left, right, leftWeight, rightWeight) = FixedPointTaps(srcW, targetW, zeroAtEdges: true);
+        var (upper, lower, upperWeight, lowerWeight) = FixedPointTaps(srcH, targetH, zeroAtEdges: false);
+        System.Threading.Tasks.Parallel.For(0, planes, plane =>
+        {
+            int source = plane * srcH * srcW, destination = plane * targetH * targetW;
+            for (int y = 0; y < targetH; y++)
+            {
+                int row0 = source + ((halves ? 2 * y : upper[y]) * srcW), row1 = source + ((halves ? (2 * y) + 1 : lower[y]) * srcW);
+                for (int x = 0; x < targetW; x++)
+                {
+                    int value;
+                    if (halves)
+                    {
+                        int column = 2 * x;
+                        value = (pixels[row0 + column] + pixels[row0 + column + 1] + pixels[row1 + column] + pixels[row1 + column + 1] + 2) >> 2;
+                    }
+                    else
+                    {
+                        int top = (pixels[row0 + left[x]] * leftWeight[x]) + (pixels[row0 + right[x]] * rightWeight[x]);
+                        int bottom = (pixels[row1 + left[x]] * leftWeight[x]) + (pixels[row1 + right[x]] * rightWeight[x]);
+                        value = (((upperWeight[y] * (top >> 4)) >> 16) + ((lowerWeight[y] * (bottom >> 4)) >> 16) + 2) >> 2;
+                    }
+                    result[destination + (y * targetW) + x] = value;
+                }
+            }
+        });
+        return new Tensor<double>(result, new[] { image.Shape[0], image.Shape[1], targetH, targetW }).Cast<T>();
+    }
+
+    /// <summary>
+    /// OpenCV's bilinear source pixels and their weights in 1/2048, computed in single precision as it does. Across a row
+    /// it moves all the weight to the edge pixel; down a column it repeats the edge row instead.
+    /// </summary>
+    private static (int[] Lo, int[] Hi, int[] WeightLo, int[] WeightHi) FixedPointTaps(int src, int dst, bool zeroAtEdges)
+    {
+        const float One = 2048f;
+        var lo = new int[dst];
+        var hi = new int[dst];
+        var weightLo = new int[dst];
+        var weightHi = new int[dst];
+        double scale = 1.0 / ((double)dst / src);
+        for (int i = 0; i < dst; i++)
+        {
+            float position = (float)(((i + 0.5) * scale) - 0.5);
+            int first = (int)Math.Floor(position);
+            float fraction = (float)(position - first);
+            if (zeroAtEdges && (first < 0 || first >= src - 1)) fraction = 0f;
+            lo[i] = Math.Min(Math.Max(first, 0), src - 1);
+            hi[i] = Math.Min(Math.Max(first + 1, 0), src - 1);
+            weightLo[i] = (int)Math.Round((float)((float)(1f - fraction) * One));
+            weightHi[i] = (int)Math.Round((float)(fraction * One));
+        }
+        return (lo, hi, weightLo, weightHi);
+    }
+
     /// <summary>Surrounds an NCHW tensor with a constant border.</summary>
     public static Tensor<T> PadConstant(Tensor<T> x, int top, int bottom, int left, int right, double value)
     {

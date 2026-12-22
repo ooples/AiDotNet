@@ -45,21 +45,12 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     private readonly AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T> _detectionLoss;
 
     /// <summary>
-    /// The paper's optimizer (Wang et al. 2024; the reference hyp.scratch-high.yaml and train_dual.py):
-    /// SGD with momentum 0.937 at initial learning rate 0.01 and gradient norm clipping at 10.0.
-    /// Its weight decay (0.0005) is not applied.
+    /// The published recipe (ultralytics default.yaml, YOLOv9's hyp.scratch-high.yaml, YOLOv10's appendix): Nesterov SGD at
+    /// learning rate 0.01 with momentum 0.937, weight decay 0.0005 on the convolution kernels only and the gradient norm
+    /// clipped at 10. The warm-up and the decay over epochs belong to a training schedule and are not applied to single steps.
     /// </summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => new AiDotNet.Optimizers.MomentumOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.MomentumOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = 0.01,
-                InitialMomentum = 0.937,
-                UseAdaptiveMomentum = false,
-                UseAdaptiveLearningRate = false,
-                EnableGradientClipping = true,
-                MaxGradientNorm = 10.0,
-            });
+        => new ReferenceSgdOptimizer<T>(this, 0.01, 0.937, 0.0005, nesterov: true, decayKernelsOnly: true, maxGradientNorm: 10.0);
     private readonly YOLOv8Head<T> _head;
     private readonly YOLOv8Head<T> _auxHead; // PGI's auxiliary head: trained jointly, dropped at inference.
     private readonly int[] _strides;

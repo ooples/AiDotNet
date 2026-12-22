@@ -45,11 +45,12 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     private readonly AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T> _detectionLoss;
 
     /// <summary>
-    /// The reference optimizer (Ultralytics default.yaml, shared with YOLOv8): SGD with momentum 0.937 at lr0 0.01.
-    /// Its Nesterov variant and weight decay (0.0005) are not applied.
+    /// The published recipe (ultralytics default.yaml, YOLOv9's hyp.scratch-high.yaml, YOLOv10's appendix): Nesterov SGD at
+    /// learning rate 0.01 with momentum 0.937, weight decay 0.0005 on the convolution kernels only and the gradient norm
+    /// clipped at 10. The warm-up and the decay over epochs belong to a training schedule and are not applied to single steps.
     /// </summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperSgdMomentum(0.01, 0.937);
+        => new ReferenceSgdOptimizer<T>(this, 0.01, 0.937, 0.0005, nesterov: true, decayKernelsOnly: true, maxGradientNorm: 10.0);
     private readonly YOLOv8Head<T> _head;
     private readonly int[] _strides;
 

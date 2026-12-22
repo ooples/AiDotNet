@@ -42,6 +42,9 @@ internal readonly struct DetectionImageTransform
 
     private readonly int _imageHeight, _imageWidth;
 
+    // ultralytics resizes 8-bit images with OpenCV; torchvision interpolates floating-point ones.
+    private readonly bool _wholePixels;
+
     /// <summary>The image's size after the resize, before padding.</summary>
     internal int ResizedHeight { get; }
 
@@ -54,8 +57,9 @@ internal readonly struct DetectionImageTransform
     internal int Right { get; }
 
     private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
-        int top, int bottom, int left, int right)
+        int top, int bottom, int left, int right, bool wholePixels = true)
     {
+        _wholePixels = wholePixels;
         (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
         (ResizedHeight, ResizedWidth) = (resizedHeight, resizedWidth);
         (Top, Bottom, Left, Right) = (top, bottom, left, right);
@@ -78,7 +82,7 @@ internal readonly struct DetectionImageTransform
             int scaledHeight = Math.Max((int)Math.Floor(imageHeight * scale), 1);
             int scaledWidth = Math.Max((int)Math.Floor(imageWidth * scale), 1);
             return new DetectionImageTransform(imageHeight, imageWidth, scaledHeight, scaledWidth,
-                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth);
+                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth, wholePixels: false);
         }
 
         inputHeight = RoundUp(inputHeight);
@@ -110,7 +114,9 @@ internal readonly struct DetectionImageTransform
 
     /// <summary>Resizes and pads a <c>[B, C, H, W]</c> image with values in 0..255.</summary>
     internal Tensor<T> Apply<T>(Tensor<T> image, double paddingValue)
-        => CvTensorOps<T>.PadConstant(CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
+        => CvTensorOps<T>.PadConstant(_wholePixels
+                ? CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth)
+                : CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
             Top, Bottom, Left, Right, paddingValue);
 
     /// <summary>Maps a box from network-input pixels to the image and clips it (ultralytics <c>scale_boxes</c>).</summary>
