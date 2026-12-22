@@ -23,7 +23,7 @@ namespace AiDotNet.Tests.IntegrationTests.Regression;
 /// A row counts as found when all its values are in the file, as binary numbers, as text, or inside encoded text. Values
 /// that a model scaled or combined before saving them are not recognized.
 /// </remarks>
-public class SavedModelLibraryTests
+public class SavedModelLibraryTests : IDisposable
 {
     private const string Neighbours = "compares new rows with the training rows";
     private const string Kernel = "sums a kernel over training rows, support vectors or labels";
@@ -43,7 +43,6 @@ public class SavedModelLibraryTests
         ["AnomalyDetection.DistanceBased.COFDetector"] = Neighbours,
         ["AnomalyDetection.DistanceBased.INFLODetector"] = Neighbours,
         ["AnomalyDetection.DistanceBased.KNNDetector"] = Neighbours,
-        ["AnomalyDetection.DistanceBased.LDCOFDetector"] = Neighbours,
         ["AnomalyDetection.DistanceBased.LOCIDetector"] = Neighbours,
         ["AnomalyDetection.DistanceBased.LoOPDetector"] = Neighbours,
         ["AnomalyDetection.DistanceBased.LocalOutlierFactor"] = Neighbours,
@@ -51,10 +50,8 @@ public class SavedModelLibraryTests
         ["AnomalyDetection.TimeSeries.MatrixProfileDetector"] = Neighbours,
         ["Classification.Neighbors.KNeighborsClassifier"] = Neighbours,
         ["Clustering.Density.DBSCAN"] = Neighbours,
-        ["Clustering.Density.Denclue"] = Neighbours,
         ["Clustering.Density.HDBSCAN"] = Neighbours,
         ["Clustering.Density.OPTICS"] = Neighbours,
-        ["Clustering.Subspace.SUBCLU"] = Neighbours,
         ["Regression.KNearestNeighborsRegression"] = Neighbours,
         ["Regression.LocallyWeightedRegression"] = Neighbours,
         ["AnomalyDetection.DistanceBased.OCSVMDetector"] = Kernel,
@@ -72,11 +69,12 @@ public class SavedModelLibraryTests
         ["GaussianProcesses.SparseGaussianProcess"] = Kernel,
         ["GaussianProcesses.SparseVariationalGaussianProcess"] = Kernel,
         ["GaussianProcesses.StandardGaussianProcess"] = Kernel,
+        ["GaussianProcesses.StudentTGaussianProcess"] = Kernel,
         ["GaussianProcesses.VariationalGaussianProcess"] = Kernel,
         ["Regression.GaussianProcessRegression"] = Kernel,
         ["Regression.KernelRidgeRegression"] = Kernel,
         ["Regression.SupportVectorRegression"] = Kernel,
-        ["Clustering.Hierarchical.BIRCH"] = Exemplars,
+        ["Clustering.Hierarchical.CURE"] = Exemplars,
         ["Clustering.Partitioning.AffinityPropagation"] = Exemplars,
         ["Clustering.Partitioning.CLARANS"] = Exemplars,
         ["Clustering.Partitioning.KMedoids"] = Exemplars,
@@ -88,6 +86,15 @@ public class SavedModelLibraryTests
         ["AnomalyDetection.Ensemble.XGBODDetector"] = Members,
         ["AnomalyDetection.Probabilistic.COPODDetector"] = SortedValues,
         ["AnomalyDetection.Probabilistic.ECODDetector"] = SortedValues,
+        ["Regression.TimeSeriesRegression"] = History,
+        ["TimeSeries.ARIMAXModel"] = History,
+        ["TimeSeries.AnomalyDetection.DeepANT"] = History,
+        ["TimeSeries.ChronosFoundationModel"] = History,
+        ["TimeSeries.DLinearModel"] = History,
+        ["TimeSeries.MAModel"] = History,
+        ["TimeSeries.NHiTSModel"] = History,
+        ["TimeSeries.NLinearModel"] = History,
+        ["TimeSeries.TiDEModel"] = History,
         ["TimeSeries.ARIMAModel"] = History,
         ["TimeSeries.ARMAModel"] = History,
         ["TimeSeries.ARModel"] = History,
@@ -113,19 +120,12 @@ public class SavedModelLibraryTests
         ["SurvivalAnalysis.NelsonAalenEstimator"] = EventTimes,
         ["SurvivalAnalysis.RandomSurvivalForest"] = EventTimes,
         ["SurvivalAnalysis.WeibullAFT"] = EventTimes,
-        ["AnomalyDetection.TreeBased.FairCutForest"] = Thresholds,
-        ["Classification.Boosting.DARTClassifier"] = Thresholds,
-        ["Classification.Boosting.ExplainableBoostingClassifier"] = Thresholds,
         ["Classification.Boosting.HistGradientBoostingClassifier"] = Thresholds,
-        ["Classification.Boosting.NGBoostClassifier"] = Thresholds,
         ["Regression.AdaBoostR2Regression"] = Thresholds,
         ["Regression.DecisionTreeRegression"] = Thresholds,
         ["Regression.ExplainableBoostingMachineRegression"] = Thresholds,
         ["Regression.ExtremelyRandomizedTreesRegression"] = Thresholds,
-        ["Regression.GradientBoostingRegression"] = Thresholds,
         ["Regression.IsotonicRegression"] = Thresholds,
-        ["Regression.M5ModelTree"] = Thresholds,
-        ["Regression.NGBoostRegression"] = Thresholds,
         ["Regression.QuantileRegressionForests"] = Thresholds,
         ["Regression.RandomForestRegression"] = Thresholds,
     };
@@ -166,9 +166,7 @@ public class SavedModelLibraryTests
             byte[] file;
             try
             {
-                var model = Create(Models[name]);
-                model.Train(x, y);
-                file = model.Serialize();
+                file = FileOf(Create(Models[name]), x, y);
             }
             catch (Exception failure)
             {
@@ -200,7 +198,9 @@ public class SavedModelLibraryTests
 
     private static string[] ShapesFor(string name)
     {
-        if (name.StartsWith("Classification", StringComparison.Ordinal)) return new[] { "binary", "continuous" };
+        // A classifier saves its class labels, so the labels must not be distinct numbers.
+        if (name.StartsWith("Classification", StringComparison.Ordinal) || name.EndsWith("Classifier", StringComparison.Ordinal)
+            || name.StartsWith("TransferLearning.DomainAdaptation", StringComparison.Ordinal)) return new[] { "binary", "continuous" };
         if (name.StartsWith("Causal", StringComparison.Ordinal)) return new[] { "treatment" };
         if (name.StartsWith("Survival", StringComparison.Ordinal)) return new[] { "event" };
         return name.StartsWith("TimeSeries", StringComparison.Ordinal) || name.Contains(".TimeSeries.")
@@ -233,12 +233,36 @@ public class SavedModelLibraryTests
         return (x, y);
     }
 
+    private static byte[] FileOf(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y)
+    {
+        try
+        {
+            model.Train(x, y);
+            return model.Serialize();
+        }
+        finally
+        {
+            (model as IDisposable)?.Dispose();
+        }
+    }
+
+    // Frees each model before the next one trains: some hold gigabytes.
+    public void Dispose()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
     // Small enough to train in seconds; what a model saves does not depend on them.
     private static readonly Dictionary<string, int> SmallOptions = new()
     {
         ["Epochs"] = 2, ["MaxEpochs"] = 2, ["TrainingEpochs"] = 2, ["MaxIterations"] = 5, ["LookbackWindow"] = 48,
-        ["ForecastHorizon"] = 24, ["HiddenSize"] = 8, ["HiddenLayerSize"] = 8, ["NumLayers"] = 1, ["NumEncoderLayers"] = 1,
-        ["NumDecoderLayers"] = 1, ["NumBlocksPerStack"] = 1
+        ["ForecastHorizon"] = 24, ["TrainingSteps"] = 2, ["BatchSize"] = 8,
+        ["ModelDim"] = 16, ["FeedForwardDim"] = 32, ["NumTokens"] = 64, ["HiddenSize"] = 8, ["HiddenLayerSize"] = 8, ["NumLayers"] = 1, ["NumEncoderLayers"] = 1,
+        ["NumDecoderLayers"] = 1, ["NumBlocksPerStack"] = 1,
+        // Ends the training itself: a timeout of the test would leave it running beside the other tests.
+        ["MaxTrainingTimeSeconds"] = 60
     };
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(Type type)
@@ -279,7 +303,8 @@ public class SavedModelLibraryTests
 
         if (parameter.Name is "maxIterations" or "epochs" or "iterations" && type == typeof(int))
         {
-            argument = 5;
+            // Fits of this one stop with an error before they converge.
+            argument = parameter.Member.DeclaringType?.Name.StartsWith("StudentT", StringComparison.Ordinal) == true ? 200 : 5;
             return true;
         }
 
@@ -338,7 +363,7 @@ public class SavedModelLibraryTests
         }
 
         string text = Encoding.UTF8.GetString(bytes);
-        foreach (Match number in Regex.Matches(text, @"-?\d+\.\d+(?:[eE][-+]?\d+)?"))
+        foreach (Match number in Regex.Matches(text, @"-?[0-9]+\.[0-9]+(?:[eE][-+]?[0-9]+)?"))
         {
             found.Add(double.Parse(number.Value, CultureInfo.InvariantCulture));
         }

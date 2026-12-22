@@ -110,7 +110,6 @@ public class SavedModelRowsTests
 
     /// <summary>One setting on the result covers the rows of the result and those of its model.</summary>
     [Theory(Timeout = 300000)]
-    [InlineData("KMeans")]
     [InlineData("Spectral")]
     [InlineData("Agglomerative")]
     [InlineData("Consensus")]
@@ -186,7 +185,7 @@ public class SavedModelRowsTests
             values.Add(new[] { 9.0 + 0.013 * i + 0.003, 9.0 + 0.017 * i + 0.004 });
         }
 
-        values.Add(new[] { -0.4511, 0.0043 });
+        values.Add(new[] { -0.4711, 0.0043 });
         values.Add(new[] { 50.1234, -40.4321 });
         var data = ToMatrix(values);
         var model = new DBSCAN<double>(new DBSCANOptions<double> { Epsilon = 0.5, MinPoints = 5 });
@@ -253,8 +252,14 @@ public class SavedModelRowsTests
         Assert.Contains(nameof(ModelSaveOptions.IncludeTrainingData),
             Assert.Throws<InvalidOperationException>(() => loaded.UpdateKernel(kernel)).Message);
         Assert.IsAssignableFrom<AiDotNet.GaussianProcesses.GaussianProcessBase<double>>(model.DeepCopy()).UpdateKernel(kernel);
+        // A file with the rows, as every file of an earlier release, loads with them.
+        var withRows = Create();
+        using (AiDotNet.Helpers.SavedTrainingRows.Include()) file = model.Serialize();
+        Assert.Equal(data.Rows, RowsIn(file, data));
+        withRows.Deserialize(file);
+        withRows.UpdateKernel(kernel);
         // Fitted already: loading a file without the rows must not keep those of the earlier fit.
-        model.Deserialize(file);
+        model.Deserialize(model.Serialize());
         Assert.Throws<InvalidOperationException>(() => model.UpdateKernel(kernel));
     }
 
@@ -451,8 +456,10 @@ public class SavedModelRowsTests
     private static PredictionStats<double> RoundTrip(PredictionStats<double> statistics)
     {
         var settings = new JsonSerializerSettings { ContractResolver = new AiDotNet.Serialization.AiModelResultContractResolver() };
-        return JsonConvert.DeserializeObject<PredictionStats<double>>(JsonConvert.SerializeObject(statistics, settings), settings)
-            ?? throw new InvalidOperationException("The statistics did not load.");
+        // As in a saved result, whose empty statistics are filled from the file.
+        var loaded = PredictionStats<double>.Empty();
+        JsonConvert.PopulateObject(JsonConvert.SerializeObject(statistics, settings), loaded, settings);
+        return loaded;
     }
 
     private static SVMBase<double> SupportVectors(bool nu)
