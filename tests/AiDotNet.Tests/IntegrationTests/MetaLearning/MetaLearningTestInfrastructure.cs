@@ -292,11 +292,6 @@ internal sealed class ResetTrackingOptimizer : IGradientBasedOptimizer<double, M
         return parameters;
     }
 
-    public Vector<double> ReverseUpdate(Vector<double> updatedParameters, Vector<double> appliedGradients)
-    {
-        return updatedParameters;
-    }
-
     public byte[] Serialize()
     {
         return Array.Empty<byte>();

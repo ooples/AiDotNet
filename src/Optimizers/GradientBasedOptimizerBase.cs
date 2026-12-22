@@ -1869,48 +1869,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     public virtual Vector<T> LastComputedGradients => _lastComputedGradients;
 
     /// <summary>
-    /// Reverses a gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This base implementation uses the vanilla SGD reversal formula:
-    /// params_old = params_new + learning_rate * gradients
-    /// </para>
-    /// <para>
-    /// <b>For Adaptive Optimizers (Adam, RMSprop, etc.):</b>
-    /// This method should be overridden to account for optimizer-specific state.
-    /// The base implementation is only accurate for vanilla SGD.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where the parameters were before
-    /// a gradient update was applied. Think of it like rewinding a step you took.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Estimated original parameters</returns>
-    public virtual Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // Use current learning rate (may differ from initial due to decay/scheduling)
-        var lr = NumOps.FromDouble(_currentLearningRate);
-
-        // Reverse the SGD update using vectorized operations: params_old = params_new + lr * gradients
-        var lrTimesGradients = (Vector<T>)Engine.Multiply(appliedGradients, lr);
-        return (Vector<T>)Engine.Add(updatedParameters, lrTimesGradients);
-    }
-
-    /// <summary>
     /// Enables mixed-precision training for this optimizer.
     /// </summary>
     /// <param name="config">Configuration for mixed-precision training (optional, uses defaults if null).</param>

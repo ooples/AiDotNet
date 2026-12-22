@@ -528,26 +528,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Reverses a LARS gradient update to recover original parameters.
-    /// </summary>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (_previousVelocity == null || _previousT == 0)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // LARS reverse is approximate due to layer-wise scaling complexity
-        // Use the stored velocity for reversal
-        return (Vector<T>)Engine.Add(updatedParameters, _previousVelocity);
-    }
-
-    /// <summary>
     /// Resets the optimizer's internal state.
     /// </summary>
     public override void Reset()

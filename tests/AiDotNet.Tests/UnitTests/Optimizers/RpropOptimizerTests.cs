@@ -288,29 +288,23 @@ public class RpropOptimizerTests
     }
 
     /// <summary>
-    /// The move is -sign(g_effective)*Delta and the optimizer holds both terms afterwards, so the inverse is
-    /// exact — including on weights that reversed and therefore did not move at all.
+    /// A weight whose gradient changed sign waits for one step; the others keep moving.
     /// </summary>
     [Fact]
-    public void ReverseUpdateExactlyInvertsTheStep_IncludingWeightsThatDidNotMove()
+    public void AWeightWhoseGradientReversed_DoesNotMoveThatStep()
     {
         var optimizer = CreateOptimizer();
         var start = new Vector<double>(new[] { 1.0, -2.0, 0.5 });
 
         // Prime the stored gradient so the second step reverses on element 1 only.
-        var primed = optimizer.UpdateParameters(start, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
+        var primed = optimizer.StepJoined(start, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
 
         var gradient = new Vector<double>(new[] { 1.0, -1.0, 1.0 });
-        var updated = optimizer.UpdateParameters(primed, gradient);
-        var restored = optimizer.ReverseUpdate(updated, gradient);
+        var updated = optimizer.StepJoined(primed, gradient);
 
-        for (int i = 0; i < primed.Length; i++)
-        {
-            Assert.Equal(primed[i], restored[i], 12);
-        }
-
-        // Element 1 must genuinely have been the no-move case, or this test proves less than it looks.
         Assert.Equal(primed[1], updated[1], 12);
+        Assert.NotEqual(primed[0], updated[0]);
+        Assert.NotEqual(primed[2], updated[2]);
     }
 
     /// <summary>

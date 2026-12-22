@@ -283,34 +283,6 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         Assert.Equal(resultVec[3], resultMat[1, 1], StrictTol);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task Adam_ReverseUpdate_RecoverOriginal()
-    {
-        // Forward then reverse should approximately recover original parameters
-        var options = new AdamOptimizerOptions<double, Matrix<double>, Vector<double>>
-        {
-            InitialLearningRate = 0.001,
-            Beta1 = 0.9,
-            Beta2 = 0.999,
-            Epsilon = 1e-8,
-            UseAdaptiveBetas = false
-        };
-        var optimizer = new AdamOptimizer<double, Matrix<double>, Vector<double>>(null, options);
-
-        var original = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
-        var gradient = new Vector<double>(new double[] { 0.5, -0.3, 0.1 });
-
-        var updated = optimizer.UpdateParameters(original, gradient);
-        var recovered = optimizer.ReverseUpdate(updated, gradient);
-
-        // ReverseUpdate uses vector-vector Engine operations which may differ
-        // slightly from forward's scalar-vector operations. Use relaxed tolerance.
-        for (int i = 0; i < original.Length; i++)
-        {
-            Assert.Equal(original[i], recovered[i], 1e-3);
-        }
-    }
-
     #endregion
 
     #region AdamW Update Rule Tests

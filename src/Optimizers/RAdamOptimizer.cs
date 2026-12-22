@@ -245,8 +245,7 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <param name="rt">The rectification factor r_t; meaningless (and unused) when not rectified.</param>
     /// <remarks>
     /// <para>
-    /// Shared by the flat-vector path, the tape path and <see cref="ReverseUpdate"/> so all three agree on when
-    /// the adaptive term switches on. These are the rho_inf / rho_t / r_t lines of Algorithm 2 and depend only
+    /// Decides when the adaptive term switches on. These are the rho_inf / rho_t / r_t lines of Algorithm 2 and depend only
     /// on beta2 and the step count -- never on the parameters -- so they are computed once per step, not per
     /// element.
     /// </para>
@@ -409,67 +408,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             Engine.TensorSubtractInPlace(param, update);
         }
-    }
-
-    /// <summary>
-    /// Reverses a RAdam gradient update to recover the parameters from before the step.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after the RAdam update.</param>
-    /// <param name="appliedGradients">The gradients that were applied.</param>
-    /// <returns>The parameters as they were before the update.</returns>
-    /// <remarks>
-    /// <para>
-    /// Recomputes the update from the optimizer's post-step state (_m, _v, _t), so it must be called immediately
-    /// after <see cref="UpdateParameters"/> while that state still corresponds to the step being reversed. Both
-    /// RAdam branches are reproduced -- reversing an un-rectified step with the rectified formula would be wrong
-    /// by the whole adaptive factor.
-    /// </para>
-    /// <para><b>For Beginners:</b> This works out where the parameters were before the last step, by rebuilding
-    /// exactly the step that was taken and adding it back on.</para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _v == null || _m.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "RAdam optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-
-        ComputeRectification(_t, out bool rectified, out double rt);
-
-        Vector<T> update;
-        if (rectified)
-        {
-            T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-            var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-            var denominator = (Vector<T>)Engine.Add(
-                Engine.Sqrt(vHat),
-                Vector<T>.CreateDefault(vHat.Length, NumOps.FromDouble(_options.Epsilon)));
-
-            var scaledLr = NumOps.Multiply(CurrentLearningRate, NumOps.FromDouble(rt));
-            update = (Vector<T>)Engine.Divide(Engine.Multiply(mHat, scaledLr), denominator);
-        }
-        else
-        {
-            update = (Vector<T>)Engine.Multiply(mHat, CurrentLearningRate);
-        }
-
-        return (Vector<T>)Engine.Add(updatedParameters, update);
     }
 
     /// <summary>

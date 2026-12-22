@@ -647,64 +647,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Reverses a LAMB gradient update to recover original parameters.
-    /// </summary>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (_previousM == null || _previousV == null || _previousT == 0)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // LAMB reverse is approximate due to trust ratio complexity
-        // Recompute the update direction and reverse it
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Recompute moments at update time
-        var mAtUpdate = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousM, beta1),
-            (Vector<T>)Engine.Multiply(appliedGradients, oneMinusBeta1));
-
-        var gradSquared = (Vector<T>)Engine.Multiply(appliedGradients, appliedGradients);
-        var vAtUpdate = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousV, beta2),
-            (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2));
-
-        // Bias correction
-        T biasCorrection1 = NumOps.FromDouble(1.0 - Math.Pow(_options.Beta1, _previousT + 1));
-        T biasCorrection2 = NumOps.FromDouble(1.0 - Math.Pow(_options.Beta2, _previousT + 1));
-
-        var mHat = (Vector<T>)Engine.Divide(mAtUpdate, biasCorrection1);
-        var vHat = (Vector<T>)Engine.Divide(vAtUpdate, biasCorrection2);
-
-        // Compute the update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-
-        // Weight decay term (using updated params as approximation)
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(updatedParameters, weightDecay);
-        var fullUpdate = (Vector<T>)Engine.Add(adamUpdate, weightDecayTerm);
-
-        // Approximate reversal
-        var baseLr = NumOps.FromDouble(_options.InitialLearningRate);
-        var scaledUpdate = (Vector<T>)Engine.Multiply(fullUpdate, baseLr);
-
-        return (Vector<T>)Engine.Add(updatedParameters, scaledUpdate);
-    }
-
-    /// <summary>
     /// Resets the optimizer's internal state.
     /// </summary>
     public override void Reset()

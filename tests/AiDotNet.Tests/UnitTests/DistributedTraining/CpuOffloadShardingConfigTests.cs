@@ -417,7 +417,6 @@ public class CpuOffloadShardingConfigTests
         public double GetCurrentLearningRate() => throw new NotSupportedException();
         public void Step(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T> context) => throw new NotSupportedException();
         public Vector<T> LastComputedGradients => throw new NotSupportedException();
-        public Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients) => throw new NotSupportedException();
         public bool SupportsGpuUpdate => throw new NotSupportedException();
         public void DisposeGpuState() => throw new NotSupportedException();
     }

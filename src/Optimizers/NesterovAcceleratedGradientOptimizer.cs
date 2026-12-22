@@ -81,13 +81,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     private Vector<T>? _velocity;
 
     /// <summary>
-    /// The parameter delta subtracted by the most recent flat-vector update (lr * (g + momentum * v) in
-    /// <see cref="UpdateParameters"/>, the velocity in the legacy non-network path), so
-    /// <see cref="ReverseUpdate"/> can add exactly that delta back.
-    /// </summary>
-    private Vector<T>? _lastAppliedStep;
-
-    /// <summary>
     /// Initializes a new instance of the NesterovAcceleratedGradientOptimizer class.
     /// </summary>
     /// <remarks>
@@ -316,7 +309,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
         engine.TensorCopy(velocity, velocityState);
         var update = engine.TensorAdd(g, engine.TensorMultiplyScalar(velocity, CurrentMomentum));
         var step = engine.TensorMultiplyScalar(update, CurrentLearningRate);
-        _lastAppliedStep = step.AsVector();
         return engine.TensorSubtract(parameters.AsTensor(), step).AsVector();
     }
 
@@ -375,46 +367,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
             var update = Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(vel, CurrentMomentum));
             Engine.TensorSubtractInPlace(param, Engine.TensorMultiplyScalar(update, CurrentLearningRate));
         }
-    }
-
-    /// <summary>
-    /// Reverses a Nesterov Accelerated Gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after NAG update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// The forward step subtracts lr * (g + momentum * v), with v the velocity after this step, so the
-    /// reverse adds back exactly the delta the most recent update applied. This method must be called
-    /// immediately after UpdateParameters, before another update replaces that delta.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a NAG update by adding
-    /// back the exact step the update took.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_lastAppliedStep is null || _lastAppliedStep.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "NAG optimizer has no recorded step. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // original = updated + the delta the last update subtracted
-        return (Vector<T>)Engine.Add(updatedParameters, _lastAppliedStep);
     }
 
     /// <summary>

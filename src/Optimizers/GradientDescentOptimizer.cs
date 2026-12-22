@@ -267,28 +267,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
         }
     }
 
-    /// <inheritdoc />
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // === Vectorized Reverse Gradient Descent Update using IEngine (Phase B: US-GPU-015) ===
-        // Reverse: original = updated + lr * gradient
-        var currentLrVec = Vector<T>.CreateDefault(appliedGradients.Length, CurrentLearningRate);
-        var gradientStep = (Vector<T>)Engine.Multiply(currentLrVec, appliedGradients);
-        return (Vector<T>)Engine.Add(updatedParameters, gradientStep);
-    }
-
     /// <summary>
     /// Calculates the loss for a given solution and input data.
     /// </summary>

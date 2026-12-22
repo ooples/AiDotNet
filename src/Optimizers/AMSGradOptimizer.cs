@@ -452,64 +452,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     }
 
     /// <summary>
-    /// Reverses an AMSGrad gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after AMSGrad update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// AMSGrad's reverse update requires the optimizer's internal state (_m, _v, _vHat, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It uses the maximum of past second moments to recalculate the update.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before an AMSGrad update.
-    /// AMSGrad remembers the largest variance seen for each parameter, which prevents taking too-large steps.
-    /// To reverse the update, we need this maximum variance history (_vHat) along with momentum (_m).
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _v == null || _vHat == null || _m.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "AMSGrad optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse AMSGrad Update using IEngine (Phase B: US-GPU-015) ===
-        // Recalculate bias-corrected first moment: mHat = m / (1 - beta1^t)
-        T biasCorrection1 = NumOps.FromDouble(FirstMomentCorrection(_t));
-        var biasCorrection1Vec = Vector<T>.CreateDefault(_m.Length, biasCorrection1);
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1Vec);
-
-        // Recalculate the update: update = (lr * mHat) / (sqrt(vHat / bc2) + epsilon), bc2 = 1 for the paper variant
-        var currentLrVec = Vector<T>.CreateDefault(_m.Length, CurrentLearningRate);
-        var lrTimesMHat = (Vector<T>)Engine.Multiply(currentLrVec, mHat);
-
-        var biasCorrection2Vec = Vector<T>.CreateDefault(_vHat.Length, NumOps.FromDouble(SecondMomentCorrection(_t)));
-        var vHatSqrt = (Vector<T>)Engine.Sqrt((Vector<T>)Engine.Divide(_vHat, biasCorrection2Vec));
-        var epsilonVec = Vector<T>.CreateDefault(_vHat.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-
-        var update = (Vector<T>)Engine.Divide(lrTimesMHat, denominator);
-
-        // Reverse: original = updated + update
-        return (Vector<T>)Engine.Add(updatedParameters, update);
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters of the optimizer based on the current and previous optimization steps.
     /// </summary>
     /// <param name="currentStepData">Data from the current optimization step.</param>

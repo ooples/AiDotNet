@@ -181,25 +181,6 @@ public class ASGDOptimizerTests
     }
 
     /// <summary>
-    /// The ASGD step is affine in theta, so <c>ReverseUpdate</c> inverts it exactly rather than approximately.
-    /// </summary>
-    [Fact]
-    public void ReverseUpdateExactlyInvertsTheStep()
-    {
-        var optimizer = CreateOptimizer(weightDecay: 0.02);
-        var original = new Vector<double>(new[] { 1.5, -0.75, 4.0 });
-        var gradient = new Vector<double>(new[] { 0.3, -1.2, 0.05 });
-
-        var updated = optimizer.UpdateParameters(original, gradient);
-        var restored = optimizer.ReverseUpdate(updated, gradient);
-
-        for (int i = 0; i < original.Length; i++)
-        {
-            Assert.Equal(original[i], restored[i], 10);
-        }
-    }
-
-    /// <summary>
     /// The fused kernel reads lambda, alpha and t0 from Extras, not from the beta/epsilon slots. Leaving Extras
     /// null would hand the plan default-constructed constants — a different schedule, silently, on the compiled
     /// path only.

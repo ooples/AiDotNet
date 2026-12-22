@@ -562,56 +562,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         return $"{baseKey}_Momentum_{_options.InitialMomentum}_{_options.InitialLearningRate}";
     }
 
-    /// <summary>
-    /// Reverses a momentum-based gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For momentum optimizer, the forward update is:
-    /// 1. velocity_new = momentum * velocity_old + learning_rate * gradient
-    /// 2. params_new = params_old - velocity_new
-    ///
-    /// To reverse: params_old = params_new + velocity_new
-    ///
-    /// This requires access to the current velocity state, which is maintained by the optimizer.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like rewinding your ball-rolling experiment. Given where the ball ended up (updated parameters)
-    /// and how fast it was moving (velocity), we can figure out where it started from.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied (not used directly for momentum reversal)</param>
-    /// <returns>Original parameters before the gradient update</returns>
-    /// <exception cref="ArgumentNullException">If parameters or gradients are null</exception>
-    /// <exception cref="ArgumentException">If parameter and gradient sizes do not match</exception>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // If velocity is not initialized, fall back to vanilla SGD reversal
-        if (_velocity == null || _velocity.Length != updatedParameters.Length)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // === Vectorized Reverse Momentum Update (Phase B: US-GPU-015) ===
-        // Reverse momentum update: params_old = params_new + velocity_new
-        // The velocity was applied as: params_new = params_old - velocity
-        // So: params_old = params_new + velocity
-        return (Vector<T>)Engine.Add(updatedParameters, _velocity);
-    }
-
     #region GPU Optimizer Support
 
     /// <summary>
