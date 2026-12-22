@@ -28547,6 +28547,15 @@ override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.DeserializeCore
 override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
+*REMOVED*AiDotNet.Models.Options.StateSpaceModelOptions<T>.LearningRate.get -> double
+*REMOVED*AiDotNet.Models.Options.StateSpaceModelOptions<T>.LearningRate.set -> void
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Decomposition.get -> AiDotNet.Interfaces.IMatrixDecomposition<T>?
+*REMOVED*AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.Decomposition.set -> void
+AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SmoothTrainingPredictions.get -> bool
+AiDotNet.Models.Options.UnobservedComponentsOptions<T, TInput, TOutput>.SmoothTrainingPredictions.set -> void
+AiDotNet.Models.Options.StateSpaceModelOptions<T>.SmoothTrainingPredictions.get -> bool
+AiDotNet.Models.Options.StateSpaceModelOptions<T>.SmoothTrainingPredictions.set -> void
+override AiDotNet.TimeSeries.UnobservedComponentsModel<T, TInput, TOutput>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void

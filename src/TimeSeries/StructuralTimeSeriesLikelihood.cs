@@ -192,7 +192,17 @@ internal static class StructuralTimeSeriesLikelihood
     /// prediction variance is not positive.
     /// </summary>
     internal static double LogLikelihood(Structure s, double[] parameters, double[] y, out double[] state, out double[][] covariance)
+        => Filter(s, parameters, y, null, out state, out covariance, out _);
+
+    /// <summary>
+    /// Runs the exact diffuse filter. A missing value (NaN) is stepped over. <paramref name="predictions"/>, when given,
+    /// receives the prediction of each value from the values before it, and <paramref name="startUp"/> is the number of values
+    /// it took to determine the starting states: a prediction of one of those is not informed yet.
+    /// </summary>
+    internal static double Filter(
+        Structure s, double[] parameters, double[] y, double[]? predictions, out double[] state, out double[][] covariance, out int startUp)
     {
+        startUp = y.Length;
         int k = s.StateCount;
         double[] z = Loading(s);
         var a = new double[k];
@@ -204,7 +214,18 @@ internal static class StructuralTimeSeriesLikelihood
         double logLikelihood = 0.0;
         for (int t = 0; t < y.Length; t++)
         {
-            double v = y[t] - Dot(z, a);
+            double predicted = Dot(z, a);
+            if (predictions is not null) predictions[t] = predicted;
+            if (double.IsNaN(y[t]))
+            {
+                Advance(s, parameters, a);
+                Propagate(s, parameters, pStar);
+                AddStateNoise(s, parameters, pStar);
+                if (diffuse) Propagate(s, parameters, pInf);
+                continue;
+            }
+
+            double v = y[t] - predicted;
             double[] mStar = Times(pStar, z);
             double fStar = Dot(z, mStar) + h;
             double[]? mInf = diffuse ? Times(pInf, z) : null;
@@ -223,7 +244,11 @@ internal static class StructuralTimeSeriesLikelihood
                     }
                 }
 
-                if (++diffuseUpdates >= k) diffuse = false;
+                if (++diffuseUpdates >= k)
+                {
+                    diffuse = false;
+                    startUp = t + 1;
+                }
             }
             else
             {
@@ -290,8 +315,11 @@ internal static class StructuralTimeSeriesLikelihood
             covariances[t] = p.Select(row => (double[])row.Clone()).ToArray();
             double[] m = Times(p, z);
             double f = Dot(z, m) + parameters[0];
-            double v = y[t] - Dot(z, a);
             if (!(f > 0.0)) f = double.Epsilon;
+            // A missing value moves nothing: no innovation and no gain.
+            bool missing = double.IsNaN(y[t]);
+            double v = missing ? 0.0 : y[t] - Dot(z, a);
+            if (missing) m = new double[k];
             innovations[t] = v;
             spreads[t] = f;
             gains[t] = m.Select(value => value / f).ToArray();
@@ -312,7 +340,7 @@ internal static class StructuralTimeSeriesLikelihood
         {
             AdvanceTransposed(s, parameters, r);
             double weight = (innovations[t] / spreads[t]) - Dot(gains[t], r);
-            for (int i = 0; i < k; i++) r[i] += z[i] * weight;
+            if (!double.IsNaN(y[t])) for (int i = 0; i < k; i++) r[i] += z[i] * weight;
             smoothed[t] = new double[k];
             for (int i = 0; i < k; i++) smoothed[t][i] = states[t][i] + Dot(covariances[t][i], r);
         }

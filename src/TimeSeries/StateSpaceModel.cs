@@ -102,11 +102,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     private int _observationSize;
 
     /// <summary>
-    /// The learning rate for parameter updates during training.
-    /// </summary>
-    private double _learningRate;
-
-    /// <summary>
     /// The maximum number of iterations for the EM algorithm during training.
     /// </summary>
     private int _maxIterations;
@@ -117,15 +112,17 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     private double _tolerance;
 
     /// <summary>
-    /// The threshold for determining when the parameter updates have converged.
-    /// </summary>
-    private double _convergenceThreshold = 1e-6;
-
-    /// <summary>
     /// The smoothed states from training, used for in-sample predictions.
     /// </summary>
     [Buffer]
     private List<Vector<T>> _smoothedStates;
+
+    // The state at every training time as predicted from the observations before it.
+    [Buffer]
+    private List<Vector<T>> _predictedStates;
+
+    // The observed series Predict forecasts: the target's place among the observations.
+    private int _targetRow;
 
     // Whether the states describe the series less its fitted baseline (a single observed series) or the
     // observations as given (several).
@@ -139,7 +136,6 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     {
         _stateSize = options.StateSize;
         _observationSize = options.ObservationSize;
-        _learningRate = options.LearningRate;
         _maxIterations = options.MaxIterations;
         _tolerance = options.Tolerance;
         _transitionMatrix = Matrix<T>.CreateIdentity(_stateSize);
@@ -149,6 +145,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         _observationNoise = Matrix<T>.CreateIdentity(_observationSize);
         _initialState = new Vector<T>(_stateSize);
         _smoothedStates = new List<Vector<T>>();
+        _predictedStates = new List<Vector<T>>();
     }
 
     /// <summary>
@@ -233,32 +230,25 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
             return new Vector<T>(0);
         }
 
+        if (_smoothedStates.Count == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before it can predict. Call Train first.");
+        }
+
         // Each row asks about a time: its own time index when training was given one, otherwise its row number.
-        // A time inside training takes the smoothed state of that time; a time past the end takes the last
-        // smoothed state carried forward that many steps. The prediction is the first observation component
-        // H[0, :] . state, plus the fitted baseline at that time when the states were fitted around one.
+        // A time inside training takes the state predicted from the observations before it, or the smoothed state when that is
+        // asked for; a time past the end takes the last smoothed state carried forward that many steps. The prediction is the
+        // target's observation component H[target, :] . state, plus the fitted baseline at that time when the states were
+        // fitted around one.
         int[] positions = TimePositions(input);
         int furthest = positions.Max();
-        var trajectory = new List<Vector<T>>(furthest + 1);
-        if (_smoothedStates != null && _smoothedStates.Count > 0)
+        bool smooth = ((StateSpaceModelOptions<T>)Options).SmoothTrainingPredictions;
+        var trajectory = new List<Vector<T>>(smooth ? _smoothedStates : _predictedStates);
+        Vector<T> state = _smoothedStates[_smoothedStates.Count - 1];
+        while (trajectory.Count <= furthest)
         {
-            trajectory.AddRange(_smoothedStates.Take(furthest + 1));
-            Vector<T> state = _smoothedStates[_smoothedStates.Count - 1];
-            for (int t = _smoothedStates.Count; t <= furthest; t++)
-            {
-                state = _transitionMatrix.Multiply(state);
-                trajectory.Add(state);
-            }
-        }
-        else
-        {
-            // Fallback: propagate from initial state
-            Vector<T> currentState = _initialState;
-            for (int t = 0; t <= furthest; t++)
-            {
-                currentState = _transitionMatrix.Multiply(currentState);
-                trajectory.Add(currentState);
-            }
+            state = _transitionMatrix.Multiply(state);
+            trajectory.Add(state);
         }
 
         var states = new List<Vector<T>>(positions.Length);
@@ -319,11 +309,11 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         return Observe(states, positions);
     }
 
-    // The first observation component of each state, plus the fitted baseline at the state's time when the states
+    // The target's observation component of each state, plus the fitted baseline at the state's time when the states
     // were fitted around one.
     private Vector<T> Observe(List<Vector<T>> states, int[] positions)
     {
-        var observed = Engine.MatrixVectorMultiply(Matrix<T>.FromRowVectors(states), _observationMatrix.GetRow(0));
+        var observed = Engine.MatrixVectorMultiply(Matrix<T>.FromRowVectors(states), _observationMatrix.GetRow(_targetRow));
         if (!_aroundBaseline)
         {
             return observed;
@@ -444,8 +434,20 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
         // Build observation matrix based on configured ObservationSize.
         // For the default univariate case (ObservationSize = 1), the observation is the target series (y).
+        for (int t = 0; t < y.Length; t++)
+        {
+            double value = NumOps.ToDouble(y[t]);
+            if (double.IsNaN(value) || double.IsInfinity(value))
+            {
+                throw new ArgumentException(
+                    $"The value at index {t} is missing or infinite. This model needs every observation; UnobservedComponentsModel " +
+                    "and ARIMAModel accept missing ones.", nameof(y));
+            }
+        }
+
         Matrix<T> observations;
         _aroundBaseline = _observationSize == 1;
+        _targetRow = 0;
         if (_observationSize == 1)
         {
             // A state that carries itself forward describes movement around a level, not a trend: with one state
@@ -456,10 +458,21 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         else if (_observationSize == x.Columns + 1)
         {
             observations = x.AddColumn(y);
+            _targetRow = x.Columns;
         }
         else if (_observationSize == x.Columns)
         {
             observations = x;
+            // The target has to be one of the observed series: anything else would be ignored and another series predicted.
+            double[] target = ArimaEstimation.ToDoubles(y);
+            _targetRow = Enumerable.Range(0, x.Columns).Where(k => ArimaEstimation.ToDoubles(x.GetColumn(k)).SequenceEqual(target))
+                .DefaultIfEmpty(-1).First();
+            if (_targetRow < 0)
+            {
+                throw new ArgumentException(
+                    $"With ObservationSize {_observationSize}, the number of input columns, the target must be one of the columns. " +
+                    $"Set ObservationSize to {x.Columns + 1} to observe the target beside them.", nameof(y));
+            }
         }
         else
         {
@@ -491,6 +504,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
         // Store smoothed states for use in Predict
         _smoothedStates = fit.Smoothed.Select(state => ArimaEstimation.ToVector<T>(state)).ToList();
+        _predictedStates = fit.Predicted.Select(state => ArimaEstimation.ToVector<T>(state)).ToList();
 
         // Populate ModelParameters from transition matrix for GetParameters()
         ModelParameters = _transitionMatrix.ToRowVector();
@@ -533,10 +547,9 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model has not been properly initialized. Please train the model before prediction.");
         }
 
-        // Delegate to Predict(Matrix) to use trained smoothed states consistently
-        Matrix<T> inputMatrix = Matrix<T>.CreateFromVector(input);
-
-        return Predict(inputMatrix)[0];
+        var row = new Matrix<T>(1, input.Length);
+        row.SetRow(0, input);
+        return Predict(row)[0];
     }
 
     /// <summary>
@@ -578,10 +591,8 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 { "ObservationSize", _observationSize },
             
                 // Training parameters
-                { "LearningRate", _learningRate },
                 { "MaxIterations", _maxIterations },
                 { "Tolerance", _tolerance },
-                { "ConvergenceThreshold", _convergenceThreshold },
             
                 // Matrix properties
                 { "TransitionMatrixDimensions", $"{_transitionMatrix.Rows}x{_transitionMatrix.Columns}" },
@@ -620,18 +631,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        // Create options based on the current model's configuration
-        var options = new StateSpaceModelOptions<T>
-        {
-            StateSize = _stateSize,
-            ObservationSize = _observationSize,
-            LearningRate = _learningRate,
-            MaxIterations = _maxIterations,
-            Tolerance = _tolerance
-        };
-
-        // Create and return a new instance with the same options
-        return new StateSpaceModel<T>(options);
+        return new StateSpaceModel<T>((StateSpaceModelOptions<T>)Options);
     }
 
     private static double[,] ToArray(Matrix<T> matrix)

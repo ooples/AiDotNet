@@ -57,7 +57,7 @@ public class UnobservedComponentsOptions<T, TInput, TOutput> : TimeSeriesRegress
         CycleLambda = other.CycleLambda;
         CycleMinPeriod = other.CycleMinPeriod;
         CycleMaxPeriod = other.CycleMaxPeriod;
-        Decomposition = other.Decomposition;
+        SmoothTrainingPredictions = other.SmoothTrainingPredictions;
     }
 
     /// <summary>
@@ -302,45 +302,14 @@ public class UnobservedComponentsOptions<T, TInput, TOutput> : TimeSeriesRegress
     public int CycleMaxPeriod { get; set; } = 40;
 
     /// <summary>
-    /// Gets or sets the matrix decomposition method used in the estimation algorithm.
+    /// Gets or sets whether <c>Predict</c> gives the smoothed values for the training times. Default is false.
     /// </summary>
-    /// <value>An instance of a class implementing IMatrixDecomposition&lt;T&gt;, or null to use the default decomposition.</value>
     /// <remarks>
-    /// <para>
-    /// This property specifies the matrix decomposition method used in the estimation algorithm for the Unobserved 
-    /// Components Model. Matrix decomposition is used to solve linear systems that arise during the Kalman filter 
-    /// and smoother steps of the estimation process. Different decomposition methods have different numerical 
-    /// properties and computational requirements. The default value of null indicates that a default decomposition 
-    /// method appropriate for the specific model implementation should be used. Common decomposition methods include 
-    /// Cholesky decomposition (efficient for positive definite matrices), QR decomposition (more stable for 
-    /// ill-conditioned matrices), and SVD (Singular Value Decomposition, the most stable but also the most 
-    /// computationally expensive). The optimal choice depends on the numerical properties of the specific problem 
-    /// and the desired trade-off between numerical stability and computational efficiency.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines the mathematical method used to solve equations during model estimation.
-    /// 
-    /// The matrix decomposition:
-    /// - Affects how certain mathematical operations are performed during estimation
-    /// - Different methods have different trade-offs between speed and numerical stability
-    /// - Most users don't need to change this setting
-    /// 
-    /// The default value of null means:
-    /// - The system will choose an appropriate default decomposition method
-    /// - This is suitable for most applications
-    /// 
-    /// Common decomposition methods include:
-    /// - Cholesky: Efficient for well-behaved problems
-    /// - QR: More stable for difficult numerical problems
-    /// - SVD: Most numerically stable, but significantly slower
-    /// 
-    /// When to adjust this value:
-    /// - Specify a different decomposition when the default causes numerical issues
-    /// - Choose based on whether you prioritize speed or numerical stability
-    /// - This is an advanced setting that rarely needs adjustment
-    /// 
-    /// For example, if your model estimation process fails with numerical errors,
-    /// you might specify a more stable decomposition method like SVD.
-    /// </para>
+    /// <para>By default each training time gets its one-step prediction, made from the values before it only, as statsmodels'
+    /// <c>fittedvalues</c>; its errors show how well the model forecasts. The smoothed values use the whole series, the value
+    /// itself included, so their errors look better than any forecast. Times after training are not affected.</para>
+    /// <para><b>For Beginners:</b> Leave this off to judge the model. Turn it on to draw a smooth line through your
+    /// data.</para>
     /// </remarks>
-    public IMatrixDecomposition<T>? Decomposition { get; set; }
+    public bool SmoothTrainingPredictions { get; set; } = false;
 }
