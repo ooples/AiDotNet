@@ -78,6 +78,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private Tensor<T>[]? _ownedSegmentValues;
     private (Tensor<T>[] Parameters, OwnedSegment[] Segments, ShardedParameterNorms<T> Norms)? _shardNorms;
     private Dictionary<Tensor<T>, Tensor<T>>? _segmentGradients;
+    private WholeParameterShard<T>? _wholeShard;
     private Tensor<T>[]? _lastShardedParamsRef;
     private int[]? _lastShardedParamVersions;
     private int[]? _lastShardedParamGpuVersions;
@@ -1060,6 +1061,12 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
 
             invalidateLayerCaches?.Invoke();
         }
+        else if (gradOptBase is { StepsWholeParameters: true })
+        {
+            StepWholeParameters(
+                reducer, trainableParameters, uniqueParams, gradients, ownedSegments, shardSize, gradOptBase,
+                regularizeGradients, maxGradNorm, invalidateLayerCaches);
+        }
         else
         {
             if (ownedSegments.Length > 0)
@@ -1250,6 +1257,125 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     }
 
     /// <summary>
+    /// The sharded step of an optimizer whose update needs whole parameters
+    /// (<see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.StepsWholeParameters"/>). Every rank holds the full
+    /// reduced gradients, regularized and clipped as the segment step does; each parameter is stepped whole by the one
+    /// rank that owns it and keeps its state; then every rank gathers the updated parameters. A rank that owns no
+    /// parameter steps too, since the optimizer may sum over all ranks within the step.
+    /// </summary>
+    /// <remarks>
+    /// Communication per step, against the segment step: ZeRO-2 and FSDP gather the reduce-scattered gradient (the
+    /// volume of one more all-reduce of the gradients), and the parameter gather sends the largest rank's share,
+    /// at most an even share plus one parameter, instead of an even share. ScaledAdam adds one all-reduce of ten
+    /// elements per parameter while its clipping is on, and D-Adaptation one of thirty elements per parameter.
+    /// </remarks>
+    private void StepWholeParameters(
+        GradientBucketReducer<T> reducer,
+        IReadOnlyList<Tensor<T>> trainableParameters,
+        Tensor<T>[] uniqueParams,
+        Dictionary<Tensor<T>, Tensor<T>> gradients,
+        OwnedSegment[] ownedSegments,
+        int shardSize,
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer,
+        Action<IReadOnlyList<Tensor<T>>, Dictionary<Tensor<T>, Tensor<T>>>? regularizeGradients,
+        double maxGradNorm,
+        Action? invalidateLayerCaches)
+    {
+        if (Strategy != DistributedStrategy.ZeRO1)
+        {
+            GatherReducedShardsIntoGradients(reducer, uniqueParams, gradients, ownedSegments, shardSize);
+        }
+
+        double optClipNorm = !double.IsNaN(optimizer.TapeStepGradientClipNorm) ? optimizer.TapeStepGradientClipNorm : 0.0;
+        if (optimizer.RegularizesAfterClip)
+        {
+            if (maxGradNorm > 0.0) ClipReducedGradients(trainableParameters, uniqueParams, gradients, maxGradNorm);
+            if (optClipNorm > 0.0) ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
+            regularizeGradients?.Invoke(trainableParameters, gradients);
+        }
+        else
+        {
+            regularizeGradients?.Invoke(trainableParameters, gradients);
+            if (maxGradNorm > 0.0) ClipReducedGradients(trainableParameters, uniqueParams, gradients, maxGradNorm);
+            if (optClipNorm > 0.0) ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
+        }
+
+        var shard = EnsureWholeShard(uniqueParams);
+        var owned = shard.Owned;
+        if (typeof(T) == typeof(float) &&
+            AiDotNetEngine.Current is DirectGpuTensorEngine wholeGpuEngine &&
+            wholeGpuEngine.GetBackend() is { } wholeGpuBackend)
+        {
+            foreach (var p in owned)
+            {
+                if (gradients.TryGetValue(p, out var grad) && grad is not null && grad.Length > 0)
+                {
+                    BindHostSynchronizedGpuGradient(
+                        wholeGpuEngine, wholeGpuBackend, (Tensor<float>)(object)p, (Tensor<float>)(object)grad);
+                }
+            }
+        }
+
+        // The gradients of every parameter go in, so a guard against non-finite gradients, and a clip, decide alike on
+        // every rank; only the owned parameters are stepped.
+        if (optClipNorm > 0.0) optimizer.MarkGradientsClippedAhead(gradients);
+        optimizer.StepWholeParameters(new TapeStepContext<T>(owned, gradients, NumOps.FromDouble(LastGlobalLoss)), shard);
+
+        int width = shard.LargestRankElements;
+        if (WorldSize > 1 && width > 0)
+        {
+            if (_gatherSendBuffer is null || _gatherSendBuffer.Length != width)
+            {
+                _gatherSendBuffer = new Vector<T>(width);
+            }
+
+            _gatherSendBuffer.AsWritableSpan().Clear();
+            int offset = 0;
+            foreach (var p in owned)
+            {
+                CopySegmentToVector(p, offset, p.Length, _gatherSendBuffer);
+                offset += p.Length;
+            }
+
+            long t0 = Stopwatch.GetTimestamp();
+            Vector<T> gathered = Backend.AllGather(_gatherSendBuffer);
+            long t1 = Stopwatch.GetTimestamp();
+            double gatherMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
+            _stepCommMilliseconds += gatherMs;
+            _stepExposedCommMilliseconds += gatherMs;
+
+            for (int r = 0; r < WorldSize; r++)
+            {
+                var ranked = shard.OwnedBy(r);
+                int length = 0;
+                foreach (var p in ranked) length += p.Length;
+                UnpackVectorIntoParameters(gathered.AsSpan().Slice(r * width, length), ranked, preserveGpuWeightBuffers: true);
+            }
+        }
+        else
+        {
+            var gpuEngine = AiDotNetEngine.Current as DirectGpuTensorEngine;
+            foreach (var p in owned)
+            {
+                if (!p.HasPendingGpuData && (gpuEngine is null || !gpuEngine.IsDeviceAuthoritative(p)))
+                {
+                    p.IncrementVersion();
+                    gpuEngine?.InvalidateResidentWeightBuffer(p);
+                }
+            }
+        }
+
+        invalidateLayerCaches?.Invoke();
+    }
+
+    private WholeParameterShard<T> EnsureWholeShard(Tensor<T>[] uniqueParams)
+    {
+        if (_wholeShard is { } cached && ReferenceEquals(cached.Parameters, uniqueParams)) return cached;
+        EnsureBackendInitialized();
+        return _wholeShard = new WholeParameterShard<T>(Backend, uniqueParams, Rank, Math.Max(1, WorldSize));
+    }
+
+    /// <summary>
     /// Consolidates optimizer state across all ranks into a canonical 1-rank-compatible byte payload on Rank 0
     /// (returning <see cref="Array.Empty{T}"/> on non-zero ranks when <see cref="WorldSize"/> &gt; 1), enabling seamless
     /// checkpoint save/resume across different world sizes (<c>N</c>-rank to <c>1</c>-rank or <c>M</c>-rank).
@@ -1289,6 +1415,11 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             return WorldSize <= 1 || Rank == 0
                 ? effectiveOptimizer.Serialize()
                 : Array.Empty<byte>();
+        }
+
+        if (effectiveOptimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { StepsWholeParameters: true } whole)
+        {
+            return ConsolidateWholeParameterStates(whole, uniqueParams);
         }
 
         if (effectiveOptimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradOpt ||
@@ -1358,6 +1489,29 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         return gradOpt.SerializeWithConsolidatedTapeStates(consolidatedPerField, missedSteps);
+    }
+
+    // Each rank owns whole parameters: every rank sends the state of its own to rank 0, which writes the one-process
+    // payload. Any rank count can restore it. The ranks send their states one after the other.
+    private byte[] ConsolidateWholeParameterStates(
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, Tensor<T>[] uniqueParams)
+    {
+        if (WorldSize <= 1) return optimizer.Serialize();
+
+        var shard = EnsureWholeShard(uniqueParams);
+        var owned = new List<(int Index, Tensor<T> Parameter)>();
+        for (int i = 0; i < uniqueParams.Length; i++)
+            if (shard.Owns(i)) owned.Add((i, uniqueParams[i]));
+        byte[] mine = optimizer.ExportParameterStates(owned);
+
+        var others = new List<byte[]>();
+        for (int root = 0; root < WorldSize; root++)
+        {
+            byte[] part = BroadcastBytePayload(Rank == root ? mine : null, root);
+            if (Rank == 0 && root != 0) others.Add(part);
+        }
+
+        return Rank == 0 ? optimizer.SerializeWithParameterStates(others) : Array.Empty<byte>();
     }
 
     // Writes the state tensors of this rank's segments into the shard's layout, and flags the parameters that have one.
@@ -1459,7 +1613,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             uniqueParams.Length > 0 &&
             totalElements > 0 &&
             (effectiveOptimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> checkGradOpt ||
-             !checkGradOpt.SupportsShardedTapeStateConsolidation))
+             !(checkGradOpt.SupportsShardedTapeStateConsolidation || checkGradOpt.StepsWholeParameters)))
         {
             throw new NotSupportedException(
                 $"Sharded optimizer state restoration across {WorldSize} ranks under {Strategy} is not supported for optimizer type '{effectiveOptimizer.GetType().Name}'. " +
@@ -1488,6 +1642,14 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             totalElements <= 0 ||
             effectiveOptimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradOpt)
         {
+            return;
+        }
+
+        // The payload holds the state of every parameter by its index; this rank keeps that of the ones it owns.
+        if (gradOpt.StepsWholeParameters)
+        {
+            var shard = EnsureWholeShard(uniqueParams);
+            gradOpt.KeepPendingParameterStates(shard.Owns);
             return;
         }
 

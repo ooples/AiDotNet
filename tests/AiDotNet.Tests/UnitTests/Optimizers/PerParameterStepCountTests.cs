@@ -557,6 +557,102 @@ public class PerParameterStepCountTests
         }
     });
 
+    public static IEnumerable<object[]> WholeParameterCases()
+        => new[] { "Muon", "Adafactor", "ScaledAdam", "DAdaptAdam" }.SelectMany(name =>
+            new[] { DistributedStrategy.ZeRO1, DistributedStrategy.ZeRO2, DistributedStrategy.FSDP }
+                .Select(strategy => new object[] { name, strategy }));
+
+    /// <summary>
+    /// Muon, Adafactor, ScaledAdam and D-Adaptation need whole parameters, so each rank steps the parameters it owns
+    /// whole. Two ranks equal one process, also where a contiguous shard would cut the 3x4 matrix and where a parameter
+    /// has no gradient on some steps. The run is saved after step 3 and goes on in new optimizers on two ranks; the
+    /// saved state also resumes in one process, and on three ranks as in one process that averages three ranks.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(WholeParameterCases))]
+    public void Ranks_StepWholeParameters_AsOneProcess(string name, DistributedStrategy strategy) => OnCpu(() =>
+    {
+        const int Ranks = 2, SavedAt = 3;
+        var (twoRanks, atSave, saved) = RunRanks(name, strategy, Ranks, WholeLayout(), 1, Steps, null, SavedAt);
+        var single = WholeLayout();
+        StepOneProcess(Create(name), single, 1, Steps, Ranks);
+        for (int p = 0; p < single.Length; p++) AssertClose(single[p].ToArray(), twoRanks[p].ToArray());
+
+        Assert.NotNull(saved);
+        Assert.NotNull(atSave);
+        var resumed = Copy(atSave);
+        var resumedOptimizer = Create(name);
+        resumedOptimizer.Deserialize(saved);
+        StepOneProcess(resumedOptimizer, resumed, SavedAt + 1, Steps, Ranks);
+        for (int p = 0; p < single.Length; p++) AssertClose(single[p].ToArray(), resumed[p].ToArray());
+
+        var (threeRanks, _, _) = RunRanks(name, strategy, 3, Copy(atSave), SavedAt + 1, Steps, saved, saveAt: 0);
+        var threeAsOne = Copy(atSave);
+        var threeAsOneOptimizer = Create(name);
+        threeAsOneOptimizer.Deserialize(saved);
+        StepOneProcess(threeAsOneOptimizer, threeAsOne, SavedAt + 1, Steps, 3);
+        for (int p = 0; p < single.Length; p++) AssertClose(threeAsOne[p].ToArray(), threeRanks[p].ToArray());
+    });
+
+    private static Tensor<double>[] WholeLayout() => new[] { Filled(1, 5), Filled(2, 3, 4), Filled(3, 2, 3), Filled(4, 5) };
+
+    private static Tensor<double>[] Copy(Tensor<double>[] parameters)
+        => parameters.Select(p => new Tensor<double>(p.ToArray(), p.Shape.ToArray())).ToArray();
+
+    // Runs steps from..to on the ranks, after restoring a payload if one is given. At step saveAt the run is saved and
+    // goes on in new coordinators and optimizers restored from it. Returns rank 0's parameters (every rank must hold
+    // the same), and the parameters and payload at saveAt.
+    private static (Tensor<double>[] Parameters, Tensor<double>[]? AtSave, byte[]? Saved) RunRanks(
+        string name, DistributedStrategy strategy, int ranks, Tensor<double>[] start, int from, int to, byte[]? restore, int saveAt)
+    {
+        var session = "whole_" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, ranks)
+            .Select(rank => (ICommunicationBackend<double>)new InMemoryCommunicationBackend<double>(rank, ranks, session)).ToArray();
+        var results = new Tensor<double>[ranks][];
+        Tensor<double>[]? atSave = null;
+        byte[]? saved = null;
+        try
+        {
+            Task.WhenAll(Enumerable.Range(0, ranks).Select(rank => Task.Run(() =>
+            {
+                var parameters = results[rank] = Copy(start);
+                var optimizer = Create(name);
+                var coordinator = new DistributedTapeCoordinator<double>(backends[rank], strategy);
+                if (restore is not null) coordinator.RestoreOptimizerStateFromConsolidatedBytes(optimizer, parameters, restore);
+                for (int t = from; t <= to; t++)
+                {
+                    var gradients = new Dictionary<Tensor<double>, Tensor<double>>();
+                    for (int p = 0; p < parameters.Length; p++)
+                        if (RankHasGradient(rank, p, t)) gradients[parameters[p]] = Gradient(parameters[p], p, t + 100 * rank);
+                    Assert.True(coordinator.SynchronizeUnscaleClipAndStep(
+                        parameters, gradients, optimizer, null, null, null, null, 0.0, null));
+                    if (t != saveAt) continue;
+
+                    byte[] payload = coordinator.ConsolidateOptimizerStateBytes(optimizer, parameters);
+                    if (rank == 0)
+                    {
+                        saved = payload;
+                        atSave = Copy(parameters);
+                    }
+                    coordinator.Dispose();
+                    coordinator = new DistributedTapeCoordinator<double>(backends[rank], strategy);
+                    optimizer = Create(name);
+                    coordinator.RestoreOptimizerStateFromConsolidatedBytes(optimizer, parameters, payload);
+                }
+                coordinator.Dispose();
+            }))).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            foreach (var backend in backends)
+                if (backend.IsInitialized) backend.Shutdown();
+        }
+
+        for (int rank = 1; rank < ranks; rank++)
+            for (int p = 0; p < start.Length; p++) Assert.Equal(results[0][p].ToArray(), results[rank][p].ToArray());
+        return (results[0], atSave, saved);
+    }
+
     /// <summary>Training, saving, loading into a new optimizer and training on equals training without the break.</summary>
     [Theory]
     [InlineData("Adafactor")]

@@ -36,12 +36,13 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     public DAdaptAdamOptimizer(IFullModel<T, TInput, TOutput>? model = null, DAdaptAdamOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new DAdaptAdamOptimizerOptions<T, TInput, TOutput>())
     {
-        _state = new IndexedTapeState<(double[] S, double[] M, double[] V)>(this, state => state.S.Length);
+        _state = new IndexedTapeState<(double[] S, double[] M, double[] V)>(
+            this, state => state.S.Length, WriteOneState, ReadOneState);
     }
 
     /// <inheritdoc />
-    /// <remarks>The distance estimate sums over all parameters, which one shard does not have.</remarks>
-    internal override bool SupportsShardedTapeStateConsolidation => false;
+    /// <remarks>The distance estimate sums over all parameters: a sharded step adds the ranks' parts of the sums.</remarks>
+    internal override bool StepsWholeParameters => true;
 
     /// <summary>The current distance estimate d.</summary>
     public double Distance => _distanceInitialized ? _distance : _options.InitialDistance;
@@ -72,7 +73,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             parameters.Add(parameter);
             groups.Add((values, g, _state.GetOrAdd(parameter, () => (new double[g.Length], new double[g.Length], new double[g.Length]))));
         }
-        if (!Step(groups)) return;
+        if (!Step(groups, parameters)) return;
         for (int k = 0; k < parameters.Count; k++)
         {
             var span = parameters[k].AsWritableSpan();
@@ -103,7 +104,9 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
 
     // One D-Adaptation step over parameter groups (values, gradient, state), updating the values in place. Returns
     // false when the step is skipped (Σ|s| = 0), as the reference does before touching the parameters.
-    private bool Step(List<(double[] Values, double[] Gradient, (double[] S, double[] M, double[] V) State)> groups)
+    private bool Step(
+        List<(double[] Values, double[] Gradient, (double[] S, double[] M, double[] V) State)> groups,
+        IReadOnlyList<Tensor<T>>? parameters = null)
     {
         var o = _options;
         if (!_distanceInitialized)
@@ -115,9 +118,15 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         double beta1 = o.Beta1, beta2 = o.Beta2, eps = o.Epsilon, decay = o.WeightDecay;
         double dlr = _distance * lr;
         double gSq = 0, skSqWeighted = 0, skL1 = 0;
+        // A sharded step sums each parameter's part, then the parts of all ranks in parameter order.
+        var shard = WholeShard;
+        var parts = shard is null ? null : new double[3 * groups.Count];
         for (int k = 0; k < groups.Count; k++)
         {
             var (values, grad, (s, m, v)) = groups[k];
+            double groupGSq = parts is null ? gSq : 0.0;
+            double groupSkSq = parts is null ? skSqWeighted : 0.0;
+            double groupSkL1 = parts is null ? skL1 : 0.0;
             for (int i = 0; i < grad.Length; i++)
             {
                 double g = grad[i];
@@ -127,11 +136,32 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
                 m[i] = beta1 * m[i] + dlr * (1 - beta1) * g;
                 v[i] = beta2 * v[i] + (1 - beta2) * g * g;
                 double denominator = Math.Sqrt(v[i]) + eps;
-                gSq += g * g / denominator;
+                groupGSq += g * g / denominator;
                 s[i] = beta2 * s[i] + dlr * (1 - beta2) * g;
-                skSqWeighted += s[i] * s[i] / denominator;
-                skL1 += Math.Abs(s[i]);
+                groupSkSq += s[i] * s[i] / denominator;
+                groupSkL1 += Math.Abs(s[i]);
             }
+
+            if (parts is null)
+            {
+                gSq = groupGSq;
+                skSqWeighted = groupSkSq;
+                skL1 = groupSkL1;
+            }
+            else
+            {
+                parts[3 * k] = groupGSq;
+                parts[(3 * k) + 1] = groupSkSq;
+                parts[(3 * k) + 2] = groupSkL1;
+            }
+        }
+
+        if (shard is not null && parts is not null)
+        {
+            var sums = SumOverRanks(shard, parameters ?? Array.Empty<Tensor<T>>(), parts, 3);
+            gSq = sums[0];
+            skSqWeighted = sums[1];
+            skL1 = sums[2];
         }
         double gsqWeighted = beta2 * _gsqWeighted + gSq * dlr * dlr * (1 - beta2);
         if (skL1 == 0) return false;
@@ -171,13 +201,18 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         writer.Write(_distanceInitialized);
         writer.Write(_distance);
         writer.Write(_gsqWeighted);
-        _state.Write(writer, static (output, state) =>
-        {
-            WriteDoubles(output, state.S);
-            WriteDoubles(output, state.M);
-            WriteDoubles(output, state.V);
-        });
+        _state.Write(writer);
     }
+
+    private static void WriteOneState(BinaryWriter output, (double[] S, double[] M, double[] V) state)
+    {
+        WriteDoubles(output, state.S);
+        WriteDoubles(output, state.M);
+        WriteDoubles(output, state.V);
+    }
+
+    private static (double[] S, double[] M, double[] V) ReadOneState(BinaryReader input)
+        => (ReadDoubles(input), ReadDoubles(input), ReadDoubles(input));
 
     /// <inheritdoc />
     private protected override Action StageExtensionData(BinaryReader reader, out bool hasFallibleCommit)
@@ -202,8 +237,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             DistanceInitialized = reader.ReadBoolean(),
             Distance = reader.ReadDouble(),
             GsqWeighted = reader.ReadDouble(),
-            States = IndexedTapeState<(double[] S, double[] M, double[] V)>.Read(
-                reader, static input => (ReadDoubles(input), ReadDoubles(input), ReadDoubles(input))),
+            States = IndexedTapeState<(double[] S, double[] M, double[] V)>.Read(reader, ReadOneState),
         };
         if (saved.States.Values.Any(state => state.M.Length != state.S.Length || state.V.Length != state.S.Length))
             throw new InvalidOperationException("The DAdaptAdam checkpoint is inconsistent.");

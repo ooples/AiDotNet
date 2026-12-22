@@ -185,6 +185,10 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     /// <remarks>No 8-bit streaming optimizer implements the orthogonalized update, so streaming always runs this one.</remarks>
     internal override bool RequiresNativeStreamingStep => true;
 
+    /// <inheritdoc />
+    /// <remarks>The orthogonalization takes the whole matrix.</remarks>
+    internal override bool StepsWholeParameters => true;
+
     /// <summary>
     /// Whether a parameter of this shape takes the orthogonalized step: rank 2 or higher (higher ranks, such as
     /// convolution kernels, are flattened to <c>[shape[0], prod(rest)]</c>), both matrix sides at least 2, and the larger

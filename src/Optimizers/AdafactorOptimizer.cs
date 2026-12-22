@@ -62,8 +62,8 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     }
 
     /// <inheritdoc />
-    /// <remarks>Row and column sums cannot be cut along a shard of the flat parameters.</remarks>
-    internal override bool SupportsShardedTapeStateConsolidation => false;
+    /// <remarks>Row and column means, and the RMS of the update, are taken over the whole parameter.</remarks>
+    internal override bool StepsWholeParameters => true;
 
     /// <summary>Creates an Adafactor optimizer for a model.</summary>
     public AdafactorOptimizer(
