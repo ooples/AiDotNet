@@ -90,6 +90,8 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
     /// It decides <see cref="ContextLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/>,
     /// <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A value you set yourself is kept, whichever is set first.
     /// The dropout rates and the default optimizer's learning rate and weight decay follow it too.
+    /// The paper publishes no training settings for Mini: its learning rate and weight decay are those of Small, the nearest
+    /// size, and its dropout rates come from its released configuration.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown for a size Kronos is not released in.</exception>
     [OptionBehaviourExempt("It only supplies dimensions left unset; a quick test sets them all, because the released sizes have millions of parameters.")]
