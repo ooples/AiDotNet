@@ -4249,6 +4249,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 }
                             }
                         }
+                        else if (_trainsWithModelOptimizer && distBackend is not { WorldSize: > 1 }
+                            && gradientAccumulationSteps <= 1
+                            && _model is IOwnTrainingSetup<T> ownSetup
+                            && (object)processedInputs is Tensor<T>[] ownInputs && (object)processedOutputs is Tensor<T>[] ownTargets)
+                        {
+                            // A diffusion model or VAE outside NeuralNetworkBase: its Train takes the step.
+                            var ownQatStep = streamingQat?.BeginStep(_model);
+                            T ownLossSum = numOps.Zero;
+                            int ownUpdates = 0;
+                            void TrainOwn(Tensor<T> batchX, Tensor<T> batchY)
+                            {
+                                ownSetup.Train(batchX, batchY);
+                                ownLossSum = AddLossScalars(ownLossSum, ownSetup.GetLastLoss());
+                                ownUpdates++;
+                            }
+
+                            try
+                            {
+                                if (TryStackTensorBatch(ownInputs, out var ownBatchX) && ownBatchX is not null
+                                    && TryStackTensorBatch(ownTargets, out var ownBatchY) && ownBatchY is not null)
+                                {
+                                    TrainOwn(ownBatchX, ownBatchY);
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < ownInputs.Length; i++) TrainOwn(ownInputs[i], ownTargets[i]);
+                                }
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, ownQatStep);
+                            }
+
+                            if (ownUpdates > 0)
+                            {
+                                epochLoss = AddLossScalars(epochLoss, ownLossSum);
+                                stepLoss = ComputeRunningMeanLoss(ownLossSum, ownUpdates);
+                                stepHasLoss = true;
+                                stepUpdates = ownUpdates;
+                                epochBatches += ownUpdates;
+                            }
+                        }
                         else if (gradientModelDistributed && distBackend is not null && distLoader is not null)
                         {
                             // Several ranks training a gradient model: every rank applies the mean gradient of the
@@ -4832,13 +4874,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // - with no configured optimizer: the network trains with its own optimizer, schedule, epochs and batch size
         //   (AdoptModelOptimizer), and only its own Train steps every optimizer a model with several of them has;
         // - when mixed-precision or memory settings are configured, which the network's Train reads and an optimizer's
-        //   Optimize loop does not.
+        //   Optimize loop does not;
+        // - for a network with LoRA adapters or weights sized on its first forward, which an optimizer's Optimize loop
+        //   cannot start from: the loop steps the configured gradient optimizer through Train.
         // A configured gradient optimizer without those settings runs its own Optimize loop instead: mini-batches,
         // schedule, early stopping and best-epoch selection.
-        if (model is not NeuralNetworks.NeuralNetworkBase<T>
-            || typeof(TInput) != typeof(Tensor<T>)
-            || typeof(TOutput) != typeof(Tensor<T>)
-            || (_mixedPrecisionConfig is null && _memoryConfig is null && !_trainsWithModelOptimizer))
+        if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
+            || model is not IOwnTrainingSetup<T>)
+        {
+            return false;
+        }
+
+        if (!_trainsWithModelOptimizer
+            && (model is not NeuralNetworks.NeuralNetworkBase<T>
+                || (_mixedPrecisionConfig is null && _memoryConfig is null && _loraConfiguration is null
+                    && CanInitializeParameters(model))))
         {
             return false;
         }
@@ -4898,14 +4948,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ReleaseModelOptimizer();
         if (_optimizer is not null
             || _model is IDirectFitModel { FitsInTrain: true }
-            || _model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || _model is not IOwnTrainingSetup<T> network
             || typeof(TInput) != typeof(Tensor<T>)
             || typeof(TOutput) != typeof(Tensor<T>))
         {
             return;
         }
 
-        bool declaresOptimizer = network.TrainingOptimizer is not null;
+        bool declaresOptimizer = network.DeclaresTrainingOptimizer;
         if (network.ResolveTrainingOptimizer() is not IOptimizer<T, TInput, TOutput> own)
         {
             return;
@@ -5002,7 +5052,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private OptimizationResult<T, TInput, TOutput> TrainTensorNeuralNetworkRows(
         IFullModel<T, TInput, TOutput> model,
-        INeuralNetwork<T> neuralNetwork,
+        IOwnTrainingSetup<T> neuralNetwork,
         Tensor<T> xTrain,
         Tensor<T> yTrain,
         int epochs,
@@ -5047,8 +5097,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (batches > 0)
             {
-                (neuralNetwork as NeuralNetworks.NeuralNetworkBase<T>)?.EndTrainingEpoch(
-                    numOps.Divide(lossSum, numOps.FromDouble(batches)));
+                neuralNetwork.EndTrainingEpoch(numOps.Divide(lossSum, numOps.FromDouble(batches)));
             }
 
             // Drive the per-epoch callback/monitor seam so this direct supervised loop streams
@@ -5056,8 +5105,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // when a monitor/callback is configured (bridge is null → default path untouched).
             if (epochBridge is not null)
             {
-                var predictions = neuralNetwork.Predict(xTrain);
-                T epochLoss = ComputeMeanSquaredError(predictions, yTrain, numOps);
+                T epochLoss = neuralNetwork.HasValidationScore
+                    ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
+                    : numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
                 if (!epochBridge.OnEpoch(epoch, epochLoss))
                 {
                     break;
@@ -5066,6 +5116,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // The optimizer's own loop does not run on this path, so its early-stopping options are applied here.
             if (evaluationData is not null
+                && neuralNetwork.HasValidationScore
                 && resolvedOptimizer is OptimizerBase<T, TInput, TOutput> stoppingOptimizer
                 && stoppingOptimizer.RecordEpochAndCheckEarlyStopping(epoch, model, evaluationData))
             {
@@ -7133,7 +7184,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     };
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
-                    && model is INeuralNetwork<T> neuralNetwork
+                    && model is IOwnTrainingSetup<T> neuralNetwork
                     && XTrain is Tensor<T> neuralX
                     && yTrain is Tensor<T> neuralY)
                 {

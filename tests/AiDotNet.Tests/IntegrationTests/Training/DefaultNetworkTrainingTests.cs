@@ -8,7 +8,13 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.CheckpointManagement;
 using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.VAE;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Metrics.Regression;
+using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LoRA;
@@ -287,5 +293,187 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         Assert.True(after < 0.7 * before, $"loss {before} -> {after}");
         Assert.Equal(Epochs, own.GetOptions().MaxIterations);
         Assert.False(own.GetOptions().UseEarlyStopping);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoRA_StepsTheConfiguredOptimizer(bool streaming)
+    {
+        var own = Optimizer();
+        var configured = Optimizer(epochs: 3);
+        await Build((Builder)new Builder().ConfigureModel(Network(own)).ConfigureOptimizer(configured)
+            .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 1, alpha: 1, freezeBaseLayer: true)), streaming);
+
+        Assert.Equal(0, own.CurrentStep);
+        Assert.Equal(3 * StepsPerEpoch(streaming), configured.CurrentStep);
+        Assert.Equal(Rate * Math.Pow(0.5, 3), configured.GetCurrentLearningRate(), 12);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LoRA_RefusesAnOptimizerThatTakesNoGradients()
+    {
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => Build(
+            (Builder)new Builder().ConfigureModel(Network(Optimizer()))
+                .ConfigureOptimizer(new NormalOptimizer<float, Tensor<float>, Tensor<float>>(null))
+                .ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 1, alpha: 1, freezeBaseLayer: true)),
+            streaming: false));
+        Assert.Contains("ConfigureLoRA", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Gan_AdvancesTheScheduleOfEveryOptimizerOncePerEpoch(bool streaming)
+    {
+        var generatorOptimizer = Optimizer(epochs: 3);
+        var discriminatorOptimizer = Optimizer(epochs: 3, rate: 0.01);
+        NeuralNetworkArchitecture<float> Side(int inputs, int outputs, NeuralNetworkTaskType task, IActivationFunction<float> last)
+            => new(InputType.OneDimensional, task, inputSize: inputs, outputSize: outputs,
+                layers: new List<ILayer<float>> { new DenseLayer<float>(outputs, activationFunction: last) });
+        var gan = new GenerativeAdversarialNetwork<float>(
+            Side(Inputs, 3, NeuralNetworkTaskType.Generative, new TanhActivation<float>()),
+            Side(3, 1, NeuralNetworkTaskType.BinaryClassification, new SigmoidActivation<float>()),
+            InputType.OneDimensional, generatorOptimizer, discriminatorOptimizer);
+        int epochs = 0;
+
+        await Build((Builder)new Builder().ConfigureModel(gan)
+            .ConfigureTrainingCallback(_ => { epochs++; return true; }), streaming, outputs: 3);
+
+        Assert.True(epochs > 0);
+        Assert.True(generatorOptimizer.CurrentStep > 0 && discriminatorOptimizer.CurrentStep > 0);
+        Assert.Equal(epochs, generatorOptimizer.CurrentEpoch);
+        Assert.Equal(epochs, discriminatorOptimizer.CurrentEpoch);
+        Assert.Equal(Rate * Math.Pow(0.5, epochs), generatorOptimizer.GetCurrentLearningRate(), 12);
+        Assert.Equal(0.01 * Math.Pow(0.5, epochs), discriminatorOptimizer.GetCurrentLearningRate(), 12);
+    }
+
+    private static (Tensor<float> X, StreamingDataLoader<float, Tensor<float>, Tensor<float>> Stream) Images()
+    {
+        const int size = 3 * 8 * 8;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5);
+        var images = new Tensor<float>(new[] { 10, 3, 8, 8 },
+            new Vector<float>(Enumerable.Range(0, 10 * size).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray()));
+        var values = images.ToArray();
+        return (images, new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(10, (i, _) =>
+        {
+            var image = new Tensor<float>(new[] { 3, 8, 8 }, new Vector<float>(values.Skip(i * size).Take(size).ToArray()));
+            return Task.FromResult((image, image));
+        }, batchSize: 5));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiffusionModel_TrainsWithItsOwnOptimizerForItsEpochs(bool streaming)
+    {
+        var own = Optimizer(epochs: 2);
+        var model = new DDPMModel<float>(
+            options: new DiffusionModelOptions<float> { OptimizerFactory = () => own },
+            unet: new UNetNoisePredictor<float>(inputChannels: 3, outputChannels: 3, baseChannels: 32,
+                channelMultipliers: new[] { 1 }, numResBlocks: 1, attentionResolutions: Array.Empty<int>(),
+                contextDim: 0, numHeads: 1, inputHeight: 8, seed: 1),
+            seed: 2);
+        await TrainsItself(model, own, streaming);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Vae_TrainsWithItsOwnOptimizerForItsEpochs(bool streaming)
+    {
+        var model = new StandardVAE<float>(null, 3, 4, 32, new[] { 1, 2 }, 1, seed: 3);
+        var own = (Adam)((IOwnTrainingSetup<float>)model).ResolveTrainingOptimizer();
+        own.GetOptions().MaxIterations = 2;
+        await TrainsItself(model, own, streaming);
+    }
+
+    private static async Task TrainsItself(IFullModel<float, Tensor<float>, Tensor<float>> model, Adam own, bool streaming)
+    {
+        var (x, stream) = Images();
+        var builder = new Builder().ConfigureModel(model);
+        if (streaming) await builder.ConfigureDataLoader(stream).BuildAsync();
+        else await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, x)).BuildAsync();
+
+        Assert.True(own.CurrentStep >= 2, $"{own.CurrentStep} steps");
+        Assert.Equal(2, own.CurrentEpoch);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Callbacks_SeeEveryEpochAndCanStopTraining(bool streaming)
+    {
+        var own = Optimizer();
+        int all = 0;
+        await Build((Builder)new Builder().ConfigureModel(Network(own))
+            .ConfigureTrainingCallback(_ => { all++; return true; }), streaming);
+        Assert.Equal(Epochs, all);
+
+        var stopped = Optimizer();
+        int seen = 0;
+        await Build((Builder)new Builder().ConfigureModel(Network(stopped))
+            .ConfigureTrainingCallback(_ => ++seen < 2), streaming);
+        Assert.Equal(2, seen);
+        Assert.Equal(2 * StepsPerEpoch(streaming), stopped.CurrentStep);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConfiguredMetric_IsComputed()
+    {
+        var (x, y) = Data();
+        var result = await new Builder().ConfigureModel(Network(Optimizer()))
+            .ConfigureRegressionMetric(new MAEMetric<float>())
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        var metric = Assert.Single(result.ConfiguredMetrics);
+        Assert.InRange(Convert.ToDouble(metric.Value), 0.0, 1.0);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DistributedBackend_TrainsWithTheModelsOwnOptimizer(bool streaming)
+    {
+        var own = Optimizer();
+        var network = Network(own);
+        double before = Loss(network);
+        var (x, y) = Data();
+        var backend = new InMemoryCommunicationBackend<float>(0, 1, "default-training-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var builder = new Builder().ConfigureModel(network).ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
+            var result = streaming
+                ? await builder.ConfigureDataLoader(Stream(1)).BuildAsync()
+                : await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+            Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(streaming), $"{own.CurrentStep} steps");
+            double after = result.Predict(x).ToArray().Zip(y.ToArray(), (p, t) => (double)(p - t) * (p - t)).Average();
+            Assert.True(after < 0.7 * before, $"loss {before} -> {after}");
+        }
+        finally
+        {
+            backend.Shutdown();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task HyperparameterSearch_TunesTheModelsOwnOptimizer()
+    {
+        var space = new HyperparameterSearchSpace();
+        space.AddContinuous("learning_rate", 1e-3, 2e-2);
+        var own = Optimizer(halveEachEpoch: false);
+        var (x, y) = Data();
+
+        var result = await new Builder().ConfigureModel(Network(own))
+            .ConfigureHyperparameterOptimizer(
+                new RandomSearchOptimizer<float, Tensor<float>, Tensor<float>>(maximize: false, seed: 4), space, nTrials: 2)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        var search = result.GetHyperparameterOptimizationResult();
+        Assert.NotNull(search);
+        Assert.Equal(2, search.TotalTrials);
+        Assert.InRange(Convert.ToDouble(search.BestParameters["learning_rate"]), 1e-3, 2e-2);
+        Assert.True(own.CurrentStep >= Epochs * StepsPerEpoch(false), $"{own.CurrentStep} steps after the search");
     }
 }
