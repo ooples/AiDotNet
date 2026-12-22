@@ -8529,34 +8529,27 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.Audio.AudioGen.AudioGenOptions { ModelSize = AiDotNet.Audio.AudioGen.AudioGenModelSize.Medium, SampleRate = 8000, DurationSeconds = 0.1, MaxDurationSeconds = 0.1, TextHiddenDim = 32, LmHiddenDim = 32, NumLmLayers = 2, NumHeads = 2, NumCodebooks = 1, CodebookSize = 4, MaxTextLength = 8, EncodecDimension = 8, EncodecFilters = 4, EncodecLstmLayers = 1 }" + ", seed: 42)";
             }
             else if (model.ClassName == "BandSplitRNN" && model.TypeParameterCount == 1
-                     && typeName.StartsWith(
-                         "AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
             {
-                // Preserve the paper-scale defaults in production and exercise
-                // the same band-level RNN -> cross-band RNN -> fusion -> four
-                // source-mask head at a CPU/optimizer smoke scale.
+                // Band-split RNN (Luo and Yu 2023) reads stereo complex spectrograms. Fewer bins, units and layers keep a
+                // network per source, its bands, both LSTM directions and the masks.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 1, inputWidth: 64, inputDepth: 1, outputSize: 256), " +
-                    "new AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions { NumFreqBins = 64, " +
-                    "NumBands = 4, BandRnnHiddenSize = 16, NumBandRnnLayers = 1, " +
-                    "SequenceRnnHiddenSize = 16, NumSequenceRnnLayers = 1, FusionDim = 16, " +
-                    "NumStems = 4, Sources = new[] { \"vocals\", \"drums\", \"bass\", \"other\" }, " +
-                    "DropoutRate = 0.0 })";
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    "new AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions { FftSize = 64, HopLength = 16, FusionDim = 8, " +
+                    "NumBandRnnLayers = 1, BandRnnHiddenSize = 8, SequenceRnnHiddenSize = 8, NumStems = 2, " +
+                    "Sources = new[] { \"drums\", \"vocals\" } })";
             }
             else if (model.ClassName == "BandSplitRNNEnhancer" && model.TypeParameterCount == 1)
             {
-                // Preserve the default 24-band, six-stage enhancer in production.
-                // Exercise the same band projection -> intra/inter-band recurrence -> merge
-                // topology at a bounded optimizer smoke scale in generated invariants.
+                // The enhancer (Yu et al. 2023) reads one channel and also writes a spectrogram to add.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 32), " +
-                    "new AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions { NumFreqBins = 32, " +
-                    "NumBands = 4, BandRnnHiddenSize = 16, NumRnnLayers = 1, FusionDim = 16, " +
-                    "DropoutRate = 0.0 })";
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions { FFTSize = 64, HopLength = 16, FusionDim = 8, " +
+                    "NumRnnLayers = 1, BandRnnHiddenSize = 8, MaskHiddenDim = 16 })";
             }
             else if (model.ClassName == "Chameleon" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -17743,11 +17736,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
             }
-            else if (model.ClassName is "SCNet" or "BSRoFormer" or "MelBandRoFormer")
+            else if (model.ClassName is "SCNet" or "BSRoFormer" or "MelBandRoFormer" or "BandSplitRNN")
             {
                 // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 33, 8 };");
+            }
+            else if (model.ClassName == "BandSplitRNNEnhancer")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
             }
             else if (model.ClassName == "TitaNet")
             {
@@ -17820,7 +17819,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // The generic audio fixture is [1, 64, 32], but a model whose constructor was
                 // pinned per-model carries its own bounded geometry - MedicalASR at 64x16 with
-                // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32, BandSplitRNN at 1x64. Emitting
+                // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32. Emitting
                 // the generic block for those declares one shape in the architecture and feeds
                 // another, which ResolveLazyLayerShapes resolves against the DECLARED one.
                 //

@@ -20821,31 +20821,10 @@ public static partial class LayerHelper<T>
         int numBands = 24, int bandRnnHiddenSize = 128, int numRnnLayers = 6,
         int fusionDim = 256, int numFreqBins = 257, double dropoutRate = 0.1)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Band split: project freq bins into band features
-        int binsPerBand = (numFreqBins + numBands - 1) / numBands;
-        yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Band-wise RNN processing (approximated with dense layers)
-        for (int layer = 0; layer < numRnnLayers; layer++)
-        {
-            // Intra-band processing
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Inter-band fusion
-            yield return new DenseLayer<T>(fusionDim, reluActivation);
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Band merge: project back to freq bins
-        yield return new DenseLayer<T>(numFreqBins, identityActivation);
+        // An even split: the published bands need a sample rate.
+        var widths = Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        return CreateBandSplitRNNLayers(audioChannels: 1, new[] { widths }, channels: fusionDim, depth: numRnnLayers,
+            bandUnits: bandRnnHiddenSize, frameUnits: bandRnnHiddenSize, maskHidden: 384, residual: true);
     }
 
     /// <summary>
@@ -20868,6 +20847,17 @@ public static partial class LayerHelper<T>
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
         => CreateSCNetLayers(audioChannels: 2, numStems, [Math.Max(1, compressionDim / 4), Math.Max(1, compressionDim / 2), compressionDim],
             0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, numEncoderBlocks, expansion: 1);
+
+    /// <summary>
+    /// Creates one band-split RNN per source (Luo and Yu 2023), which each read the whole mixture.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateBandSplitRNNLayers(
+        int audioChannels, int[][] bandWidths, int channels, int depth, int bandUnits, int frameUnits, int maskHidden, bool residual)
+    {
+        foreach (var widths in bandWidths)
+            yield return new AiDotNet.Audio.SourceSeparation.BandSplitRNNNetworkLayer<T>(2 * audioChannels, widths, channels, depth, bandUnits,
+                frameUnits, maskHidden, residual);
+    }
 
     internal static IEnumerable<ILayer<T>> CreateBandRoFormerLayers(
         int audioChannels, int sources, int[] bandStarts, int[] bandLengths, int channels, int depth, int heads, int headDim,
@@ -20907,33 +20897,10 @@ public static partial class LayerHelper<T>
         int sequenceRnnHiddenSize = 256, int numSequenceRnnLayers = 6, int fusionDim = 256,
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Band split: project freq bins into per-band embeddings
-        yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Band-level RNN layers: process each band independently
-        for (int i = 0; i < numBandRnnLayers; i++)
-        {
-            yield return new FullyConnectedLayer<T>(numBands * bandRnnHiddenSize, (IActivationFunction<T>?)null);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Cross-band fusion via sequence-level RNN layers
-        for (int i = 0; i < numSequenceRnnLayers; i++)
-        {
-            yield return new DenseLayer<T>(fusionDim, reluActivation);
-            yield return new DenseLayer<T>(sequenceRnnHiddenSize, reluActivation);
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Mask estimation: project to multi-stem frequency masks
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+        // An even split: the published bands need a sample rate and the sources' names.
+        var widths = Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        return CreateBandSplitRNNLayers(audioChannels: 2, Enumerable.Repeat(widths, numStems).ToArray(), channels: fusionDim,
+            depth: numBandRnnLayers, bandUnits: bandRnnHiddenSize, frameUnits: sequenceRnnHiddenSize, maskHidden: 4 * fusionDim, residual: false);
     }
 
     /// <summary>

@@ -251,7 +251,8 @@ public class SCNetPaperTests
             options.WeightDecay = decay;
             using var model = Loaded(options);
             for (int i = 0; i < 3; i++) model.Train(Mixture(), new Tensor<double>(new[] { 2, 8, 33, 8 }));
-            return Network(model).WeightedLayers().SelectMany(l => l.GetParameters().ToArray()).ToArray();
+            // Not the parameters: the convolutions carry random buffers this network does not use.
+            return model.Predict(Mixture()).ToArray();
         }
 
         Assert.NotEqual(Trained(0), Trained(0.5));

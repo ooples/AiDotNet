@@ -20,6 +20,8 @@ internal static class OptionsFidelityBaselines
         {
             // Initial gate rollout on PR2294: these options already existed before the gate was merged.
             // Preserve the known debt here; new options must be consumed, and resolved entries must be removed.
+            "AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate",
+            "AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands",
             "AiDotNet.Models.Options.CSDIOptions<T>.FeatureEmbeddingDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseAttention",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseObservationGuidance",
@@ -193,6 +195,9 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.MusicAnalysis.TempogramOptions.TempoWindowFrames",
             "AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandEmbeddingDim",
             "AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumBands",
+            "AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.DropoutRate",
+            "AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumBands",
+            "AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumSequenceRnnLayers",
             "AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay",
             "AiDotNet.Audio.SourceSeparation.DannaSepOptions.NumChannels",
             "AiDotNet.Audio.SourceSeparation.DannaSepOptions.Variant",

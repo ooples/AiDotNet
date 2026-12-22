@@ -129,7 +129,7 @@ internal sealed partial class SCNetNetworkLayer<T> : LayerBase<T>, IShapeContrac
         for (int i = 0; i < dualPathLayers; i++)
         {
             int width = last * (i % 2 == 0 ? 1 : 2);
-            _dualPath[i] = new SCNetDualPathLayer<T>(width, width * expansion);
+            _dualPath[i] = new SCNetDualPathLayer<T>(width, width * expansion, width * expansion, timeFirst: false);
         }
     }
 

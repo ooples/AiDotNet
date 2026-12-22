@@ -22,6 +22,8 @@ internal sealed partial class SCNetDualPathLayer<T> : LayerBase<T>, IShapeContra
 {
     private readonly int _channels;
     private readonly int _units;
+    private readonly int _timeUnits;
+    private readonly bool _timeFirst;
 
     private readonly GroupNormalizationLayer<T> _frequencyNorm;
     private readonly OnsetsAndFramesBiLstmLayer<T> _frequencyLstm;
@@ -29,25 +31,30 @@ internal sealed partial class SCNetDualPathLayer<T> : LayerBase<T>, IShapeContra
     private readonly DenseLayer<T> _frequencyOut;
     private readonly GroupNormalizationLayer<T> _timeNorm;
     private readonly OnsetsAndFramesBiLstmLayer<T> _timeLstm;
-    [SubLayerInput("1, 1, 2 * _units")]
+    [SubLayerInput("1, 1, 2 * _timeUnits")]
     private readonly DenseLayer<T> _timeOut;
 
     /// <summary>Initializes the layer.</summary>
     /// <param name="channels">Channels in and out.</param>
-    /// <param name="units">LSTM units in each direction.</param>
-    public SCNetDualPathLayer([LayerState] int channels, [LayerState] int units)
+    /// <param name="units">Units, in each direction, of the LSTM across the frequencies.</param>
+    /// <param name="timeUnits">Units, in each direction, of the LSTM across the frames.</param>
+    /// <param name="timeFirst">Whether the frames come before the frequencies, as in band-split RNN.</param>
+    public SCNetDualPathLayer([LayerState] int channels, [LayerState] int units, [LayerState] int timeUnits, [LayerState] bool timeFirst)
         : base(new[] { channels, -1, -1 }, new[] { channels, -1, -1 })
     {
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
         if (units <= 0) throw new ArgumentOutOfRangeException(nameof(units));
+        if (timeUnits <= 0) throw new ArgumentOutOfRangeException(nameof(timeUnits));
         _channels = channels;
         _units = units;
+        _timeUnits = timeUnits;
+        _timeFirst = timeFirst;
         DenseLayer<T> Project() => new(channels, new ActivationFunctions.IdentityActivation<T>() as IActivationFunction<T>);
         _frequencyNorm = new GroupNormalizationLayer<T>(1, channels, 1e-5);
         _frequencyLstm = new OnsetsAndFramesBiLstmLayer<T>(channels, units);
         _frequencyOut = Project();
         _timeNorm = new GroupNormalizationLayer<T>(1, channels, 1e-5);
-        _timeLstm = new OnsetsAndFramesBiLstmLayer<T>(channels, units);
+        _timeLstm = new OnsetsAndFramesBiLstmLayer<T>(channels, timeUnits);
         _timeOut = Project();
     }
 
@@ -76,19 +83,25 @@ internal sealed partial class SCNetDualPathLayer<T> : LayerBase<T>, IShapeContra
         if (input.Rank != 4 || input.Shape[1] != _channels)
             throw new ArgumentException($"Expected [batch, {_channels}, frequency, time], got [{string.Join(",", input.Shape.ToArray())}].", nameof(input));
         EnsureInitializedFromInput(input);
-        int batch = input.Shape[0], bins = input.Shape[2], frames = input.Shape[3];
+        return _timeFirst ? AcrossFrequencies(AcrossFrames(input)) : AcrossFrames(AcrossFrequencies(input));
+    }
 
+    private Tensor<T> AcrossFrequencies(Tensor<T> x)
+    {
         // [B, C, F, T] to one sequence of bins per frame, and back.
-        var h = Engine.TensorPermute(_frequencyNorm.Forward(input), new[] { 0, 3, 2, 1 });
+        int batch = x.Shape[0], bins = x.Shape[2], frames = x.Shape[3];
+        var h = Engine.TensorPermute(_frequencyNorm.Forward(x), new[] { 0, 3, 2, 1 });
         h = _frequencyOut.Forward(_frequencyLstm.Forward(Engine.Reshape(h, new[] { batch * frames, bins, _channels })));
-        h = Engine.TensorPermute(Engine.Reshape(h, new[] { batch, frames, bins, _channels }), new[] { 0, 3, 2, 1 });
-        var x = Engine.TensorAdd(input, h);
+        return Engine.TensorAdd(x, Engine.TensorPermute(Engine.Reshape(h, new[] { batch, frames, bins, _channels }), new[] { 0, 3, 2, 1 }));
+    }
 
+    private Tensor<T> AcrossFrames(Tensor<T> x)
+    {
         // One sequence of frames per bin.
-        h = Engine.TensorPermute(_timeNorm.Forward(x), new[] { 0, 2, 3, 1 });
+        int batch = x.Shape[0], bins = x.Shape[2], frames = x.Shape[3];
+        var h = Engine.TensorPermute(_timeNorm.Forward(x), new[] { 0, 2, 3, 1 });
         h = _timeOut.Forward(_timeLstm.Forward(Engine.Reshape(h, new[] { batch * bins, frames, _channels })));
-        h = Engine.TensorPermute(Engine.Reshape(h, new[] { batch, bins, frames, _channels }), new[] { 0, 3, 1, 2 });
-        return Engine.TensorAdd(x, h);
+        return Engine.TensorAdd(x, Engine.TensorPermute(Engine.Reshape(h, new[] { batch, bins, frames, _channels }), new[] { 0, 3, 1, 2 }));
     }
 
     private LayerBase<T>[] WeightedLayers() => [_frequencyNorm, _frequencyLstm, _frequencyOut, _timeNorm, _timeLstm, _timeOut];
@@ -119,6 +132,8 @@ internal sealed partial class SCNetDualPathLayer<T> : LayerBase<T>, IShapeContra
         var metadata = base.GetMetadata();
         metadata["Channels"] = _channels.ToString(culture);
         metadata["Units"] = _units.ToString(culture);
+        metadata["TimeUnits"] = _timeUnits.ToString(culture);
+        metadata["TimeFirst"] = _timeFirst.ToString();
         return metadata;
     }
 }

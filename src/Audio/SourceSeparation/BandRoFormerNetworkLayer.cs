@@ -192,7 +192,7 @@ internal sealed partial class BandRoFormerNetworkLayer<T> : LayerBase<T>, IShape
             perBand[b] = Engine.Reshape(Engine.TensorSlice(x, new[] { 0, b, 0, 0 }, new[] { batch, 1, frames, _channels }), new[] { batch, frames, _channels });
         var separated = new Tensor<T>[_sources];
         for (int s = 0; s < _sources; s++)
-            separated[s] = Engine.TensorPermute(Apply(Mask(perBand, s), mixture), new[] { 0, 3, 2, 1 });
+            separated[s] = Engine.TensorPermute(ComplexProduct(Engine, Mask(perBand, s), mixture), new[] { 0, 3, 2, 1 });
         return Engine.TensorConcatenate(separated, 1);
     }
 
@@ -242,17 +242,17 @@ internal sealed partial class BandRoFormerNetworkLayer<T> : LayerBase<T>, IShape
     }
 
     /// <summary>The complex product of the mask and the mixture.</summary>
-    private Tensor<T> Apply(Tensor<T> mask, Tensor<T> mixture)
+    internal static Tensor<T> ComplexProduct(IEngine engine, Tensor<T> mask, Tensor<T> mixture)
     {
         var shape = mixture.Shape.ToArray();
         int count = mixture.Length / 2;
-        Tensor<T> a = Engine.Reshape(mask, new[] { count, 2 }), b = Engine.Reshape(mixture, new[] { count, 2 });
-        Tensor<T> Part(Tensor<T> x, int index) => Engine.TensorSlice(x, new[] { 0, index }, new[] { count, 1 });
+        Tensor<T> a = engine.Reshape(mask, new[] { count, 2 }), b = engine.Reshape(mixture, new[] { count, 2 });
+        Tensor<T> Part(Tensor<T> x, int index) => engine.TensorSlice(x, new[] { 0, index }, new[] { count, 1 });
         Tensor<T> ar = Part(a, 0), ai = Part(a, 1), br = Part(b, 0), bi = Part(b, 1);
-        return Engine.Reshape(Engine.TensorConcatenate(new[]
+        return engine.Reshape(engine.TensorConcatenate(new[]
         {
-            Engine.TensorSubtract(Engine.TensorMultiply(ar, br), Engine.TensorMultiply(ai, bi)),
-            Engine.TensorAdd(Engine.TensorMultiply(ar, bi), Engine.TensorMultiply(ai, br)),
+            engine.TensorSubtract(engine.TensorMultiply(ar, br), engine.TensorMultiply(ai, bi)),
+            engine.TensorAdd(engine.TensorMultiply(ar, bi), engine.TensorMultiply(ai, br)),
         }, 1), shape);
     }
 
