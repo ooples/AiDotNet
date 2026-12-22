@@ -67,6 +67,7 @@ internal sealed class TreeGrower
     private readonly int[] _allFeatures;
     private readonly HashSet<int>[]? _groups;
     private readonly int[] _rows;
+    private readonly int[] _leftRows;
     private readonly int[] _rightRows;
     // Single precision, as in scikit-learn: sums of these in double are nearly exact, so splits that divide the rows
     // alike get equal gains and the first feature wins, instead of whichever one rounding favours.
@@ -109,6 +110,7 @@ internal sealed class TreeGrower
         _allFeatures = Enumerable.Range(0, features).OrderBy(f => data.Features[f].IsCategorical ? 0 : 1).ToArray();
         _groups = settings.InteractionGroups?.Select(group => new HashSet<int>(group)).ToArray();
         _rows = new int[data.Rows];
+        _leftRows = new int[data.Rows];
         _rightRows = new int[data.Rows];
         int perRow = unitHessian ? 1 : 2;
         _gradients = new float[data.Rows * perRow];
@@ -117,31 +119,20 @@ internal sealed class TreeGrower
         _rightSplits = new SplitCandidate[features];
     }
 
-    // An unlimited ParallelOptions says -1.
-    private int Threads => _parallel.MaxDegreeOfParallelism > 0 ? _parallel.MaxDegreeOfParallelism : Environment.ProcessorCount;
-
     /// <summary>Grows a tree; its leaves stay readable through <see cref="ForEachLeaf"/> until the next call.</summary>
     public void Grow(double[] gradients, double[] hessians)
     {
         _leaves.Clear();
+        // Summed by blocks of a fixed size, so the sums do not depend on the number of threads.
+        var sums = new (double Gradient, double Hessian)[(_rows.Length + RowsPerBlock - 1) / RowsPerBlock];
+        WorkSharing.For(sums.Length, _parallel, b =>
+            sums[b] = Load(gradients, hessians, b * RowsPerBlock, Math.Min(_rows.Length, (b + 1) * RowsPerBlock)));
         double gradientSum = 0;
         double hessianSum = _unitHessian ? _rows.Length : 0;
-        for (int i = 0; i < _rows.Length; i++)
+        foreach (var (gradient, hessian) in sums)
         {
-            _rows[i] = i;
-            float gradient = (float)gradients[i];
             gradientSum += gradient;
-            if (_unitHessian)
-            {
-                _gradients[i] = gradient;
-            }
-            else
-            {
-                float hessian = (float)hessians[i];
-                hessianSum += hessian;
-                _gradients[2 * i] = gradient;
-                _gradients[2 * i + 1] = hessian;
-            }
+            hessianSum += hessian;
         }
 
         var root = new GrowingNode
@@ -167,13 +158,39 @@ internal sealed class TreeGrower
         }
 
         root.Histogram = RentHistogram();
-        SearchSplits(root, null, null);
+        SearchSplits(root, null, null, gathered: false);
 
         var open = new List<GrowingNode>();
         PushOrClose(open, root);
         while (open.Count > 0) SplitNext(open);
 
         foreach (GrowingNode leaf in _leaves) leaf.Value *= _settings.LearningRate;
+    }
+
+    // Puts the rows from one index to another back in their own places, with their gradients, and returns the sums.
+    private (double Gradient, double Hessian) Load(double[] gradients, double[] hessians, int from, int to)
+    {
+        double gradientSum = 0;
+        double hessianSum = 0;
+        for (int i = from; i < to; i++)
+        {
+            _rows[i] = i;
+            float gradient = (float)gradients[i];
+            gradientSum += gradient;
+            if (_unitHessian)
+            {
+                _gradients[i] = gradient;
+            }
+            else
+            {
+                float hessian = (float)hessians[i];
+                hessianSum += hessian;
+                _gradients[2 * i] = gradient;
+                _gradients[2 * i + 1] = hessian;
+            }
+        }
+
+        return (gradientSum, hessianSum);
     }
 
     private GrowingNode Root { get; set; } = new();
@@ -184,7 +201,7 @@ internal sealed class TreeGrower
         void Visit(int leaf) => visit(_leaves[leaf], _rows);
 
         if (_rows.Length < ParallelValues) for (int i = 0; i < _leaves.Count; i++) Visit(i);
-        else Parallel.For(0, _leaves.Count, _parallel, Visit);
+        else WorkSharing.For(_leaves.Count, _parallel, Visit);
     }
 
     /// <summary>The tree as grown, with the leaf values it has now.</summary>
@@ -241,8 +258,8 @@ internal sealed class TreeGrower
     {
         GrowingNode node = BestFirstQueue.Pop(open);
         SplitCandidate split = node.Split;
-        int leftCount = Partition(node, split);
         int leaves = _leaves.Count + open.Count + 2;
+        (int leftCount, bool gathered) = Partition(node, split, gather: leaves != _settings.MaxLeafNodes);
 
         var left = new GrowingNode
         {
@@ -319,7 +336,7 @@ internal sealed class TreeGrower
             smaller.Histogram = RentHistogram();
             larger.Histogram = node.Histogram;
             node.Histogram = null;
-            SearchSplits(smaller, larger, (splitLeft, splitRight, left));
+            SearchSplits(smaller, larger, (splitLeft, splitRight, left), gathered);
         }
 
         ReleaseHistogram(node);
@@ -360,7 +377,12 @@ internal sealed class TreeGrower
     /// Fills the histogram of <paramref name="summed"/> from its rows, subtracts it from the parent's in
     /// <paramref name="rest"/>, and finds the best split of each node that may split.
     /// </summary>
-    private void SearchSplits(GrowingNode summed, GrowingNode? rest, (bool Left, bool Right, GrowingNode LeftNode)? wanted)
+    /// <param name="summed">The node whose rows are summed.</param>
+    /// <param name="rest">Its larger sibling, or null for the root.</param>
+    /// <param name="wanted">Which child may split, or null for the root.</param>
+    /// <param name="gathered">Whether the partition has already copied the gradients of <paramref name="summed"/>.</param>
+    private void SearchSplits(GrowingNode summed, GrowingNode? rest, (bool Left, bool Right, GrowingNode LeftNode)? wanted,
+        bool gathered)
     {
         bool searchSummed = wanted is null || (ReferenceEquals(summed, wanted.Value.LeftNode) ? wanted.Value.Left : wanted.Value.Right);
         bool searchRest = wanted is not null && (ReferenceEquals(summed, wanted.Value.LeftNode) ? wanted.Value.Right : wanted.Value.Left);
@@ -384,13 +406,7 @@ internal sealed class TreeGrower
         {
             // Copied once per node, so each feature reads them in sequence.
             rowGradients = _nodeGradients;
-            int blocks = Math.Min(Threads, summed.RowCount / RowsPerBlock);
-            if (blocks <= 1) Gather(summed.Start, 0, summed.RowCount);
-            else
-            {
-                Parallel.For(0, blocks, _parallel, b => Gather(summed.Start,
-                    (int)((long)summed.RowCount * b / blocks), (int)((long)summed.RowCount * (b + 1) / blocks)));
-            }
+            if (!gathered) Gather(summed.Start, 0, summed.RowCount);
         }
 
         int[] features = summed.Features;
@@ -413,8 +429,9 @@ internal sealed class TreeGrower
                 : SplitCandidate.None;
         }
 
-        if ((long)summed.RowCount * features.Length < ParallelValues) for (int i = 0; i < features.Length; i++) Search(i);
-        else Parallel.For(0, features.Length, _parallel, Search);
+        // A small node costs a pass over the bins rather than over its rows.
+        if ((long)summed.RowCount * features.Length + _histogramLength < ParallelValues) for (int i = 0; i < features.Length; i++) Search(i);
+        else WorkSharing.For(features.Length, _parallel, Search);
 
         summed.Split = Best(_leftSplits, features.Length);
         if (rest is not null) rest.Split = Best(_rightSplits, features.Length);
@@ -575,56 +592,63 @@ internal sealed class TreeGrower
 #endif
     }
 
-    // Keeps the row order on both sides and returns the number of rows that go left.
-    private int Partition(GrowingNode node, SplitCandidate split)
+    /// <summary>
+    /// Moves the rows that go left before the others and keeps the order on both sides. Returns how many go left and
+    /// whether the gradients of the smaller side, the one to sum next, were copied on the way.
+    /// </summary>
+    private (int LeftCount, bool Gathered) Partition(GrowingNode node, SplitCandidate split, bool gather)
     {
-        if (_data.Narrow[split.Feature] is { } narrow) return Partition(new ByteBins(narrow), node, split);
-        if (_data.Wide[split.Feature] is { } wide) return Partition(new WideBins(wide), node, split);
+        if (_data.Narrow[split.Feature] is { } narrow) return Partition(new ByteBins(narrow), node, split, gather);
+        if (_data.Wide[split.Feature] is { } wide) return Partition(new WideBins(wide), node, split, gather);
         throw new InvalidOperationException($"Feature {split.Feature} has no bins.");
     }
 
-    private int Partition<TBins>(TBins bins, GrowingNode node, SplitCandidate split)
+    private (int LeftCount, bool Gathered) Partition<TBins>(TBins bins, GrowingNode node, SplitCandidate split, bool gather)
         where TBins : struct, IBinColumn
     {
         int count = node.RowCount;
-        int blocks = Math.Min(Threads, count / RowsPerBlock);
-        if (blocks <= 1)
+        int threads = WorkSharing.Threads(_parallel);
+        int blocks = Math.Min(2 * threads, count / RowsPerBlock);
+        if (threads == 1 || blocks <= 1)
         {
-            int left = PartitionBlock(bins, node.Start, node.Start + count, split);
+            int left = PartitionBlock(bins, node.Start, node.Start + count, split, _rows);
             Array.Copy(_rightRows, node.Start, _rows, node.Start + left, count - left);
-            return left;
+            return (left, false);
         }
 
-        // Each block splits its own rows in place; the left parts and then the right parts are joined in block order,
-        // which gives the same rows in the same order as one pass.
+        // Each block splits its own rows into the spare arrays; the left parts and then the right parts are joined in
+        // block order, which gives the same rows in the same order as one pass.
         var starts = new int[blocks + 1];
         for (int b = 0; b <= blocks; b++) starts[b] = node.Start + (int)((long)count * b / blocks);
         var lefts = new int[blocks];
-        Parallel.For(0, blocks, _parallel, b => lefts[b] = PartitionBlock(bins, starts[b], starts[b + 1], split));
+        WorkSharing.For(blocks, _parallel, b => lefts[b] = PartitionBlock(bins, starts[b], starts[b + 1], split, _leftRows));
 
-        int target = node.Start;
-        for (int b = 0; b < blocks; b++)
+        // How many rows of each side lie in the blocks before this one.
+        var leftsBefore = new int[blocks + 1];
+        for (int b = 0; b < blocks; b++) leftsBefore[b + 1] = leftsBefore[b] + lefts[b];
+        int leftRows = leftsBefore[blocks];
+        bool leftIsSmaller = leftRows < count - leftRows;
+        WorkSharing.For(blocks, _parallel, b =>
         {
-            Array.Copy(_rows, starts[b], _rows, target, lefts[b]);
-            target += lefts[b];
-        }
+            int left = leftsBefore[b];
+            int right = starts[b] - node.Start - left;
+            int rightRows = starts[b + 1] - starts[b] - lefts[b];
+            Array.Copy(_leftRows, starts[b], _rows, node.Start + left, lefts[b]);
+            Array.Copy(_rightRows, starts[b], _rows, node.Start + leftRows + right, rightRows);
+            if (!gather) return;
+            if (leftIsSmaller) Gather(node.Start, left, left + lefts[b]);
+            else Gather(node.Start + leftRows, right, right + rightRows);
+        });
 
-        int leftRows = target - node.Start;
-        for (int b = 0; b < blocks; b++)
-        {
-            int right = starts[b + 1] - starts[b] - lefts[b];
-            Array.Copy(_rightRows, starts[b], _rows, target, right);
-            target += right;
-        }
-
-        return leftRows;
+        return (leftRows, gather);
     }
 
     /// <summary>
-    /// Moves the rows that go left to the front of the block and the others to the same place in the spare array.
+    /// Writes the rows that go left to <paramref name="kept"/> and the others to the spare array, both from the block's
+    /// start on. <paramref name="kept"/> may be the row array itself.
     /// Both writes always happen and only one counter moves, because which side a row takes cannot be predicted.
     /// </summary>
-    private int PartitionBlock<TBins>(TBins bins, int start, int end, SplitCandidate split)
+    private int PartitionBlock<TBins>(TBins bins, int start, int end, SplitCandidate split, int[] kept)
         where TBins : struct, IBinColumn
     {
         int[] rows = _rows;
@@ -638,7 +662,7 @@ internal sealed class TreeGrower
                 int row = rows[i];
                 int bin = bins[row];
                 int goesLeft = (int)(categories[bin >> 6] >> (bin & 63) & 1);
-                rows[left] = row;
+                kept[left] = row;
                 others[right] = row;
                 left += goesLeft;
                 right += 1 - goesLeft;
@@ -655,7 +679,7 @@ internal sealed class TreeGrower
             int row = rows[i];
             int bin = bins[row];
             int goesLeft = bin <= limit | bin == missing ? 1 : 0;
-            rows[left] = row;
+            kept[left] = row;
             others[right] = row;
             left += goesLeft;
             right += 1 - goesLeft;

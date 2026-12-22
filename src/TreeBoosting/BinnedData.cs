@@ -125,7 +125,7 @@ internal sealed class BinnedData
         var wide = new ushort[]?[columns.Length];
         var categoryCounts = new int[columns.Length];
         ColumnSpreads spreads = ColumnSpreads.Empty(columns.Length);
-        Parallel.For(0, columns.Length, parallel, f =>
+        WorkSharing.For(columns.Length, parallel, f =>
         {
             double[] column = columns[f];
             bool hasMissing = false;

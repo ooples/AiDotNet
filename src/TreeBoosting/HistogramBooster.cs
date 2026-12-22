@@ -343,8 +343,7 @@ internal static class HistogramBooster
     private static void ForRows(int rows, ParallelOptions parallel, Action<int, int> body)
     {
         int blocks = (rows + RowsPerBlock - 1) / RowsPerBlock;
-        if (blocks <= 1) body(0, rows);
-        else Parallel.For(0, blocks, parallel, block => body(block * RowsPerBlock, Math.Min(rows, (block + 1) * RowsPerBlock)));
+        WorkSharing.For(blocks, parallel, block => body(block * RowsPerBlock, Math.Min(rows, (block + 1) * RowsPerBlock)));
     }
 
     private static double[][] Filled(double[] values, int rows)
@@ -358,7 +357,7 @@ internal static class HistogramBooster
     private static double[][] Take(double[][] columns, int[] rows, ParallelOptions parallel)
     {
         var taken = new double[columns.Length][];
-        Parallel.For(0, columns.Length, parallel, f => taken[f] = Take(columns[f], rows));
+        WorkSharing.For(columns.Length, parallel, f => taken[f] = Take(columns[f], rows));
         return taken;
     }
 

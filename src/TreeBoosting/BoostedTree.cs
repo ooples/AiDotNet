@@ -159,8 +159,7 @@ internal sealed class BoostedTreeModel
         }
 
         int blocks = (rows + RowsPerBlock - 1) / RowsPerBlock;
-        if (blocks == 1) Fill(0);
-        else Parallel.For(0, blocks, parallel, Fill);
+        WorkSharing.For(blocks, parallel, Fill);
         return raw;
     }
 
