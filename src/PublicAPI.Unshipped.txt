@@ -19,6 +19,7 @@ AiDotNet.Audio.Features.AudioFeatureExtractorBase<T>.ExtractSpectrogramBatch<TSp
 AiDotNet.TextToSpeech.TtsModelBase<T>.DetachTensor(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 virtual AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.RequiresRetainedGeneration.get -> bool
 override AiDotNet.TextToSpeech.Vocoders.UnivNet<T>.RequiresRetainedGeneration.get -> bool
+*REMOVED*override AiDotNet.Audio.Effects.AudioSuperResolution<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.TimeSeries.ARIMAXModel<T>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
 override AiDotNet.TextToSpeech.Vocoders.VocosOptions.HiddenDim.get -> int
@@ -30342,3 +30343,9 @@ AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.get -> int
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.set -> void
 AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.get -> double
 AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.set -> void
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.get -> int[]!
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.set -> void

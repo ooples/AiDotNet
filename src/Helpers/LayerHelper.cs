@@ -21756,6 +21756,7 @@ public static partial class LayerHelper<T>
     /// upsampling conv doubles channels so the sub-pixel shuffle can halve them back while doubling
     /// the length, and the stacking skip re-doubles them.
     /// </remarks>
+    [Obsolete("AudioSuperResolution builds the published network itself. These layers have one width and one kernel size throughout.")]
     public static IEnumerable<ILayer<T>> CreateDefaultAudioSuperResolutionLayers(
         int numBlocks = 4, int channels = 128, int kernelSize = 9)
     {
@@ -21839,10 +21840,11 @@ public static partial class LayerHelper<T>
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
+        // The unit of Cho et al. (2014), which the paper uses: the reset gate acts on the state before its product.
         for (int i = 0; i < numRNNLayers; i++)
         {
-            yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
-            if (bidirectional) yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid);
+            yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid, resetAfter: false);
+            if (bidirectional) yield return new GRULayer<T>(rnnHiddenSize, returnSequences: true, tanh, sigmoid, resetAfter: false);
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 

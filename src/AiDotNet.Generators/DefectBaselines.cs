@@ -103,8 +103,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Classification.AudioMAE<T>",
             "global::AiDotNet.Audio.Classification.AudioSep<T>",
             "global::AiDotNet.Audio.Classification.CLAP<T>",
-            "global::AiDotNet.Audio.Classification.CRNNEventDetector<T>",
-            "global::AiDotNet.Audio.Effects.AudioSuperResolution<T>",
             "global::AiDotNet.Audio.Effects.NeuralParametricEQ<T>",
             "global::AiDotNet.Audio.Effects.RoomImpulseResponse<T>",
             "global::AiDotNet.Audio.Emotion.SpeechEmotionRecognizer<T>",

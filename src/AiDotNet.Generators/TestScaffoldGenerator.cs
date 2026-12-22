@@ -8305,15 +8305,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
             {
-                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, bidirectional GRUs, a frame-wise
+                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, a GRU, a frame-wise
                 // sigmoid classifier) at 4 and 8 channels and one 8-unit recurrent layer over 32 frames of 16 mel bins,
-                // four labels, and two-second detection windows. Production defaults are 64/128/256 channels, two
-                // 128-unit layers, 64 bins, the 527 AudioSet labels and ten-second windows.
+                // four labels, and two-second detection windows. Production defaults are three blocks of 256
+                // channels, a 256-unit layer, 40 bins, the 527 AudioSet labels and ten-second windows.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
                     "inputHeight: 32, inputWidth: 16, outputSize: 4), " +
-                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, " +
+                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, PoolSizes = new[] { 4, 2 }, " +
                     "RNNHiddenSize = 8, NumRNNLayers = 1, DetectionWindowSize = 2.0, " +
                     "CustomLabels = new[] { \"Speech\", \"Music\", \"Dog\", \"Siren\" }, Seed = 5 })";
             }
@@ -13422,13 +13422,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // AudioSuperResolution (Kuleshov et al. 2017) is a 1-D conv U-Net. Its paper default is
                 // a deep, wide net; build the same U-Net architecture (downsampling conv blocks ->
                 // bottleneck -> upsampling blocks with sub-pixel shuffle + symmetric skips -> additive
-                // input residual) at CI-smoke scale: 2 blocks, 16 channels. The InputShape length (64)
+                // input residual) at CI-smoke scale: 2 blocks, 8 and 12 channels. The InputShape length (64)
                 // must be divisible by 2^(numBlocks+1) = 8 so the symmetric down/up path realigns.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 64), " +
-                    "new AiDotNet.Audio.Effects.AudioSuperResolutionOptions { HiddenDim = 16, NumResBlocks = 2 })";
+                    "new AiDotNet.Audio.Effects.AudioSuperResolutionOptions { Filters = new[] { 8, 12 }, KernelSizes = new[] { 9, 5, 3 }, NumResBlocks = 2, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "VideoGigaGAN" && model.TypeParameterCount == 1
                      && typeName.StartsWith(

@@ -32,22 +32,22 @@ public class CRNNEventDetectorOptions : ModelOptions
     #region Audio Preprocessing
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
-    public int SampleRate { get; set; } = 16000;
+    public int SampleRate { get; set; } = 44100;
 
     /// <summary>Gets or sets the FFT window size.</summary>
-    public int FftSize { get; set; } = 1024;
+    public int FftSize { get; set; } = 1764;
 
     /// <summary>Gets or sets the hop length between FFT frames.</summary>
-    public int HopLength { get; set; } = 160;
+    public int HopLength { get; set; } = 882;
 
     /// <summary>Gets or sets the number of mel filterbank channels.</summary>
-    public int NumMels { get; set; } = 64;
+    public int NumMels { get; set; } = 40;
 
     /// <summary>Gets or sets the minimum frequency for mel filterbank.</summary>
-    public int FMin { get; set; } = 50;
+    public int FMin { get; set; }
 
     /// <summary>Gets or sets the maximum frequency for mel filterbank.</summary>
-    public int FMax { get; set; } = 8000;
+    public int FMax { get; set; } = 22050;
 
     #endregion
 
@@ -58,17 +58,20 @@ public class CRNNEventDetectorOptions : ModelOptions
 
     /// <summary>Gets or sets the number of CNN channels per block.</summary>
     /// <remarks>
-    /// <para>Each block doubles the channels. Default [64, 128, 256] means 3 CNN blocks
-    /// with 64, 128, and 256 filters respectively.</para>
+    /// <para>One number for each convolutional block. The published detector has three blocks of 256.</para>
     /// </remarks>
-    public int[] CNNChannels { get; set; } = [64, 128, 256];
+    public int[] CNNChannels { get; set; } = [256, 256, 256];
 
     /// <summary>Gets or sets the side of each block's square convolution kernel; a positive odd number, so "same"
     /// padding keeps every frame and bin.</summary>
-    public int CNNKernelSize { get; set; } = 3;
+    public int CNNKernelSize { get; set; } = 5;
 
-    /// <summary>Gets or sets the max-pooling factor each convolutional block applies to the frequency axis only
-    /// (frames are kept, so detection stays frame-level). NumMels / PoolSize^blocks must be at least one.</summary>
+    /// <summary>Gets or sets the max-pooling factor of each convolutional block, on the frequency axis only (frames are
+    /// kept, so detection stays frame-level). The last value counts for all blocks after it. At least one bin must remain.</summary>
+    public int[] PoolSizes { get; set; } = [5, 4, 2];
+
+    /// <summary>Gets or sets one max-pooling factor for all blocks.</summary>
+    [Obsolete("The blocks pool by different factors: set PoolSizes. This value is ignored.")]
     public int PoolSize { get; set; } = 2;
 
     #endregion
@@ -80,24 +83,24 @@ public class CRNNEventDetectorOptions : ModelOptions
     /// <para>Size of the GRU/LSTM hidden state. Larger values capture more temporal context
     /// but increase computation. 128-256 is typical for SED tasks.</para>
     /// </remarks>
-    public int RNNHiddenSize { get; set; } = 128;
+    public int RNNHiddenSize { get; set; } = 256;
 
     /// <summary>Gets or sets the number of RNN layers.</summary>
-    public int NumRNNLayers { get; set; } = 2;
+    public int NumRNNLayers { get; set; } = 1;
 
     /// <summary>Gets or sets whether to use bidirectional RNN.</summary>
     /// <remarks>
-    /// <para>Bidirectional RNN processes audio forwards and backwards, capturing both
-    /// past and future context. This improves accuracy but doubles computation.</para>
+    /// <para>The published detector reads forward only. Reading both ways also uses the future context, at twice the
+    /// computation.</para>
     /// </remarks>
-    public bool Bidirectional { get; set; } = true;
+    public bool Bidirectional { get; set; }
 
     #endregion
 
     #region Detection
 
     /// <summary>Gets or sets the confidence threshold for event detection.</summary>
-    public double Threshold { get; set; } = 0.3;
+    public double Threshold { get; set; } = 0.5;
 
     /// <summary>Gets or sets the window size in seconds for detection.</summary>
     public double DetectionWindowSize { get; set; } = 10.0;
@@ -126,7 +129,7 @@ public class CRNNEventDetectorOptions : ModelOptions
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; } = 0.25;
 
     /// <summary>Gets or sets the label smoothing factor e in [0, 1): training targets y become y (1 - e) + e / 2.</summary>
     public double LabelSmoothing { get; set; } = 0.0;
