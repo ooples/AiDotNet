@@ -91,7 +91,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     private int _numLayers;
     private int _numHeads;
     private double _dropout;
-    private FoundationModelSize _modelSize;
     private int _numPrototypes;
     private double _alignmentWeight;
 
@@ -117,7 +116,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -187,16 +186,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
 
     private void CopyOptionsToFields(TESTOptions<T> options)
     {
-        Guard.Positive(options.ContextLength, nameof(options.ContextLength));
-        Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
-        Guard.Positive(options.PatchLength, nameof(options.PatchLength));
-        Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
-        Guard.Positive(options.TextEmbeddingDimension, nameof(options.TextEmbeddingDimension));
-        Guard.Positive(options.NumLayers, nameof(options.NumLayers));
-        Guard.Positive(options.NumHeads, nameof(options.NumHeads));
-        Guard.Positive(options.NumPrototypes, nameof(options.NumPrototypes));
-        if (options.AlignmentWeight < 0 || double.IsNaN(options.AlignmentWeight) || double.IsInfinity(options.AlignmentWeight))
-            throw new ArgumentOutOfRangeException(nameof(options), "AlignmentWeight must be finite and non-negative.");
+        options.Validate();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -206,7 +196,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
-        _modelSize = options.ModelSize;
         _numPrototypes = options.NumPrototypes;
         _alignmentWeight = options.AlignmentWeight;
     }
@@ -262,7 +251,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
                 { "NumLayers", _numLayers },
                 { "NumPrototypes", _numPrototypes },
                 { "AlignmentWeight", _alignmentWeight },
-                { "ModelSize", _modelSize.ToString() },
+                { "ModelSize", ModelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

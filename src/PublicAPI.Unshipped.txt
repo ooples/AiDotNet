@@ -30030,6 +30030,10 @@ override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterCo
 *REMOVED*override AiDotNet.Optimizers.NesterovAcceleratedGradientOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ApplyMixedPrecisionScaling(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.TESTOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.TESTOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.TESTOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*AiDotNet.Models.Options.TESTOptions<T>.ModelSize.set -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.get -> int
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.set -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AttentionHeads.get -> int
@@ -30252,3 +30256,10 @@ AiDotNet.Diagnostics.ResidualSpectralSummary.Rows.init -> void
 AiDotNet.Diagnostics.ResidualSpectralSummary.TopSingularValueEnergyFractions.get -> System.Collections.Generic.IReadOnlyDictionary<int, double>!
 AiDotNet.Diagnostics.ResidualSpectralSummary.TopSingularValueEnergyFractions.init -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.QuantizationRetentionReport.get -> AiDotNet.Diagnostics.QuantizationRetentionReport?
+AiDotNet.Models.Options.TimeSeriesFoundationModelOptions
+AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.DropoutRate.get -> double
+AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.DropoutRate.set -> void
+AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions() -> void
+AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
+override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
+virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
