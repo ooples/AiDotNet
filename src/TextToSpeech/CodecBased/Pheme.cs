@@ -150,7 +150,7 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
 
     private T5Seq2Seq<T>? _textToSemantic;
 
-    private T5Seq2Seq<T> TextToSemantic =>
+    internal T5Seq2Seq<T> TextToSemantic =>
         _textToSemantic ?? throw new InvalidOperationException("Pheme's text-to-semantic network exists in native mode only.");
 
     private readonly List<LayerBase<T>> _textLayers = new();
@@ -494,7 +494,7 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
         }
     }
 
-    private Func<Tensor<T>, Tensor<T>, Tensor<T>> BuildObjective(TtsTrainingSample<T> sample, Random random, bool training)
+    internal Func<Tensor<T>, Tensor<T>, Tensor<T>> BuildObjective(TtsTrainingSample<T> sample, Random random, bool training)
     {
         Guard.NotNull(sample);
         if (!HasPaperLayers)
@@ -515,15 +515,21 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
             return (_, _) => TextToSemantic.Loss(framed, labels, training, random);
         }
 
-        if (frames < 3)
-            throw new ArgumentException("Pheme's acoustic training needs at least three frames (a prompt and a masked span).", nameof(sample));
+        if (frames < 2)
+            throw new ArgumentException("Pheme's acoustic training needs at least two frames (a prompt and a masked span).", nameof(sample));
+        // The speaker's token comes before the first frame, as in the release's data set and as in GenerateAcoustic.
         var o = _options;
-        int levels = o.AcousticCodebooks;
-        var acoustic = new int[levels, frames];
-        for (int l = 0; l < levels; l++)
-            for (int f = 0; f < frames; f++) acoustic[l, f] = codes[l + 1, f];
-        var semantic = new int[frames];
-        for (int f = 0; f < frames; f++) semantic[f] = codes[0, f];
+        int levels = o.AcousticCodebooks, speakerToken = o.CodebookSize + 1;
+        var acoustic = new int[levels, frames + 1];
+        var semantic = new int[frames + 1];
+        semantic[0] = speakerToken;
+        for (int l = 0; l < levels; l++) acoustic[l, 0] = speakerToken;
+        for (int f = 0; f < frames; f++)
+        {
+            semantic[f + 1] = codes[0, f];
+            for (int l = 0; l < levels; l++) acoustic[l, f + 1] = codes[l + 1, f];
+        }
+
         Tensor<T>? speaker = null;
         if (o.UseSpeakerEmbedding)
             speaker = SpeakerEmbedding(sample.SpeakerReference ?? sample.Audio
