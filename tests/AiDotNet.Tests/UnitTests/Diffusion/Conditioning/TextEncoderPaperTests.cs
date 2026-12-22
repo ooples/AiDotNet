@@ -105,6 +105,42 @@ public class TripleTextConditionerPaperTests
     }
 }
 
+/// <summary>FLUX.1's combined text conditioning against diffusers' FluxPipeline.encode_prompt.</summary>
+public class DualTextConditionerPaperTests
+{
+    [Fact(Timeout = 300000)]
+    public async Task StatesAndPooledText_MatchTheReference()
+    {
+        await Task.Yield();
+        const int clipLength = 9, t5Length = 10;
+        using var clip = new TextEncoderReference("clip_quick");
+        using var t5 = new TextEncoderReference("t5_wide");
+        var model = new DualTextConditioner<double>(
+            new CLIPTextConditioner<double>(TextEncoderReference.Tokenizer(), options: new CLIPTextConditionerOptions { Pretrained = clip.Checkpoint() }),
+            new T5TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint() }));
+
+        var expected = TextEncoderReference.Combination("flux");
+        var clipIds = TextEncoderReference.Values(expected, "clip");
+        var t5Ids = TextEncoderReference.Values(expected, "t5");
+        var rows = Enumerable.Range(0, 2)
+            .SelectMany(b => clipIds.Skip(b * clipLength).Take(clipLength).Concat(t5Ids.Skip(b * t5Length).Take(t5Length))).ToArray();
+        var sequence = model.EncodeText(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(rows, new[] { 2, clipLength + t5Length }));
+        TextEncoderReference.Same(TextEncoderReference.Values(expected, "sequence"), sequence, "sequence");
+        // The route a diffusion model takes: the noise predictor gets only the states and finds the pooled text with them.
+        var pooled = PooledText<double>.For(sequence);
+        Assert.NotNull(pooled);
+        if (pooled is not null) TextEncoderReference.Same(TextEncoderReference.Values(expected, "pooled"), pooled, "pooled");
+        Assert.Throws<ArgumentException>(() => model.GetPooledEmbedding(sequence.Clone()));
+
+        var (prompt, promptPooled) = model.EncodeDual("a cat");
+        var again = model.EncodeText(model.Tokenize("a cat"));
+        Assert.Equal(prompt.ToArray(), again.ToArray());
+        Assert.Equal(promptPooled.ToArray(), model.GetPooledEmbedding(again).ToArray());
+        Assert.Equal(model.EncodeDual(string.Empty).PooledEmbedding.ToArray(),
+            model.GetPooledEmbedding(model.GetUnconditionalEmbedding(1)).ToArray());
+    }
+}
+
 /// <summary>CLIP's text encoder against Hugging Face's CLIPTextModelWithProjection.</summary>
 public class CLIPTextConditionerPaperTests
 {

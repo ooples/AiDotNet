@@ -2,39 +2,23 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
 
 namespace AiDotNet.Diffusion.Conditioning;
 
 /// <summary>
-/// Dual text encoder conditioning module combining CLIP and T5 encoders.
+/// The text conditioning of FLUX.1: a CLIP and a T5 encoder read the same prompt.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Many modern diffusion models use multiple text encoders together to get the best
-/// of each encoder's strengths. This module combines a CLIP encoder (for pooled embeddings
-/// and visual-semantic alignment) with a T5 encoder (for detailed text understanding
-/// and cross-attention).
+/// The transformer attends to T5's states. CLIP's final state at the end of the text, without CLIP's projection, is the pooled
+/// text that steers every block. <see cref="EncodeText"/> keeps it with the states it returns, so a noise predictor finds it
+/// there. Each row of token ids holds CLIP's ids, then T5's, as <see cref="Tokenize"/> returns them. The padding is encoded too.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This uses TWO text encoders together for better results.
-///
-/// Why two encoders?
-/// - CLIP: Great at understanding the visual "gist" of your prompt
-///   (e.g., knowing what a cat looks like, what "golden light" means visually)
-/// - T5: Great at understanding language details
-///   (e.g., counting objects, understanding spatial relationships, rendering text)
-///
-/// How they work together:
-/// 1. CLIP produces a "pooled" embedding (one vector summarizing the whole prompt)
-///    → Used for the global style/content of the image
-/// 2. T5 produces "sequence" embeddings (one vector per token)
-///    → Used for cross-attention, giving fine-grained control
-///
-/// Used by:
-/// - FLUX.1: CLIP ViT-L/14 (768-dim) + T5-XXL (4096-dim)
-/// - SD3: CLIP ViT-L/14 (768-dim) + OpenCLIP ViT-bigG/14 (1280-dim) + T5-XXL (4096-dim)
-/// - Imagen: T5-XXL (text only, no CLIP)
+/// <b>For Beginners:</b> CLIP knows what a prompt looks like as a picture, and T5 understands its wording in detail. FLUX uses
+/// CLIP for the overall idea and T5 for the details.
 /// </para>
 /// </remarks>
 [ComponentType(ComponentType.Encoder)]
@@ -67,7 +51,7 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     public bool ProducesPooledOutput => true;
 
     /// <summary>
-    /// Gets the maximum sequence length (uses T5's longer sequence length).
+    /// Gets the number of T5 tokens, which is the length of the text states.
     /// </summary>
     public int MaxSequenceLength => _t5Encoder.MaxSequenceLength;
 
@@ -82,21 +66,15 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     public int T5EmbeddingDimension => _t5Encoder.EmbeddingDimension;
 
     /// <summary>
-    /// Initializes a new dual text encoder conditioning module.
+    /// Initializes the conditioning module from its two encoders.
     /// </summary>
-    /// <param name="clipVariant">CLIP variant. Default: "ViT-L/14".</param>
-    /// <param name="t5Variant">T5 variant. Default: "T5-XXL".</param>
-    /// <param name="t5MaxSequenceLength">T5 maximum sequence length. Default: 256.</param>
-    /// <param name="seed">Optional random seed for reproducibility.</param>
+    /// <param name="clipEncoder">The CLIP encoder (ViT-L/14 in FLUX.1).</param>
+    /// <param name="t5Encoder">The T5 encoder (T5-XXL).</param>
     /// <example>
     /// <code>
-    /// // FLUX.1 pairs one CLIP encoder with a T5
-    /// var tokenizer = CharacterTokenizer.CreateAscii();
     /// var conditioner = new DualTextConditioner&lt;float&gt;(
-    ///     new CLIPTextConditioner&lt;float&gt;(tokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
-    ///     new T5TextConditioner&lt;float&gt;(tokenizer, options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
-    ///
-    /// // SDXL uses two CLIP encoders alongside the T5 — see TripleTextConditioner
+    ///     new CLIPTextConditioner&lt;float&gt;(clipTokenizer, options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
+    ///     new T5TextConditioner&lt;float&gt;(t5Tokenizer, options: new T5TextConditionerOptions { Variant = T5Variant.XXL }));
     /// </code>
     /// </example>
     public DualTextConditioner(
@@ -107,101 +85,78 @@ public class DualTextConditioner<T> : IConditioningModule<T>
         _t5Encoder = t5Encoder ?? throw new ArgumentNullException(nameof(t5Encoder));
     }
 
-    /// <inheritdoc />
-    public Tensor<T> Encode(Tensor<T> input)
-    {
-        // Default: use T5 for cross-attention embeddings
-        return _t5Encoder.Encode(input);
-    }
+    private static IEngine Engine => AiDotNetEngine.Current;
 
     /// <inheritdoc />
+    public Tensor<T> Encode(Tensor<T> input) => EncodeText(input);
+
+    /// <inheritdoc />
+    /// <param name="tokenIds">The ids <see cref="Tokenize"/> returns: CLIP's and T5's in each row.</param>
+    /// <param name="attentionMask">Null, or a mask that hides nothing: FLUX.1 encodes the padding too.</param>
+    /// <returns>T5's states <c>[batch, T5 length, T5 width]</c>, which <see cref="GetPooledEmbedding"/> knows the pooled text of.</returns>
     public Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
     {
-        // Use T5 for the primary cross-attention embeddings
-        return _t5Encoder.EncodeText(tokenIds, attentionMask);
+        Guard.NotNull(tokenIds);
+        if (attentionMask is not null && attentionMask.ToArray().Any(value => NumOps.Equals(value, NumOps.Zero)))
+            throw new NotSupportedException("FLUX.1 has no text mask: its transformer reads the padding tokens too. Pass no mask.");
+        int clipLength = _clipEncoder.MaxSequenceLength;
+        var ids = tokenIds.Rank == 1 ? Engine.Reshape(tokenIds, new[] { 1, tokenIds.Length }) : tokenIds;
+        if (ids.Rank != 2 || ids.Shape[1] <= clipLength)
+            throw new ArgumentException(
+                $"EncodeText needs the {clipLength} CLIP token ids and then the T5 ids of Tokenize in each row; got " +
+                $"[{string.Join(", ", tokenIds.Shape.ToArray())}].", nameof(tokenIds));
+        return Join(Engine.TensorNarrow(ids, 1, 0, clipLength), Engine.TensorNarrow(ids, 1, clipLength, ids.Shape[1] - clipLength)).Sequence;
     }
+
+    private (Tensor<T> Sequence, Tensor<T> Pooled) Join(Tensor<T> clipIds, Tensor<T> t5Ids)
+    {
+        var pooled = _clipEncoder.GetUnprojectedPooledEmbedding(_clipEncoder.EncodeText(clipIds), clipIds);
+        var sequence = _t5Encoder.EncodeText(t5Ids);
+        PooledText<T>.Attach(sequence, pooled);
+        return (sequence, pooled);
+    }
+
+    private (Tensor<T> Sequence, Tensor<T> Pooled) EncodeTexts(string[] texts) =>
+        Join(_clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts));
 
     /// <summary>
     /// Encodes text using both CLIP and T5 encoders.
     /// </summary>
     /// <param name="text">The text prompt to encode.</param>
-    /// <returns>A tuple of (T5 sequence embeddings for cross-attention, CLIP pooled embedding).</returns>
-    public (Tensor<T> SequenceEmbeddings, Tensor<T> PooledEmbedding) EncodeDual(string text)
-    {
-        // Tokenize for each encoder
-        var clipTokens = _clipEncoder.Tokenize(text);
-        var t5Tokens = _t5Encoder.Tokenize(text);
+    /// <returns>T5's states and CLIP's pooled text.</returns>
+    public (Tensor<T> SequenceEmbeddings, Tensor<T> PooledEmbedding) EncodeDual(string text) => EncodeTexts(new[] { text });
 
-        // Encode with each
-        var clipEmbeddings = _clipEncoder.EncodeText(clipTokens);
-        var t5Embeddings = _t5Encoder.EncodeText(t5Tokens);
-
-        // Get CLIP pooled embedding
-        var clipPooled = _clipEncoder.GetPooledEmbedding(clipEmbeddings, clipTokens);
-
-        return (t5Embeddings, clipPooled);
-    }
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// <para>In a dual-encoder architecture, pooled embeddings always come from CLIP.
-    /// The <paramref name="sequenceEmbeddings"/> parameter is ignored because this method
-    /// cannot determine whether the input originated from CLIP or T5, and passing T5
-    /// embeddings (4096-dim) to CLIP pooling (768-dim) would produce incorrect results.</para>
-    ///
-    /// <para>For prompt-specific pooled embeddings, use <see cref="EncodeDual"/> which
-    /// correctly routes each encoder's output to the appropriate pooling.</para>
-    /// </remarks>
+    /// <summary>CLIP's pooled text for a sequence this conditioner returned.</summary>
+    /// <param name="sequenceEmbeddings">The result of <see cref="EncodeText"/>, not a copy of it: T5's states hold no CLIP
+    /// state to pool.</param>
+    /// <returns>The pooled text <c>[batch, CLIP width]</c>.</returns>
     public Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings)
     {
-        // If the input has CLIP-compatible dimensions, use it directly for pooling
-        if (sequenceEmbeddings.Rank >= 2 &&
-            sequenceEmbeddings.Shape[sequenceEmbeddings.Rank - 1] == _clipEncoder.EmbeddingDimension)
-        {
-            return _clipEncoder.GetPooledEmbedding(sequenceEmbeddings);
-        }
-
-        // Input is T5-encoded (4096-dim) or otherwise incompatible with CLIP pooling (768-dim).
-        // Rather than silently returning an unconditional embedding (losing all semantic info),
-        // throw to surface the misconfiguration early.
-        throw new ArgumentException(
-            $"Cannot pool embeddings with dimension {sequenceEmbeddings.Shape[sequenceEmbeddings.Rank - 1]} " +
-            $"using CLIP encoder (expected {_clipEncoder.EmbeddingDimension}). " +
-            "Use EncodeDual() to get correctly-routed pooled embeddings from the CLIP encoder.",
-            nameof(sequenceEmbeddings));
+        Guard.NotNull(sequenceEmbeddings);
+        return PooledText<T>.For(sequenceEmbeddings)
+            ?? throw new ArgumentException(
+                "Only a sequence returned by this conditioner has a pooled text. Use EncodeDual to get both.", nameof(sequenceEmbeddings));
     }
 
     /// <inheritdoc />
-    public Tensor<T> GetUnconditionalEmbedding(int batchSize)
-    {
-        // Use T5 unconditional for cross-attention
-        return _t5Encoder.GetUnconditionalEmbedding(batchSize);
-    }
+    public Tensor<T> GetUnconditionalEmbedding(int batchSize) => GetUnconditionalDual(batchSize).SequenceEmbeddings;
 
     /// <summary>
-    /// Gets unconditional embeddings from both encoders.
+    /// Encodes the empty prompt with both encoders.
     /// </summary>
     /// <param name="batchSize">The batch size.</param>
-    /// <returns>A tuple of (T5 unconditional sequence, CLIP unconditional pooled).</returns>
+    /// <returns>The states and the pooled text, as <see cref="EncodeDual"/> returns them.</returns>
     public (Tensor<T> SequenceEmbeddings, Tensor<T> PooledEmbedding) GetUnconditionalDual(int batchSize)
     {
-        var t5Uncond = _t5Encoder.GetUnconditionalEmbedding(batchSize);
-        var clipUncond = _clipEncoder.GetUnconditionalEmbedding(batchSize);
-        var clipPooled = _clipEncoder.GetPooledEmbedding(clipUncond);
-
-        return (t5Uncond, clipPooled);
+        var texts = new string[batchSize];
+        for (int i = 0; i < batchSize; i++) texts[i] = string.Empty;
+        return EncodeTexts(texts);
     }
 
     /// <inheritdoc />
-    public Tensor<T> Tokenize(string text)
-    {
-        // Default to T5 tokenization (longer sequences)
-        return _t5Encoder.Tokenize(text);
-    }
+    public Tensor<T> Tokenize(string text) => TokenizeBatch(new[] { text });
 
     /// <inheritdoc />
-    public Tensor<T> TokenizeBatch(string[] texts)
-    {
-        return _t5Encoder.TokenizeBatch(texts);
-    }
+    public Tensor<T> TokenizeBatch(string[] texts) =>
+        Engine.TensorConcatenate(new[] { _clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts) }, axis: 1);
 }
