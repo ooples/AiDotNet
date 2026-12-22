@@ -191,9 +191,12 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     }
 
     private XDecoderConfiguration Configuration()
-        => (_options.ArchitectureOverride
-            ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate))
-            with { Classes = _numClasses, Queries = _options.NumQueries };
+    {
+        var configuration = _options.ArchitectureOverride
+            ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate);
+        if (_options.ArchitectureScale is { } scale) configuration = configuration.Scaled(scale);
+        return configuration with { Classes = _numClasses, Queries = _options.NumQueries };
+    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -404,6 +407,21 @@ internal sealed record XDecoderConfiguration
     public const int Levels = 3;
 
     public int Groups => Gcd(32, Hidden);
+
+    /// <summary>
+    /// This configuration reduced by <paramref name="scale"/> (tests): the backbone, the hidden, feed-forward and text-space
+    /// widths narrow, the encoder and decoder layer counts shorten, and the head counts, queries and classes stay.
+    /// </summary>
+    public XDecoderConfiguration Scaled(Common.ArchitectureScale scale) => this with
+    {
+        Backbone = Backbone.Scaled(scale),
+        Hidden = scale.Narrow(Hidden),
+        EncoderFeedForward = scale.Narrow(EncoderFeedForward),
+        FeedForward = scale.Narrow(FeedForward),
+        TextDim = scale.Narrow(TextDim),
+        EncoderLayers = scale.Shallow(EncoderLayers),
+        DecoderLayers = scale.Shallow(DecoderLayers),
+    };
 
     public Common.Mask2FormerDecoderSpec DecoderSpec
         => new(Hidden, FeedForward, DecoderLayers, Heads, Queries, 0, false, Levels, true);

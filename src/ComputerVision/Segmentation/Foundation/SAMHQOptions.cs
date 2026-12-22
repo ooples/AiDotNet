@@ -18,6 +18,8 @@ public class SAMHQOptions : SegmentationModelOptions, AiDotNet.Models.IConfigura
     /// <summary>Initializes a new instance with default values.</summary>
     public SAMHQOptions()
     {
+        // HQ-SAM predicts one class-agnostic mask (plus its IoU score) per prompt; the class count is fixed at one, so
+        // NumClasses has no other valid value and Validate rejects any other (the option is not a model knob).
         NumClasses = 1;
         DropRate = 0;       // SAM's ViT encoder and HQ-SAM's mask decoder apply no dropout
         ModelSize = SAMHQModelSize.ViTLarge;

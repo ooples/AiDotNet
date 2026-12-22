@@ -40,6 +40,7 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;
         TextDimOverride = other.TextDimOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -49,7 +50,6 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
     /// accurate and slower.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the ConvNeXt-B and ConvNeXt-L presets and their CLIP text widths; the generated fixture builds the same network at test width through the internal ArchitectureOverride and TextDimOverride, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public OMGSegModelSize ModelSize { get; set; }
 
     /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
@@ -59,12 +59,23 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
     internal int? TextDimOverride { get; set; }
 
     /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        ArchitectureScale?.Validate();
+    }
 
     /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
     void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
@@ -72,5 +83,6 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
         var copy = (OMGSegOptions)source;
         ArchitectureOverride = copy.ArchitectureOverride;
         TextDimOverride = copy.TextDimOverride;
+        ArchitectureScale = copy.ArchitectureScale;
     }
 }
