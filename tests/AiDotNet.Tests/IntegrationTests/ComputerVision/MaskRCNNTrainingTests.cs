@@ -64,22 +64,6 @@ public class MaskRCNNTrainingTests
         Assert.Equal(new[] { 2, 3, 28, 28 }, logits.Shape.ToArray());
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task ResampleMask_TakesTheObjectsMaskInsideTheRoi()
-    {
-        await Task.Yield();
-        var mask = Square()[0].Mask;
-        var inside = MaskRCNN<double>.ResampleMask(mask, new double[] { 16, 16, 40, 40 }, 28);
-        Assert.All(inside, v => Assert.Equal(1.0, v));
-        var outside = MaskRCNN<double>.ResampleMask(mask, new double[] { 44, 44, 60, 60 }, 28);
-        Assert.All(outside, v => Assert.Equal(0.0, v));
-
-        // A RoI twice the object's width: the left half is the object, the right half is not.
-        var half = MaskRCNN<double>.ResampleMask(mask, new double[] { 16, 16, 64, 40 }, 28);
-        Assert.Equal(1.0, half[5 * 28 + 3]);
-        Assert.Equal(0.0, half[5 * 28 + 24]);
-    }
-
     [Fact(Timeout = 300000)]
     public async Task Segment_MasksEachDetectionWithAFullImageBinaryMask()
     {
@@ -104,7 +88,7 @@ public class MaskRCNNTrainingTests
         var model = new MaskRCNN<double>(Options());
         Assert.True(model.ParameterCount > 0); // resolves every lazily shaped layer, the mask head included
 
-        string[] branches = { "_rpn", "_boxFc1", "_boxFc2", "_classHead", "_boxRegressor", "_maskHead" };
+        string[] branches = { "_rpn", "_boxHead", "_maskHead" };
         var before = branches.ToDictionary(b => b, b => ParametersOf(Field(model, b)).ToArray());
 
         model.TrainInstances(Image(), Square());

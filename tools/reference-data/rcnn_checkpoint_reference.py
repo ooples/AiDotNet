@@ -1,11 +1,12 @@
 """Detections of torchvision's published two-stage checkpoints (RcnnCheckpointReferenceTests).
 
-Runs fasterrcnn_resnet50_fpn (COCO_V1) with torchvision's defaults, in float64 on the CPU, on the photograph stored in
+Runs fasterrcnn_resnet50_fpn and maskrcnn_resnet50_fpn (COCO_V1) with torchvision's defaults, in float64 on the CPU, on the photograph stored in
 yolo_checkpoint_reference.json, which must exist.
 
-Needs the checkpoint in one directory. It predates PyTorch 1.6's zip format, which torch.load(weights_only=True) requires, so
-it is read here with the same restricted unpickler:
+Needs both checkpoints in one directory. They predate PyTorch 1.6's zip format, which torch.load(weights_only=True) requires, so
+they are read here with the same restricted unpickler:
   https://download.pytorch.org/models/fasterrcnn_resnet50_fpn_coco-258fb6c6.pth
+  https://download.pytorch.org/models/maskrcnn_resnet50_fpn_coco-bf2d0c1e.pth
 
 Set up the environment as tools/reference-data/README.md ("Segmentation references") describes, then run:
 RCNN_CHECKPOINTS=<directory> python tools/reference-data/rcnn_checkpoint_reference.py [--write]
@@ -19,7 +20,7 @@ import numpy as np
 import torch
 import torchvision
 from torch import _weights_only_unpickler
-from torchvision.models.detection import FasterRCNN
+from torchvision.models.detection import FasterRCNN, MaskRCNN
 from torchvision.models.detection._utils import overwrite_eps
 from torchvision.models.detection.backbone_utils import resnet_fpn_backbone
 from torchvision.ops.misc import FrozenBatchNorm2d
@@ -29,7 +30,8 @@ import _fixture  # noqa: E402  (beside this script)
 
 DATA = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/"
 OUT = _fixture.fixture_path(DATA + "rcnn_checkpoint_reference.json")
-CHECKPOINTS = {"FasterRCNN": (FasterRCNN, "fasterrcnn_resnet50_fpn_coco-258fb6c6.pth")}
+CHECKPOINTS = {"FasterRCNN": (FasterRCNN, "fasterrcnn_resnet50_fpn_coco-258fb6c6.pth"),
+               "MaskRCNN": (MaskRCNN, "maskrcnn_resnet50_fpn_coco-bf2d0c1e.pth")}
 
 
 def photograph():
@@ -84,6 +86,8 @@ def main():
                 for box, score, label in zip(found["boxes"], found["scores"], found["labels"])]
         assert rows, "the photograph needs a detection"
         data["models"][name] = {"file": file, "sha256": digest, "detections": rows}
+        if "masks" in found:
+            data["models"][name]["mask_pixels"] = [int((mask > 0.5).sum()) for mask in found["masks"]]
         print(name, digest, len(rows), rows[:3], flush=True)
     _fixture.write_or_verify(OUT, data, args.write, relative_tolerance=1e-7, versions=("generator", "torch", "torchvision"))
 
