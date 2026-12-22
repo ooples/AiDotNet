@@ -239,21 +239,14 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Mini-Batch GD Update using IEngine (Phase B: US-GPU-015) ===
-        // params = params - learningRate * gradient
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, scaledGradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

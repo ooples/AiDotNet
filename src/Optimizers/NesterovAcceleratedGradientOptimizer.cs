@@ -208,32 +208,9 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                var lookaheadSolution = GetLookaheadSolution(currentSolution);
-                var gradient = CalculateGradient(lookaheadSolution, xBatch, yBatch);
-
-                IFullModel<T, TInput, TOutput> newSolution;
-                if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
-                {
-                    // #1413 CONSOLIDATION: NN solutions route through the
-                    // base tape path, which expects the RAW (lookahead)
-                    // gradient — Step's SGD-with-momentum kernel applies
-                    // momentum bookkeeping per-parameter. Forwarding the
-                    // already-momentum-accumulated _velocity would double-
-                    // apply momentum (the base path would treat velocity
-                    // AS the gradient and then accumulate again on top),
-                    // breaking NAG dynamics for neural-net training.
-                    newSolution = base.UpdateSolution(currentSolution, gradient);
-                }
-                else
-                {
-                    // Legacy non-NN path: accumulate momentum into
-                    // _velocity here and subtract from params in
-                    // UpdateSolution.
-                    _velocity = UpdateVelocity(gradient);
-                    _lastAppliedStep = _velocity.Clone();
-                    newSolution = UpdateSolution(currentSolution, _velocity);
-                }
-                currentSolution = newSolution;
+                // The step itself looks ahead: the parameters it returns are already the lookahead point.
+                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
+                currentSolution = UpdateSolution(currentSolution, gradient);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);
@@ -264,88 +241,23 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     }
 
     /// <summary>
-    /// Calculates the lookahead solution based on the current solution and velocity.
+    /// Takes one momentum step from the current solution.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method computes a predicted future position of the solution, which is a key aspect of the NAG algorithm.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like looking ahead to where you think you'll be after your next move, based on your current position and how fast you're moving (velocity).
-    /// </para>
-    /// </remarks>
-    /// <param name="currentSolution">The current solution.</param>
-    /// <returns>A predicted future solution.</returns>
-    private IFullModel<T, TInput, TOutput> GetLookaheadSolution(IFullModel<T, TInput, TOutput> currentSolution)
-    {
-        // === Vectorized NAG Lookahead using IEngine (Phase B: US-GPU-015) ===
-        // lookahead = params - momentum * velocity
-
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var momentumVelocity = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var lookaheadCoefficients = (Vector<T>)Engine.Subtract(parameters, momentumVelocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(lookaheadCoefficients);
-    }
-
-    /// <summary>
-    /// Updates the velocity vector based on the current gradient.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method adjusts the velocity using the momentum and learning rate, incorporating the new gradient information.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like adjusting your speed and direction. You consider how fast you were going before (momentum) and the new information about the slope (gradient),
-    /// to decide how to change your movement.
-    /// </para>
-    /// </remarks>
-    /// <param name="gradient">The current gradient.</param>
-    /// <returns>The updated velocity vector.</returns>
-    private Vector<T> UpdateVelocity(Vector<T> gradient)
-    {
-        // === Vectorized NAG Velocity Update using IEngine (Phase B: US-GPU-015) ===
-        // velocity = momentum * velocity + learningRate * gradient
-
-        var momentumVelocity = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        _velocity = (Vector<T>)Engine.Add(momentumVelocity, scaledGradient);
-
-        return _velocity;
-    }
-
-    /// <summary>
-    /// Updates the current solution using the velocity vector.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method computes the new solution by applying the velocity to the current solution.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like actually making your move down the slope. You take your current position and adjust it based on your speed and direction (velocity).
-    /// </para>
-    /// </remarks>
-    /// <param name="currentSolution">The current solution.</param>
-    /// <param name="velocity">The current velocity vector.</param>
-    /// <returns>The updated solution.</returns>
+    /// <param name="currentSolution">The current model solution.</param>
+    /// <param name="velocity">The loss gradient. The step accumulates it into the velocity itself.</param>
+    /// <returns>The solution after the step.</returns>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(IFullModel<T, TInput, TOutput> currentSolution, Vector<T> velocity)
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, velocity);
         }
-        // === Vectorized NAG Update using IEngine (Phase B: US-GPU-015) ===
-        // params = params - velocity
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, velocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, velocity);
     }
 
     /// <summary>

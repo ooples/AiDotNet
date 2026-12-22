@@ -180,9 +180,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameterized = InterfaceGuard.Parameterizable(currentSolution);
-        var updated = UpdateParameters(parameterized.GetParameters(), gradient);
-        return parameterized.WithParameters(updated);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <inheritdoc />

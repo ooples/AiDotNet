@@ -225,28 +225,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
 
-                IFullModel<T, TInput, TOutput> newSolution;
-                if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
-                {
-                    // #1413 CONSOLIDATION: NN solutions route through the
-                    // base tape path, which expects RAW gradients (Step
-                    // applies its own momentum bookkeeping per-parameter
-                    // via the SGD-with-momentum kernel). Forwarding the
-                    // already-momentum-accumulated _velocity would double-
-                    // apply momentum — the base path would treat velocity
-                    // AS the gradient and then accumulate again on top.
-                    newSolution = base.UpdateSolution(currentSolution, gradient);
-                }
-                else
-                {
-                    // Legacy non-NN path: accumulate momentum into
-                    // _velocity here and subtract from params in
-                    // UpdateSolution.
-                    _velocity = UpdateVelocity(gradient);
-                    newSolution = UpdateSolution(currentSolution, _velocity);
-                }
-
-                currentSolution = newSolution;
+                currentSolution = UpdateSolution(currentSolution, gradient);
             }
 
             // Evaluate after processing all batches in the epoch
@@ -278,67 +257,23 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     }
 
     /// <summary>
-    /// Updates the velocity vector based on the current gradient and momentum.
+    /// Takes one momentum step from the current solution.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the new velocity by combining the previous velocity (scaled by the momentum)
-    /// with the current gradient (scaled by the learning rate).
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like updating how fast and in what direction your ball is rolling. It takes into account
-    /// both where the ball was heading before (momentum) and the current slope it's on (gradient).
-    /// </para>
-    /// </remarks>
-    /// <param name="gradient">The current gradient vector.</param>
-    /// <returns>The updated velocity vector.</returns>
-    private Vector<T> UpdateVelocity(Vector<T> gradient)
-    {
-        // === Vectorized Momentum Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated gradient updates
-        // velocity = momentum * velocity + learningRate * gradient
-
-        var momentumScaled = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var gradientScaled = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        _velocity = (Vector<T>)Engine.Add(momentumScaled, gradientScaled);
-
-        return _velocity;
-    }
-
-    /// <summary>
-    /// Updates the current solution based on the calculated velocity.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method applies the velocity to the current solution, adjusting each coefficient accordingly.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like determining the ball's new position after it has rolled. You're using the ball's
-    /// speed and direction (velocity) to figure out where it ends up.
-    /// </para>
-    /// </remarks>
     /// <param name="currentSolution">The current model solution.</param>
-    /// <param name="velocity">The current velocity vector.</param>
-    /// <returns>An updated symbolic model with improved coefficients.</returns>
+    /// <param name="velocity">The loss gradient. The step accumulates it into the velocity itself.</param>
+    /// <returns>The solution after the step.</returns>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(IFullModel<T, TInput, TOutput> currentSolution, Vector<T> velocity)
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, velocity);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated parameter updates
-        // params = params - velocity
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, velocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, velocity);
     }
 
     /// <summary>

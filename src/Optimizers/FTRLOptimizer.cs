@@ -460,53 +460,14 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Partially Vectorized FTRL Update using IEngine (Phase B: US-GPU-015) ===
-        // FTRL uses L1 thresholding which requires conditional logic per-element
-        // Vectorized: gradient operations, sigma calculation, state updates
-        // Element-wise: L1 thresholding conditional
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Save pre-update parameters for reverse updates (vectorized copy)
-        _previousParameters = new Vector<T>(parameters);
-
-        var alpha = NumOps.FromDouble(_options.Alpha);
-        var beta = NumOps.FromDouble(_options.Beta);
-        var lambda1 = NumOps.FromDouble(_options.Lambda1);
-        var lambda2 = NumOps.FromDouble(_options.Lambda2);
-
-        // Vectorized gradient squared calculation
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-
-        // Vectorized n update: n = n + g^2
-        var nPlusGradSq = (Vector<T>)Engine.Add((_n ?? throw new InvalidOperationException("_n is null where it is required.")), gradSquared);
-
-        // Vectorized sqrt operations for sigma calculation
-        var sqrtNPlusGradSq = (Vector<T>)Engine.Sqrt(nPlusGradSq);
-        var sqrtN = (Vector<T>)Engine.Sqrt(_n);
-        var numerator = (Vector<T>)Engine.Subtract(sqrtNPlusGradSq, sqrtN);
-        var sigma = (Vector<T>)Engine.Divide(numerator, alpha);
-
-        // Vectorized z update: z = z + g - sigma * params
-        var sigmaTimesParams = (Vector<T>)Engine.Multiply(sigma, parameters);
-        var gradMinusSigmaParams = (Vector<T>)Engine.Subtract(gradient, sigmaTimesParams);
-        _z = (Vector<T>)Engine.Add((_z ?? throw new InvalidOperationException("_z is null where it is required.")), gradMinusSigmaParams);
-
-        // Update n state
-        _n = nPlusGradSq;
-
-        // L1 thresholding as an engine select: zero where |z| <= lambda1.
-        var newCoefficients = FtrlProximalWeights(_z.AsTensor(), nPlusGradSq.AsTensor(), alpha, beta, lambda1, lambda2)
-            .AsVector();
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

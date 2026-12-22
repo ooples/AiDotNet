@@ -1700,93 +1700,14 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        if (_mQuantized == null && _mFullPrecision == null)
-        {
-            InitializeQuantizedState(parameters.Length);
-        }
-
-        // Dequantize current moment estimates
-        bool fullPrecisionMoments = _vFullPrecision is not null;
-        Vector<T> m;
-        Vector<T> v;
-        if (fullPrecisionMoments)
-        {
-            m = RequireMoment(_mFullPrecision, nameof(_mFullPrecision));
-            v = RequireMoment(_vFullPrecision, nameof(_vFullPrecision));
-        }
-        else
-        {
-            m = _options.CompressBothMoments
-                ? Dequantize(RequireMoment(_mQuantized, nameof(_mQuantized)), RequireMoment(_mScales, nameof(_mScales)), isSigned: true)
-                : RequireMoment(_mFullPrecision, nameof(_mFullPrecision));
-            v = Dequantize(RequireMoment(_vQuantized, nameof(_vQuantized)), RequireMoment(_vScales, nameof(_vScales)), isSigned: false);
-        }
-
-        // Compute Adam update using full precision
-        T beta1 = _currentBeta1;
-        T beta2 = _currentBeta2;
-        T oneMinusBeta1 = NumOps.Subtract(NumOps.One, beta1);
-        T oneMinusBeta2 = NumOps.Subtract(NumOps.One, beta2);
-        T biasCorrection1 = NumOps.Subtract(NumOps.One, NumOps.Power(beta1, NumOps.FromDouble(_t)));
-        T biasCorrection2 = NumOps.Subtract(NumOps.One, NumOps.Power(beta2, NumOps.FromDouble(_t)));
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update biased second moment: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var vScaled = (Vector<T>)Engine.Multiply(v, beta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Re-quantize the updated moments
-        if (fullPrecisionMoments)
-        {
-            _mFullPrecision = m;
-            _vFullPrecision = v;
-        }
-        else
-        {
-            if (_options.CompressBothMoments)
-            {
-                Quantize(m, RequireMoment(_mQuantized, nameof(_mQuantized)), RequireMoment(_mScales, nameof(_mScales)), isSigned: true);
-            }
-            else
-            {
-                _mFullPrecision = m;
-            }
-            Quantize(v, RequireMoment(_vQuantized, nameof(_vQuantized)), RequireMoment(_vScales, nameof(_vScales)), isSigned: false);
-        }
-
-        // Compute bias-corrected first moment: mHat = m / (1 - beta1^t)
-        var mHat = (Vector<T>)Engine.Divide(m, biasCorrection1);
-
-        // Compute bias-corrected second moment: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(v, biasCorrection2);
-
-        // Compute update: update = learningRate * mHat / (sqrt(vHat) + epsilon)
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var updateDiv = (Vector<T>)Engine.Divide(mHat, denominator);
-        var update = (Vector<T>)Engine.Multiply(updateDiv, CurrentLearningRate);
-
-        // Apply update: parameters = parameters - update
-        var updatedParams = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

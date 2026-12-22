@@ -285,6 +285,18 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     public override void Reset()
     {
         base.Reset();
+        ClearOwnState();
+    }
+
+    /// <inheritdoc />
+    internal override void RestartJoinedState()
+    {
+        base.RestartJoinedState();
+        ClearOwnState();
+    }
+
+    private void ClearOwnState()
+    {
         _state.Clear();
         _flatState = null;
         _distanceInitialized = false;

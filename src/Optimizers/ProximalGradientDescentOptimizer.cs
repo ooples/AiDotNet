@@ -541,31 +541,14 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Proximal GD Update using IEngine (Phase B: US-GPU-015) ===
-        // params_new = params - stepSize * gradient
-        // Then apply proximal operator (regularization)
 
-        var stepSize = CurrentLearningRate;
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Save pre-update parameters for reverse updates (vectorized copy)
-        _previousParameters = new Vector<T>(parameters);
-
-        // Vectorized gradient descent step
-        var gradientStep = (Vector<T>)Engine.Multiply(gradient, stepSize);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, gradientStep);
-
-        // Apply proximal operator (regularization)
-        newCoefficients = _regularization.Regularize(newCoefficients);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

@@ -229,7 +229,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     /// <item><b>AllGather</b> the updated shards to reconstruct the full parameter vector, write it back
     /// to the model, then drop any GPU-cached parameters for the next forward.</item>
     /// </list>
-    /// The wrapped optimizer's <c>UpdateParameters(shard, gradShard)</c> is the SINGLE optimizer step —
+    /// The wrapped optimizer's tape step on the shard is the SINGLE optimizer step —
     /// no full-vector update precedes it — so there is no double-stepping and the m/v state stays sized
     /// to the shard across steps.
     /// </summary>
@@ -308,7 +308,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         Vector<T> updatedShard;
         using (BeginCpuOffloadScope())
         {
-            updatedShard = gradOpt.UpdateParameters(myParamShard, myGradShard);
+            updatedShard = JoinedParameterStep<T>.Run(gradOpt, myParamShard, myGradShard);
         }
         // Reject a malformed shard rather than silently zero-filling parameters downstream: the wrapped
         // optimizer MUST return exactly this rank's shard length.

@@ -266,10 +266,7 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var newParameters = UpdateParameters(parameters, gradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newParameters);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

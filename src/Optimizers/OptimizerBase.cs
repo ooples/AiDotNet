@@ -2788,6 +2788,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     internal bool WarmStartFromBoundModel { get; set; }
 
     /// <summary>
+    /// Called at the start of every optimization run, before <paramref name="model"/> becomes the working solution.
+    /// </summary>
+    private protected virtual void OnWorkingSolutionInitializing(IFullModel<T, TInput, TOutput> model)
+    {
+    }
+
+    /// <summary>
     /// Initializes a random solution by computing lower and upper bounds from training data.
     /// </summary>
     /// <param name="trainingData">The training data used to compute bounds.</param>
@@ -2848,6 +2855,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 
         var model = RequireModel();
+        OnWorkingSolutionInitializing(model);
         var parameterizable = InterfaceGuard.Parameterizable(model);
 
         // Decision trees, meta classifiers, untrained clustering models, etc.:

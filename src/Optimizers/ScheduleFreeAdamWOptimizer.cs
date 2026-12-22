@@ -288,6 +288,14 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     /// </remarks>
     public Vector<T> AveragedParameters()
     {
+        if (_lastTapeParameters.Count == 1
+            && JoinedParameterStep<T>.Current(this) is { Count: 1 } joined
+            && ReferenceEquals(joined[0], _lastTapeParameters[0])
+            && _tapeX.TryGetValue(joined[0], out var joinedAverage))
+        {
+            return new Vector<T>(joinedAverage.ToArray());
+        }
+
         if (_lastTapeParameters.Any(_tapeX.ContainsKey) && (_tapeModel ?? Model) is { } model)
         {
             var engine = Engine;
@@ -395,8 +403,6 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameterized = InterfaceGuard.Parameterizable(currentSolution);
-        var updated = UpdateParameters(parameterized.GetParameters(), gradient);
-        return parameterized.WithParameters(updated);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 }
