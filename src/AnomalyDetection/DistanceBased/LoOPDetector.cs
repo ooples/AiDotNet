@@ -148,7 +148,13 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 
         // nPLOF = lambda * sqrt(E[PLOF^2]) with the expectation over the whole training set: one aggregate
         // normalization for every object (Kriegel et al. 2009, the aggregate nPLOF; ELKI computes it once per relation)
-        T nplof = NumOps.Multiply(NumOps.FromDouble(_lambda), NumOps.Sqrt(engine.TensorMean(engine.TensorSquare(trainingPlof))));
+        // The PLOF of a point whose neighbours are all duplicates is infinite. It would make the normalization infinite
+        // and every other score 0, so the expectation is taken over the finite ones.
+        T finite = engine.TensorSum(engine.ScalarMinusTensor(NumOps.One, InfinitePlof(pdTraining, trainingExpected)));
+        T nplof = NumOps.GreaterThan(finite, NumOps.Zero)
+            ? NumOps.Multiply(NumOps.FromDouble(_lambda),
+                NumOps.Sqrt(NumOps.Divide(engine.TensorSum(engine.TensorSquare(trainingPlof)), finite)))
+            : NumOps.Zero;
 
         // Query rows are scored in bounded blocks: only a [block, nTrain] distance matrix is live
         return AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), trainingData.Rows,
@@ -182,16 +188,17 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 
         // PLOF (Probabilistic LOF)
         var plof = Plof(pdist, ePdist);
+        var infinite = InfinitePlof(pdist, ePdist);
 
         // LoOP = max(0, erf(PLOF / (sqrt(2) * nPLOF))) (Kriegel et al. 2009); with nPLOF = 0 it is 1 for a
         // positive PLOF and 0 otherwise
         if (!NumOps.GreaterThan(nplof, NumOps.Zero))
         {
-            return engine.TensorGreaterThan(plof, NumOps.Zero);
+            return engine.TensorMax(engine.TensorGreaterThan(plof, NumOps.Zero), infinite);
         }
 
         var z = engine.TensorDivideScalar(plof, NumOps.Multiply(nplof, NumOps.FromDouble(Math.Sqrt(2))));
-        return engine.TensorMax(engine.TensorErf(z), NumOps.Zero);
+        return engine.TensorMax(engine.TensorErf(z), infinite);
     }
 
     // sum_j values[i, j] over the entries where mask[i, j] is 1 (masked-out entries never contribute,
@@ -203,7 +210,12 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
         return engine.ReduceSum(kept, new[] { 1 }, false);
     }
 
-    // PLOF = pdist / E[pdist] - 1 where E[pdist] > 0, else 0.
+    // 1 for a point at a distance from neighbours that are all duplicates (pdist > 0, E[pdist] = 0): its PLOF is
+    // infinite and its outlier probability erf(infinity) = 1. 0 for every other point.
+    private Tensor<T> InfinitePlof(Tensor<T> pdist, Tensor<T> expected)
+        => Engine.TensorMultiply(Engine.TensorGreaterThan(pdist, NumOps.Zero), Engine.TensorEquals(expected, NumOps.Zero));
+
+    // PLOF = pdist / E[pdist] - 1 where E[pdist] > 0, else 0 (see InfinitePlof).
     private Tensor<T> Plof(Tensor<T> pdist, Tensor<T> expected)
     {
         var engine = Engine;
