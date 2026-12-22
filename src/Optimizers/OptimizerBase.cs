@@ -1953,6 +1953,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         ModelCache.ClearCache();
         ResetAdaptiveParameters();
+        ResetSolverState();
+    }
+
+    /// <summary>
+    /// Clears what a second-order or splitting method remembers from its earlier steps (curvature, directions, duals).
+    /// </summary>
+    private protected virtual void ResetSolverState()
+    {
     }
 
     /// <summary>
