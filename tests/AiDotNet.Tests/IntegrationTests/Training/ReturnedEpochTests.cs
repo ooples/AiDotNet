@@ -59,10 +59,10 @@ public sealed class ReturnedEpochTests
         }
     }
 
-    [PaperOptimizer(OptimizerKind.Adam, Epochs = 3)]
+    [PaperOptimizer(OptimizerKind.Adam, Epochs = 3, Source = "Test recipe: a run length in epochs.")]
     private sealed class PaperEpochsNetwork(Adam own) : PlainNetwork(own);
 
-    [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6)]
+    [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6, Source = "Test recipe: a run length in steps.")]
     private sealed class PaperStepsNetwork(Adam own) : PlainNetwork(own);
 
     /// <summary>A copy keeps the choice of returned epoch, and a default length does not become one that was set.</summary>
