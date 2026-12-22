@@ -350,8 +350,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     /// <item><b>Reduce</b> the full gradient across ranks with <paramref name="reduction"/> (Average = the
     /// mean gradient of synchronous DDP). Identity at world size 1. CpuOffloadGradients makes the
     /// communicated buffer CPU-resident before the collective.</item>
-    /// <item><b>Single update</b> — one
-    /// <see cref="IGradientBasedOptimizer{T,TInput,TOutput}.ApplyGradients"/> from the ORIGINAL (pre-step)
+    /// <item><b>Single update</b> — one <see cref="JoinedParameterStep{T}"/> from the ORIGINAL (pre-step)
     /// parameters, which is double-step-safe and optimizer-agnostic; the CPU-offload engine swap is scoped
     /// to this update alone.</item>
     /// </list>
@@ -369,6 +368,25 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     protected OptimizationResult<T, TInput, TOutput> RunDataParallelStep(
         OptimizationInputData<T, TInput, TOutput> inputData,
         ReductionOperation reduction,
+        Func<Vector<T>, Vector<T>>? transformGradientBeforeReduce = null)
+        => RunGradientStep(
+            inputData,
+            gradients =>
+            {
+                if (WorldSize > 1) Config.CommunicationBackend.AllReduce(gradients, reduction);
+            },
+            agreeOnPresence: null,
+            transformGradientBeforeReduce);
+
+    /// <summary>
+    /// The step of <see cref="RunDataParallelStep"/> with the reductions given: <paramref name="reduceGradient"/> for
+    /// the gradient, and <paramref name="agreeOnPresence"/> (the maximum over all ranks when null) for the flags of the
+    /// parameters that have one.
+    /// </summary>
+    private protected OptimizationResult<T, TInput, TOutput> RunGradientStep(
+        OptimizationInputData<T, TInput, TOutput> inputData,
+        Action<Vector<T>> reduceGradient,
+        Action<Vector<T>>? agreeOnPresence,
         Func<Vector<T>, Vector<T>>? transformGradientBeforeReduce = null)
     {
         if (inputData is null) throw new ArgumentNullException(nameof(inputData));
@@ -398,7 +416,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         if (gradients.Length != originalParams.Length)
             throw new InvalidOperationException(
                 $"Data-parallel: gradient length {gradients.Length} does not match parameter count {originalParams.Length}.");
-        var gradientRuns = AgreeOnGradientPresence(model);
+        var gradientRuns = AgreeOnGradientPresence(model, agreeOnPresence);
 
         // Optional per-rank transform on the communicated buffer (e.g. gradient compression).
         if (transformGradientBeforeReduce is not null)
@@ -412,14 +430,13 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         // 2. Reduce the full gradient across ranks (identity at world size 1). Offload BEFORE the
         //    collective so CpuOffloadGradients makes the COMMUNICATED buffer CPU-resident.
         OffloadGradientsToCpu(gradients);
-        if (WorldSize > 1)
-            Config.CommunicationBackend.AllReduce(gradients, reduction);
+        reduceGradient(gradients);
 
         // 3. SINGLE update from the ORIGINAL params (no double-step); optimizer engine-swap scoped here.
         IFullModel<T, TInput, TOutput> updated;
         using (BeginCpuOffloadScope())
         {
-            updated = gradOpt.ApplyGradients(originalParams, gradients, model);
+            updated = paramModel.WithParameters(JoinedParameterStep<T>.Run(gradOpt, originalParams, gradients));
         }
 
         KeepParametersWithoutGradient(gradientRuns, originalParams, updated);
@@ -642,20 +659,6 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     }
 
     /// <summary>
-    /// Applies pre-computed gradients to a model's parameters.
-    /// </summary>
-    /// <param name="gradients">The gradients to apply</param>
-    /// <param name="model">The model to update</param>
-    /// <returns>The updated model</returns>
-    /// <remarks>
-    /// <para>
-    /// Sharded optimizers delegate gradient application to the wrapped optimizer.
-    /// If the wrapped optimizer is gradient-based, this will apply the gradients.
-    /// Otherwise, throws NotSupportedException.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="NotSupportedException">If the wrapped optimizer is not gradient-based</exception>
-    /// <summary>
     /// Returns <paramref name="savedParameters"/> (the pre-step snapshot) with every non-trainable slot (persistent
     /// buffers and learned state, such as an MoE auxiliary-loss-free routing bias or batch-norm running statistics)
     /// replaced by its current value in <paramref name="stepped"/>. A wrapper that discards a local optimizer step and
@@ -687,18 +690,6 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
         }
 
         return offset == savedParameters.Length && merged is not null ? merged : savedParameters;
-    }
-
-    public virtual IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
-    {
-        var gradientOptimizer = WrappedOptimizer as IGradientBasedOptimizer<T, TInput, TOutput>;
-        if (gradientOptimizer == null)
-        {
-            throw new NotSupportedException(
-                $"ApplyGradients requires a gradient-based optimizer, but wrapped optimizer {WrappedOptimizer.GetType().Name} does not implement IGradientBasedOptimizer.");
-        }
-
-        return gradientOptimizer.ApplyGradients(gradients, model);
     }
 
     /// <inheritdoc/>

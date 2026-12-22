@@ -265,63 +265,34 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
                 inputData.InitialSolution = baseOptimizer.Model.Clone();
             }
 
-            // CRITICAL: Save parameters BEFORE local optimization
-            // This allows us to discard the local update and apply only the synchronized gradients
-            Vector<T>? savedParameters = null;
-            if (Config.AutoSyncGradients && inputData.InitialSolution != null)
+            if (!Config.AutoSyncGradients)
             {
-                savedParameters = InterfaceGuard.Parameterizable(inputData.InitialSolution).GetParameters();
+                var localResult = RunWrappedOptimizerStep(inputData);
+                OffloadParamsToCpu(localResult.BestSolution);
+                return localResult;
             }
 
-            // Step 1: Optimize locally. Routes through RunWrappedOptimizerStep
-            // so IShardingConfiguration.CpuOffloadOptimizer engages the CpuEngine
-            // swap for the Adam m/v update.
-            var localResult = RunWrappedOptimizerStep(inputData);
-
-            // Step 2: Synchronize gradients across 3D parallelism dimensions
-            if (Config.AutoSyncGradients && localResult.BestSolution != null && savedParameters != null && gradientOptimizer != null)
-            {
-                var localGradients = gradientOptimizer.LastComputedGradients;
-
-                if (localGradients != null && localGradients.Length > 0)
+            // One backward pass at the parameters of this step, the reductions below, and one update from the same
+            // parameters. Running the wrapped optimizer first and re-applying its last gradient stepped with a gradient
+            // of parameters the local loop had already moved, and advanced the optimizer's state twice.
+            return RunGradientStep(
+                inputData,
+                gradients =>
                 {
-                    // ZeRO Stage-2 offload: bring gradients to CPU + drop GPU
-                    // cache entry before either subgroup reduction runs.
-                    OffloadGradientsToCpu(localGradients);
-
-                    // 3D parallelism gradient synchronization:
-                    // 1. First reduce within tensor-parallel group (sum partial tensor results)
-                    // 2. Then reduce across data-parallel replicas (average gradients)
-                    // 3. Pipeline stages handle their own gradient accumulation separately
-
-                    // Step 2a: Tensor-parallel reduction (SUM operation)
-                    // Tensor-parallel ranks have partial results that need to be summed
+                    // Tensor-parallel ranks hold partial results, data-parallel ranks independent ones. Pipeline
+                    // stages accumulate their own gradients.
                     if (_tensorParallelSize > 1)
-                    {
-                        SubgroupAllReduce(localGradients, _tensorParallelGroup, ReductionOperation.Sum);
-                    }
-
-                    // Step 2b: Data-parallel reduction (AVERAGE operation)
-                    // Data-parallel ranks have independent gradients that need to be averaged
+                        SubgroupAllReduce(gradients, _tensorParallelGroup, ReductionOperation.Sum);
                     if (_dataParallelSize > 1)
-                    {
-                        SubgroupAllReduce(localGradients, _dataParallelGroup, ReductionOperation.Average);
-                    }
-
-                    // Apply the synchronized gradients using the safe 3-parameter overload
-                    // This explicitly passes savedParameters (pre-update state) to prevent double-stepping
-                    // Works for ANY optimizer (SGD, Adam, RMSprop, etc.) because ApplyGradients
-                    // handles optimizer-specific state (momentum, variance, etc.)
-                    // The local step's training forward advanced persistent buffers (e.g. an MoE routing bias); keep
-                    // them instead of rolling them back with the trainable weights.
-                    var restartParameters = CarryForwardNonTrainableState(savedParameters, localResult.BestSolution);
-                    var finalModel = gradientOptimizer.ApplyGradients(restartParameters, localGradients, localResult.BestSolution);
-                    localResult.BestSolution = finalModel;
-                }
-            }
-
-            OffloadParamsToCpu(localResult.BestSolution);
-            return localResult;
+                        SubgroupAllReduce(gradients, _dataParallelGroup, ReductionOperation.Average);
+                },
+                agreeOnPresence: flags =>
+                {
+                    if (_tensorParallelSize > 1)
+                        SubgroupAllReduce(flags, _tensorParallelGroup, ReductionOperation.Max);
+                    if (_dataParallelSize > 1)
+                        SubgroupAllReduce(flags, _dataParallelGroup, ReductionOperation.Max);
+                });
         }
         finally
         {
@@ -336,7 +307,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
     /// Not supported as a standalone call. All required synchronization is performed INLINE in Optimize via
     /// the two subgroup reductions — SubgroupAllReduce(SUM) within the tensor-parallel group and
     /// SubgroupAllReduce(AVERAGE) within the data-parallel group — followed by the wrapped optimizer's
-    /// ApplyGradients (which owns its per-rank Adam m/v state). Pipeline stages own independent state, and
+    /// step (which owns its per-rank Adam m/v state). Pipeline stages own independent state, and
     /// tensor/data neighbours' optimizer state is either partitioned with their parameter shard or updated
     /// identically from the reduced gradient, so there is no additional per-step state exchange to perform.
     /// This method therefore throws rather than silently reporting success for a no-op.
@@ -344,7 +315,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
     public override void SynchronizeOptimizerState()
         => throw new NotSupportedException(
             "HybridShardedOptimizer performs all required state synchronization inline in Optimize (subgroup " +
-            "tensor/data reductions + per-rank ApplyGradients); there is no standalone optimizer-state " +
+            "tensor/data reductions + one per-rank optimizer step); there is no standalone optimizer-state " +
             "synchronization to perform.");
 
     /// <inheritdoc/>

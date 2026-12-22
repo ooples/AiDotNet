@@ -174,7 +174,8 @@ public class GradientCompressionOptimizer<T, TInput, TOutput> : ShardedOptimizer
             IFullModel<T, TInput, TOutput> updated;
             using (BeginCpuOffloadScope())
             {
-                updated = gradientOptimizer.ApplyGradients(originalParams, averagedGradients, model);
+                updated = paramModel.WithParameters(
+                    JoinedParameterStep<T>.Run(gradientOptimizer, originalParams, averagedGradients));
             }
 
             KeepParametersWithoutGradient(gradientRuns, originalParams, updated);

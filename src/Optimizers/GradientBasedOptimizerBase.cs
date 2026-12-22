@@ -1869,152 +1869,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     public virtual Vector<T> LastComputedGradients => _lastComputedGradients;
 
     /// <summary>
-    /// Gets the last computed gradients, unscaled from loss scaling if mixed precision is enabled.
-    /// </summary>
-    /// <returns>The unscaled gradients, or an empty vector if none have been computed.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When using mixed-precision training with loss scaling,
-    /// the stored gradients are scaled by a large factor to prevent underflow.
-    /// This method returns the "true" gradients by dividing out the scale factor,
-    /// which is necessary for accurate gradient health checks.</para>
-    /// </remarks>
-    private Vector<T> GetUnscaledGradients()
-    {
-        if (_lastComputedGradients == null || _lastComputedGradients.Length == 0)
-            return _lastComputedGradients ?? new Vector<T>(0);
-
-        if (_mixedPrecisionContext == null)
-            return _lastComputedGradients;
-
-        double scale = _mixedPrecisionContext.LossScaler.Scale;
-        if (scale <= 0 || double.IsNaN(scale) || double.IsInfinity(scale))
-            scale = 1.0;
-
-        return _lastComputedGradients.Divide(NumOps.FromDouble(scale));
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para><b>Note:</b> This overload extracts parameters from the model. For distributed training,
-    /// use the safer 3-parameter overload that accepts originalParameters explicitly to prevent
-    /// double-stepping bugs.
-    /// </para>
-    /// </remarks>
-    public virtual IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
-    {
-        if (model == null)
-            throw new ArgumentNullException(nameof(model));
-
-        // Delegate to the safe 3-parameter overload
-        var parameters = InterfaceGuard.Parameterizable(model).GetParameters();
-        return ApplyGradients(parameters, gradients, model);
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para><b>Production-Ready for Distributed Training:</b>
-    /// This overload prevents double-stepping by accepting originalParameters explicitly.
-    /// The model parameter is used only as a template for structure.
-    /// </para>
-    /// <para>
-    /// Correct implementation: applies gradients to originalParameters (not model.GetParameters()),
-    /// ensuring single-step behavior even if model contains post-update parameters.
-    /// </para>
-    /// <para><b>Mixed-Precision Support:</b> When mixed-precision is enabled via
-    /// <see cref="EnableMixedPrecision"/>, this method automatically routes through
-    /// <see cref="ApplyGradientsWithMixedPrecision"/> for gradient unscaling and overflow detection.
-    /// </para>
-    /// </remarks>
-    public virtual IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> originalParameters, Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
-    {
-        if (originalParameters == null)
-            throw new ArgumentNullException(nameof(originalParameters));
-        if (gradients == null)
-            throw new ArgumentNullException(nameof(gradients));
-        if (model == null)
-            throw new ArgumentNullException(nameof(model));
-
-        if (gradients.Length != originalParameters.Length)
-        {
-            throw new ArgumentException(
-                $"Gradient size ({gradients.Length}) must match original parameter count ({originalParameters.Length})",
-                nameof(gradients));
-        }
-
-        // Route through mixed-precision handler when enabled
-        // ApplyGradientsWithMixedPrecision will call ApplyGradientsCore internally
-        if (_mixedPrecisionContext != null)
-        {
-            return ApplyGradientsWithMixedPrecision(originalParameters, gradients, model);
-        }
-
-        // Standard path without mixed precision
-        return ApplyGradientsCore(originalParameters, gradients, model);
-    }
-
-    /// <summary>
-    /// Applies gradients to parameters with explicit control over whether gradients are already unscaled.
-    /// </summary>
-    /// <param name="originalParameters">The original parameters before the update.</param>
-    /// <param name="gradients">The gradients to apply.</param>
-    /// <param name="model">The model to update.</param>
-    /// <param name="gradientsAlreadyUnscaled">If true, skips the mixed-precision unscaling step.</param>
-    /// <returns>The updated model with new parameters.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This overload is useful when you've already unscaled the gradients
-    /// manually (e.g., after checking for overflow) and want to avoid double-unscaling.</para>
-    /// </remarks>
-    public virtual IFullModel<T, TInput, TOutput> ApplyGradients(
-        Vector<T> originalParameters,
-        Vector<T> gradients,
-        IFullModel<T, TInput, TOutput> model,
-        bool gradientsAlreadyUnscaled)
-    {
-        if (originalParameters == null)
-            throw new ArgumentNullException(nameof(originalParameters));
-        if (gradients == null)
-            throw new ArgumentNullException(nameof(gradients));
-        if (model == null)
-            throw new ArgumentNullException(nameof(model));
-
-        if (gradients.Length != originalParameters.Length)
-        {
-            throw new ArgumentException(
-                $"Gradient size ({gradients.Length}) must match original parameter count ({originalParameters.Length})",
-                nameof(gradients));
-        }
-
-        // Skip mixed-precision path if gradients are already unscaled
-        if (_mixedPrecisionContext != null && !gradientsAlreadyUnscaled)
-            return ApplyGradientsWithMixedPrecision(originalParameters, gradients, model);
-
-        return ApplyGradientsCore(originalParameters, gradients, model);
-    }
-
-    /// <summary>
-    /// Core implementation of gradient application without mixed-precision handling.
-    /// </summary>
-    /// <param name="originalParameters">The original parameters before the update.</param>
-    /// <param name="gradients">The gradients to apply.</param>
-    /// <param name="model">The model to update.</param>
-    /// <returns>The updated model with new parameters.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is the core method that actually applies gradients to parameters.
-    /// It's called by both the standard <see cref="ApplyGradients"/> method and the mixed-precision
-    /// variant <see cref="ApplyGradientsWithMixedPrecision"/>.</para>
-    /// </remarks>
-    protected virtual IFullModel<T, TInput, TOutput> ApplyGradientsCore(Vector<T> originalParameters, Vector<T> gradients, IFullModel<T, TInput, TOutput> model)
-    {
-        // CRITICAL: Apply gradients to originalParameters (explicitly passed in),
-        // NOT to model.GetParameters(). This prevents double-stepping.
-        //
-        var updatedParameters = JoinedParameterStep<T>.Run(this, originalParameters, gradients);
-
-        // Create new model instance with updated parameters
-        return InterfaceGuard.Parameterizable(model).WithParameters(updatedParameters);
-    }
-
-    /// <summary>
     /// Reverses a gradient update to recover original parameters.
     /// </summary>
     /// <remarks>
@@ -2149,54 +2003,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Applies gradients with mixed-precision support (if enabled).
-    /// </summary>
-    /// <param name="originalParameters">The original parameters in FP32.</param>
-    /// <param name="gradients">The gradients (may be in FP16 if mixed-precision is enabled).</param>
-    /// <param name="model">The model to update.</param>
-    /// <param name="scaledLoss">Optional scaled loss value (if mixed-precision is enabled).</param>
-    /// <returns>The updated model with new parameters.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method handles gradient application with mixed-precision support.
-    /// If mixed-precision is enabled, it:
-    /// 1. Unscales the gradients
-    /// 2. Checks for overflow/underflow
-    /// 3. Updates parameters in FP32 (master weights)
-    /// 4. Skips the update if overflow is detected
-    /// </para>
-    /// </remarks>
-    internal virtual IFullModel<T, TInput, TOutput> ApplyGradientsWithMixedPrecision(
-        Vector<T> originalParameters,
-        Vector<T> gradients,
-        IFullModel<T, TInput, TOutput> model)
-    {
-        // If mixed-precision is not enabled, use standard application
-        if (_mixedPrecisionContext == null)
-        {
-            return ApplyGradientsCore(originalParameters, gradients, model);
-        }
-
-        // Cast to float (required for mixed-precision context)
-        var gradientsFloat = gradients as Vector<float>
-            ?? throw new InvalidOperationException("Gradients must be Vector<float> for mixed-precision training.");
-
-        // Unscale gradients and check for overflow
-        // The gradients are assumed to be scaled (multiplied by loss scale during backward pass)
-        bool isValid = _mixedPrecisionContext.LossScaler.UnscaleGradientsAndCheck(gradientsFloat);
-
-        if (!isValid)
-        {
-            // Overflow detected - skip this update and return model unchanged
-            // The LossScaler has already reduced the scale factor for the next iteration
-            return model;
-        }
-
-        // Apply gradients normally (now unscaled)
-        return ApplyGradientsCore(originalParameters, gradients, model);
-    }
-
-    /// <summary>
     /// Creates a regularization technique based on the provided options.
     /// </summary>
     /// <remarks>
@@ -2262,9 +2068,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // If we return the cached vector directly, callers could modify it (e.g., during AllReduce operations),
             // which would corrupt the cache for future calls with the same key.
             var clonedGradient = new Vector<T>(cachedGradient.Parameters.ToArray());
-
-            // Note: Cached gradients are already scaled for mixed-precision (scaling applied before caching).
-            // Do NOT scale again here to avoid double-scaling.
 
             _lastComputedGradients = clonedGradient;
             return clonedGradient;
@@ -2451,10 +2254,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         gradient = ApplyGradientClipping(gradient);
         if (RegularizesAfterClip) gradient = Regularize(gradient);
 
-        // Scale gradients for mixed-precision training
-        // The gradients will be unscaled in ApplyGradientsWithMixedPrecision before the optimizer step
-        gradient = ApplyMixedPrecisionScaling(gradient);
-
         var gradientModel = new GradientModel<T>(gradient);
         GradientCache.CacheGradient(cacheKey, gradientModel);
 
@@ -2532,7 +2331,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return false;
         }
 
-        return GradientClippingHelper.AreGradientsExploding(GetUnscaledGradients(), threshold);
+        return GradientClippingHelper.AreGradientsExploding(_lastComputedGradients, threshold);
     }
 
     /// <summary>
@@ -2553,7 +2352,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return false;
         }
 
-        return GradientClippingHelper.AreGradientsVanishing(GetUnscaledGradients(), threshold);
+        return GradientClippingHelper.AreGradientsVanishing(_lastComputedGradients, threshold);
     }
 
     /// <summary>
@@ -2573,7 +2372,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return NumOps.Zero;
         }
 
-        return GradientClippingHelper.ComputeNorm(GetUnscaledGradients());
+        return GradientClippingHelper.ComputeNorm(_lastComputedGradients);
     }
 
     /// <summary>

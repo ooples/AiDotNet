@@ -582,7 +582,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// gradient surface directly. Each epoch, for each sample: run the teacher to get its logits, ask
     /// the configured <see cref="IDistillationStrategy{T}"/> for the gradient of the combined loss
     /// with respect to the student output (via <see cref="DistillationLossAdapter{T}"/>), and
-    /// backpropagate it through the student with <c>ComputeGradients</c>/<c>ApplyGradients</c>.
+    /// backpropagate it through the student with <c>ComputeGradients</c> and one optimizer step.
     /// </para>
     /// <para>
     /// The teacher is fixed during student training, so its logits are computed per step from
@@ -643,6 +643,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         trainer.FitTeacher(observable, privileged, targets);
         trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer);
         _privilegedTrainFeatures = null; // not kept alive past the build
+    }
+
+    /// <summary>One optimizer step on a student that is not a neural network, written back into the student.</summary>
+    private static void StepDistilledModel(
+        IGradientBasedOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> student, Vector<T> gradients)
+    {
+        var parameterized = InterfaceGuard.Parameterizable(student);
+        parameterized.SetParameters(JoinedParameterStep<T>.Run(optimizer, parameterized.GetParameters(), gradients));
     }
 
     private void RunKnowledgeDistillationTraining(
@@ -858,7 +866,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
                             if (typedGradOptimizer is not null && fullStudent is not null)
                             {
-                                typedGradOptimizer.ApplyGradients(gradients, fullStudent);
+                                StepDistilledModel(typedGradOptimizer, fullStudent, gradients);
                             }
                             else
                             {
