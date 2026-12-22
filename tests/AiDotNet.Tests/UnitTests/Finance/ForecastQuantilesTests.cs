@@ -57,6 +57,41 @@ public class ForecastQuantilesTests
     }
 
     [Fact]
+    public void LogDensities_MatchTheDistributions()
+    {
+        int[] shape = { 1 };
+        Tensor<double> One(double x) => Of(shape, x);
+        Assert.Equal(new NormalDistribution<double>(1, 4).LogPdf(2.5),
+            ForecastQuantiles<double>.NormalLogDensity(One(2.5), One(1), One(2)).ToArray()[0], 10);
+        Assert.Equal(new LogNormalDistribution<double>(0.3, 0.7).LogPdf(2.5),
+            ForecastQuantiles<double>.LogNormalLogDensity(One(2.5), One(0.3), One(0.7)).ToArray()[0], 10);
+
+        // Three successes with r = 2 and p = 0.25: (4 choose 3) x 0.75^2 x 0.25^3.
+        double logit = Math.Log(0.25 / 0.75);
+        Assert.Equal(Math.Log(4 * 0.75 * 0.75 * Math.Pow(0.25, 3)),
+            ForecastQuantiles<double>.NegativeBinomialLogProbability(One(3), One(2), One(logit)).ToArray()[0], 8);
+        Assert.Equal(2 * Math.Log(0.75),
+            ForecastQuantiles<double>.NegativeBinomialLogProbability(One(0), One(2), One(logit)).ToArray()[0], 8);
+    }
+
+    [Fact]
+    public void Mixture_MatchesTheHandComputationAndItsWeights()
+    {
+        // Weights 1/4 and 3/4, component densities 0.2 and 0.6, in two rows with the components swapped.
+        double low = Math.Log(1), high = Math.Log(3);
+        var density = ForecastQuantiles<double>.MixtureLogDensity(
+            Of(new[] { 2, 2 }, low, high, high, low), Of(new[] { 2, 2 }, Math.Log(0.2), Math.Log(0.6), Math.Log(0.6), Math.Log(0.2)));
+        Assert.Equal(new[] { 2 }, density.Shape.ToArray());
+        foreach (double value in density.ToArray()) Assert.Equal(Math.Log(0.25 * 0.2 + 0.75 * 0.6), value, 10);
+
+        var random = new Random(11);
+        const int draws = 20000;
+        double second = Enumerable.Range(0, draws)
+            .Sum(_ => ForecastQuantiles<double>.SampleMixture(new[] { low, high }, (k, _) => k, random)) / draws;
+        Assert.InRange(second, 0.735, 0.765); // five standard errors around 3/4
+    }
+
+    [Fact]
     public void OfSamples_InterpolatesLinearlyAlongTheLastAxis()
     {
         var quantiles = ForecastQuantiles<double>.OfSamples(
