@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
@@ -212,12 +213,17 @@ public class DomainAdaptiveClassifierTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ClassWeights_OfTheWrongLength_AreRejected()
+    public async Task ClassWeights_ForALabelThatDoesNotOccur_AreRejected()
     {
-        // One weight for two classes used to be ignored silently, training an unweighted model.
+        // The labels are 0 and 1. A weight for class 7 would otherwise be ignored and train an unweighted model.
         await Task.Yield();
         var (x, y) = Moons(20, 0.0, 6);
-        var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Epochs = 2, ClassWeights = new[] { 2.0 } });
+        var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double>
+        {
+            Epochs = 2,
+            ClassWeightMode = ClassWeightMode.Custom,
+            ClassWeights = new Dictionary<double, double> { [7.0] = 2.0 },
+        });
 
         Assert.Throws<ArgumentException>(() => model.Train(x, y));
     }

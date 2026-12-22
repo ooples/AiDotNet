@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
@@ -226,17 +228,24 @@ public class DomainAdaptationTrainingContractTests
     {
         var (x, y, target) = Data();
         for (int i = 0; i < y.Length; i++) y[i] = i % 4 == 3 ? 1 : 0;
-        Matrix<double> Train(double[]? weights)
+        Matrix<double> Train(Dictionary<double, double>? weights)
         {
             var model = new DeepCoralClassifier<double>(
-                new DeepCoralClassifierOptions<double> { Seed = 3, Epochs = 5, BatchSize = 8, ClassWeights = weights });
+                new DeepCoralClassifierOptions<double>
+                {
+                    Seed = 3,
+                    Epochs = 5,
+                    BatchSize = 8,
+                    ClassWeightMode = weights is null ? ClassWeightMode.None : ClassWeightMode.Custom,
+                    ClassWeights = weights,
+                });
             model.TrainWithTargetDomain(x, y, target);
             return model.PredictProbabilities(x);
         }
 
         var unweighted = Train(null);
-        var uniform = Train(new[] { 1.0, 1.0 });
-        var weighted = Train(new[] { 1.0, 3.0 });
+        var uniform = Train(new Dictionary<double, double> { [0.0] = 1.0, [1.0] = 1.0 });
+        var weighted = Train(new Dictionary<double, double> { [1.0] = 3.0 });
 
         Assert.Equal(Flatten(unweighted), Flatten(uniform));
         Assert.True(Enumerable.Range(0, x.Rows).Average(r => weighted[r, 1]) > Enumerable.Range(0, x.Rows).Average(r => unweighted[r, 1]),

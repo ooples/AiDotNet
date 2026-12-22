@@ -1,3 +1,4 @@
+using AiDotNet.Models.Inputs;
 using AiDotNet.Finance.Evaluation;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Results;
@@ -85,8 +86,8 @@ public class PurgedWalkForwardCrossValidator<T, TInput, TOutput> : CrossValidato
     /// <inheritdoc />
     public override CrossValidationResult<T, TInput, TOutput> Validate(
         IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
-        IOptimizer<T, TInput, TOutput> optimizer)
-        => PerformCrossValidation(model, X, y, CreateFolds(X), optimizer);
+        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
+        => PerformCrossValidation(model, X, y, CreateFolds(X), optimizer, rowData);
 
     /// <summary>
     /// Builds purged, embargoed walk-forward folds, skipping any the geometry leaves degenerate.
