@@ -100,7 +100,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     private readonly int _mlpRatio;
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
@@ -398,6 +398,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         if (input.Rank != 4) input = AddBatchDimension(input);
         return Forward(input);
     }
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>
     /// Trains the semantic task with the Mask2Former set-prediction loss (OneFormer's mask and class losses) when no
