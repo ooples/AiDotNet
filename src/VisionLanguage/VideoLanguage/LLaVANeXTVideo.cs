@@ -54,7 +54,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "LLaVA-NeXT: A Strong Zero-shot Video Understanding Model",
-    "https://arxiv.org/abs/2408.03303",
+    "https://llava-vl.github.io/blog/2024-04-30-llava-next-video/",
     Year = 2024,
     Authors = "Zhang et al."
 )]

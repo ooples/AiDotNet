@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -56,10 +58,19 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "LLaVA-NeXT: Improved reasoning, OCR, and world knowledge",
-    "https://arxiv.org/abs/2408.03326",
+    "https://llava-vl.github.io/blog/2024-01-30-llava-next/",
     Year = 2024,
     Authors = "Liu et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 2e-5, ReferenceBatchSize = 128,
+                Provenance = RecipeProvenance.DerivedFromCitedWork, Phase = TrainingPhase.FineTuning,
+                Source = "The LLaVA-NeXT release post states no rate, optimizer or batch. This is the 7B baseline "
+                        + "of the authors' follow-up post on LLaVA-NeXT ablations: 2e-5 for the language model at "
+                        + "a batch of 128.")]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "vision encoder", LearningRate = 2e-6, ReferenceBatchSize = 128,
+                Provenance = RecipeProvenance.DerivedFromCitedWork, Phase = TrainingPhase.FineTuning,
+                Source = "The LLaVA-NeXT release post states no rate. This is the 7B baseline of the authors' "
+                        + "follow-up post on LLaVA-NeXT ablations: 2e-6 for the vision encoder at a batch of 128.")]
 public partial class LLaVANeXT<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly LLaVANeXTOptions _options;
@@ -105,7 +116,9 @@ public partial class LLaVANeXT<T> : VisionLanguageModelBase<T>, IInstructionTune
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

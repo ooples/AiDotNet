@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -56,8 +58,24 @@ namespace AiDotNet.VisionLanguage.Medical;
     "A Foundational Multimodal Vision Language AI Assistant for Human Pathology",
     "https://arxiv.org/abs/2312.07814",
     Year = 2024,
-    Authors = "Sun et al."
+    Authors = "Lu et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "vision encoder", LearningRate = 1e-4, WeightDecay = 0.2, Beta1 = 0.9, Beta2 = 0.999,
+                WarmupSteps = 250, ReferenceBatchSize = 768, Epochs = 20, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Lu et al. 2024 (PathChat), Extended Data Table 1: vision-language pre-training of the "
+                        + "encoder with AdamW at 1e-4, weight decay 0.2, 250 warmup steps and 20 epochs.")]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "projector", LearningRate = 1e-3, WeightDecay = 0, Beta1 = 0.9, Beta2 = 0.999,
+                Epsilon = 1e-8, WarmupFraction = 0.03, MaxGradientNorm = 1.0, ReferenceBatchSize = 128,
+                Epochs = 1, MinLearningRate = 0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Lu et al. 2024 (PathChat), Extended Data Table 2: the projector trains first, with the "
+                        + "language model frozen, at 1e-3 with batches of 128.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, Beta1 = 0.9, Beta2 = 0.999, WarmupFraction = 0.03,
+                MaxGradientNorm = 1.0, ReferenceBatchSize = 128, Epochs = 1, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Lu et al. 2024 (PathChat), Extended Data Table 3: fine-tuning with AdamW at 2e-5, "
+                        + "batches of 128, 3% warmup, cosine decay to 0 and one epoch.")]
 public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
 {
     private readonly PathVLMOptions _options;
@@ -102,7 +120,9 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         _options = options ?? new PathVLMOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

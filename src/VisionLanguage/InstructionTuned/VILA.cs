@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -63,6 +65,24 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Lin et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "projector", LearningRate = 1e-3, WeightDecay = 0, ReferenceBatchSize = 256,
+                Epochs = 1, WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode,
+                MinLearningRate = 0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "The paper states no optimizer settings. The authors' VILA v1.0 release, 1_mm_align.sh, "
+                        + "aligns the projector at 1e-3 with batches of 256. Its README lists 2e-5 for this step; "
+                        + "the script's value is kept.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, WeightDecay = 0, ReferenceBatchSize = 1024, Epochs = 1,
+                WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "The paper states no optimizer settings. The authors' VILA v1.0 release, step 2 of the "
+                        + "README and 2_pretrain_mmc4_coyo.sh, trains the language model and projector at 5e-5 "
+                        + "with batches of 1,024 for one epoch.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, ReferenceBatchSize = 128, Epochs = 1,
+                WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "The paper states no optimizer settings. The authors' VILA v1.0 release, step 3 of the "
+                        + "README and 3_sft.sh, fine-tunes at 2e-5 with batches of 128 for one epoch.")]
 public partial class VILA<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly VILAOptions _options;
@@ -108,7 +128,9 @@ public partial class VILA<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -61,6 +63,19 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2022,
     Authors = "Li et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 4e-6, WeightDecay = 0.2, Beta1 = 0.9, Beta2 = 0.95, ReferenceBatchSize = 256,
+                Epochs = 32, WarmupSteps = 781, ExcludeBiasAndNormFromWeightDecay = true, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Li et al. 2023, Appendix A.1, Table 10: AdamW with betas 0.9 and 0.95, weight decay "
+                        + "0.2, cosine decay and a base rate of 4e-6 per 256 samples. The warmup of 51.2M samples "
+                        + "is 781 steps at the released configuration's batch of 65,536, which also gives the 32 "
+                        + "epochs, the final rate of 0 and the parameters without weight decay "
+                        + "(facebookresearch/flip, configs/default.py).")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, ReferenceBatchSize = 256,
+                Epochs = 50, WarmupFraction = 0.1, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Li et al. 2023, Table 12: ImageNet fine-tuning of the L and H models with AdamW, a base "
+                        + "rate of 5e-5 per 256 samples, weight decay 0.05 and 5 of 50 epochs of warmup.")]
 public partial class FLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     private readonly FLIPOptions _options;
@@ -117,13 +132,9 @@ public partial class FLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLan
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
-                WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
-            });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.VisionEmbeddingDim;

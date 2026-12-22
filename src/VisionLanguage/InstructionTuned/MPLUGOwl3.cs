@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -56,6 +58,18 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Ye et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "projector", LearningRate = 1e-3, MinLearningRate = 1e-5, WarmupFraction = 0.03,
+                ReferenceBatchSize = 2048, TrainingSteps = 20000, Phase = TrainingPhase.PreTraining,
+                Source = "Ye et al. 2024, Table 2, stage 1: the visual projections and gates alone, from 1e-3 "
+                        + "down to 1e-5 over 20,000 steps at a batch of 2,048 with 3% warmup.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 2e-5, MinLearningRate = 1e-7, WarmupFraction = 0.03, ReferenceBatchSize = 1024,
+                TrainingSteps = 3000, Phase = TrainingPhase.PreTraining,
+                Source = "Ye et al. 2024, Table 2, stage 2: the projection and full language model, from 2e-5 "
+                        + "down to 1e-7 over 3,000 steps at a batch of 1,024 with 3% warmup. The paper names no "
+                        + "optimizer, weight decay or shape of the schedule.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 2e-5, MinLearningRate = 1e-7, WarmupFraction = 0.03, ReferenceBatchSize = 1024,
+                TrainingSteps = 11000, Phase = TrainingPhase.FineTuning,
+                Source = "Ye et al. 2024, Table 2, stage 3: as stage 2, over 11,000 steps.")]
 public partial class MPLUGOwl3<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly MPLUGOwl3Options _options;
@@ -106,7 +120,9 @@ public partial class MPLUGOwl3<T> : VisionLanguageModelBase<T>, IInstructionTune
         _options.ValidateVisualSizing();
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

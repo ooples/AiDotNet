@@ -83,7 +83,7 @@ namespace AiDotNet.VisionLanguage.Robotics;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "Helix: A Vision-Language-Action Model for Generalist Humanoid Control",
-    "https://arxiv.org/abs/2502.07092",
+    "https://www.figure.ai/news/helix",
     Year = 2025,
     Authors = "Figure AI"
 )]

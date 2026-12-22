@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -57,6 +59,13 @@ namespace AiDotNet.VisionLanguage.Reasoning;
     Year = 2024,
     Authors = "Xu et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0, Epochs = 3, Schedule = LearningRateSchedulerType.Step,
+                StepSize = 1, DecayRate = 0.85, ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Xu et al. 2024, Appendix C, table of hyper-parameters: 1e-5, weight decay 0, gamma 0.85 "
+                        + "and 3 epochs, without gradient clipping. AdamW and one decay per epoch are those of "
+                        + "llama-recipes, the framework the paper names. The batch of 4 is not declared, because "
+                        + "the paper does not say whether it is per GPU.")]
 public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
 {
     private readonly LLaVACoTOptions _options;
@@ -101,7 +110,9 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         _options = options ?? new LLaVACoTOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

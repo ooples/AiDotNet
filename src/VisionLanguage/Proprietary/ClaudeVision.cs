@@ -53,8 +53,8 @@ namespace AiDotNet.VisionLanguage.Proprietary;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
-    "Constitutional AI: Harmlessness from AI Feedback",
-    "https://arxiv.org/abs/2212.08073"
+    "The Claude 3 Model Family: Opus, Sonnet, Haiku",
+    "https://www-cdn.anthropic.com/de8ba9b01c9ab7cbabf5c33b80b7bbc618857627/Model_Card_Claude_3.pdf"
 )]
 public partial class ClaudeVision<T> : VisionLanguageModelBase<T>, IProprietaryVLM<T>
 {

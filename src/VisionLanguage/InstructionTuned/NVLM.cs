@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -61,6 +63,18 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Dai et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "projector", LearningRate = 1e-4, WeightDecay = 0.1, Beta1 = 0.9, Beta2 = 0.95,
+                WarmupSteps = 500, MinLearningRate = 2.5e-5, MaxGradientNorm = 10, ReferenceBatchSize = 2048,
+                TrainingSteps = 20000, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Dai et al. 2024, Appendix B, Table 10, NVLM-D: only the projector trains, with AdamW "
+                        + "from 1e-4 to 2.5e-5 over 20,000 steps, 500 of them warmup.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-6, WeightDecay = 0.1, Beta1 = 0.9, Beta2 = 0.98, WarmupSteps = 1000,
+                MinLearningRate = 2.5e-7, MaxGradientNorm = 10, ReferenceBatchSize = 128, TrainingSteps = 40000,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Dai et al. 2024, Appendix B, Table 11, NVLM-D, the decoder-only variant this class "
+                        + "builds: AdamW from 2e-6 to 2.5e-7 over 40,000 steps, 1,000 of them warmup. NVLM-X and "
+                        + "NVLM-H use 1e-5 with weight decay 0.05.")]
 public partial class NVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly NVLMOptions _options;
@@ -106,7 +120,9 @@ public partial class NVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

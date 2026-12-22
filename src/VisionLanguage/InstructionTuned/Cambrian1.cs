@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -60,6 +62,18 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Tong et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "vision connector", LearningRate = 1e-4, WeightDecay = 0, ReferenceBatchSize = 512,
+                Epochs = 1, WarmupFraction = 0.06, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Tong et al. 2024, Appendix F, implementation table: the spatial vision aggregator "
+                        + "trains first at 1e-4 with batches of 512. The schedule, warmup and optimizer come from "
+                        + "the released scripts/cambrian/pretrain_cambrian scripts.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, ReferenceBatchSize = 512, Epochs = 1,
+                WarmupFraction = 0.03, MinLearningRate = 0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Tong et al. 2024, Appendix F, implementation table: instruction tuning of the 8B and "
+                        + "13B models at 2e-5 with batches of 512. The released scripts use 4e-5 for these sizes; "
+                        + "the paper's value is kept. The schedule, warmup and optimizer come from those scripts.")]
 public partial class Cambrian1<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly Cambrian1Options _options;
@@ -105,7 +119,9 @@ public partial class Cambrian1<T> : VisionLanguageModelBase<T>, IInstructionTune
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

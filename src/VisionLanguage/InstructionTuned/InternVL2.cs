@@ -55,8 +55,8 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
-    "How Far Are We to GPT-4V? Closing the Gap to Commercial Multimodal Models with Open-Source Suites",
-    "https://arxiv.org/abs/2404.16821",
+    "InternVL2: Better than the Best -- Expanding Performance Boundaries of Open-Source Multimodal Models with the Progressive Scaling Strategy",
+    "https://internvl.github.io/blog/2024-07-02-InternVL-2.0/",
     Year = 2024,
     Authors = "Chen et al."
 )]

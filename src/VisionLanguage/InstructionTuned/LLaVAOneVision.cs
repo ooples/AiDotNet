@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -62,6 +64,25 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Li et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "projector", LearningRate = 1e-3, WeightDecay = 0, ReferenceBatchSize = 512,
+                Epochs = 1, WarmupFraction = 0.03, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Li et al. 2024, Table 1, stage 1: the projector alone at 1e-3 with batches of 512 for "
+                        + "one epoch. The schedule, warmup, weight decay and optimizer come from the released "
+                        + "scripts/train/pretrain_siglip.sh.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0, ReferenceBatchSize = 256, Epochs = 1,
+                WarmupFraction = 0.03, MinLearningRate = 0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Li et al. 2024, Table 1, stages 1.5 and 2: the projector and language model at 1e-5 "
+                        + "with batches of 256 for the 7B and 72B models and 512 for 0.5B, one epoch per stage. "
+                        + "The schedule, warmup, weight decay and optimizer come from the released "
+                        + "scripts/train/finetune_ov.sh.")]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "vision encoder", LearningRate = 2e-6, WeightDecay = 0, ReferenceBatchSize = 256,
+                Epochs = 1, WarmupFraction = 0.03, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Li et al. 2024, Sec. 5 and Table 1: the vision encoder trains at a fifth of the rate of "
+                        + "the language model, 2e-6. The schedule, warmup, weight decay and optimizer come from "
+                        + "the released scripts/train/finetune_ov.sh.")]
 public partial class LLaVAOneVision<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly LLaVAOneVisionOptions _options;
@@ -107,7 +128,9 @@ public partial class LLaVAOneVision<T> : VisionLanguageModelBase<T>, IInstructio
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

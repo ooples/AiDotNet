@@ -54,7 +54,7 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "Qwen3-VL Technical Report",
-    "https://qwenlm.github.io/blog/qwen3-vl/",
+    "https://arxiv.org/abs/2511.21631",
     Year = 2025,
     Authors = "Qwen Team"
 )]

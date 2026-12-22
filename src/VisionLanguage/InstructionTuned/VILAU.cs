@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -63,6 +65,17 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Wu et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 5e-5, WeightDecay = 0, WarmupFraction = 0.03, Epochs = 1,
+                Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "The paper states no optimizer settings. The released scripts/train/pretrain.sh gives "
+                        + "5e-5, no weight decay, 3% warmup, cosine decay and one epoch. It names no optimizer, "
+                        + "and its total batch depends on the number of GPUs.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, WeightDecay = 0, WarmupFraction = 0.03, Epochs = 1,
+                Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "The paper states no optimizer settings. The released scripts/train/sft.sh gives 1e-4, "
+                        + "no weight decay, 3% warmup, cosine decay and one epoch. It names no optimizer.")]
 public partial class VILAU<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly VILAUOptions _options;
@@ -108,7 +121,9 @@ public partial class VILAU<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

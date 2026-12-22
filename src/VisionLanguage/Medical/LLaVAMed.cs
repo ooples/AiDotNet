@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -59,6 +61,18 @@ namespace AiDotNet.VisionLanguage.Medical;
     Year = 2023,
     Authors = "Li et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "projector", LearningRate = 2e-3, WeightDecay = 0, ReferenceBatchSize = 128,
+                Epochs = 1, WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode,
+                MinLearningRate = 0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Li et al. 2023 state batches of 128. The rest comes from the authors' LLaVA-Med v1.0.0 "
+                        + "README: stage 1 aligns the projector at 2e-3 for one epoch with 3% warmup and cosine "
+                        + "decay.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, ReferenceBatchSize = 128, Epochs = 3,
+                WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Li et al. 2023 state batches of 128. The rest comes from the authors' LLaVA-Med v1.0.0 "
+                        + "README: stage 2 tunes the model at 2e-5 for 3 epochs with 3% warmup and cosine decay.")]
 public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
 {
     private readonly LLaVAMedOptions _options;
@@ -103,7 +117,9 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         _options = options ?? new LLaVAMedOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

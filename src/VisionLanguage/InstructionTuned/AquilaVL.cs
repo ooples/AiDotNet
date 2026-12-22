@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -26,7 +28,7 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 /// and encoding each tile independently, enabling high-fidelity understanding of detailed scenes.
 /// </para>
 /// <para><b>References:</b>
-/// <list type="bullet"><item>Paper: "AquilaVL: Advanced Vision-Language Model" (BAAI, 2024)</item></list></para>
+/// <list type="bullet"><item>Paper: "Infinity-MM: Scaling Multimodal Performance with Large-Scale and High-Quality Instruction Data" (BAAI, 2024)</item></list></para>
 /// <para><b>For Beginners:</b> AquilaVL is a bilingual (Chinese/English) model that can look
 /// at an image and answer questions about it in either language. It uses a SigLIP vision encoder
 /// to understand what is in the image, projects those visual features through an MLP into the
@@ -57,11 +59,19 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
-    "AquilaVL: Advanced Vision-Language Model",
-    "https://huggingface.co/BAAI/Aquila-VL-2B",
+    "Infinity-MM: Scaling Multimodal Performance with Large-Scale and High-Quality Instruction Data",
+    "https://arxiv.org/abs/2410.18558",
     Year = 2024,
-    Authors = "BAAI"
+    Authors = "Gu et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "projector", LearningRate = 1e-3, ReferenceBatchSize = 512, Epochs = 1,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Gu et al. 2024 (Infinity-MM), Table 3, stage 1: the projector alone trains at 1e-3 with "
+                        + "batches of 512 for one epoch.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-5, ReferenceBatchSize = 512, Epochs = 1, Phase = TrainingPhase.FineTuning,
+                Source = "Gu et al. 2024 (Infinity-MM), Table 3, stages 2a to 4: the full model trains at 1e-5 "
+                        + "with batches of 512, one epoch per stage. The paper names no optimizer, weight decay or "
+                        + "schedule.")]
 public partial class AquilaVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly AquilaVLOptions _options;
@@ -107,7 +117,9 @@ public partial class AquilaVL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

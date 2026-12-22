@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -60,6 +62,19 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Chen et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "projector", LearningRate = 2e-4, WeightDecay = 0.05, ReferenceBatchSize = 512,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Chen et al. 2024, Sec. 3.2, Table 3, stage 1 of the 8B model: the projector alone at "
+                        + "2e-4 with weight decay 0.05 and a packed batch of 512.")]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "vision encoder", LearningRate = 1e-5, WeightDecay = 0.05, ReferenceBatchSize = 1024,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Chen et al. 2024, Sec. 3.2, Table 3, stage 1.5 of the 8B model: the vision encoder and "
+                        + "projector at 1e-5 with weight decay 0.05 and a packed batch of 1,024.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 4e-5, WeightDecay = 0.05, ReferenceBatchSize = 512, Epochs = 1,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Chen et al. 2024, Sec. 3.2, Table 3, stage 2 of the 8B model, which the default options "
+                        + "describe: 4e-5, weight decay 0.05, a packed batch of 512 and 1 epoch. The 1B to 4B "
+                        + "models use weight decay 0.01, and those from 26B up 2e-5. The paper names no optimizer.")]
 public partial class InternVL25<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly InternVL25Options _options;
@@ -105,7 +120,9 @@ public partial class InternVL25<T> : VisionLanguageModelBase<T>, IInstructionTun
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

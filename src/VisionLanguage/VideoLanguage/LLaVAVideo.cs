@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -56,6 +58,17 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
     Year = 2024,
     Authors = "Zhang et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0, Epochs = 1, WarmupFraction = 0.03,
+                Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "The paper states no optimizer settings. The authors' SO400M_Qwen2_7B_ov_to_video_am9.sh "
+                        + "tunes the projector and language model at 1e-5 with 3% warmup and cosine decay for one "
+                        + "epoch. The total batch depends on the number of GPUs, which it does not give.")]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "vision encoder", LearningRate = 2e-6, WeightDecay = 0, Epochs = 1,
+                WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "The paper states no optimizer settings. The authors' SO400M_Qwen2_7B_ov_to_video_am9.sh "
+                        + "tunes the vision encoder at 2e-6.")]
 public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageModel<T>
 {
     private readonly LLaVAVideoOptions _options;
@@ -105,7 +118,9 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
             Options = _options;
         }
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

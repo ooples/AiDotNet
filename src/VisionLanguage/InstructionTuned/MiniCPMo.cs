@@ -57,7 +57,7 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "MiniCPM-o: A GPT-4o Level MLLM for Vision, Speech and Multimodal Live Streaming",
-    "https://arxiv.org/abs/2501.13826",
+    "https://huggingface.co/openbmb/MiniCPM-o-2_6",
     Year = 2025,
     Authors = "Yao et al."
 )]

@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -52,6 +54,19 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2024,
     Authors = "Huang et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0.05, ReferenceBatchSize = 4096, Epochs = 4,
+                MaxGradientNorm = 5.0, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Huang et al. 2024, appendix, settings for stage 2: AdamW at 1e-5 with a cosine "
+                        + "schedule, batches of 4,096 and 4 epochs. The paper's \"cosine decay rate of 0.05\" is "
+                        + "read as the weight decay, which is 0.05 in the released llm2clip/run.sh; the gradient "
+                        + "clip of 5 comes from the same script.")]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "text encoder", LearningRate = 2e-4, ReferenceBatchSize = 2048, Epochs = 1,
+                WarmupSteps = 300, Schedule = LearningRateSchedulerType.LinearWarmup,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Huang et al. 2024, appendix, settings for stage 1: contrastive fine-tuning of the "
+                        + "language model with AdamW at 2e-4, 300 warmup steps, batches of 2,048 and 1 epoch. The "
+                        + "paper states no decay after the warmup.")]
 public partial class LLM2CLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     private readonly LLM2CLIPOptions _options;
@@ -108,7 +123,9 @@ public partial class LLM2CLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.VisionEmbeddingDim;

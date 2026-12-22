@@ -52,7 +52,7 @@ namespace AiDotNet.VisionLanguage.Proprietary;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Grok", "https://x.ai/grok")]
+[ResearchPaper("Grok-1.5 Vision Preview", "https://x.ai/news/grok-1.5v")]
 public partial class GrokVision<T> : VisionLanguageModelBase<T>, IProprietaryVLM<T>
 {
     private readonly GrokVisionOptions _options;

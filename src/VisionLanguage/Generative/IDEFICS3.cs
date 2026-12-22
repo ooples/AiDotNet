@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -55,6 +57,14 @@ namespace AiDotNet.VisionLanguage.Generative;
     Year = 2024,
     Authors = "Laurencon et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, ReferenceBatchSize = 1024, Phase = TrainingPhase.PreTraining,
+                Source = "Laurencon et al. 2024, Sec. 5.2.1, table of training stages: 1e-4 at a batch of 1,024, "
+                        + "held for 1,000 and 3,000 steps and then lowered to 0 over 1,500. The paper names no "
+                        + "optimizer, weight decay or warmup.")]
+[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 5e-5, MinLearningRate = 0, ReferenceBatchSize = 1024, TrainingSteps = 5000,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Laurencon et al. 2024, Sec. 5.2.1, table of training stages: supervised fine-tuning for "
+                        + "5,000 steps at a batch of 1,024, from 5e-5 down to 0. The paper names no optimizer.")]
 public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLanguageModel<T>
 {
     private readonly IDEFICS3Options _options;
@@ -103,7 +113,9 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

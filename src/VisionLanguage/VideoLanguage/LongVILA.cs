@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -56,6 +58,18 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
     Year = 2024,
     Authors = "Xue et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "language model", LearningRate = 2e-5, WeightDecay = 0, WarmupSteps = 2,
+                TrainingSteps = 40, Provenance = RecipeProvenance.ReleasedCode,
+                Schedule = LearningRateSchedulerType.LinearWarmup, Phase = TrainingPhase.PreTraining,
+                Source = "The paper states no optimizer settings and says stages 1 to 3 follow VILA. The authors' "
+                        + "4_extend_llm_64k.sh extends the context of the language model at a constant 2e-5 after "
+                        + "2 warmup steps, for 40 steps; the 256K script runs 80.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, ReferenceBatchSize = 2048, Epochs = 6,
+                WarmupFraction = 0.03, Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "The paper states no optimizer settings and says stages 1 to 3 follow VILA. The authors' "
+                        + "5_long_sft_256frames.sh fine-tunes at 2e-5 with batches of 2,048 for 6 epochs. The "
+                        + "script for 2,048 frames uses 5e-5 with batches of 1,024.")]
 public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel<T>
 {
     private readonly LongVILAOptions _options;
@@ -115,7 +129,9 @@ public partial class LongVILA<T> : VisionLanguageModelBase<T>, IVideoLanguageMod
             Options = _options;
         }
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

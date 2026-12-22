@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -61,6 +63,18 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2025,
     Authors = "Shi et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "projector", LearningRate = 2e-4, ReferenceBatchSize = 1024,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Chen et al. 2025, Appendix B.2, Table 8, stage 1: the connector alone trains at 2e-4 "
+                        + "with batches of 1,024. The released train_stage1.sh uses 2e-5; the paper's value is "
+                        + "kept.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8,
+                ReferenceBatchSize = 1024, Epochs = 1, WarmupFraction = 0.03, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Chen et al. 2025, Appendix B.2, Table 8, stage 1.5: the full model trains at 2e-5 with "
+                        + "batches of 1,024; later stages keep the rate with batches of 256 and 128. AdamW, its "
+                        + "betas and epsilon, the weight decay, warmup and schedule come from the released "
+                        + "Eagle2_5 training scripts.")]
 public partial class Eagle25<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly Eagle25Options _options;
@@ -106,7 +120,9 @@ public partial class Eagle25<T> : VisionLanguageModelBase<T>, IInstructionTunedV
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

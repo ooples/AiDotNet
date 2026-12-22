@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -57,6 +59,12 @@ namespace AiDotNet.VisionLanguage.RemoteSensing;
     Year = 2023,
     Authors = "Hu et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 3e-5, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, ReferenceBatchSize = 64,
+                Epochs = 5, WarmupFraction = 0.2, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.FineTuning,
+                Source = "Hu et al. 2023, Sec. V-A: the InstructBLIP Q-Former and linear layer are fine-tuned "
+                        + "with AdamW at 3e-5, weight decay 0.05, batches of 64 and cosine decay, for 5 epochs of "
+                        + "which the first is warmup.")]
 public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
 {
     private readonly RSGPTOptions _options;
@@ -101,7 +109,9 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
         _options = options ?? new RSGPTOptions();
         Options = _options;
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

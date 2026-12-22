@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -58,10 +60,26 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper(
     "SmolVLM: Redefining Small and Efficient Multimodal Models",
-    "https://huggingface.co/blog/smolvlm",
+    "https://arxiv.org/abs/2504.05299",
     Year = 2025,
     Authors = "HuggingFace"
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "connector", LearningRate = 1e-4, WeightDecay = 0.1, Beta1 = 0.9, Beta2 = 0.999,
+                WarmupSteps = 2000, MaxGradientNorm = 1.0, ReferenceBatchSize = 1024,
+                Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.LinearWarmup,
+                PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, Phase = TrainingPhase.PreTraining,
+                Source = "The paper (Marafioti et al. 2025) states no optimizer settings. The team's published "
+                        + "launch configuration tr_348_smolvlm_2B gives the first stage, with both backbones "
+                        + "frozen: AdamW at 1e-4 with 2,000 warmup steps, linear decay and batches of 1,024.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, WeightDecay = 0.1, Beta1 = 0.9, Beta2 = 0.999, WarmupSteps = 100,
+                MaxGradientNorm = 1.0, ReferenceBatchSize = 2048, TrainingSteps = 6000,
+                Provenance = RecipeProvenance.ReleasedCode, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.LinearWarmup,
+                PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, Phase = TrainingPhase.PreTraining,
+                Source = "The paper (Marafioti et al. 2025) states no optimizer settings. The team's published "
+                        + "launch configuration tr_350_smolvlm_2B_2nd_stage gives the second stage, with every "
+                        + "weight training: AdamW at 1e-4 with 100 warmup steps, linear decay and batches of 2,048.")]
 public partial class SmolVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly SmolVLMOptions _options;
@@ -108,19 +126,9 @@ public partial class SmolVLM<T> : VisionLanguageModelBase<T>, IInstructionTunedV
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        // Paper-faithful LR: Marafioti et al. 2024 ("SmolVLM") uses LR=5e-5
-        // for compact-VLM fine-tuning. Framework AdamW default (LR=1e-3)
-        // diverges on this BERT-class VLM stack.
-        _optimizer =
-            optimizer
-            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate ?? 5e-5,
-                    WeightDecay = _options.WeightDecay ?? 0.01,
-                }
-            );
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

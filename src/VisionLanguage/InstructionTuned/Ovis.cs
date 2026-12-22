@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -62,6 +64,16 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Lu et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, Component = "visual tokenizer", LearningRate = 1e-4, WeightDecay = 0, ReferenceBatchSize = 8192,
+                Epochs = 1, WarmupFraction = 0.1, MaxGradientNorm = 1.0, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.PreTraining,
+                Source = "Lu et al. 2024, Appendix B, Table 4, stage 1: AdamW at 1e-4 with batches of 8,192, 10% "
+                        + "warmup and one epoch. Stage 2 differs only in its batch of 1,024.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-5, WeightDecay = 0, ReferenceBatchSize = 1024, Epochs = 1,
+                WarmupFraction = 0.05, MaxGradientNorm = 1.0, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
+                Source = "Lu et al. 2024, Appendix B, Table 4, stage 3: AdamW at 2e-5 on the Qwen models and 1e-5 "
+                        + "on Llama3-8B, with batches of 1,024, 5% warmup and one epoch.")]
 public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly OvisOptions _options;
@@ -107,7 +119,9 @@ public partial class Ovis<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, phase: TrainingPhase.FineTuning)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

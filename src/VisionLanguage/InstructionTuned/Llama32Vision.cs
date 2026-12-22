@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -61,6 +63,13 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Year = 2024,
     Authors = "Grattafiori et al."
 )]
+[PaperOptimizer(OptimizerKind.Unspecified, Component = "vision encoder and image adapter", LearningRate = 1e-3, WeightDecay = 0.01,
+                ReferenceBatchSize = 16384, Schedule = LearningRateSchedulerType.CosineAnnealing,
+                Phase = TrainingPhase.PreTraining,
+                Source = "Grattafiori et al. 2024, Sec. 7.4: the image encoder and adapter train at an initial "
+                        + "rate printed as 10x10^-4 with weight decay 0.01, batches of 16,384 and cosine decay, "
+                        + "then anneal from 2e-5; the language model stays frozen. The paper names no optimizer "
+                        + "and gives no rate for training the whole model.")]
 public partial class Llama32Vision<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly Llama32VisionOptions _options;
@@ -106,7 +115,9 @@ public partial class Llama32Vision<T> : VisionLanguageModelBase<T>, IInstruction
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

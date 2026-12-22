@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
@@ -53,6 +55,18 @@ namespace AiDotNet.VisionLanguage.Foundational;
     Year = 2019,
     Authors = "Lu et al."
 )]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, WeightDecay = 0.01, ReferenceBatchSize = 512, Epochs = 10,
+                WarmupFraction = 0.1, ExcludeBiasAndNormFromWeightDecay = true, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.LinearWarmup,
+                PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, Phase = TrainingPhase.PreTraining,
+                Source = "Lu et al. 2019, Sec. 3.1: Adam at 1e-4 with warmup and linear decay, batches of 512 and "
+                        + "10 epochs. The 10% warmup and the weight decay of 0.01, not applied to biases and "
+                        + "normalization, come from the authors' train_concap.py, whose BertAdam subtracts the "
+                        + "decay from the weights directly, as AdamW does.")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 4e-5, ReferenceBatchSize = 256, Epochs = 20,
+                Provenance = RecipeProvenance.PerDataset, Phase = TrainingPhase.FineTuning,
+                Source = "Lu et al. 2019, Sec. 3.2: 4e-5 at a batch of 256 for VQA and referring expressions, and "
+                        + "2e-5 at a batch of 64 for VCR and image retrieval, for up to 20 epochs.")]
 public partial class ViLBERT<T> : VisionLanguageModelBase<T>, IVisionLanguageFusionModel<T>
 {
     private readonly ViLBERTOptions _options;
@@ -110,13 +124,9 @@ public partial class ViLBERT<T> : VisionLanguageModelBase<T>, IVisionLanguageFus
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
-                WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
-            });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.FusionDim;
