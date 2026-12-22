@@ -223,9 +223,10 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
                 BetaSchedule = BetaSchedule.ScaledLinear,
                 PredictionType = DiffusionPredictionType.VPrediction
             },
-            // Shitao/OmniGen-v1-diffusers scheduler_config.json: FlowMatchEulerDiscreteScheduler, shift 1.0
-            // (rectified flow, velocity).
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 1.0),
+            // Shitao/OmniGen-v1-diffusers scheduler_config.json: FlowMatchEulerDiscreteScheduler, shift 1.0, invert_sigmas
+            // (rectified flow; the transformer's time runs from 0 at noise to 1 at the image and it predicts x_0 - noise),
+            // on the OmniGen pipeline's sigma grid linspace(1, 0, N + 1)[:N].
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 1.0) { InvertSigmas = true },
             architecture)
     {
         _conditioner = conditioner;

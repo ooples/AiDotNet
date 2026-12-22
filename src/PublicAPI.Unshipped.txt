@@ -30086,3 +30086,5 @@ override AiDotNet.Video.Motion.MemFlow<T>.SupportsBatchedEstimateFlow.get -> boo
 override AiDotNet.Video.Motion.VideoFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Video.Motion.VideoFlow<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Motion.VideoFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.EulerDiscreteScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, bool useKarrasSigmas, double? sigmaMin = null, double? sigmaMax = null, bool continuousTimesteps = false) -> void
+override AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T

@@ -1404,7 +1404,7 @@ public class SDXLRefiner<T>
         _scheduler.SetTimesteps(numInferenceSteps);
         // DenoiseStep does not touch the denoiser: a scheduler with continuous model timesteps (EDM's c_noise)
         // needs its map installed on the refiner U-Net, and any stale map from an earlier scheduler removed.
-        _refinerUNet.SetContinuousTimestepMap(_scheduler is IContinuousModelTimesteps continuous
+        _refinerUNet.SetContinuousTimestepMap(_scheduler is IContinuousModelTimesteps { HasContinuousModelTimesteps: true } continuous
             ? continuous.ModelTimestep
             : null);
         var startStep = (int)(numInferenceSteps * (1.0 - denoiseStrength));

@@ -47,7 +47,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
 public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerTrainingTarget<T>,
-    IImageSequenceLengthAware
+    IImageSequenceLengthAware, IContinuousModelTimesteps
 {
     /// <summary>
     /// Sigma values for each timestep (optional noise scaling for stochastic sampling).
@@ -103,6 +103,14 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// model that owns the scheduler sets it).
     /// </summary>
     internal FlowMatchingSigmaGrid SigmaGrid { get; init; } = FlowMatchingSigmaGrid.OneOverSteps;
+
+    /// <summary>
+    /// diffusers' <c>invert_sigmas</c> (OmniGen): the denoiser's time runs the other way, from 0 at pure noise to 1 at
+    /// the clean sample, so it embeds <c>1 - t</c> and predicts the velocity <c>x_0 - noise</c>. The sampler takes the
+    /// same Euler steps (diffusers: sigmas 1 - t, then 1, and <c>x + (sigma_next - sigma) v</c>). Velocity prediction
+    /// only; internal: the model that owns the scheduler sets it.
+    /// </summary>
+    internal bool InvertSigmas { get; init; }
 
     /// <summary>
     /// Initializes a new flow matching scheduler with rectified flow defaults.
@@ -253,7 +261,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
 
         var (shiftValue, linearTimeShift) = EffectiveShift(inferenceSteps);
         bool exactSchedule = shiftValue != 1.0 || linearTimeShift || _shiftTerminal is not null
-            || SigmaGrid != FlowMatchingSigmaGrid.OneOverSteps;
+            || SigmaGrid != FlowMatchingSigmaGrid.OneOverSteps || InvertSigmas;
         _scheduleTimes = exactSchedule ? ShiftSchedule(timestepList, shiftValue, linearTimeShift) : null;
 
         // Install this linearly spaced schedule. The base SetTimesteps uses an integer stride
@@ -291,6 +299,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     public override Vector<T> Step(Vector<T> modelOutput, int timestep, Vector<T> sample, T eta, Vector<T>? noise = null)
     {
         ValidateStepParameters(modelOutput, sample, timestep);
+        ThrowIfInvertedWithoutVelocity();
 
         // Get continuous time t for current and previous timestep
         T currentT, prevT;
@@ -317,7 +326,8 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
             // Euler step: x_{t-dt} = x_t + dt * v  (dt is negative, so this denoises)
             // But since dt = prevT - currentT is negative when going from high to low t,
             // and v points from data to noise, we want: x_prev = x_t + dt * v
-            var scaledVelocity = Engine.Multiply(modelOutput, dt);
+            // With inverted sigmas the model's velocity is x_0 - noise, the negative of this one.
+            var scaledVelocity = Engine.Multiply(modelOutput, InvertSigmas ? NumOps.Negate(dt) : dt);
             prevSample = Engine.Add(sample, scaledVelocity);
         }
         else if (Config.PredictionType == DiffusionPredictionType.Epsilon)
@@ -447,9 +457,12 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         if (originalSample.Length != noise.Length)
             throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
 
+        ThrowIfInvertedWithoutVelocity();
         return Config.PredictionType switch
         {
-            DiffusionPredictionType.VPrediction => Engine.Subtract(noise, originalSample),
+            DiffusionPredictionType.VPrediction => InvertSigmas
+                ? Engine.Subtract(originalSample, noise)
+                : Engine.Subtract(noise, originalSample),
             DiffusionPredictionType.Sample => originalSample,
             _ => noise,
         };
@@ -645,6 +658,26 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         double a = (m200 - m10) / 190.0;
         double b = m200 - 200.0 * a;
         return a * numSteps + b;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// With <see cref="InvertSigmas"/>, <c>1 - t</c> for the noise level t the sampler uses at
+    /// <paramref name="timestep"/> (OmniGen's scheduler_config has num_train_timesteps 1, so diffusers' timesteps are
+    /// the inverted sigmas themselves); otherwise the integer timestep.
+    /// </remarks>
+    double IContinuousModelTimesteps.ModelTimestep(int timestep)
+    {
+        if (!InvertSigmas) return timestep;
+        int index = _scheduleTimes is null ? -1 : IndexInSchedule(timestep);
+        double t = index >= 0 ? _scheduleTimes![index] : NumOps.ToDouble(GetContinuousTime(timestep));
+        return 1.0 - t;
+    }
+
+    private void ThrowIfInvertedWithoutVelocity()
+    {
+        if (InvertSigmas && Config.PredictionType != DiffusionPredictionType.VPrediction)
+            throw new NotSupportedException("Inverted sigmas are defined for velocity prediction only.");
     }
 
     /// <summary>

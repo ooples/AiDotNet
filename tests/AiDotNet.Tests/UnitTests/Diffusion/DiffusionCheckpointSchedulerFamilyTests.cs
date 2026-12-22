@@ -134,7 +134,7 @@ public class DiffusionCheckpointSchedulerFamilyTests
             new DDIMScheduler<float>(eps),
             new DDPMScheduler<float>(eps),
             new PNDMScheduler<float>(eps),
-            new EulerDiscreteScheduler<float>(eps),
+            new EulerDiscreteScheduler<float>(v, useKarrasSigmas: true, sigmaMin: 0.002, sigmaMax: 700.0, continuousTimesteps: true),
             new EulerAncestralDiscreteScheduler<float>(eps),
             new HeunDiscreteScheduler<float>(eps),
             new LMSDiscreteScheduler<float>(eps, order: 3),
@@ -155,6 +155,7 @@ public class DiffusionCheckpointSchedulerFamilyTests
                 dynamicShiftRule: FlowMatchingDynamicShiftRule.SquareRootLinearTimeShift, shiftTerminal: 0.2)
             {
                 SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+                InvertSigmas = true,
             },
             new FlowDPMSolverScheduler<float>(v, solverOrder: 1),
             new RectifiedFlowScheduler<float>(v),

@@ -1561,7 +1561,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// </summary>
     private void PrepareTrainingTimestepEmbedding()
     {
-        if (_scheduler is IContinuousModelTimesteps)
+        if (_scheduler is IContinuousModelTimesteps { HasContinuousModelTimesteps: true })
             OnSchedulerTimestepsSet();
     }
 
@@ -1582,7 +1582,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private protected (Tensor<T> Input, Vector<T> Target)? PrepareEdmTrainingPair(
         Vector<T> clean, Vector<T> noise, int[] shape, int[] timesteps)
     {
-        if (_scheduler is not IContinuousModelTimesteps || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
+        if (_scheduler is not IContinuousModelTimesteps { HasContinuousModelTimesteps: true }
+            || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
             return null;
 
         int perElement = clean.Length / timesteps.Length;

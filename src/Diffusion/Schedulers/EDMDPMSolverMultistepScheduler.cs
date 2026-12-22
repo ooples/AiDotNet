@@ -157,6 +157,9 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
     double IContinuousModelTimesteps.ModelTimestep(int timestep) => 0.25 * Math.Log(SigmaOf(timestep));
 
     /// <inheritdoc />
+    bool IContinuousModelTimesteps.HasContinuousModelTimesteps => true;
+
+    /// <inheritdoc />
     /// <remarks>1 / (1 + sigma^2): the variance-preserving view of the sigma-space sample.</remarks>
     public override T GetAlphaCumulativeProduct(int timestep)
     {

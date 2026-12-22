@@ -36,7 +36,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 /// </remarks>
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
-public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>
+public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>, IContinuousModelTimesteps
 {
     /// <inheritdoc />
     /// <remarks>diffusers keeps this scheduler's linspace timesteps fractional and interpolates sigma.</remarks>
@@ -71,18 +71,192 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     }
 
     /// <summary>
+    /// Initializes an Euler discrete scheduler with Karras et al. (2022) noise levels, as diffusers'
+    /// <c>EulerDiscreteScheduler(use_karras_sigmas=True, sigma_min, sigma_max, timestep_type)</c>.
+    /// </summary>
+    /// <param name="config">Configuration for the scheduler including beta schedule parameters.</param>
+    /// <param name="useKarrasSigmas">
+    /// True: the inference noise levels are <c>(sigma_max^(1/7) + ramp (sigma_min^(1/7) - sigma_max^(1/7)))^7</c> for
+    /// <c>ramp = linspace(0, 1, N)</c> (diffusers' <c>use_karras_sigmas</c>). False: the training table's levels at the
+    /// spaced timesteps, as <see cref="EulerDiscreteScheduler{T}(SchedulerConfig{T})"/>.
+    /// </param>
+    /// <param name="sigmaMin">diffusers' <c>sigma_min</c>; null takes the spaced schedule's lowest level.</param>
+    /// <param name="sigmaMax">diffusers' <c>sigma_max</c>; null takes the spaced schedule's highest level.</param>
+    /// <param name="continuousTimesteps">
+    /// diffusers' <c>timestep_type="continuous"</c>: with v-prediction the denoiser embeds <c>0.25 ln(sigma)</c> (EDM's
+    /// c_noise, as Stable Video Diffusion's UNet does) instead of the discrete timestep of the noise level.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">A noise level is not positive and finite, or sigma_min is not below sigma_max.</exception>
+    public EulerDiscreteScheduler(
+        SchedulerConfig<T> config, bool useKarrasSigmas, double? sigmaMin = null, double? sigmaMax = null,
+        bool continuousTimesteps = false)
+        : base(config)
+    {
+        if (sigmaMin is double min && (!(min > 0) || double.IsInfinity(min)))
+            throw new ArgumentOutOfRangeException(nameof(sigmaMin), min, "sigma_min must be a positive finite number.");
+        if (sigmaMax is double max && (!(max > 0) || double.IsInfinity(max)))
+            throw new ArgumentOutOfRangeException(nameof(sigmaMax), max, "sigma_max must be a positive finite number.");
+        if (sigmaMin is double lo && sigmaMax is double hi && !(lo < hi))
+            throw new ArgumentOutOfRangeException(nameof(sigmaMin), lo, "sigma_min must be below sigma_max.");
+        _useKarrasSigmas = useKarrasSigmas;
+        _sigmaMin = sigmaMin;
+        _sigmaMax = sigmaMax;
+        _continuousTimesteps = continuousTimesteps;
+    }
+
+    /// <summary>diffusers' <c>use_karras_sigmas</c>.</summary>
+    private readonly bool _useKarrasSigmas;
+
+    /// <summary>diffusers' <c>sigma_min</c>, or null for the spaced schedule's lowest level.</summary>
+    private readonly double? _sigmaMin;
+
+    /// <summary>diffusers' <c>sigma_max</c>, or null for the spaced schedule's highest level.</summary>
+    private readonly double? _sigmaMax;
+
+    /// <summary>diffusers' <c>timestep_type="continuous"</c>.</summary>
+    private readonly bool _continuousTimesteps;
+
+    /// <summary>The Karras exponent rho of diffusers' <c>_convert_to_karras</c>.</summary>
+    private const double KarrasRho = 7.0;
+
+    /// <summary>
     /// Sets up the inference timesteps and computes sigma schedule.
     /// </summary>
     /// <param name="inferenceSteps">Number of denoising steps to use during inference.</param>
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        if (_useKarrasSigmas)
+        {
+            SetKarrasSchedule(inferenceSteps);
+            return;
+        }
+
         RestoreScheduleFromTimesteps();
+    }
+
+    /// <summary>
+    /// diffusers' <c>set_timesteps</c> with <c>use_karras_sigmas</c>: the spaced schedule's levels (interpolated from
+    /// the training table) give the default range, <c>_convert_to_karras</c> spaces N levels from sigma_max down to
+    /// sigma_min, and a final 0 follows. Each level gets an integer timestep, its discrete timestep
+    /// (<c>_sigma_to_t</c>) rounded and kept strictly decreasing, so the steps can be told apart.
+    /// </summary>
+    private void SetKarrasSchedule(int inferenceSteps)
+    {
+        int n = inferenceSteps;
+        var spaced = ComputeTimestepSigmas();
+        double sigmaMax = _sigmaMax ?? NumOps.ToDouble(spaced[0]);
+        double sigmaMin = _sigmaMin ?? NumOps.ToDouble(spaced[n - 1]);
+        double maxInv = Math.Pow(sigmaMax, 1.0 / KarrasRho);
+        double minInv = Math.Pow(sigmaMin, 1.0 / KarrasRho);
+        var sigmas = new Vector<T>(n + 1);
+        var timesteps = new int[n];
+        int last = TrainTimesteps - 1;
+        for (int i = 0; i < n; i++)
+        {
+            double ramp = n == 1 ? 0.0 : (double)i / (n - 1);
+            double sigma = Math.Pow(maxInv + (ramp * (minInv - maxInv)), KarrasRho);
+            sigmas[i] = NumOps.FromDouble(sigma);
+            int t = (int)Math.Round(DiscreteTimestep(sigma), MidpointRounding.ToEven);
+            if (i > 0) t = Math.Min(t, timesteps[i - 1] - 1);
+            timesteps[i] = Math.Max(0, Math.Min(last, t));
+        }
+
+        SetTimestepArray(timesteps);
+        _sigmas = sigmas;
+    }
+
+    /// <summary>
+    /// diffusers' <c>_sigma_to_t</c>: the fractional training timestep of noise level <paramref name="sigma"/>, by
+    /// linear interpolation in log sigma over the training table, clamped to its ends.
+    /// </summary>
+    private double DiscreteTimestep(double sigma)
+    {
+        int count = AlphasCumulativeProduct.Length;
+        double logSigma = Math.Log(Math.Max(sigma, 1e-10));
+        int low = -1;
+        for (int i = 0; i < count; i++)
+        {
+            if (logSigma - TableLogSigma(i) >= 0) low = i;
+        }
+
+        // cumsum(dists >= 0).argmax(): the last index with log_sigma >= log_sigmas[i] (0 when there is none).
+        low = Math.Min(Math.Max(low, 0), count - 2);
+        int high = low + 1;
+        double lowLog = TableLogSigma(low);
+        double highLog = TableLogSigma(high);
+        double w = Math.Max(0.0, Math.Min(1.0, (lowLog - logSigma) / (lowLog - highLog)));
+        return ((1.0 - w) * low) + (w * high);
+    }
+
+    private double TableLogSigma(int timestep)
+    {
+        double a = NumOps.ToDouble(AlphasCumulativeProduct[timestep]);
+        return Math.Log(Math.Sqrt((1.0 - a) / a));
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// With <c>timestep_type="continuous"</c> and v-prediction, <c>0.25 ln(sigma)</c>; with Karras levels otherwise,
+    /// the level's fractional discrete timestep; otherwise the integer timestep itself.
+    /// </remarks>
+    double IContinuousModelTimesteps.ModelTimestep(int timestep)
+    {
+        double sigma = SigmaOf(timestep);
+        if (ContinuousType) return 0.25 * Math.Log(sigma);
+        return _useKarrasSigmas ? DiscreteTimestep(sigma) : timestep;
+    }
+
+    /// <inheritdoc />
+    bool IContinuousModelTimesteps.HasContinuousModelTimesteps => _useKarrasSigmas || ContinuousType;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// With Karras noise levels, <c>1 / (1 + sigma^2)</c> of the level <see cref="ScaleModelInput"/> uses, so the
+    /// variance-preserving view and the input scaling agree on and off the inference grid.
+    /// </remarks>
+    public override T GetAlphaCumulativeProduct(int timestep)
+    {
+        if (!_useKarrasSigmas) return base.GetAlphaCumulativeProduct(timestep);
+        if (timestep < 0 || timestep >= TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep));
+        double sigma = SigmaOf(timestep);
+        return NumOps.FromDouble(1.0 / (1.0 + (sigma * sigma)));
+    }
+
+    /// <summary>diffusers' continuous timesteps apply to v-prediction only.</summary>
+    private bool ContinuousType => _continuousTimesteps && Config.PredictionType == DiffusionPredictionType.VPrediction;
+
+    /// <summary>
+    /// The noise level of <paramref name="timestep"/>: its inference level when it is on the Karras grid, otherwise the
+    /// training table's (a training step draws any timestep).
+    /// </summary>
+    private double SigmaOf(int timestep)
+    {
+        if (_useKarrasSigmas && _sigmas is not null)
+        {
+            int index = Array.IndexOf(Timesteps, timestep);
+            if (index >= 0) return NumOps.ToDouble(_sigmas[index]);
+        }
+
+        if (!_useKarrasSigmas && _sigmas is not null && Timesteps.Length > 0)
+            return NumOps.ToDouble(_sigmas[FindTimestepIndex(timestep)]);
+        int last = AlphasCumulativeProduct.Length - 1;
+        return Math.Exp(TableLogSigma(Math.Max(0, Math.Min(timestep, last))));
     }
 
     /// <inheritdoc />
     private protected override void RestoreScheduleFromTimesteps()
     {
+        if (_useKarrasSigmas)
+        {
+            // The saved timesteps are the Karras grid's; the default range comes from the spaced grid, rebuilt here.
+            int n = Timesteps.Length;
+            base.SetTimesteps(n);
+            SetKarrasSchedule(n);
+            return;
+        }
+
         ComputeSigmas();
     }
 
@@ -93,11 +267,11 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     public Tensor<T> ScaleModelInput(Tensor<T> sample, int timestep)
     {
         if (sample is null) throw new ArgumentNullException(nameof(sample));
-        if (_sigmas is null)
+        if (_sigmas is null && !_useKarrasSigmas)
             throw new InvalidOperationException("Call SetTimesteps() before scaling the model input.");
         if (timestep < 0 || timestep >= TrainTimesteps)
             throw new ArgumentOutOfRangeException(nameof(timestep));
-        T sigma = _sigmas[FindTimestepIndex(timestep)];
+        T sigma = _useKarrasSigmas ? NumOps.FromDouble(SigmaOf(timestep)) : _sigmas![FindTimestepIndex(timestep)];
         T denominator = NumOps.Sqrt(NumOps.Add(NumOps.Multiply(sigma, sigma), NumOps.One));
         return Engine.TensorMultiplyScalar(sample, NumOps.Divide(NumOps.One, denominator));
     }

@@ -248,12 +248,15 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Creates the default DDIM scheduler for SVD.
+    /// Creates SVD's scheduler: stabilityai/stable-video-diffusion-img2vid-xt scheduler_config.json.
     /// </summary>
-    private static DDIMScheduler<T> CreateDefaultScheduler()
+    /// <remarks>
+    /// EulerDiscreteScheduler with scaled_linear betas 0.00085 to 0.012, v_prediction, timestep_spacing "leading" with
+    /// steps_offset 1, use_karras_sigmas with sigma_min 0.002 and sigma_max 700, and timestep_type "continuous" (the
+    /// UNet embeds 0.25 ln sigma).
+    /// </remarks>
+    internal static EulerDiscreteScheduler<T> CreateDefaultScheduler()
     {
-        // stabilityai/stable-video-diffusion-img2vid-xt scheduler_config.json: scaled_linear 0.00085 to 0.012,
-        // prediction_type v_prediction (EulerDiscreteScheduler with Karras sigmas 0.002 to 700).
         var sd = SchedulerConfig<T>.CreateStableDiffusion();
         var config = new SchedulerConfig<T>(
             trainTimesteps: sd.TrainTimesteps,
@@ -261,8 +264,12 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
             betaEnd: sd.BetaEnd,
             betaSchedule: sd.BetaSchedule,
             clipSample: false,
-            predictionType: DiffusionPredictionType.VPrediction);
-        return new DDIMScheduler<T>(config);
+            predictionType: DiffusionPredictionType.VPrediction)
+        {
+            TimestepSpacing = TimestepSpacing.Leading,
+            StepsOffset = 1,
+        };
+        return new EulerDiscreteScheduler<T>(config, useKarrasSigmas: true, sigmaMin: 0.002, sigmaMax: 700.0, continuousTimesteps: true);
     }
 
     /// <summary>

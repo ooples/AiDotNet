@@ -44,7 +44,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     private protected override void OnSchedulerTimestepsSet()
     {
         if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor)
-            predictor.SetContinuousTimestepMap(Scheduler is Schedulers.IContinuousModelTimesteps continuous
+            predictor.SetContinuousTimestepMap(Scheduler is Schedulers.IContinuousModelTimesteps { HasContinuousModelTimesteps: true } continuous
                 ? continuous.ModelTimestep
                 : null);
     }
@@ -53,7 +53,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <remarks>The continuous model timestep <see cref="OnSchedulerTimestepsSet"/> installs on the denoiser.</remarks>
     private protected override double TrainingModelTimestep(int timestep) =>
         NoisePredictor is NoisePredictors.NoisePredictorBase<T>
-        && Scheduler is Schedulers.IContinuousModelTimesteps continuous
+        && Scheduler is Schedulers.IContinuousModelTimesteps { HasContinuousModelTimesteps: true } continuous
             ? continuous.ModelTimestep(timestep)
             : timestep;
 
