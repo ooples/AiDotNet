@@ -161,66 +161,6 @@ public class EmotiVoicePaperTests
         evidence.Complete();
     }
 
-    /// <summary>One trained tensor: its PyTorch name, our tensor, and whether ours is the transposed matrix.</summary>
-    private sealed class Trained
-    {
-        public string Name = "";
-        public Tensor<double> Tensor = new(new[] { 0 });
-        public int Rows, Columns;
-        public bool Transposed;
-
-        /// <summary>Values laid out like ours, in PyTorch's order.</summary>
-        public double[] InTorchOrder(double[] values)
-        {
-            if (!Transposed) return values;
-            var result = new double[values.Length];
-            for (int r = 0; r < Rows; r++)
-                for (int c = 0; c < Columns; c++) result[r * Columns + c] = values[c * Rows + r];
-            return result;
-        }
-    }
-
-    // emotivoice_training_reference.py's digest: two projections, the norm and two values.
-    private static double[] Digest(double[] v)
-    {
-        double cos = 0, sin = 0, squares = 0;
-        for (int i = 0; i < v.Length; i++)
-        {
-            cos += v[i] * Math.Cos(i + 1);
-            sin += v[i] * Math.Sin(2 * i + 1);
-            squares += v[i] * v[i];
-        }
-        return new[] { cos, sin, Math.Sqrt(squares), v[0], v[v.Length / 2] };
-    }
-
-    // Finds each reference tensor among the model's parameters by its loaded values, which are all different.
-    private static List<Trained> Match(List<Tensor<double>> parameters, Dictionary<string, (double[] Values, int[] Shape)> loaded)
-    {
-        var remaining = new List<Tensor<double>>(parameters);
-        var result = new List<Trained>();
-        foreach (var name in loaded.Keys.OrderBy(k => k, StringComparer.Ordinal))
-        {
-            var (values, shape) = loaded[name];
-            bool matrix = shape.Length == 2 && shape[0] > 1 && shape[1] > 1;
-            var plain = new Trained { Name = name };
-            var transposed = new Trained { Name = name, Transposed = true, Rows = shape.Length > 0 ? shape[0] : 1, Columns = matrix ? shape[1] : 1 };
-            var found = new List<Trained>();
-            foreach (var parameter in remaining.Where(p => p.Length == values.Length && p[0] == values[0]))
-            {
-                var ours = parameter.ToArray();
-                var match = plain.InTorchOrder(ours).SequenceEqual(values) ? plain
-                    : matrix && transposed.InTorchOrder(ours).SequenceEqual(values) ? transposed : null;
-                if (match is null) continue;
-                match.Tensor = parameter;
-                found.Add(match);
-            }
-            Assert.True(found.Count == 1, $"{name} matches {found.Count} parameters.");
-            remaining.RemoveAll(p => ReferenceEquals(p, found[0].Tensor));
-            result.Add(found[0]);
-        }
-        return result;
-    }
-
     [Fact(Timeout = 600000)]
     [Trait("Category", "ModelDone")]
     [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.Train))]
@@ -282,7 +222,9 @@ public class EmotiVoicePaperTests
         }
 
         var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.LayersIncludingComponents()).ToList();
-        var trained = Match(parameters, loaded);
+        var evidence = new ModelDoneEvidence(GetType(), typeof(EmotiVoice<>), ModelDonePoint.TrainingStep, ModelReferenceKind.Official,
+            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/" + fileName);
+        var comparison = new TrainingStepComparison(evidence, parameters, loaded, At(reference, "zero_gradient").Select(v => v.ToString()));
         var voice = Values(At(f, "voice"));
         var sample = new TtsTrainingSample<double>
         {
@@ -291,75 +233,33 @@ public class EmotiVoicePaperTests
             Transcript = Vec(Ints(At(reference, "content_ids")).Select(v => (double)v).ToArray()),
         };
 
-        var zeroGradient = new HashSet<string>(At(reference, "zero_gradient").Select(v => v.ToString()));
-        var evidence = new ModelDoneEvidence(GetType(), typeof(EmotiVoice<>), ModelDonePoint.TrainingStep, ModelReferenceKind.Official,
-            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/" + fileName);
-        var wrong = new List<string>();
-        void CompareAll(string quantity, string what, JToken expected, Func<Trained, double[]> values)
-        {
-            var want = new List<double>();
-            var have = new List<double>();
-            foreach (var tensor in trained.Where(t => !zeroGradient.Contains(t.Name)))
-            {
-                var stored = expected[tensor.Name] is { } token ? Values(token) : Array.Empty<double>();
-                Assert.True(stored.Length == 5, $"The reference has no {what} of {tensor.Name}.");
-                var ours = Digest(tensor.InTorchOrder(values(tensor)));
-                want.AddRange(stored);
-                have.AddRange(ours);
-                double error = Enumerable.Range(0, 5).Max(i => Math.Abs(stored[i] - ours[i]) / Math.Max(1, Math.Abs(stored[i])));
-                if (!(error <= ModelDoneEvidence.Tolerance)) wrong.Add($"{what} of {tensor.Name}: {error:R}");
-            }
-            evidence.Compare(quantity, want, have);
-        }
-
         // Both objectives' gradients at the start, with the discriminators' power iterations at rest.
         Assert.Equal(frames, model.Prepare(sample, firstDraw, training: true).Mel.Shape[0]);
-        var startLosses = new double[2];
-        var gradients = new Dictionary<string, double[]>();
-        void Gradients(string prefix, int index, Func<Tensor<double>> objective)
-        {
-            var owned = trained.Where(t => t.Name.StartsWith(prefix, StringComparison.Ordinal)).ToList();
-            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
-            var loss = objective();
-            startLosses[index] = loss[0];
-            var computed = tape.ComputeGradients(loss, sources: owned.Select(t => t.Tensor).ToList());
-            foreach (var tensor in owned)
-            {
-                Assert.True(computed.TryGetValue(tensor.Tensor, out var gradient) && gradient is not null, $"{tensor.Name} has no gradient.");
-                gradients[tensor.Name] = computed[tensor.Tensor].ToArray();
-            }
-        }
         model.SetTrainingMode(false);
         var step = model.Prepare(sample, firstDraw, training: true);
         Assert.Equal(starts[0], step.Start);
         var generated = Vec(model.Generate(step, training: false, withLosses: false).Wave.ToArray());
-        Gradients("d.", 0, () => model.DiscriminatorLoss(model.Discriminators.Forward(step.Wave), model.Discriminators.Forward(generated)));
-        Gradients("g.", 1, () => model.Generate(step, training: false, withLosses: true).Loss
-            ?? throw new InvalidOperationException("The generator returned no loss."));
-        evidence.Compare("loss", Values(At(reference, "start_losses")), startLosses);
-        CompareAll("gradients", "gradient", At(reference, "gradients"), t => gradients[t.Name]);
-        foreach (var name in zeroGradient)
-            Assert.All(gradients[name], v => Assert.True(Math.Abs(v) < 1e-12, $"{name} has the gradient {v:R}; the reference has none."));
+        JObject Only(string prefix) => new(((JObject)At(reference, "gradients")).Properties().Where(p => p.Name.StartsWith(prefix, StringComparison.Ordinal)));
+        double discriminatorLoss = comparison.Gradients(Only("d."),
+            () => model.DiscriminatorLoss(model.Discriminators.Forward(step.Wave), model.Discriminators.Forward(generated)), "d.");
+        double generatorLoss = comparison.Gradients(Only("g."), () => model.Generate(step, training: false, withLosses: true).Loss
+            ?? throw new InvalidOperationException("The generator returned no loss."), "g.");
+        evidence.Compare("loss", Values(At(reference, "start_losses")), new[] { discriminatorLoss, generatorLoss });
 
         // Two real updates through the public entry point.
         double rate = (double)At(At(reference, "optimizer"), "lr");
-        var frozen = parameters.Where(p => !trained.Any(t => ReferenceEquals(t.Tensor, p))).Select(p => (Parameter: p, Before: p.ToArray())).ToList();
+        var trained = comparison.Tensors();
+        var frozen = parameters.Where(p => !trained.Any(t => ReferenceEquals(t, p))).Select(p => (Parameter: p, Before: p.ToArray())).ToList();
         Assert.NotEmpty(frozen);   // SimBERT and its classifiers
         model.SetTrainingMode(true);
         for (int update = 0; update < starts.Length; update++)
         {
-            var before = trained.ToDictionary(t => t.Name, t => t.Tensor.ToArray());
-            double loss = model.Train(sample);
+            double loss = comparison.Update(At(At(reference, "updates"), update), rate, $"update {update + 1}", () => model.Train(sample));
             evidence.Compare("loss", new[] { (double)At(At(reference, "losses"), update) }, new[] { loss });
-            double[] Change(Trained t) => t.Tensor.ToArray().Zip(before[t.Name], (after, old) => (after - old) / rate).ToArray();
-            CompareAll("weights", $"update {update + 1}", At(At(reference, "updates"), update), Change);
-            // Adam turns the rounding left in these gradients (below 1e-12) into at most 1e-12 / epsilon of a step.
-            foreach (var tensor in trained.Where(t => zeroGradient.Contains(t.Name)))
-                Assert.All(Change(tensor), v => Assert.True(Math.Abs(v) < 1e-3, $"{tensor.Name} moved by {v:R} steps; the reference leaves it."));
         }
 
         foreach (var (parameter, before) in frozen) Assert.Equal(before, parameter.ToArray());
-        Assert.True(wrong.Count == 0, $"{wrong.Count} tensors differ:\n  " + string.Join("\n  ", wrong.Take(40)));
+        comparison.Check();
         evidence.Complete();
     }
 

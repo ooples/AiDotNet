@@ -97,22 +97,6 @@ def released_name(name):
     return name.replace("parametrizations.weight.original0", "weight_g").replace("parametrizations.weight.original1", "weight_v")
 
 
-def shifted(state):
-    out = {}
-    for k, name in enumerate(sorted(state)):
-        value = state[name].double()
-        steps = torch.arange(value.numel(), dtype=torch.float64).reshape(value.shape)
-        out[name] = value + 0.01 * torch.sin(1 + 31 * k + steps)
-    return out
-
-
-def digest(tensor):
-    v = tensor.detach().double().reshape(-1).numpy()
-    i = np.arange(v.size, dtype=np.float64)
-    return [float(np.sum(v * np.cos(i + 1))), float(np.sum(v * np.sin(2 * i + 1))), float(np.sqrt(np.sum(v * v))),
-            float(v[0]), float(v[v.size // 2])]
-
-
 def batch(loaded, stored):
     voice = np.asarray(stored["voice"], dtype=np.float32)
     trimmed = base.trim(torch.from_numpy(voice))
@@ -141,7 +125,7 @@ def run(loaded, root, stored, dstate, noise=0.0):
     from models.prompt_tts_modified.jets import get_segments
     conf = config()
     generator = JETSGenerator(conf).double()
-    generator.load_state_dict(shifted(load_safetensors(base64.b64decode(stored["safetensors_base64"]))), strict=True)
+    generator.load_state_dict(_fixture.shifted(load_safetensors(base64.b64decode(stored["safetensors_base64"]))), strict=True)
     discriminator = narrow_discriminator(conf).double()
     discriminator.load_state_dict({k: dstate[released_name(k)].double() for k in discriminator.state_dict()}, strict=True)
     assert all(m.p == 0 for m in generator.modules() if isinstance(m, torch.nn.Dropout))
@@ -197,7 +181,7 @@ def run(loaded, root, stored, dstate, noise=0.0):
         frozen = dict(names, optim_g=Still(generator, kept), optim_d=Still(discriminator, kept))
         exec(update, frozen)
         out["start_losses"] = [float(frozen["loss_disc_all"].detach()), float(frozen["loss_gen_all"].detach())]
-        out["gradients"] = {n: digest(kept[id(p)]) for n, p in parameters.items() if kept[id(p)] is not None}
+        out["gradients"] = {n: _fixture.digest(kept[id(p)]) for n, p in parameters.items() if kept[id(p)] is not None}
         out["without_gradient"] = sorted(n for n, p in parameters.items() if kept[id(p)] is None)
 
         generator.zero_grad(set_to_none=True)
@@ -212,7 +196,7 @@ def run(loaded, root, stored, dstate, noise=0.0):
             exec(update, names)
             assert int(names["output"]["z_start_idxs"][0]) == s
             out["losses"].append(float(names["loss_gen_all"].detach()))
-            out["updates"].append({n: digest((p.detach() - before[n]) / conf.optimizer.lr) for n, p in parameters.items()})
+            out["updates"].append({n: _fixture.digest((p.detach() - before[n]) / conf.optimizer.lr) for n, p in parameters.items()})
     finally:
         torch.set_default_dtype(previous)
         torch.rand = original[0]
