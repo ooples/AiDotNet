@@ -111,6 +111,18 @@ public class BuilderCompilationScopeTests
     }
 
     [Fact]
+    public void EagerBuild_ReportsItsEagerStepsAsTheCallersChoice()
+    {
+        OnFreshThread(() =>
+        {
+            var result = BuildEager(Model());
+
+            Assert.True(result.EagerTrainingStepCount > 0, "the Eager build reported no eager step");
+            Assert.Equal("eager training was chosen: compilation is turned off", result.EagerTrainingReason);
+        });
+    }
+
+    [Fact]
     public void EagerBuild_LeavesTheThreadCompiling_ForALaterModel()
     {
         OnFreshThread(() =>

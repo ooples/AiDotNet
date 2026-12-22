@@ -28234,6 +28234,8 @@ AiDotNet.Diagnostics.WeightEntropySummary.RelativeUpdateNorm.init -> void
 AiDotNet.Diagnostics.WeightEntropySummary.WeightEntropySummary() -> void
 AiDotNet.Diagnostics.WeightEntropySummary.WeightRms.get -> double
 AiDotNet.Diagnostics.WeightEntropySummary.WeightRms.init -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingReason.get -> string?
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.EagerTrainingStepCount.get -> int
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.LossAttributionReport.get -> AiDotNet.Diagnostics.LossAttributionReport?
 AiDotNet.Models.ModelStateRegistry<T>.DeclareChildList<TChild>(string! name, System.Func<System.Collections.Generic.List<TChild!>?>! get, System.Action<System.Collections.Generic.List<TChild!>?>! set) -> void
 AiDotNet.Models.Options.DeepAdaptationNetworkOptions<T>

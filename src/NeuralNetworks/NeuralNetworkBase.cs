@@ -8860,6 +8860,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return;
             }
 
+            using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
+
             // A non-backprop credit rule supplies each micro-batch's gradients exactly as TrainWithTape does for one batch.
             // Back-propagating the loss here would silently train a different rule than the one configured.
             if (_creditRule is { IsExactBackprop: false } accumulatedRule)
@@ -10553,6 +10555,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     private void TrainWithGradientAccumulationStep(Tensor<T> input, Tensor<T> target, int batchSize)
     {
+        using var eagerStep = Training.EagerTrainingLog.Step("gradient accumulation runs on the eager tape");
         var accumulatedPair = PrepareTrainingPair(input, target, _trainingPairDraws++);
         input = accumulatedPair.Input;
         target = accumulatedPair.Target ?? throw new InvalidOperationException(
@@ -18076,6 +18079,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     + "trains on its eager step: " + ex.GetType().Name + ": " + ex.Message);
                 SetTrainingMode(wasTraining);
                 CustomEagerStepCount++;
+                using var warmupFallback = Training.EagerTrainingLog.Step(session.LastMissReason);
                 var fallbackLoss = eagerFallback();
                 LastLoss = fallbackLoss;
                 return fallbackLoss;
@@ -18156,7 +18160,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         if (outcome == Training.FusedStepOutcome.Stepped)
         {
-            if (session.LastStepRanOutsidePlan) CustomOutsidePlanStepCount++;
+            if (session.LastStepRanOutsidePlan)
+            {
+                CustomOutsidePlanStepCount++;
+                using (Training.EagerTrainingLog.Step(session.LastMissReason)) { }
+            }
             else CustomFusedStepCount++;
             InvalidateWeightCachesAfterSuccessfulWeightUpdate(updatedOnDevice: true);
             if (lossTensor is not null)
@@ -18179,6 +18187,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             if (outcome == Training.FusedStepOutcome.CommittedFailure)
                 session.DropAfterCommittedFailure();
             CustomEagerStepCount++;
+            using var eagerStep = Training.EagerTrainingLog.Step(
+                parameters.Count == 0 ? "the step trains no parameters yet" : session.LastMissReason);
             if (eagerFallback is not null)
             {
                 // The caller's own eager step (its contracts: a finite check before any mutation, re-evaluation for line
@@ -18281,6 +18291,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (!creditRuleActive && ShouldUseStreamingTraining())
         {
             LastTrainingRoute = "memory-bounded streaming (optimizer-in-backward)";
+            using var streamedStep = Training.EagerTrainingLog.Step(StreamingTraining == StreamingTrainingMode.ForceOn
+                ? Training.EagerTrainingLog.ChosenPrefix + "streaming training is turned on"
+                : "memory-bounded streaming training: the full training state would not fit in memory, or the streaming clip mode needs it");
             TrainWithTapeStreaming(input, expected, resolvedOptimizer, useStreamingDefaults);
             return;
         }
@@ -18313,6 +18326,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if ((!creditRuleActive || compilableCreditRule)
             && TryTrainWithFusedOptimizer(input, expected, resolvedOptimizer, useStreamingDefaults, out bool streamedAfterOom))
         {
+            if (streamedAfterOom)
+                using (Training.EagerTrainingLog.Step("the compiled plan ran out of device memory; the step continued as streaming training")) { }
+            else if (FusedSession.LastStepRanOutsidePlan)
+                using (Training.EagerTrainingLog.Step(FusedSession.LastMissReason)) { }
             // A committed plan that ran out of device memory finished the step on the streaming path, not the plan.
             LastTrainingRoute = streamedAfterOom
                 ? "memory-bounded streaming (committed fused plan OOM)"
@@ -18325,6 +18342,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // it, and records its route once the tape has actually started.
         if (_pendingFusedMissReason is { } missReason)
             Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: false, missReason);
+        using var eagerStep = Training.EagerTrainingLog.Step(_pendingFusedMissReason
+            ?? (creditRuleActive ? "the credit rule has no compiled form" : null));
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,
@@ -20334,7 +20353,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     "The compiled plan's optimizer moments cannot move to the eager optimizer, so the switch would change the " +
                     "training trajectory. Set it before the first Train call.");
             return EmitFusedMissAndFallback(
-                $"disabled by {GetType().Name}'s configuration (FusedTrainingDisabledByConfiguration), not by a fallback");
+                $"{Training.EagerTrainingLog.DisabledByModelConfiguration}{GetType().Name}'s configuration (FusedTrainingDisabledByConfiguration), not by a fallback");
         }
         if (FusedSession.IsDisabled)
         {
@@ -20347,7 +20366,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 : sticky + ": " + prior);
         }
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
-            return EmitFusedMissAndFallback("TensorCodecOptions.EnableCompilation = false");
+            return EmitFusedMissAndFallback(Training.EagerTrainingLog.CompilationTurnedOff);
         // The compiled training cache currently owns persistent storage and shape keys only for
         // the primary input and target. Capturing AuxiliaryInput in the trace would therefore
         // freeze the first auxiliary tensor into the replayed graph, and an auxiliary shape change

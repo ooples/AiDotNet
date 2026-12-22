@@ -47,6 +47,23 @@ public partial class AiModelResult<T, TInput, TOutput>
     public LossAttributionReport? LossAttributionReport { get; internal set; }
 
     /// <summary>
+    /// Why training steps of this build ran eagerly instead of on a compiled plan, each reason once, separated by
+    /// semicolons. <c>null</c> if every step ran compiled, or if the build trained no neural network.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Eager steps give the same kind of result but are usually slower. If you turned compilation off yourself, the text
+    /// says that eager training was chosen instead of naming a fallback.
+    /// </para>
+    /// </remarks>
+    public string? EagerTrainingReason { get; internal set; }
+
+    /// <summary>
+    /// How many training steps of this build ran eagerly instead of on a compiled plan. See <see cref="EagerTrainingReason"/>.
+    /// </summary>
+    public int EagerTrainingStepCount { get; internal set; }
+
+    /// <summary>
     /// Post-quantization retention attribution and residual spectral diagnostic report captured
     /// when quantization runs with
     /// <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics"/>
