@@ -34,7 +34,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
         Seed = other.Seed;
         ConfiguredMaxIterations = other.ConfiguredMaxIterations;
         DefaultMaxIterations = other.DefaultMaxIterations;
-        UseEarlyStopping = other.UseEarlyStopping;
+        ChosenEarlyStopping = other.ChosenEarlyStopping;
         RestoreBestModel = other.RestoreBestModel;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
@@ -116,8 +116,17 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <para><b>For Beginners:</b> Early stopping is like knowing when to stop studying - if your performance
     /// isn't improving anymore, it's time to stop. This prevents the model from memorizing the training data
     /// (overfitting) instead of learning general patterns.</para>
+    /// <para>A diffusion model trains its full number of epochs unless this is set to true: its loss varies with the noise and
+    /// timesteps drawn for each step, and the published recipes train a fixed number of steps.</para>
     /// </remarks>
-    public bool UseEarlyStopping { get; set; } = true;
+    public bool UseEarlyStopping
+    {
+        get => ChosenEarlyStopping ?? true;
+        set => ChosenEarlyStopping = value;
+    }
+
+    /// <summary>What <see cref="UseEarlyStopping"/> was set to, or null when it was left at its default.</summary>
+    internal bool? ChosenEarlyStopping { get; set; }
 
     /// <summary>
     /// Gets or sets whether training returns the model of the epoch with the best validation score, rather than that of

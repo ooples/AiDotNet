@@ -101,7 +101,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         ConfiguredMaxIterations = other.ConfiguredMaxIterations;
         DefaultMaxIterations = other.DefaultMaxIterations;
         RestoreBestModel = other.RestoreBestModel;
-        UseEarlyStopping = other.UseEarlyStopping;
+        ChosenEarlyStopping = other.ChosenEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;

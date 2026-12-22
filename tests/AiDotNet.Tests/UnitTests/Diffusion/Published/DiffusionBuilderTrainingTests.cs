@@ -189,28 +189,89 @@ public class DiffusionBuilderTrainingTests
     }
 
     [Theory(Timeout = 600000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EarlyStopping_EndsTraining(bool streaming)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task EarlyStopping_AppliesOnlyWhenChosen(bool streaming, bool validation)
     {
         await Task.Yield();
-        async Task<(int Steps, bool Stopped)> Train(bool stop)
+        async Task<(int Steps, bool Stopped)> Train(bool? stop)
         {
             var model = Model();
             // No loss improves by this much, so the first epoch stays the best.
-            var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            var options = new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
             {
-                InitialLearningRate = 1e-3, BatchSize = Samples, MaxIterations = 6,
-                UseEarlyStopping = stop, EarlyStoppingPatience = 2, EarlyStoppingMinDelta = 1e6,
-            });
-            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).ConfigureOptimizer(optimizer);
-            if (streaming) builder.ConfigureDataLoader(Stream(Samples));
-            else builder.ConfigureDataLoader(DataLoaders.FromTensors(Latents(0, 1, 2, 3), Latents(0, 1, 2, 3)));
+                InitialLearningRate = 1e-3, BatchSize = Samples, MaxIterations = 6, EarlyStoppingPatience = 2, EarlyStoppingMinDelta = 1e6,
+            };
+            if (stop is { } chosen) options.UseEarlyStopping = chosen;
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, options));
+            if (!streaming) builder.ConfigureDataLoader(DataLoaders.FromTensors(Latents(0, 1, 2, 3), Latents(0, 1, 2, 3)));
+            else if (!validation) builder.ConfigureDataLoader(Stream(Samples));
+            else
+                builder.ConfigureDataLoader(Stream(Samples), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    ValidationLoader = Stream(2), ValidateEveryNSteps = 1,
+                });
             var result = await builder.BuildAsync();
             return (Steps(model), result.EarlyStopTriggered);
         }
+        Assert.Equal((6, false), await Train(stop: null));
         Assert.Equal((3, true), await Train(stop: true));
         Assert.Equal((6, false), await Train(stop: false));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Evaluation_RepeatsItsNoiseAndLeavesTrainingAlone()
+    {
+        await Task.Yield();
+        var data = Latents(0, 1, 2, 3);
+        var plain = Model();
+        plain.Train(data, data);
+        plain.Train(data, data);
+
+        var evaluated = Model();
+        evaluated.Train(data, data);
+        double first = evaluated.EvaluateDenoisingLoss(data, data, seed: 7);
+        Assert.Equal(first, evaluated.EvaluateDenoisingLoss(data, data, seed: 7));
+        Assert.NotEqual(first, evaluated.EvaluateDenoisingLoss(data, data, seed: 8));
+        evaluated.Train(data, data);
+        Assert.NotEqual(first, evaluated.EvaluateDenoisingLoss(data, data, seed: 7));
+        Assert.Equal(Weights(plain), Weights(evaluated));
+    }
+
+    private sealed class MetricRecorder : AiDotNet.TrainingMonitoring.TrainingMonitor<double>
+    {
+        public List<double> Validation { get; } = new();
+
+        public override void LogMetric(string sessionId, string metricName, double value, int step, DateTime? timestamp = null)
+        {
+            if (metricName == "validation_loss") Validation.Add(value);
+            base.LogMetric(sessionId, metricName, value, step, timestamp);
+        }
+
+        public override List<string> CheckForIssues(string sessionId) => new();
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task ValidationWhileTraining_AsksForTheSamePredictionsEveryTime()
+    {
+        await Task.Yield();
+        var monitor = new MetricRecorder();
+        // A step this small changes no weight, so only other noise could change the validation loss.
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(Model())
+            .ConfigureOptimizer(Adam(learningRate: 1e-300, epochs: 3))
+            .ConfigureTrainingMonitor(monitor)
+            .ConfigureDataLoader(Stream(Samples), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+            {
+                ValidationLoader = Stream(2), ValidateEveryNSteps = 1,
+            })
+            .BuildAsync();
+        Assert.True(monitor.Validation.Count >= 3);
+        Assert.All(monitor.Validation, loss => Assert.Equal(monitor.Validation[0], loss));
+        Assert.True(monitor.Validation[0] > 0);
     }
 
     private sealed class StopAfter : ITrainingCallback<double>

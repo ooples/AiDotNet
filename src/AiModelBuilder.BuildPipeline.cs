@@ -4757,7 +4757,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         _optimizer,
                         epoch % generationEpochs,
                         () => AverageAcrossRanks(distBackend, monitoredLoss),
-                        DistillationEarlyStopping(_knowledgeDistillationOptions));
+                        DistillationEarlyStopping(_knowledgeDistillationOptions)) && UsesEarlyStopping;
 
                     bool optimizerEarlyStop = SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop);
                     if (optimizerEarlyStop && generationStudent is not null && epoch / generationEpochs + 1 < distillationGenerations)
@@ -5154,7 +5154,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // clients share) go back when it ends.
         var options = own.GetOptions();
         int? maxIterations = options.ConfiguredMaxIterations;
-        bool useEarlyStopping = options.UseEarlyStopping;
+        bool? useEarlyStopping = options.ChosenEarlyStopping;
         double initialLearningRate = options.InitialLearningRate;
         var adam = options as AdamOptimizerOptions<T, TInput, TOutput>;
         int adamBatchSize = adam?.BatchSize ?? 0;
@@ -5163,7 +5163,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             restoreLearningRate?.Invoke();
             options.ConfiguredMaxIterations = maxIterations;
-            options.UseEarlyStopping = useEarlyStopping;
+            options.ChosenEarlyStopping = useEarlyStopping;
             options.InitialLearningRate = initialLearningRate;
             if (adam is not null) adam.BatchSize = adamBatchSize;
         };
