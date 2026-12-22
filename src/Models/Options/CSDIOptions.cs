@@ -94,9 +94,6 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
         NumHeads = other.NumHeads;
         TimeEmbeddingDim = other.TimeEmbeddingDim;
         FeatureEmbeddingDim = other.FeatureEmbeddingDim;
-        UseSideInfo = other.UseSideInfo;
-        SideInfoDim = other.SideInfoDim;
-        UseAttention = other.UseAttention;
     }
 
     /// <summary>
@@ -119,7 +116,6 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public int SequenceLength { get; set; } = 100;
-
 
     /// <summary>
     /// Gets or sets the hidden dimension for the score network.
@@ -206,7 +202,6 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// </remarks>
     public int NumSamples { get; set; } = 100;
 
-
     /// <summary>
     /// Gets or sets the number of attention heads in the transformer layers.
     /// </summary>
@@ -242,39 +237,4 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public int FeatureEmbeddingDim { get; set; } = 16;
-
-    /// <summary>
-    /// Gets or sets whether to use side information (covariates).
-    /// </summary>
-    /// <value>True to use side information; false otherwise. Default: false.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Side information includes additional variables
-    /// that help predict missing values (e.g., day of week, weather conditions).
-    /// When enabled, the model conditions on these auxiliary features.
-    /// </para>
-    /// </remarks>
-    public bool UseSideInfo { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the dimension of side information features.
-    /// </summary>
-    /// <value>The side information dimension, defaulting to 0.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> If using side information, this specifies
-    /// how many additional features are provided as context for imputation.
-    /// </para>
-    /// </remarks>
-    public int SideInfoDim { get; set; } = 0;
-
-    /// <summary>
-    /// Gets or sets whether to use self-attention in the score network.
-    /// </summary>
-    /// <value>True to use attention; false otherwise. Default: true.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Self-attention allows the model to consider
-    /// relationships between ALL positions when imputing each value.
-    /// This is crucial for capturing long-range dependencies in time series.
-    /// </para>
-    /// </remarks>
-    public bool UseAttention { get; set; } = true;
 }

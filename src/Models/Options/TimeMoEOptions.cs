@@ -137,12 +137,12 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the auxiliary loss weight for the router load balancing.
     /// </summary>
-    /// <value>Defaults to 0.01.</value>
+    /// <value>Defaults to 0.02, as in the published configuration.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> This loss encourages the router to distribute tokens
     /// evenly across experts, preventing some experts from being overloaded while others
     /// are idle.
     /// </para>
     /// </remarks>
-    public double RouterAuxLossWeight { get; set; } = 0.01;
+    public double RouterAuxLossWeight { get; set; } = 0.02;
 }

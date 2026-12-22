@@ -1,4 +1,5 @@
 using System.IO;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Interfaces;
@@ -80,6 +81,8 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private TimeSeriesFoundationModelTask _task;
     private bool _freezeBackbone;
+    private int _numFeatures;
+    private int? _numClasses;
 
     #endregion
 
@@ -90,19 +93,26 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
     /// <inheritdoc/>
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
     /// <inheritdoc/>
     public override int PatchSize => _patchLength;
     /// <inheritdoc/>
     public override int Stride => _patchLength;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => true;
+    public override bool IsChannelIndependent => _task == TimeSeriesFoundationModelTask.Forecasting;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
     public override int MaxPredictionHorizon => _forecastHorizon;
+
+    /// <inheritdoc/>
+    public override TimeSeriesFoundationModelTask CurrentTask => _task;
+
+    /// <inheritdoc/>
+    /// <remarks>GPT4TS builds one head, so a model does the task it was configured for.</remarks>
+    public override IReadOnlyList<TimeSeriesFoundationModelTask> SupportedTasks => new[] { _task };
 
     #endregion
 
@@ -117,7 +127,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         GPT4TSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -125,6 +135,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
         options ??= new GPT4TSOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -133,7 +144,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
     }
@@ -146,9 +157,10 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         GPT4TSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
     {
         options ??= new GPT4TSOptions<T>();
+        options.Validate();
         _options = options;
         Options = _options;
 
@@ -157,7 +169,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -174,6 +186,8 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         _dropout = options.DropoutRate;
         _task = options.Task;
         _freezeBackbone = options.FreezeBackbone;
+        _numFeatures = options.NumFeatures;
+        _numClasses = options.NumClasses;
     }
 
     #endregion
@@ -189,11 +203,54 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultGPT4TSLayers(
+            var layers = LayerHelper<T>.CreateDefaultGPT4TSLayers(
                 Architecture, _contextLength, _forecastHorizon, _patchLength,
-                _hiddenDimension, _numLayers, _numHeads, _dropout));
+                _hiddenDimension, _numLayers, _numHeads, _dropout).ToList();
+            ApplyTaskHead(layers);
+            Layers.AddRange(layers);
         }
     }
+
+    /// <summary>
+    /// Replaces the forecasting input and head with those of the configured task, as in the paper's code
+    /// (DAMO-DI-ML/NeurIPS2023-One-Fits-All, <c>Classification/src/models/gpt4ts.py</c> and
+    /// <c>Imputation/models/GPT4TS.py</c>).
+    /// </summary>
+    private void ApplyTaskHead(List<ILayer<T>> layers)
+    {
+        // The helper ends with Flatten and the forecast projection and starts with the patch reshape.
+        const int headLayers = 2;
+        if (_task == TimeSeriesFoundationModelTask.Forecasting)
+        {
+            // Each feature is forecast on its own row, so the head is one horizon wide whatever the architecture states.
+            if (_numFeatures > 1)
+                layers[layers.Count - 1] = new DenseLayer<T>(outputSize: _forecastHorizon, activationFunction: null);
+            return;
+        }
+
+        layers.RemoveRange(layers.Count - headLayers, headLayers);
+        if (_task == TimeSeriesFoundationModelTask.Classification)
+        {
+            // Patches join all features; GELU, flatten, layer norm, linear.
+            int patches = _contextLength / _patchLength;
+            layers[0] = new ReshapeLayer<T>(new[] { patches, _patchLength * _numFeatures });
+            layers.Add(new ActivationLayer<T>((IActivationFunction<T>)new GELUActivation<T>()));
+            layers.Add(new FlattenLayer<T>());
+            layers.Add(new LayerNormalizationLayer<T>(patches * _hiddenDimension, HeadNormEpsilon));
+            layers.Add(new DenseLayer<T>(
+                outputSize: _numClasses ?? throw new InvalidOperationException("Classification needs NumClasses."),
+                activationFunction: null));
+            return;
+        }
+
+        // Imputation and anomaly detection: one token per time step, layer norm, then one value per feature.
+        layers[0] = new ReshapeLayer<T>(new[] { _contextLength, _numFeatures });
+        layers.Add(new LayerNormalizationLayer<T>(_hiddenDimension, HeadNormEpsilon));
+        layers.Add(new DenseLayer<T>(outputSize: _numFeatures, activationFunction: null));
+    }
+
+    /// <summary>The epsilon of PyTorch's LayerNorm, which the published heads use.</summary>
+    private const double HeadNormEpsilon = 1e-5;
 
     #endregion
 
@@ -217,16 +274,8 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
             return activations;
         }
 
-        // GPT4TS preprocesses and batches a rank-1 series before its sequential
-        // layer stack. The base implementation skips that model-specific path and
-        // feeds [context] directly to ReshapeLayer, which interprets it as context
-        // one-element samples. Follow the native forward contract before capturing
-        // the layers, using the protected engine supplied by NeuralNetworkBase.
-        var current = ApplyInstanceNormalization(input);
-        if (current.Rank == 1)
-        {
-            current = Engine.Reshape(current, new[] { 1, current.Length });
-        }
+        // The layers read what the task's own forward pass feeds them, not the raw series.
+        var current = PrepareLayerInput(input, observed: null, out _, out _);
 
         for (int i = 0; i < Layers.Count; i++)
         {
@@ -254,6 +303,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
                 { "NumLayers", _numLayers },
                 { "NumHeads", _numHeads },
                 { "Task", _task.ToString() },
+                { "NumFeatures", _numFeatures },
                 { "FreezeBackbone", _freezeBackbone },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -275,6 +325,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        ValidateTaskSupported(TimeSeriesFoundationModelTask.Forecasting);
         if (quantiles is not null && quantiles.Length > 0)
             throw new NotSupportedException("GPT4TS does not support quantile forecasting. Pass null for point forecasts.");
 
@@ -343,29 +394,126 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
+    /// <summary>
+    /// Runs the configured task: a forecast, class logits [batch, classes], or a reconstruction in the input's shape.
+    /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var normalized = NormalizeInstanceReversibly(input, out var revinMean, out var revinStd);
-        var current = normalized;
-
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_task is TimeSeriesFoundationModelTask.Imputation or TimeSeriesFoundationModelTask.AnomalyDetection)
         {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
+            var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
+            return Engine.Reshape(Reconstruct(values, observed), (int[])input._shape.Clone());
         }
 
-        // Helper emits a flat, sequentially-composable Layers list
-        // (Reshape → Dense(patch) → N × TransformerEncoderLayer (+ optional
-        // Dropout) → Flatten → Dense(task head)).
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        var current = RunLayerSpan(PrepareLayerInput(input, observed: null, out var mean, out var std), 0, Layers.Count);
+        if (_task == TimeSeriesFoundationModelTask.Classification)
+            return current;
 
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
+        if (_numFeatures > 1)
+            return RowsToSeries(DenormalizeInstance(current, mean, std), _numFeatures);
+        if (input.Rank == 1 && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return DenormalizeInstance(current, revinMean, revinStd);
+        return DenormalizeInstance(current, mean, std);
     }
+
+    /// <summary>
+    /// Builds what the first layer reads for the configured task, with the statistics that put its output back on the
+    /// input's scale. Classification reads the values as given, as the published classifier does.
+    /// </summary>
+    private Tensor<T> PrepareLayerInput(Tensor<T> input, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    {
+        if (_task == TimeSeriesFoundationModelTask.Forecasting && _numFeatures == 1)
+        {
+            var normalized = NormalizeInstanceReversibly(input, out mean, out std);
+            return normalized.Rank == 1 ? Engine.Reshape(normalized, new[] { 1, normalized.Length }) : normalized;
+        }
+
+        var series = AsSeriesBatch(input, _contextLength, _numFeatures);
+        int batch = series.Shape[0];
+        if (_task == TimeSeriesFoundationModelTask.Classification)
+        {
+            mean = new Vector<T>(0);
+            std = new Vector<T>(0);
+            return Engine.Reshape(series, new[] { batch, _contextLength * _numFeatures });
+        }
+
+        var rows = NormalizeObservedRows(
+            SeriesToRows(series), observed is null ? null : SeriesToRows(observed), out mean, out std);
+        return _task == TimeSeriesFoundationModelTask.Forecasting
+            ? rows
+            : Engine.Reshape(RowsToSeries(rows, _numFeatures), new[] { batch, _contextLength * _numFeatures });
+    }
+
+    /// <summary>
+    /// Reconstructs a [batch, steps, features] window on its own scale, normalized over its observed values.
+    /// </summary>
+    /// <remarks>The published anomaly detector normalizes fixed 25-step segments of its 100-step window; this one
+    /// normalizes the whole window, so any context length works.</remarks>
+    private Tensor<T> Reconstruct(Tensor<T> values, Tensor<T>? observed)
+    {
+        var current = RunLayerSpan(PrepareLayerInput(values, observed, out var mean, out var std), 0, Layers.Count);
+        var output = Engine.Reshape(current, new[] { values.Shape[0], _contextLength, _numFeatures });
+        return RowsToSeries(DenormalizeInstance(SeriesToRows(output), mean, std), _numFeatures);
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    {
+        if (_task == TimeSeriesFoundationModelTask.Forecasting)
+            return base.ForwardNativeForTraining(input);
+
+        var output = ForwardNative(input);
+        RequireArchitectureAgreesWithOutput(output);
+        return output;
+    }
+
+    #endregion
+
+    #region Tasks
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="numClasses"/> is not the configured
+    /// <see cref="GPT4TSOptions{T}.NumClasses"/>.</exception>
+    public override Tensor<T> Classify(Tensor<T> series, int numClasses)
+    {
+        RequireNativeTask(TimeSeriesFoundationModelTask.Classification);
+        if (numClasses != _numClasses)
+            throw new ArgumentException(
+                $"The classification head scores {_numClasses} classes, not {numClasses}.", nameof(numClasses));
+        return InInferenceMode(() => ForwardNative(series));
+    }
+
+    /// <inheritdoc/>
+    public override Tensor<T> Impute(Tensor<T> series, Tensor<T> mask)
+    {
+        RequireNativeTask(TimeSeriesFoundationModelTask.Imputation);
+        return InInferenceMode(() => FillMissing(series, mask, _contextLength, _numFeatures, Reconstruct));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The score of a step is the squared error of its reconstruction, averaged over the features.</remarks>
+    public override Tensor<T> DetectAnomalies(Tensor<T> series, double? threshold = null)
+    {
+        RequireNativeTask(TimeSeriesFoundationModelTask.AnomalyDetection);
+        return InInferenceMode(() =>
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var values = AsSeriesBatch(series, _contextLength, _numFeatures);
+            return StepErrors(values, Reconstruct(values, observed: null));
+        });
+    }
+
+    private void RequireNativeTask(TimeSeriesFoundationModelTask task)
+    {
+        ValidateTaskSupported(task);
+        if (!_useNativeMode)
+            throw new NotSupportedException($"{task} requires native mode. ONNX inference only supports forecasting.");
+    }
+
+    #endregion
+
+    #region ONNX
 
     /// <inheritdoc />
     protected override Tensor<T> ForecastOnnx(Tensor<T> input)
@@ -413,7 +561,12 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
 
         // Patch embedding + task head are trainable
         long trainable = (long)_patchLength * _hiddenDimension + _hiddenDimension;
-        trainable += (long)numPatches * _hiddenDimension * _forecastHorizon;
+        trainable += _task switch
+        {
+            TimeSeriesFoundationModelTask.Classification => (long)numPatches * _hiddenDimension * (_numClasses ?? 0),
+            TimeSeriesFoundationModelTask.Forecasting => (long)numPatches * _hiddenDimension * _forecastHorizon,
+            _ => (long)_hiddenDimension * _numFeatures,
+        };
 
         // GPT-2 backbone params (frozen but counted)
         long backbone = 0;

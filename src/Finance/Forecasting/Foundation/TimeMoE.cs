@@ -96,6 +96,7 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
     private FoundationModelSize _modelSize;
     private int _numExperts;
     private int _numActiveExperts;
+    private double _routerAuxLossWeight;
 
     #endregion
 
@@ -196,6 +197,38 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
         _modelSize = options.ModelSize;
         _numExperts = options.NumExperts;
         _numActiveExperts = options.NumActiveExperts;
+        _routerAuxLossWeight = options.RouterAuxLossWeight;
+        if (double.IsNaN(_routerAuxLossWeight) || double.IsInfinity(_routerAuxLossWeight) || _routerAuxLossWeight < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), _routerAuxLossWeight,
+                "RouterAuxLossWeight must be finite and not negative.");
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The router load-balancing loss of the published code (<c>load_balancing_loss_func</c> in
+    /// <c>modeling_time_moe.py</c>): over the tokens of all blocks together, N times the sum over the N experts of the
+    /// share of tokens sent to the expert times its mean router probability, weighted by
+    /// <see cref="TimeMoEOptions{T}.RouterAuxLossWeight"/>. It is smallest when the experts are used equally.
+    /// </remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
+    {
+        Tensor<T>? probabilities = null;
+        Tensor<T>? selections = null;
+        double tokens = 0;
+        foreach (var block in Layers.OfType<TimeMoEBlockLayer<T>>())
+        {
+            if (block.TakeRouting() is not { } routing) continue;
+            tokens += routing.Probabilities.Shape[0];
+            var probability = Engine.ReduceSum(routing.Probabilities, new[] { 0 }, keepDims: false);
+            var selection = Engine.ReduceSum(routing.Selection, new[] { 0 }, keepDims: false);
+            probabilities = probabilities is null ? probability : Engine.TensorAdd(probabilities, probability);
+            selections = selections is null ? selection : Engine.TensorAdd(selections, selection);
+        }
+
+        if (probabilities is null || selections is null || _routerAuxLossWeight == 0) return null;
+        var balance = Engine.ReduceSum(Engine.TensorMultiply(selections, probabilities), new[] { 0 }, keepDims: true);
+        return Engine.TensorMultiplyScalar(
+            Engine.Reshape(balance, new[] { 1 }), NumOps.FromDouble(_routerAuxLossWeight * _numExperts / (tokens * tokens)));
     }
 
     #endregion

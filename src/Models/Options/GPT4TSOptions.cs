@@ -60,6 +60,8 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
         NumHeads = other.NumHeads;
         Task = other.Task;
         FreezeBackbone = other.FreezeBackbone;
+        NumFeatures = other.NumFeatures;
+        NumClasses = other.NumClasses;
     }
 
     /// <summary>
@@ -126,8 +128,12 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to <see cref="TimeSeriesFoundationModelTask.Forecasting"/>.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> GPT4TS supports forecasting, classification, and anomaly
-    /// detection. The task determines which output head is used.</para>
+    /// <para><b>For Beginners:</b> The task picks the model's output head, and with it what Predict returns and what
+    /// training targets look like:
+    /// forecasting gives the next <see cref="ForecastHorizon"/> values, classification one score per class
+    /// (<see cref="NumClasses"/>), imputation and anomaly detection a reconstruction of the input window. As in the
+    /// paper's code, the last two read one token per time step, so <see cref="PatchLength"/> does not apply to them.
+    /// Embedding is not a GPT4TS task.</para>
     /// </remarks>
     public TimeSeriesFoundationModelTask Task { get; set; } = TimeSeriesFoundationModelTask.Forecasting;
 
@@ -141,4 +147,41 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// (requires more data and compute).</para>
     /// </remarks>
     public bool FreezeBackbone { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. Forecasting treats each variable as a series of its own; the other tasks read them together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the number of classes the classification head scores.
+    /// </summary>
+    /// <value>Defaults to null. Required, and at least 2, when <see cref="Task"/> is
+    /// <see cref="TimeSeriesFoundationModelTask.Classification"/>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Set this to the number of categories: 2 for "up or down", 3 for "buy, hold or
+    /// sell".</para>
+    /// </remarks>
+    public int? NumClasses { get; set; }
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a size is not positive, when classification has fewer
+    /// than two classes, or when the task is one GPT4TS has no head for.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        if (NumFeatures < 1)
+            throw new ArgumentOutOfRangeException(nameof(NumFeatures), NumFeatures, "There must be at least one feature.");
+        if (NumClasses is < 2)
+            throw new ArgumentOutOfRangeException(nameof(NumClasses), NumClasses, "There must be at least two classes.");
+        if (Task == TimeSeriesFoundationModelTask.Classification && NumClasses is null)
+            throw new ArgumentOutOfRangeException(nameof(NumClasses), NumClasses, "Classification needs the number of classes.");
+        if (Task == TimeSeriesFoundationModelTask.Embedding)
+            throw new ArgumentOutOfRangeException(nameof(Task), Task, "GPT4TS has no embedding task.");
+    }
 }

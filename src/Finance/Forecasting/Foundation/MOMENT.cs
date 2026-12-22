@@ -113,7 +113,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>
     /// Reconstruction head for anomaly detection and imputation per Goswami et al. 2024:
     /// Dense(hiddenDim → patchLength) applied per-patch followed by Flatten to
-    /// [B, contextLength]. Built eagerly in <see cref="InitializeLayers"/> so its
+    /// [B, contextLength]. Null when the model's own task is one of the two, because the head then ends
+    /// <see cref="NeuralNetworkBase{T}.Layers"/>. Otherwise built eagerly in <see cref="InitializeLayers"/> so its
     /// parameters are part of the model's serialized state (Clone / DeepCopy /
     /// Serialize/Deserialize round-trip through the Layers list) rather than
     /// lazy state that would be silently lost on clone.
@@ -124,7 +125,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// Classification heads per Goswami et al. 2024: mean-pool over the patch axis
     /// then Dense(hiddenDim → numClasses). Keyed by <c>numClasses</c> so a single
     /// MOMENT instance can serve multiple class-count requests without silently
-    /// reusing the weights of the first-seen numClasses for a different shape.
+    /// reusing the weights of the first-seen numClasses for a different shape. Only for models
+    /// whose own task is not classification: that head ends <see cref="NeuralNetworkBase{T}.Layers"/>.
     /// </summary>
     private readonly Dictionary<int, List<ILayer<T>>> _classificationHeads = new();
 
@@ -136,15 +138,6 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private readonly ILossFunction<T> _lossFunction;
     private readonly MOMENTOptions<T> _options;
 
-    // RevIN (reversible instance normalization, Kim et al. 2022) statistics, captured by
-    // ApplyInstanceNormalization so ForwardNative can restore each instance's level on the
-    // way out. Without the reverse step the forecast head emits in normalized space, so the
-    // series' own scale is discarded — a constant-valued input normalizes to all-zeros and
-    // every such series yields a bit-identical forecast.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
     private int _contextLength;
     private int _forecastHorizon;
     private int _patchLength;
@@ -156,6 +149,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private FoundationModelSize _modelSize;
     private TimeSeriesFoundationModelTask _currentTask;
     private int? _numClasses;
+    private int _numFeatures;
     private double _maskRatio;
 
     #endregion
@@ -169,7 +163,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     public override int PredictionHorizon => _forecastHorizon;
 
     /// <inheritdoc/>
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
 
     /// <inheritdoc/>
     public override int PatchSize => _patchLength;
@@ -229,7 +223,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         MOMENTOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -247,7 +241,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
     }
@@ -270,7 +264,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         MOMENTOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
     {
         options ??= new MOMENTOptions<T>();
         _options = options;
@@ -283,7 +277,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -302,6 +296,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         _modelSize = options.ModelSize;
         _currentTask = options.Task;
         _numClasses = options.NumClasses;
+        _numFeatures = options.NumFeatures;
         _maskRatio = options.MaskRatio;
     }
 
@@ -319,27 +314,76 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultMOMENTLayers(
+            var layers = LayerHelper<T>.CreateDefaultMOMENTLayers(
                 Architecture, _contextLength, _forecastHorizon, _patchLength,
                 _hiddenDimension, _numLayers, _numHeads, _intermediateSize,
-                _dropout, _numClasses));
+                _dropout, _numClasses).ToList();
+            ApplyTaskHead(layers);
+            Layers.AddRange(layers);
 
-            // Build reconstruction head eagerly so its weights are part of the
-            // model's serialized state right from construction (previously it was
-            // lazy-built on first Reconstruct() call, which meant Clone/DeepCopy
-            // of an un-exercised reconstruction path produced a model with a
-            // DIFFERENT random head on the clone side). Classification heads are
-            // still lazy since they're keyed by numClasses at call time.
-            EnsureReconstructionHead();
+            // Heads of other tasks are built now, not on first use, so their weights are part of the model's
+            // serialized state and a clone gets the same ones.
+            if (!IsReconstructionTask) EnsureReconstructionHead();
+            if (_numClasses is { } classes && _currentTask != TimeSeriesFoundationModelTask.Classification)
+                GetOrBuildClassificationHead(classes);
         }
+    }
+
+    /// <summary>The published code has one reconstruction task, which serves both of these.</summary>
+    private bool IsReconstructionTask =>
+        _currentTask is TimeSeriesFoundationModelTask.Imputation or TimeSeriesFoundationModelTask.AnomalyDetection;
+
+    /// <summary>Every head is two layers; the embedding task has none (the published head is an identity).</summary>
+    private int EncoderLayerCount =>
+        _currentTask == TimeSeriesFoundationModelTask.Embedding ? Layers.Count : Math.Max(0, Layers.Count - 2);
+
+    /// <summary>Replaces the forecasting head with the one of the configured task, so training, saving and cloning
+    /// follow <see cref="MOMENTOptions{T}.Task"/>.</summary>
+    private void ApplyTaskHead(List<ILayer<T>> layers)
+    {
+        const int headLayers = 2;
+        if (_currentTask == TimeSeriesFoundationModelTask.Forecasting)
+        {
+            // Each feature is forecast on its own row, so the head is one horizon wide whatever the architecture states.
+            if (_numFeatures > 1)
+                layers[layers.Count - 1] = new DenseLayer<T>(outputSize: _forecastHorizon, activationFunction: null);
+            return;
+        }
+
+        layers.RemoveRange(layers.Count - headLayers, headLayers);
+        if (IsReconstructionTask)
+            layers.AddRange(BuildReconstructionHead());
+        else if (_currentTask == TimeSeriesFoundationModelTask.Classification)
+            layers.AddRange(BuildClassificationHead(
+                _numClasses ?? throw new InvalidOperationException("Classification needs NumClasses.")));
+    }
+
+    private List<ILayer<T>> BuildReconstructionHead()
+        => SizeHead(LayerHelper<T>.CreateMOMENTReconstructionHead(NumPatches, _hiddenDimension, _patchLength),
+            _hiddenDimension);
+
+    private List<ILayer<T>> BuildClassificationHead(int numClasses)
+        => SizeHead(LayerHelper<T>.CreateMOMENTClassificationHead(NumPatches, _hiddenDimension * _numFeatures, numClasses),
+            _hiddenDimension * _numFeatures);
+
+    private int NumPatches => _contextLength / _patchLength;
+
+    /// <summary>
+    /// Gives a head's projection its input width. The shape walk sees the encoder's width per feature, but the
+    /// classification head reads all features joined, and heads outside Layers are not in that walk at all.
+    /// </summary>
+    private List<ILayer<T>> SizeHead(IEnumerable<ILayer<T>> layers, int width)
+    {
+        var head = layers.ToList();
+        foreach (var dense in head.OfType<DenseLayer<T>>())
+            dense.ResolveShapesOnly(new[] { 1, NumPatches, width });
+        return head;
     }
 
     private void EnsureReconstructionHead()
     {
         if (_reconstructionHead is not null) return;
-        int numPatches = _contextLength / _patchLength;
-        _reconstructionHead = LayerHelper<T>.CreateMOMENTReconstructionHead(
-            numPatches, _hiddenDimension, _patchLength).ToList();
+        _reconstructionHead = BuildReconstructionHead();
     }
 
     /// <summary>
@@ -352,9 +396,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (numClasses < 1) throw new ArgumentOutOfRangeException(nameof(numClasses));
         if (!_classificationHeads.TryGetValue(numClasses, out var head))
         {
-            int numPatches = _contextLength / _patchLength;
-            head = LayerHelper<T>.CreateMOMENTClassificationHead(
-                numPatches, _hiddenDimension, numClasses).ToList();
+            head = BuildClassificationHead(numClasses);
             _classificationHeads[numClasses] = head;
         }
         return head;
@@ -378,6 +420,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         if (options.ContextLength < 1)
             errors.Add("ContextLength must be at least 1.");
+        if (options.NumFeatures < 1)
+            errors.Add("NumFeatures must be at least 1.");
         if (options.ForecastHorizon < 1)
             errors.Add("ForecastHorizon must be at least 1.");
         if (options.PatchLength < 1)
@@ -437,6 +481,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
                 { "IntermediateSize", _intermediateSize },
                 { "ModelSize", _modelSize.ToString() },
                 { "CurrentTask", _currentTask.ToString() },
+                { "NumFeatures", _numFeatures },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
@@ -457,6 +502,9 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (_currentTask != TimeSeriesFoundationModelTask.Forecasting)
+            throw new NotSupportedException(
+                $"This MOMENT model has the {_currentTask} head. Set Task to Forecasting to forecast.");
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
 
@@ -505,38 +553,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the forecast
-    /// so it lands on the input series' original scale.
-    /// </summary>
-    /// <remarks>
-    /// MOMENT normalizes every input instance to zero mean / unit variance before the patch
-    /// embedding, which is what lets one pretrained encoder serve series of wildly different
-    /// magnitudes. That transform is only valid if it is undone on the way out — RevIN is
-    /// *reversible* by construction. Without this step the forecast head's output stays in
-    /// normalized space, so a series with level 1000 forecasts near 0, and any constant-valued
-    /// series (variance 0, so every element maps to exactly 0) becomes indistinguishable from
-    /// every other constant series.
-    /// </remarks>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
-            return forecast;
-
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
+        => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -567,30 +584,14 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             throw new NotSupportedException(
                 "Anomaly detection requires native mode. ONNX inference only supports forecasting.");
 
-        // Anomaly detection via reconstruction error
-        var normalized = ApplyInstanceNormalization(series);
-        var reconstructed = ReconstructNative(normalized);
-
-        int batchSize = series.Shape[0];
-        int seqLen = series.Shape.Length > 1 ? series.Shape[1] : series.Length;
-        var scores = new Tensor<T>(new[] { batchSize, seqLen, 1 });
-
-        for (int b = 0; b < batchSize; b++)
+        // The score of a step is the squared error of its reconstruction on the series' own scale, averaged over
+        // the features.
+        return InInferenceMode(() =>
         {
-            for (int t = 0; t < seqLen; t++)
-            {
-                int srcIdx = b * seqLen + t;
-                int dstIdx = b * seqLen + t;
-
-                if (srcIdx < series.Length && srcIdx < reconstructed.Length && dstIdx < scores.Length)
-                {
-                    var diff = NumOps.Subtract(normalized.Data.Span[srcIdx], reconstructed.Data.Span[srcIdx]);
-                    scores.Data.Span[dstIdx] = NumOps.Multiply(diff, diff); // Squared reconstruction error
-                }
-            }
-        }
-
-        return scores;
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var values = AsSeriesBatch(series, _contextLength, _numFeatures);
+            return StepErrors(values, Reconstruct(values, observed: null));
+        });
     }
 
     /// <inheritdoc/>
@@ -605,16 +606,11 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             throw new NotSupportedException(
                 "Classification requires native mode. ONNX inference only supports forecasting.");
 
-        var normalized = ApplyInstanceNormalization(series);
-        var encoded = ForwardEncoder(normalized);
+        if (_numClasses is { } configured && numClasses != configured)
+            throw new ArgumentException(
+                $"This model was configured for {configured} classes, not {numClasses}.", nameof(numClasses));
 
-        // Lazily build the classification head (GlobalPooling + Dense(hiddenDim →
-        // numClasses)) per Goswami et al. 2024.
-        var head = GetOrBuildClassificationHead(numClasses);
-        var current = encoded;
-        foreach (var layer in head)
-            current = layer.Forward(current);
-        return current;
+        return InInferenceMode(() => ClassifyNative(series, numClasses));
     }
 
     /// <inheritdoc/>
@@ -626,41 +622,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             throw new NotSupportedException(
                 "Imputation requires native mode. ONNX inference only supports forecasting.");
 
-        // Apply mask to input (zero out missing values); positions past the mask stay zero.
-        Tensor<T> masked;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            int paired = Math.Min(series.Length, mask.Length);
-            var seriesFlat = Engine.Reshape(series.Contiguous(), new[] { series.Length });
-            var product = paired > 0
-                ? Engine.TensorMultiply(
-                    Engine.TensorNarrow(seriesFlat, 0, 0, paired).Contiguous(),
-                    Engine.TensorNarrow(Engine.Reshape(mask.Contiguous(), new[] { mask.Length }), 0, 0, paired).Contiguous())
-                : new Tensor<T>(new[] { 0 });
-            masked = Engine.Reshape(PrefixPadded(product, series.Length), series._shape);
-        }
-
-        // Reconstruct full sequence
-        var normalized = ApplyInstanceNormalization(masked);
-        var reconstructed = ReconstructNative(normalized);
-
-        // Blend: use original where mask=1, reconstruction where mask=0 (zero past the reconstruction).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var keep = Engine.TensorGreaterThan(PrefixPadded(mask, series.Length), NumOps.FromDouble(0.5));
-        var blended = Engine.TensorWhere(
-            keep, Engine.Reshape(series.Contiguous(), new[] { series.Length }), PrefixPadded(reconstructed, series.Length));
-        return Engine.Reshape(blended, series._shape);
-    }
-
-    /// <summary>The first <paramref name="length"/> flat values of a tensor, zero-padded when it is shorter.</summary>
-    private Tensor<T> PrefixPadded(Tensor<T> tensor, int length)
-    {
-        int taken = Math.Min(tensor.Length, length);
-        var flat = Engine.Reshape(tensor.Contiguous(), new[] { tensor.Length });
-        if (taken == length)
-            return taken == tensor.Length ? flat : Engine.TensorNarrow(flat, 0, 0, length).Contiguous();
-        var padding = new Tensor<T>(new[] { length - taken });
-        return taken == 0 ? padding : Engine.TensorConcatenate(new[] { Engine.TensorNarrow(flat, 0, 0, taken).Contiguous(), padding }, 0);
+        // Observed values are kept; missing ones come from the reconstruction, on the series' own scale.
+        return InInferenceMode(() => FillMissing(series, mask, _contextLength, _numFeatures, Reconstruct));
     }
 
     /// <inheritdoc/>
@@ -672,46 +635,11 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             throw new NotSupportedException(
                 "Embedding extraction requires native mode. ONNX inference only supports forecasting.");
 
-        var normalized = ApplyInstanceNormalization(series);
-        var encoded = ForwardEncoder(normalized);
-
-        // Mean pool over sequence dimension to get fixed-size embedding
-        int batchSize = encoded.Shape[0];
-        int seqDim = encoded.Shape.Length > 1 ? encoded.Shape[1] : 1;
-        int hiddenDim = encoded.Shape.Length > 2 ? encoded.Shape[2] : encoded.Length / (batchSize * seqDim);
-
-        if (batchSize * seqDim * hiddenDim > encoded.Length)
+        return InInferenceMode(() =>
         {
-            // Some positions fall past the encoder output: sum only the ones present, as before.
-            var partialEmbedding = new Tensor<T>(new[] { batchSize, hiddenDim });
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int h = 0; h < hiddenDim; h++)
-                {
-                    T sum = NumOps.Zero;
-                    for (int s = 0; s < seqDim; s++)
-                    {
-                        int idx = b * seqDim * hiddenDim + s * hiddenDim + h;
-                        if (idx < encoded.Length)
-                            sum = NumOps.Add(sum, encoded[idx]);
-                    }
-                    int dstIdx = b * hiddenDim + h;
-                    if (dstIdx < partialEmbedding.Length)
-                        partialEmbedding.Data.Span[dstIdx] = NumOps.Divide(sum, NumOps.FromDouble(seqDim));
-                }
-            }
-
-            return partialEmbedding;
-        }
-
-        // Mean over the sequence axis of the [batch, seq, hidden] encoder output.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        if (batchSize * hiddenDim == 0)
-            return new Tensor<T>(new[] { batchSize, hiddenDim });
-        var grid = Engine.Reshape(
-            Engine.TensorNarrow(Engine.Reshape(encoded.Contiguous(), new[] { encoded.Length }), 0, 0, batchSize * seqDim * hiddenDim),
-            new[] { batchSize, seqDim, hiddenDim });
-        return Engine.TensorDivideScalar(Engine.ReduceSum(grid, new[] { 1 }, false), NumOps.FromDouble(seqDim));
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            return EmbedNative(series);
+        });
     }
 
     #endregion
@@ -719,36 +647,106 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     #region Forward/Backward Pass
 
     /// <summary>
-    /// Performs the full native forward pass through the MOMENT architecture.
+    /// Runs the configured task: a forecast, class logits [batch, classes], a reconstruction in the input's shape, or an
+    /// embedding [batch, hidden].
     /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        // MOMENT (Goswami et al., 2024) is an encoder-only transformer whose
-        // per-patch tokens feed a stack of self-attention + FFN blocks and a
-        // flatten + linear forecast head. The helper emits a flat,
-        // sequentially-composable Layers list (ReshapeLayer → DenseLayer
-        // (patch embed) → N × TransformerEncoderLayer (+ optional
-        // DropoutLayer) → FlattenLayer → DenseLayer (forecast head)), so
-        // ForwardNative is a straight sequential dispatch.
-        var current = ApplyInstanceNormalization(input);
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (IsReconstructionTask)
         {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
+            var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
+            return Engine.Reshape(Reconstruct(values, observed), (int[])input._shape.Clone());
         }
 
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        if (_currentTask == TimeSeriesFoundationModelTask.Classification)
+            return ClassifyNative(input, _numClasses ?? throw new InvalidOperationException("Classification needs NumClasses."));
+        if (_currentTask == TimeSeriesFoundationModelTask.Embedding)
+            return EmbedNative(input);
 
-        // RevIN reverse step, applied while `current` is still [batch, forecastHorizon] so the
-        // per-instance statistics broadcast down the horizon.
-        current = DenormalizeForecast(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
+        // RevIN (Kim et al. 2022) forward and reverse: the encoder sees unit-variance windows and the forecast comes
+        // back on the window's own scale.
+        var current = RunLayerSpan(NormalizeRows(input, out var mean, out var std), 0, Layers.Count);
+        if (_numFeatures > 1)
+            return RowsToSeries(DenormalizeInstance(current, mean, std), _numFeatures);
+        if (input.Rank == 1 && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
+        return DenormalizeInstance(current, mean, std);
+    }
 
+    /// <summary>The normalized rows the first layer reads, one per series and feature.</summary>
+    private Tensor<T> NormalizeRows(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+    {
+        if (_numFeatures > 1)
+            return NormalizeInstanceReversibly(
+                SeriesToRows(AsSeriesBatch(input, _contextLength, _numFeatures)), out mean, out std);
+        var normalized = NormalizeInstanceReversibly(input, out mean, out std);
+        return normalized.Rank == 1 ? Engine.Reshape(normalized, new[] { 1, normalized.Length }) : normalized;
+    }
+
+    /// <summary>Encodes rows [batch * features, steps] into [batch * features, patches, hidden].</summary>
+    private Tensor<T> Encode(Tensor<T> rows) => RunLayerSpan(rows, 0, EncoderLayerCount);
+
+    /// <summary>Joins the features of each patch: [batch * features, patches, hidden] to
+    /// [batch, patches, hidden * features] (the published "concat" reduction).</summary>
+    private Tensor<T> JoinFeatures(Tensor<T> encoded)
+    {
+        if (_numFeatures == 1) return encoded;
+        int batch = encoded.Shape[0] / _numFeatures, patches = encoded.Shape[1], hidden = encoded.Shape[2];
+        var grid = Engine.Reshape(encoded, new[] { batch, _numFeatures, patches, hidden });
+        return Engine.Reshape(Engine.TensorPermute(grid, new[] { 0, 2, 3, 1 }).Contiguous(),
+            new[] { batch, patches, hidden * _numFeatures });
+    }
+
+    private Tensor<T> ClassifyNative(Tensor<T> series, int numClasses)
+    {
+        var joined = JoinFeatures(Encode(NormalizeRows(series, out _, out _)));
+        if (_currentTask == TimeSeriesFoundationModelTask.Classification)
+            return RunLayerSpan(joined, EncoderLayerCount, Layers.Count);
+        return RunHead(GetOrBuildClassificationHead(numClasses), joined);
+    }
+
+    /// <summary>The encoder's output averaged over features and patches: [batch, hidden].</summary>
+    private Tensor<T> EmbedNative(Tensor<T> series)
+    {
+        var encoded = Encode(NormalizeRows(series, out _, out _));
+        int patches = encoded.Shape[1], hidden = encoded.Shape[2];
+        var tokens = Engine.Reshape(encoded, new[] { encoded.Shape[0] / _numFeatures, _numFeatures * patches, hidden });
+        return Engine.ReduceMean(tokens, new[] { 1 }, keepDims: false);
+    }
+
+    /// <summary>
+    /// Reconstructs a [batch, steps, features] window on its own scale, normalized over its observed values.
+    /// </summary>
+    private Tensor<T> Reconstruct(Tensor<T> values, Tensor<T>? observed)
+    {
+        var rows = NormalizeObservedRows(
+            SeriesToRows(values), observed is null ? null : SeriesToRows(observed), out var mean, out var std);
+        var encoded = Encode(rows);
+        var output = IsReconstructionTask
+            ? RunLayerSpan(encoded, EncoderLayerCount, Layers.Count)
+            : RunHead(_reconstructionHead ?? throw new NotSupportedException(
+                "Reconstruction needs the default layers, or Task set to Imputation or AnomalyDetection."), encoded);
+        return RowsToSeries(DenormalizeInstance(output, mean, std), _numFeatures);
+    }
+
+    private static Tensor<T> RunHead(List<ILayer<T>> head, Tensor<T> encoded)
+    {
+        var current = encoded;
+        foreach (var layer in head)
+            current = layer.Forward(current);
         return current;
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    {
+        if (_currentTask == TimeSeriesFoundationModelTask.Forecasting)
+            return base.ForwardNativeForTraining(input);
+
+        var output = ForwardNative(input);
+        RequireArchitectureAgreesWithOutput(output);
+        return output;
     }
 
     /// <summary>
@@ -765,59 +763,16 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode || Layers.Count == 0)
             return activations;
 
-        var current = ApplyInstanceNormalization(input);
-        if (current.Rank == 1)
-            current = current.Reshape(new[] { 1, current.Length });
-
+        var current = NormalizeRows(input, out _, out _);
         for (int i = 0; i < Layers.Count; i++)
         {
+            if (i == EncoderLayerCount && _currentTask == TimeSeriesFoundationModelTask.Classification)
+                current = JoinFeatures(current);
             current = Layers[i].Forward(current);
             activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
         }
 
         return activations;
-    }
-
-    /// <summary>
-    /// Runs the encoder portion only (patches + transformer stack), stopping
-    /// before the forecast / reconstruction / classification head.
-    /// </summary>
-    private Tensor<T> ForwardEncoder(Tensor<T> input)
-    {
-        // The helper's last two layers are the flatten + forecast-head Dense.
-        // Walk Layers up to (but not including) the final Dense so the
-        // encoder output is [B, numPatches, hiddenDim]. Downstream heads
-        // (reconstruction / classification) are follow-up — they are not
-        // currently emitted by the helper, and the fields are null.
-        var current = input;
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
-        {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
-        }
-
-        int encoderEnd = Math.Max(0, Layers.Count - 2);
-        for (int i = 0; i < encoderEnd; i++)
-            current = Layers[i].Forward(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
-    }
-
-    /// <summary>
-    /// Reconstructs the input for anomaly detection and imputation tasks.
-    /// </summary>
-    private Tensor<T> ReconstructNative(Tensor<T> input)
-    {
-        EnsureReconstructionHead();
-        var encoded = ForwardEncoder(input);
-        var current = encoded;
-        foreach (var layer in (_reconstructionHead ?? throw new InvalidOperationException("_reconstructionHead is null where it is required.")))
-            current = layer.Forward(current);
-        return current;
     }
 
     /// <summary>
@@ -880,8 +835,10 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
         total += 2L * _hiddenDimension;
 
         // Task heads
-        total += (long)numPatches * _hiddenDimension * _forecastHorizon; // forecast
-        total += (long)numPatches * _hiddenDimension * numPatches * _patchLength; // reconstruction
+        if (_currentTask == TimeSeriesFoundationModelTask.Forecasting)
+            total += (long)numPatches * _hiddenDimension * _forecastHorizon;
+        total += (long)_hiddenDimension * _patchLength; // reconstruction, shared by all patches
+        total += (long)_hiddenDimension * _numFeatures * (_numClasses ?? 0); // classification
 
         return (int)Math.Min(total, int.MaxValue);
     }

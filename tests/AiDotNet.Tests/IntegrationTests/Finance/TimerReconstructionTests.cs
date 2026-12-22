@@ -28,7 +28,6 @@ public sealed class TimerReconstructionTests
             NumLayers = 1,
             NumHeads = 1,
             DropoutRate = 0,
-            MaxContextLength = 4,
             LearningRate = 1.25e-4,
             WeightDecay = 0.031,
             LearningRateDecay = 0.73,

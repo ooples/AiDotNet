@@ -67,7 +67,6 @@ public class SundialOptions<T> : TimeSeriesFoundationModelOptions
         IntermediateSize = other.IntermediateSize;
         ModelSize = other.ModelSize;
         NumQuantiles = other.NumQuantiles;
-        UseFlashAttention = other.UseFlashAttention;
     }
 
     /// <summary>
@@ -123,10 +122,4 @@ public class SundialOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to 9.</value>
     public int NumQuantiles { get; set; } = 9;
-
-    /// <summary>
-    /// Gets or sets whether to use flash attention for efficient computation.
-    /// </summary>
-    /// <value>Defaults to true.</value>
-    public bool UseFlashAttention { get; set; } = true;
 }

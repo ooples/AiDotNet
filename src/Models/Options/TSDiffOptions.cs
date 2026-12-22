@@ -95,7 +95,6 @@ public class TSDiffOptions<T> : TimeSeriesFoundationModelOptions
         LearningRate = other.LearningRate;
         UseSelfGuidance = other.UseSelfGuidance;
         UseObservationGuidance = other.UseObservationGuidance;
-        KernelSize = other.KernelSize;
     }
 
     /// <summary>
@@ -119,7 +118,6 @@ public class TSDiffOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public int ForecastHorizon { get; set; } = 24;
-
 
     /// <summary>
     /// Gets or sets the hidden dimension for the denoising network.
@@ -306,15 +304,4 @@ public class TSDiffOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public bool UseObservationGuidance { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the kernel size for temporal convolutions.
-    /// </summary>
-    /// <value>The kernel size, defaulting to 3.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The size of the sliding window for local patterns.
-    /// Larger kernels capture longer local dependencies but need more computation.
-    /// </para>
-    /// </remarks>
-    public int KernelSize { get; set; } = 3;
 }

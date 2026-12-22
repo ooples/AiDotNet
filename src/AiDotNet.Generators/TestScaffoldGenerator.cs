@@ -9752,7 +9752,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.SundialOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, PatchLength = 8, HiddenDimension = 32, " +
                     "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, " +
-                    "NumQuantiles = 3, DropoutRate = 0.0, UseFlashAttention = true })";
+                    "NumQuantiles = 3, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
