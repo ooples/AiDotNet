@@ -285,6 +285,40 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         throw new NotSupportedException($"{GetType().Name} cannot predict noise from a timestep tensor.");
 
     /// <summary>
+    /// What the current training step's prediction reads besides the noisy sample and the timesteps, such as encoded captions:
+    /// tensors with one row per sample. The fused plan takes them as inputs, so a replay reads the new step's values.
+    /// </summary>
+    private protected virtual IReadOnlyList<Tensor<T>> TrainingConditions => Array.Empty<Tensor<T>>();
+
+    /// <summary>
+    /// Whether <see cref="Train"/> reads <paramref name="input"/> as the condition of <paramref name="expectedOutput"/>, such as
+    /// the captions of images, instead of as the sample itself.
+    /// </summary>
+    internal virtual bool TrainsOnConditions(Tensor<T> input, Tensor<T> expectedOutput) => false;
+
+    /// <summary>
+    /// <see cref="PredictTrainingNoise(Tensor{T}, Tensor{T}, Tensor{T}, Tensor{T})"/> reading <paramref name="conditions"/>,
+    /// which have the shapes of <see cref="TrainingConditions"/>.
+    /// </summary>
+    private protected virtual Tensor<T> PredictTrainingNoiseWith(Tensor<T> noisySample, Tensor<T> timesteps,
+        IReadOnlyList<Tensor<T>> conditions, Tensor<T> input, Tensor<T> expectedOutput) =>
+        PredictTrainingNoise(noisySample, timesteps, input, expectedOutput);
+
+    // The row width each packed layout uses. A plan is found by its input shape, and the layout is fixed inside it, so two
+    // layouts must not share a width.
+    [Scratch]
+    private readonly Dictionary<int, string> _packedLayouts = new();
+
+    private int PackedWidth(int needed, IEnumerable<int[]> shapes)
+    {
+        string layout = string.Join(";", shapes.Select(shape => string.Join(",", shape)));
+        int width = needed;
+        while (_packedLayouts.TryGetValue(width, out var used) && used != layout) width++;
+        _packedLayouts[width] = layout;
+        return width;
+    }
+
+    /// <summary>
     /// The optimizer a fused step trains with, built before the first step. A model with lazy layers resolves
     /// them first with one forward outside the tape, since an empty parameter set cannot be planned.
     /// </summary>
@@ -300,9 +334,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         return CollectTrainableParameters().Length == 0 ? null : GetOrCreateTrainingOptimizer();
     }
     /// <summary>
-    /// One fused denoising step. The input packs each element's flattened noisy sample with its timestep,
-    /// <c>[B, N + 1]</c>, and the forward splits them with engine ops, so every replay trains on that batch's
-    /// own samples and timesteps.
+    /// One fused denoising step. Each row of the input packs one element's flattened noisy sample, its timestep and its
+    /// <see cref="TrainingConditions"/>, and the forward splits them with engine ops, so every replay trains on that
+    /// batch's own values.
     /// </summary>
     private bool TryFusedDenoisingStep(
         Tensor<T> noisySample, Vector<T> noise, int[] timesteps, int batch,
@@ -314,13 +348,26 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             return false;
 
         int perElement = noisySample.Length / batch;
-        var packedData = new T[batch * (perElement + 1)];
+        var conditions = TrainingConditions;
+        int needed = perElement + 1 + conditions.Sum(condition => condition.Length / batch);
+        int rowWidth = PackedWidth(needed, new[] { noisySample._shape }.Concat(conditions.Select(condition => condition._shape)));
+        var packedData = new T[batch * rowWidth];
         var sampleSpan = noisySample.AsSpan();
         var stepValues = ConversionsHelper.FromDoubles<T>(Array.ConvertAll(timesteps, TrainingModelTimestep));
         for (int b = 0; b < batch; b++)
         {
-            sampleSpan.Slice(b * perElement, perElement).CopyTo(packedData.AsSpan(b * (perElement + 1), perElement));
-            packedData[b * (perElement + 1) + perElement] = stepValues[b];
+            sampleSpan.Slice(b * perElement, perElement).CopyTo(packedData.AsSpan(b * rowWidth, perElement));
+            packedData[b * rowWidth + perElement] = stepValues[b];
+        }
+        int conditionStart = perElement + 1;
+        foreach (var condition in conditions)
+        {
+            int width = condition.Length / batch;
+            var contiguous = condition.Contiguous();
+            var values = contiguous.AsSpan();
+            for (int b = 0; b < batch; b++)
+                values.Slice(b * width, width).CopyTo(packedData.AsSpan(b * rowWidth + conditionStart, width));
+            conditionStart += width;
         }
 
         var sampleShape = noisySample._shape;
@@ -328,7 +375,15 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             var sample = Engine.Reshape(Engine.TensorNarrow(packed, 1, 0, perElement), sampleShape);
             var stepTimesteps = Engine.Reshape(Engine.TensorNarrow(packed, 1, perElement, 1), new[] { batch });
-            return PredictTrainingNoise(sample, stepTimesteps, input, expectedOutput);
+            var stepConditions = new Tensor<T>[conditions.Count];
+            int start = perElement + 1;
+            for (int c = 0; c < stepConditions.Length; c++)
+            {
+                int width = conditions[c].Length / batch;
+                stepConditions[c] = Engine.Reshape(Engine.TensorNarrow(packed, 1, start, width), conditions[c]._shape);
+                start += width;
+            }
+            return PredictTrainingNoiseWith(sample, stepTimesteps, stepConditions, input, expectedOutput);
         }
 
         // L_simple = mean ||eps - eps_theta||^2, as on the eager path.
@@ -343,7 +398,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         var outcome = session.TryStep(new AiDotNet.Training.FusedTrainingStepRequest<T>
         {
             Layers = Array.Empty<ITrainableLayer<T>>(),
-            Input = new Tensor<T>(new[] { batch, perElement + 1 }, new Vector<T>(packedData)),
+            Input = new Tensor<T>(new[] { batch, rowWidth }, new Vector<T>(packedData)),
             Target = new Tensor<T>(sampleShape, noise),
             Forward = Forward,
             ComputeLoss = Loss,
@@ -2670,6 +2725,14 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         var allParams = new List<Tensor<T>>();
         CollectLayerParameters(TrainingParameterRoot, allParams);
+        // A frozen part gets no gradient, but an optimizer with weight decay would still shrink it.
+        var frozen = new List<Tensor<T>>();
+        foreach (var part in FrozenTrainingParts) CollectLayerParameters(part, frozen);
+        if (frozen.Count > 0)
+        {
+            var excluded = new HashSet<Tensor<T>>(frozen, AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+            allParams.RemoveAll(excluded.Contains);
+        }
 
         // Only cache non-empty results. An empty result usually means lazy
         // initialization hasn't run yet — don't pin that empty list.
@@ -2687,6 +2750,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// denoiser or adapter roots while keeping frozen encoders in checkpoint serialization.
     /// </remarks>
     protected virtual object TrainingParameterRoot => this;
+
+    /// <summary>The parts of the model that training reads but never changes.</summary>
+    private protected virtual IEnumerable<object> FrozenTrainingParts => Array.Empty<object>();
 
     /// <summary>
     /// Invalidates the cached trainable-parameter walk. Call this from subclasses

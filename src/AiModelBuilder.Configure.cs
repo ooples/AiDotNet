@@ -2260,7 +2260,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        var targets = new List<TOutput>(samples.Count);
+        var targets = GatherConditionalTargets(samples.Count) ?? new List<TOutput>(samples.Count);
+        bool ownTargets = targets.Count == 0;
         foreach (var sample in samples)
         {
             if (sample is null)
@@ -2269,7 +2270,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "Self-supervised training data contains a null sample.");
             }
 
-            targets.Add((TOutput)(object)sample);
+            if (ownTargets) targets.Add((TOutput)(object)sample);
         }
 
         if (_targetPipeline is not null)
@@ -2316,10 +2317,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 var sample = samples[index];
                 if (sample is null) continue;
-                // Self-supervised: the target is ignored — the model derives its own objective
-                // from the input (e.g. diffusion adds noise and predicts it). Self-supervised
-                // models use compatible input/output types, so the input-derived target doubles
-                // as the expected-output argument.
+                // Self-supervised: the model derives its own objective from the sample (e.g. diffusion
+                // adds noise and predicts it), which is then also the expected-output argument. A model
+                // training on conditions, such as captions, gets those as the input and the sample as
+                // the expected output.
                 model.Train(sample, targets[index]);
             }
         }
@@ -2478,9 +2479,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return samples;
     }
 
-    // Split a batched TInput into per-sample TInputs: Tensor<T> [N, …] → N × [1, …];
+    // The data loader's labels per sample, when the model trains on them with the features as their condition, such as images
+    // with captions; null when the model trains on the features alone.
+    private List<TOutput>? GatherConditionalTargets(int sampleCount)
+    {
+        if (_model is not Diffusion.DiffusionModelBase<T> diffusion
+            || _dataLoader is not IInputOutputDataLoader<T, TInput, TOutput> { Features: Tensor<T> conditions, Labels: Tensor<T> samples } loader
+            || !diffusion.TrainsOnConditions(conditions, samples))
+            return null;
+
+        var targets = new List<TOutput>(sampleCount);
+        SplitBatchedSamples(loader.Labels, targets);
+        return targets.Count == sampleCount
+            ? targets
+            : throw new InvalidOperationException($"The data loader has {sampleCount} conditions for {targets.Count} training samples.");
+    }
+
+    // Split a batched value into per-sample values: Tensor<T> [N, …] → N × [1, …];
     // otherwise treat the value as a single sample.
-    private static void SplitBatchedSamples(TInput features, List<TInput> into)
+    private static void SplitBatchedSamples<TSample>(TSample features, List<TSample> into)
     {
         if (features is Tensor<T> t && t.Shape.Length >= 2 && t.Shape[0] > 0)
         {
@@ -2494,7 +2511,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             for (int k = 0; k < n; k++)
             {
                 var v = data.GetSubVector(k * stride, stride);
-                if (new Tensor<T>(sampleShape, v) is TInput ti) into.Add(ti);
+                if (new Tensor<T>(sampleShape, v) is TSample sample) into.Add(sample);
             }
         }
         else if (features is not null)
