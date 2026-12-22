@@ -315,7 +315,8 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         _contextProj = LazyDense(_contextDim, _hiddenSize);
         // Every modulation starts at zero, so a fresh block is the identity (adaLN-Zero, Peebles and Xie 2022, Sec. 3.2).
         _adalnModulation = LazyDenseZero(_hiddenSize, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, OutputChannels * _patchSize * _patchSize);
+        // The SD3 paper builds on DiT, whose output layer starts at zero.
+        _outputProj = LazyDenseZero(_hiddenSize, OutputChannels * _patchSize * _patchSize);
 
         if (customJointBlocks != null && customJointBlocks.Count > 0)
         {

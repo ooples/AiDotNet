@@ -84,13 +84,28 @@ public class MMDiTNoisePredictorPaperTests
             reference.OutputAt300, model.PredictNoise(sample, 300, reference.Input("text"), reference.Input("pooled")), "passed");
     }
 
+    /// <summary>The output layer starts at zero; random weights there show what reaches it.</summary>
+    private static MMDiTNoisePredictor<double> WithRandomOutputLayer(MMDiTNoisePredictor<double> model)
+    {
+        var field = typeof(MMDiTNoisePredictor<double>).GetField(
+            "_outputProj", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var layer = Assert.IsType<DenseLayer<double>>(field?.GetValue(model));
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(5);
+        var values = new double[(int)layer.ParameterCount];
+        for (int i = 0; i < values.Length; i++) values[i] = random.NextDouble() - 0.5;
+        layer.SetParameters(new Vector<double>(values));
+        return model;
+    }
+
     [Fact]
-    public void AFreshNetworksBlocks_AreTheIdentity()
+    public void AFreshNetwork_PredictsZero_AndItsBlocksAreTheIdentity()
     {
         // With every modulation at zero neither the timestep nor the text can reach the image tokens.
         using var model = new MMDiTNoisePredictor<double>(Small("sd35_medium"), seed: 1);
         using var reference = new DiffusionTransformerReference("sd35_medium");
         var sample = reference.Input("sample");
+        Assert.All(model.PredictNoise(sample, 10, reference.Input("text"), reference.Input("pooled")).ToArray(), value => Assert.Equal(0.0, value));
+        WithRandomOutputLayer(model);
         var first = model.PredictNoise(sample, 10, reference.Input("text"), reference.Input("pooled")).ToArray();
         Assert.Equal(first, model.PredictNoise(sample, 900).ToArray());
         Assert.Contains(first, value => value != 0);
@@ -231,12 +246,13 @@ public class MMDiTNoisePredictorPaperTests
         using var usual = Create(null);
         usual.PredictNoise(sample, 1);
         var own = Create(new List<MMDiTNoisePredictor<double>.MMDiTBlock> { block });
-        var expected = own.PredictNoise(sample, 1).ToArray();
+        var expected = WithRandomOutputLayer(own).PredictNoise(sample, 1).ToArray();
+        Assert.Contains(expected, value => value != 0);
         // This block also updates its text: four more modulation parts, the output projection and the MLP.
         Assert.Equal(usual.ParameterCount + 5 * (width * width + width) + (width * 16 + 16) + (16 * width + width), own.ParameterCount);
         own.Dispose();
         using var again = Create(new List<MMDiTNoisePredictor<double>.MMDiTBlock> { block });
-        Assert.Equal(expected, again.PredictNoise(sample, 1).ToArray());
+        Assert.Equal(expected, WithRandomOutputLayer(again).PredictNoise(sample, 1).ToArray());
     }
 
     // The total of the published safetensors header of v2ray/stable-diffusion-3-medium-diffusers without the position table,

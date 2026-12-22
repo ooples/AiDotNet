@@ -488,8 +488,10 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
         }
 
         _finalNorm = LazyLayerNorm(_hiddenSize);
-        _adaln_modulation = LazyDense(timeEmbedDim, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, patchDim);
+        // DiT's initialize_weights: every modulation and the output layer start at zero, so each block starts as the
+        // identity and the untrained network predicts zero.
+        _adaln_modulation = LazyDenseZero(timeEmbedDim, _hiddenSize * 2);
+        _outputProj = LazyDenseZero(_hiddenSize, patchDim);
 
         // Priority 1: Use custom blocks passed directly
         if (customBlocks != null && customBlocks.Count > 0)
@@ -517,12 +519,12 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                     Norm2 = LazyLayerNorm(_hiddenSize),
                     MLP1 = mlp1,
                     MLP2 = LazyDense((int)(_hiddenSize * _mlpRatio), _hiddenSize),
-                    AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                    AdaLNModulation = LazyDenseZero(timeEmbedDim, _hiddenSize * 6),
                     CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                     CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                     CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                     CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                    CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                    CrossAttnOut = LazyDenseZero(_hiddenSize, _hiddenSize) /* zero in PixArt-alpha's initialize_weights */
                 });
             }
             return;
@@ -548,12 +550,12 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 Norm2 = LazyLayerNorm(_hiddenSize),
                 MLP1 = LazyDense(_hiddenSize, mlpHidden, new GELUActivation<T>()),
                 MLP2 = LazyDense(mlpHidden, _hiddenSize),
-                AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                AdaLNModulation = LazyDenseZero(timeEmbedDim, _hiddenSize * 6),
                 CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                 CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                 CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                 CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                CrossAttnOut = LazyDenseZero(_hiddenSize, _hiddenSize) /* zero in PixArt-alpha's initialize_weights */
             });
         }
     }

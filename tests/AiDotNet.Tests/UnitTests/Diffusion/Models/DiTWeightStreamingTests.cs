@@ -107,13 +107,13 @@ public class DiTWeightStreamingTests
 
         try
         {
+            var streamed = NewPredictor();
+            SeededPredictorWeights.Fill(streamed, Seed);
             WeightRegistry.Reset();
             // threshold 1 forces engage on the tiny model; the cap forces the
             // pool to page weights out across the forward.
             NoisePredictorBase<double>.StreamingThresholdOverride = 1;
             NoisePredictorBase<double>.StreamingResidentCapOverride = ResidentCap;
-
-            var streamed = NewPredictor();
 
             // First forward: engages streaming, resolves + registers weights.
             var out1 = streamed.PredictNoise(NewInput(), timestep: 250);

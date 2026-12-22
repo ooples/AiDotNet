@@ -136,7 +136,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         _patchEmbed = LazyDense(_patchDim, _hiddenSize);
         _timeEmbed1 = LazyDense(_hiddenSize, _hiddenSize, new SiLUActivation<T>());
         _timeEmbed2 = LazyDense(_hiddenSize, _hiddenSize);
-        _contextProj = LazyDense(_contextDim, _hiddenSize);
+        _contextProj = LazyDenseZero(_contextDim, _hiddenSize); // zero in Lumina-T2X's cap_embedder
 
         _attnNormPre = new RMSNormalizationLayer<T>[_numLayers];
         _attnNormPost = new RMSNormalizationLayer<T>[_numLayers];
@@ -175,7 +175,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
 
         _finalNorm = new RMSNormalizationLayer<T>(_hiddenSize);
         _finalAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, _patchDim);
+        _outputProj = LazyDenseZero(_hiddenSize, _patchDim); // zero in Lumina-T2X's FinalLayer
     }
 
 

@@ -24,6 +24,7 @@ public class DiTNoisePredictorResidentCloneTests
             patchSize: 2, contextDim: 64, latentSpatialSize: 8, seed: seed);
         // Any nonzero param count exceeds this, so the model takes the fp16-resident eval path.
         p.ResidentThresholdOverrideForTests = 1_000L;
+        SeededPredictorWeights.Fill(p, seed);
         return p;
     }
 
