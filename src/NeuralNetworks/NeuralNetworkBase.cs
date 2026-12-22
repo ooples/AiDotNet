@@ -21104,7 +21104,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (CustomObjectiveCanTryFused(optimizer))
             return TrainCustomObjectiveFused(input, input, (stepInput, _) => computeLoss(GuardedTrainingForward(stepInput)), optimizer,
-                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false);
+                computeLoss.Method, () => TrainWithCustomLossEager(input, computeLoss, optimizer), clipCustomObjective: false,
+                shapeForward: () => GuardedTrainingForward(input));
         return TrainWithCustomLossEager(input, computeLoss, optimizer);
     }
 
@@ -21379,6 +21380,35 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Sizes the lazily shaped layers with the network's own forward, so the step's shape warm-up need not run the whole
+    /// objective: that called the caller's loss once more than there were steps, only to discard its value. An objective
+    /// that reaches layers this forward does not still gets the full warm-up.
+    /// </summary>
+    private void SizeLazyLayers(Func<Tensor<T>> forward)
+    {
+        if (!HasUninitializedParameters || LayerGraphBreakReason() is not null || !_warmedCustomForwards.Add(forward.Method))
+            return;
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using (new NoGradScope<T>())
+                forward();
+            AfterShapeWarmupForward?.Invoke();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // The full warm-up follows, meets the same failure and moves the objective to its eager step.
+            System.Diagnostics.Trace.TraceWarning(
+                $"{GetType().Name}: the forward that sizes lazy layers failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>
     /// A custom objective on the fused session. The closure owns this step's input and target; its guard probes
     /// every step and binds the matching plan's leaves before replay, including host-generated per-step data.
     /// </summary>
@@ -21389,9 +21419,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
         System.Reflection.MethodInfo objectiveKey,
         Func<T> eagerStep,
-        bool clipCustomObjective = true)
+        bool clipCustomObjective = true,
+        Func<Tensor<T>>? shapeForward = null)
     {
         EnsureLayerRandomSeedsWired();
+        if (shapeForward is not null) SizeLazyLayers(shapeForward);
         Tensor<T> Objective()
         {
             var result = computeObjective(input, expected);
