@@ -30455,7 +30455,7 @@ AiDotNet.Enums.LogisticSolverType.Custom = 6 -> AiDotNet.Enums.LogisticSolverTyp
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.get -> AiDotNet.Enums.LogisticSolverType
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.set -> void
 AiDotNet.Regression.LogisticRegression<T>.SolverUsed.get -> AiDotNet.Enums.LogisticSolverType
-AiDotNet.Regression.LogisticRegression<T>.Converged.get -> bool
+AiDotNet.Regression.LogisticRegression<T>.Converged.get -> bool?
 AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>
 AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsL1Penalty.get -> bool
 AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsBounds.get -> bool
@@ -30467,7 +30467,7 @@ AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.get -> double[]
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.set -> void
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.get -> double
 AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.set -> void
-AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>! initialParameters, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>!, (T objective, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient)>! smoothObjectiveAndGradient, AiDotNet.Tensors.LinearAlgebra.Vector<T>! l1Penalties, AiDotNet.Tensors.LinearAlgebra.Vector<T>? lowerBounds, AiDotNet.Tensors.LinearAlgebra.Vector<T>? upperBounds, int maxIterations, T tolerance) -> AiDotNet.Models.Results.FunctionMinimizationResult<T>!
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>! initialParameters, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>!, (T objective, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient)>! smoothObjectiveAndGradient, AiDotNet.Tensors.LinearAlgebra.Vector<T>! l1Penalties, AiDotNet.Tensors.LinearAlgebra.Vector<T>? lowerBounds, AiDotNet.Tensors.LinearAlgebra.Vector<T>? upperBounds, int maxIterations, T tolerance, System.Func<int, T, bool>? onIteration = null) -> AiDotNet.Models.Results.FunctionMinimizationResult<T>!
 AiDotNet.Models.Results.FunctionMinimizationResult<T>
 AiDotNet.Models.Results.FunctionMinimizationResult<T>.Parameters.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Results.FunctionMinimizationResult<T>.Iterations.get -> int?
@@ -30479,6 +30479,16 @@ AiDotNet.Enums.SolverStopReason.Converged = 1 -> AiDotNet.Enums.SolverStopReason
 AiDotNet.Enums.SolverStopReason.IterationLimit = 2 -> AiDotNet.Enums.SolverStopReason
 AiDotNet.Enums.SolverStopReason.NoProgress = 3 -> AiDotNet.Enums.SolverStopReason
 AiDotNet.Enums.SolverStopReason.SolverSpecific = 4 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Interfaces.IFitReport<T>
+AiDotNet.Interfaces.IFitReport<T>.IterationCount.get -> int?
+AiDotNet.Interfaces.IFitReport<T>.Converged.get -> bool?
+AiDotNet.Interfaces.IFitReport<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Interfaces.IFitReport<T>.StopMessage.get -> string?
+AiDotNet.Interfaces.IFitReport<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Enums.SolverStopReason.StoppedByCallback = 5 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Regression.LogisticRegression<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Regression.LogisticRegression<T>.TrainingEpochCallback.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.FitReport.get -> AiDotNet.Interfaces.IFitReport<T>?
 AiDotNet.Models.Results.FunctionMinimizationResult<T>.FunctionMinimizationResult(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters, int? iterations = null, bool? converged = null, AiDotNet.Enums.SolverStopReason? stopReason = null, string? stopMessage = null, AiDotNet.Tensors.LinearAlgebra.Vector<T>? objectiveHistory = null) -> void
 AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
 AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopMessage.get -> string?

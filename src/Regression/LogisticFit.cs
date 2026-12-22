@@ -96,6 +96,11 @@ internal sealed class LogisticFitSettings
     /// <summary>Whether <see cref="CustomSolver"/> handles bounds.</summary>
     internal bool CustomHandlesBounds { get; set; }
 
+    /// <summary>
+    /// Gets the number of every iteration, from zero, and its objective; returning false stops the search. Null for none.
+    /// </summary>
+    internal Func<int, double, bool>? OnIteration { get; set; }
+
     /// <summary>Orders the rows for the stochastic solvers.</summary>
     internal Random? Random { get; set; }
 }
@@ -134,6 +139,8 @@ internal sealed class LogisticFit
     private const int MostSweeps = 1000;
     private const int FirstWorkingSet = 64;
 
+    private Func<int, double, bool>? _onIteration;
+    private bool _stopped;
     private readonly double[] _x;
     private readonly int[] _classOfRow;
     private readonly double[]? _weights;
@@ -208,7 +215,10 @@ internal sealed class LogisticFit
             if (settings.UpperBounds is { } highest) upper[j] = highest[j] * scale[j];
         }
 
-        var fit = new LogisticFit(scaled, classOfRow, weights, rows, features, outputs, intercept, l1, l2, lower, upper);
+        var fit = new LogisticFit(scaled, classOfRow, weights, rows, features, outputs, intercept, l1, l2, lower, upper)
+        {
+            _onIteration = settings.OnIteration,
+        };
         int dimensions = outputs * fit._stride;
         bool hasL1 = l1.Any(v => v > 0.0);
         bool hasBounds = settings.LowerBounds is not null || settings.UpperBounds is not null;
@@ -437,19 +447,29 @@ internal sealed class LogisticFit
         new Helpers.BoundedLbfgsMinimizer(size).Minimize(
             (point, gradient) => Evaluate(point, gradient),
             theta, lower, upper, Enumerable.Repeat(1.0, size).ToArray(), maxIterations, 0.0,
-            tolerance / Math.Max(1.0, first), onIteration: history.Add);
+            tolerance / Math.Max(1.0, first), onIteration: objective => Record(history, objective));
         return Finish(history, MeetsTolerance(theta, tolerance), maxIterations);
     }
 
+    // Adds the objective of an iteration to the history. False when the caller asks to stop.
+    private bool Record(List<double> history, double objective)
+    {
+        history.Add(objective);
+        if (_onIteration is null || _onIteration(history.Count - 2, objective)) return true;
+        _stopped = true;
+        return false;
+    }
+
     // The history holds the start and one value per iteration.
-    private static LogisticSearch Finish(List<double> history, bool converged, int maxIterations)
+    private LogisticSearch Finish(List<double> history, bool converged, int maxIterations)
     {
         int iterations = history.Count - 1;
         return new LogisticSearch
         {
             Iterations = iterations,
             Converged = converged,
-            StopReason = converged ? SolverStopReason.Converged
+            StopReason = _stopped ? SolverStopReason.StoppedByCallback
+                : converged ? SolverStopReason.Converged
                 : iterations >= maxIterations ? SolverStopReason.IterationLimit
                 : SolverStopReason.NoProgress,
             History = history.ToArray(),
@@ -516,7 +536,7 @@ internal sealed class LogisticFit
         var memory = new double[_rows * k];
         var average = new double[theta.Length];
         var residuals = new double[k];
-        for (int pass = 0; pass < maxPasses && !converged && steepest > 0.0; pass++)
+        for (int pass = 0; pass < maxPasses && !converged && !_stopped && steepest > 0.0; pass++)
         {
             for (int draw = 0; draw < _rows; draw++)
             {
@@ -544,7 +564,7 @@ internal sealed class LogisticFit
             }
 
             converged = MeetsTolerance(theta, tolerance, out value);
-            history.Add(value);
+            Record(history, value);
         }
 
         return Finish(history, converged, maxPasses);
@@ -836,8 +856,9 @@ internal sealed class LogisticFit
             if (!accepted) return Finish(history, false, maxIterations);
             Array.Copy(trial, theta, size);
             value = Evaluate(theta, gradient) + L1Value(theta);
-            history.Add(value);
+            bool goOn = Record(history, value);
             if (double.IsNaN(value)) return Finish(history, false, maxIterations);
+            if (!goOn) break;
         }
 
         return Finish(history, LargestViolation(theta, gradient) <= tolerance, maxIterations);

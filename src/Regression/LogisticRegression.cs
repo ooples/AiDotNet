@@ -42,7 +42,7 @@ namespace AiDotNet.Regression;
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Applied Logistic Regression", "https://doi.org/10.1002/0471722146")]
-public partial class LogisticRegression<T> : RegressionBase<T>
+public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, ITrainingEpochReporter<T>
 {
     private readonly LogisticRegressionOptions<T> _options;
 
@@ -120,10 +120,10 @@ public partial class LogisticRegression<T> : RegressionBase<T>
     /// <remarks>
     /// <para>
     /// The model checks this itself on the coefficients it was given, also after a solver of your own. It is false when
-    /// your solver reports that it did not converge.
+    /// your solver reports that it did not converge. Null before training.
     /// </para>
     /// </remarks>
-    public bool Converged => _converged;
+    public bool? Converged => _fittedClasses == 0 ? null : _converged;
 
     /// <summary>
     /// Gets why the solver stopped. Null when a solver of your own does not report it, and before training.
@@ -138,6 +138,20 @@ public partial class LogisticRegression<T> : RegressionBase<T>
     /// a solver of your own does not report it, and before training.
     /// </summary>
     public Vector<T>? ObjectiveHistory => _objectiveHistory.Length == 0 ? null : _objectiveHistory.Clone();
+
+    /// <summary>
+    /// Gets or sets a function that is called after every iteration with the training objective. When it returns false,
+    /// training stops there and the model keeps the coefficients found so far.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The builder sets this for its training callbacks, monitor, stopping criterion and cancellation. It is not saved.
+    /// A solver of your own takes part when it implements <see cref="IConstrainedFunctionOptimizer{T}"/> and calls the
+    /// function it is given.
+    /// </para>
+    /// </remarks>
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<TrainingProgress<T>, bool>? TrainingEpochCallback { get; set; }
 
     /// <summary>
     /// Gets the coefficients, one row per class: [1, features] for two classes, where a positive value speaks for the
@@ -233,9 +247,10 @@ public partial class LogisticRegression<T> : RegressionBase<T>
             CustomHandlesL1 = constrained?.SupportsL1Penalty ?? false,
             CustomHandlesBounds = constrained?.SupportsBounds ?? false,
             Random = random,
+            OnIteration = ProgressReporter(),
         });
         var search = fit.Search;
-        if (!search.Converged)
+        if (!search.Converged && search.StopReason != SolverStopReason.StoppedByCallback)
         {
             System.Diagnostics.Trace.TraceWarning(
                 $"[AiDotNet] Warning: LogisticRegression did not reach its tolerance. Solver: {fit.Solver}, iterations: " +
@@ -282,6 +297,15 @@ public partial class LogisticRegression<T> : RegressionBase<T>
         Intercept = NumOps.Zero;
     }
 
+    // Turns iterations into the progress snapshots of the library's training callbacks.
+    private Func<int, double, bool>? ProgressReporter()
+    {
+        if (TrainingEpochCallback is not { } callback) return null;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        return (iteration, objective) => callback(new TrainingProgress<T>(
+            iteration, _options.MaxIterations, NumOps.FromDouble(objective), metrics: null, elapsed: watch.Elapsed));
+    }
+
     private static void RequirePerFeature(double[]? values, int features, string name)
     {
         if (values is not null && values.Length != features)
@@ -294,6 +318,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>
     private LogisticCustomSolution RunCustomSolver(
         double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper)
     {
+        var progress = ProgressReporter();
         var solver = _options.Solver ?? throw new InvalidOperationException("No solver is configured.");
         var tolerance = NumOps.FromDouble(_options.Tolerance);
         var initial = DoubleArrays.ToVector<T>(start);
@@ -315,7 +340,8 @@ public partial class LogisticRegression<T> : RegressionBase<T>
         var result = constrained.Minimize(
             initial, Evaluate, DoubleArrays.ToVector<T>(l1 ?? new double[start.Length]),
             lower is null ? null : DoubleArrays.ToVector<T>(lower), upper is null ? null : DoubleArrays.ToVector<T>(upper),
-            _options.MaxIterations, tolerance);
+            _options.MaxIterations, tolerance,
+            progress is null ? null : (iteration, objective) => progress(iteration, NumOps.ToDouble(objective)));
         return new LogisticCustomSolution
         {
             Parameters = DoubleArrays.From(result.Parameters),
