@@ -107,6 +107,27 @@ public class TextPrototypeAlignmentTests
     }
 
     [Fact]
+    public void Options_OfferOnlyWhatTheModelReads_AndCheckIt()
+    {
+        var names = typeof(TESTOptions<double>).GetProperties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal);
+        Assert.Equal(new[]
+        {
+            "AlignmentWeight", "ContextLength", "DropoutRate", "ForecastHorizon", "HiddenDimension", "NumHeads", "NumLayers",
+            "NumPrototypes", "PatchLength", "Seed", "TextEmbeddingDimension",
+        }, names);
+
+        var options = new TESTOptions<double>();
+        Assert.Equal(0.1, options.DropoutRate);
+        options.Validate();
+        var copy = new TESTOptions<double>(new TESTOptions<double> { DropoutRate = 0.25, Seed = 9, NumLayers = 2 });
+        Assert.Equal((0.25, (int?)9, 2), (copy.DropoutRate, copy.Seed, copy.NumLayers));
+
+        foreach (double rate in new[] { -0.1, 1.0, double.NaN })
+            Assert.Throws<ArgumentOutOfRangeException>(() => new TESTOptions<double> { DropoutRate = rate }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TESTOptions<double> { PatchLength = 0 }.Validate());
+    }
+
+    [Fact]
     public void CompiledTraining_AlignsEachStepsOwnWindow()
     {
         Vector<double>? initial = null;

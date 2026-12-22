@@ -1,6 +1,3 @@
-using System;
-using AiDotNet.Enums;
-
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -17,20 +14,19 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Sun et al., "TEST: Text Prototype Aligned Embedding to Activate LLM's Ability for Time Series", 2024.
 /// </para>
 /// </remarks>
-public class TESTOptions<T> : TimeSeriesRegressionOptions<T>
+public class TESTOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>Creates options with the default values.</summary>
-    public TESTOptions() { }
+    public TESTOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TESTOptions(TESTOptions<T> other)
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    public TESTOptions(TESTOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -38,8 +34,6 @@ public class TESTOptions<T> : TimeSeriesRegressionOptions<T>
         TextEmbeddingDimension = other.TextEmbeddingDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
-        ModelSize = other.ModelSize;
         NumPrototypes = other.NumPrototypes;
         AlignmentWeight = other.AlignmentWeight;
     }
@@ -56,10 +50,6 @@ public class TESTOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumLayers { get; set; } = 6;
     /// <summary>Number of attention heads.</summary>
     public int NumHeads { get; set; } = 8;
-    /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
-    /// <summary>Preset size of the foundation model.</summary>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
     /// <summary>
     /// Gets or sets the text embedding dimension from the language model: the width of the encoder's patch embeddings
@@ -81,4 +71,22 @@ public class TESTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>Defaults to 0.1.</value>
     public double AlignmentWeight { get; set; } = 0.1;
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a size or count is not positive, when
+    /// <see cref="AlignmentWeight"/> is negative or not finite, or when the dropout rate is not in [0, 1).</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        Guard.Positive(ContextLength, nameof(ContextLength));
+        Guard.Positive(ForecastHorizon, nameof(ForecastHorizon));
+        Guard.Positive(PatchLength, nameof(PatchLength));
+        Guard.Positive(HiddenDimension, nameof(HiddenDimension));
+        Guard.Positive(TextEmbeddingDimension, nameof(TextEmbeddingDimension));
+        Guard.Positive(NumLayers, nameof(NumLayers));
+        Guard.Positive(NumHeads, nameof(NumHeads));
+        Guard.Positive(NumPrototypes, nameof(NumPrototypes));
+        if (AlignmentWeight < 0 || double.IsNaN(AlignmentWeight) || double.IsInfinity(AlignmentWeight))
+            throw new ArgumentOutOfRangeException(nameof(AlignmentWeight), AlignmentWeight, "The alignment weight must be finite and non-negative.");
+    }
 }
