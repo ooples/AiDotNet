@@ -6,29 +6,17 @@ using AiDotNet.LinearAlgebra;
 namespace AiDotNet.Diffusion.NoisePredictors;
 
 /// <summary>
-/// Extended Multimodal Diffusion Transformer (MMDiT-X) noise predictor for the
-/// Stable Diffusion 3.5 architecture.
+/// The multimodal diffusion transformer of Stable Diffusion 3.5 (MMDiT-X).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MMDiT-X is the SD3.5 evolution of MMDiT (Esser et al. 2024): dual image/text
-/// streams with joint (concatenated) self-attention, separate per-stream MLPs,
-/// adaptive-LayerNorm timestep modulation, and QK-normalization. It is realized on
-/// the faithful <see cref="MMDiTNoisePredictor{T}"/> dual-stream backbone at the
-/// SD3.5 scale selected by <see cref="MMDiTXVariant"/> (Medium: hidden 2048 / 24
-/// blocks / 16 heads; Large &amp; LargeTurbo: hidden 2560 / 38 blocks / 20 heads).
-/// This replaces the previous Dense-only placeholder that had no attention, no
-/// timestep conditioning, and ignored the text context.
+/// <see cref="MMDiTNoisePredictor{T}"/> with normalized queries and keys. Medium is 1536 wide with 24 blocks and 24 heads, has
+/// a second, image-only attention in its first 13 blocks and positions for images of up to 384 patches a side. Large and Large
+/// Turbo are 2432 wide with 38 blocks and 38 heads. The sizes are those of the published transformer configurations.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> This is the transformer behind Stable Diffusion 3.5.
-/// Image patches and text tokens look at each other in one shared attention step,
-/// and the diffusion timestep steers every layer. Pick a size with the variant.
-/// </para>
-/// <para>
-/// Reference: Esser et al., "Scaling Rectified Flow Transformers for
-/// High-Resolution Image Synthesis", ICML 2024 (arXiv:2403.03206).
+/// <b>For Beginners:</b> This is the network inside Stable Diffusion 3.5. Pick the size with the variant.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.Generative)]
@@ -57,8 +45,7 @@ public class MMDiTXNoisePredictor<T> : MMDiTNoisePredictor<T>
     private readonly int _numHeadsOverride;
 
     /// <summary>
-    /// Initializes a new MMDiT-X (SD3.5) predictor on the faithful MMDiT
-    /// dual-stream backbone at the scale selected by <paramref name="variant"/>.
+    /// Builds the published network of <paramref name="variant"/>, or one of its design at other sizes.
     /// </summary>
     /// <param name="variant">SD3.5 size variant (default: Medium).</param>
     /// <param name="inputChannels">Latent channels (default: 16).</param>
@@ -77,14 +64,14 @@ public class MMDiTXNoisePredictor<T> : MMDiTNoisePredictor<T>
         int hiddenSizeOverride = 0,
         int numLayersOverride = 0,
         int numHeadsOverride = 0)
-        : base(
-            inputChannels: inputChannels,
-            hiddenSize: hiddenSizeOverride > 0 ? hiddenSizeOverride : GetHiddenSize(variant),
-            numJointLayers: numLayersOverride > 0 ? numLayersOverride : GetNumLayers(variant),
-            numSingleLayers: 0,
-            numHeads: numHeadsOverride > 0 ? numHeadsOverride : GetNumHeads(variant),
-            patchSize: patchSize,
-            contextDim: contextDim,
+        : this(
+            new MMDiTOptions(variant, Override(hiddenSizeOverride), Override(numLayersOverride), Override(numHeadsOverride))
+            {
+                InputChannels = inputChannels,
+                PatchSize = patchSize,
+                ContextDimension = contextDim,
+                SampleSize = 64 * patchSize,
+            },
             seed: seed)
     {
         _variant = variant;
@@ -97,23 +84,18 @@ public class MMDiTXNoisePredictor<T> : MMDiTNoisePredictor<T>
         _numHeadsOverride = numHeadsOverride;
     }
 
-    // SD3.5 variant dimensions. hidden % heads == 0 for each (2048%16=128, 2560%20=128).
-    private static int GetHiddenSize(MMDiTXVariant variant) => variant switch
+    /// <summary>
+    /// Builds the network <paramref name="options"/> describe, with random weights or the published ones they name.
+    /// </summary>
+    /// <param name="options">The network; copied, so later changes have no effect.</param>
+    /// <param name="lossFunction">The training loss. Null uses the mean squared error.</param>
+    /// <param name="seed">Seed of the random numbers. Null uses the options' seed.</param>
+    /// <exception cref="ArgumentException">The options do not describe a network.</exception>
+    public MMDiTXNoisePredictor(MMDiTOptions options, ILossFunction<T>? lossFunction = null, int? seed = null)
+        : base(options, lossFunction, seed)
     {
-        MMDiTXVariant.Medium => 2048,
-        MMDiTXVariant.LargeTurbo => 2560,
-        _ => 2560
-    };
+    }
 
-    private static int GetNumLayers(MMDiTXVariant variant) => variant switch
-    {
-        MMDiTXVariant.Medium => 24,
-        _ => 38
-    };
-
-    private static int GetNumHeads(MMDiTXVariant variant) => variant switch
-    {
-        MMDiTXVariant.Medium => 16,
-        _ => 20
-    };
+    // 0 keeps the variant's value.
+    private static int? Override(int value) => value > 0 ? value : null;
 }

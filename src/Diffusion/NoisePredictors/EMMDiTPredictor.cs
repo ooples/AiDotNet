@@ -78,13 +78,18 @@ public class EMMDiTPredictor<T> : MMDiTNoisePredictor<T>
         int numLayersOverride = 0,
         int numHeadsOverride = 0)
         : base(
-            inputChannels: inputChannels,
-            hiddenSize: ResolveOverride(hiddenSizeOverride, EMMDIT_HIDDEN_SIZE, nameof(hiddenSizeOverride)),
-            numJointLayers: ResolveOverride(numLayersOverride, EMMDIT_NUM_LAYERS, nameof(numLayersOverride)),
-            numSingleLayers: 0,
-            numHeads: ResolveOverride(numHeadsOverride, EMMDIT_NUM_HEADS, nameof(numHeadsOverride)),
-            contextDim: contextDim,
-            seed: seed)
+            new MMDiTOptions
+            {
+                InputChannels = inputChannels,
+                NumLayers = ResolveOverride(numLayersOverride, EMMDIT_NUM_LAYERS, nameof(numLayersOverride)),
+                NumHeads = ResolveOverride(numHeadsOverride, EMMDIT_NUM_HEADS, nameof(numHeadsOverride)),
+                HeadDimension = MMDiTOptions.HeadWidth(ResolveOverride(hiddenSizeOverride, EMMDIT_HIDDEN_SIZE, nameof(hiddenSizeOverride)), numHeadsOverride > 0 ? numHeadsOverride : EMMDIT_NUM_HEADS),
+                PatchSize = 2,
+                ContextDimension = contextDim,
+                PooledTextDimension = 0,
+                SampleSize = 64 * 2,
+            },
+            numSingleLayers: 0, lossFunction: null, seed: seed)
     {
         _emmInputChannels = inputChannels;
         _emmContextDim = contextDim;

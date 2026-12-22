@@ -1,3 +1,5 @@
+using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.Diffusion.NoisePredictors;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -40,8 +42,14 @@ public abstract class NoisePredictorTestBase
         return t;
     }
 
-    private static Tensor<double>? Condition(INoisePredictor<double> predictor, int seed) =>
-        predictor.SupportsCrossAttention ? Random(new[] { 1, 4, predictor.ContextDimension }, seed) : null;
+    private static Tensor<double>? Condition(INoisePredictor<double> predictor, int seed)
+    {
+        if (!predictor.SupportsCrossAttention) return null;
+        var condition = Random(new[] { 1, 4, predictor.ContextDimension }, seed);
+        if (predictor is MMDiTNoisePredictor<double> { PooledTextDimension: > 0 } transformer)
+            PooledText<double>.Attach(condition, Random(new[] { 1, transformer.PooledTextDimension }, seed + 100));
+        return condition;
+    }
 
     private static void RandomizeParameters(INoisePredictor<double> predictor)
     {

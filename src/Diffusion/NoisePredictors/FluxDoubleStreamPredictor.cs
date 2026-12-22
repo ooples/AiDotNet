@@ -119,14 +119,18 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
         FluxPredictorVariant variant = FluxPredictorVariant.Dev,
         int? seed = null)
         : base(
-            inputChannels: inputChannels,
-            hiddenSize: hiddenSize,
-            numJointLayers: numJointLayers,
-            numSingleLayers: numSingleLayers,
-            numHeads: numHeads,
-            patchSize: patchSize,
-            contextDim: contextDim,
-            seed: seed)
+            new MMDiTOptions
+            {
+                InputChannels = inputChannels,
+                NumLayers = numJointLayers,
+                NumHeads = numHeads,
+                HeadDimension = MMDiTOptions.HeadWidth(hiddenSize, numHeads),
+                PatchSize = patchSize,
+                ContextDimension = contextDim,
+                PooledTextDimension = 0,
+                SampleSize = 64 * patchSize,
+            },
+            numSingleLayers: numSingleLayers, lossFunction: null, seed: seed)
     {
         _variant = variant;
         _fluxInputChannels = inputChannels;

@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
@@ -6,7 +7,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 
 /// <summary>
 /// Options for <see cref="StableDiffusion3Model{T}"/> and <see cref="StableDiffusion35Model{T}"/>: the shared diffusion
-/// options plus which text encoders are used.
+/// options plus the transformer and which text encoders are used.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
@@ -46,6 +47,7 @@ public class StableDiffusion3Options<T> : DiffusionModelOptions<T>
         UseClipG = options.UseClipG;
         UseT5 = options.UseT5;
         T5SequenceLength = options.T5SequenceLength;
+        Transformer = options.Transformer is { } transformer ? new MMDiTOptions(transformer) : null;
     }
 
     /// <summary>Whether the first text encoder, CLIP ViT-L/14, is used. Default: true.</summary>
@@ -73,6 +75,13 @@ public class StableDiffusion3Options<T> : DiffusionModelOptions<T>
             ? value
             : throw new ArgumentOutOfRangeException(nameof(value), value, "The T5 sequence length must be positive.");
     }
+
+    /// <summary>
+    /// The transformer to build. Null, the default, is the published network of the model's variant. The sizes in the shared
+    /// predictor options, where set, apply on top.
+    /// </summary>
+    /// <remarks>It has no effect on a predictor passed to the model's constructor.</remarks>
+    public MMDiTOptions? Transformer { get; set; }
 
     /// <summary>The conditioner a model uses: a <see cref="Conditioning.TripleTextConditioner{T}"/> with these settings applied.</summary>
     internal AiDotNet.Interfaces.IConditioningModule<T>? Apply(AiDotNet.Interfaces.IConditioningModule<T>? conditioner) =>

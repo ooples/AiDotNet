@@ -151,8 +151,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.Control.ControlNetPlusPlusModel"] = 1304453947L,
         // diffusers 0.43 from_config: UNet2DConditionModel and AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 configs (859,520,964 + 83,653,863) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
         ["AiDotNet.Diffusion.Control.ControlNetQRModel"] = 1304453947L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 5640456723L,
+        // Stable Diffusion 3 Medium's 2,112,149,011 (see StableDiffusion3Model) + a ControlNet of 12 copied blocks (1,062,855,168), computed from diffusers' SD3ControlNetModel layout; no published checkpoint was compared.
+        ["AiDotNet.Diffusion.Control.ControlNetSD3Model"] = 3175004179L,
         // diffusers 0.43 from_config: SD1.5 UNet2DConditionModel and AutoencoderKL (as above, 943,174,827) + ControlNetModel from the lllyasviel/sd-controlnet-canny config (361,279,120).
         ["AiDotNet.Diffusion.Control.ControlNetTileModel"] = 1304453947L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + ControlNetUnionModel from the xinsir/controlnet-union-sdxl-1.0 config (1,255,958,800) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
@@ -229,10 +229,10 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.FastGeneration.SANASprintModel"] = 1876453795L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.SCottModel"] = 943174827L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.FastGeneration.SD3FlashModel"] = 3747594771L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.FastGeneration.SD3TurboModel"] = 3747594771L,
+        // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
+        ["AiDotNet.Diffusion.FastGeneration.SD3FlashModel"] = 2112149011L,
+        // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
+        ["AiDotNet.Diffusion.FastGeneration.SD3TurboModel"] = 2112149011L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.SDTurboModel"] = 949564587L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
@@ -299,8 +299,8 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 943189227L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 3747594771L,
+        // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
+        ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 2112149011L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.SDEditModel"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the diffusers/stable-diffusion-xl-1.0-inpainting-0.1 unet config (2,567,478,084) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
@@ -385,7 +385,7 @@ internal static class DiffusionModelCatalog
         // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
         ["AiDotNet.Diffusion.TextToImage.Flux2Model"] = 12000963091L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 9109551635L,
+        ["AiDotNet.Diffusion.TextToImage.HiDreamModel"] = 8129548307L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.HunyuanDiTModel"] = 1836184439L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -407,7 +407,7 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.MeissonicModel"] = 545538579L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.MidJourneyV7Model"] = 9109551635L,
+        ["AiDotNet.Diffusion.TextToImage.MidJourneyV7Model"] = 8129548307L,
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.TextToImage.OmniGenModel"] = 2933107959L,
         // Unverified: the default build's count; no reference config has been checked for this model.
@@ -419,11 +419,11 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.PlaygroundV25Model"] = 2651117547L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.PlaygroundV3Model"] = 9109551635L,
+        ["AiDotNet.Diffusion.TextToImage.PlaygroundV3Model"] = 8129548307L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.RAPHAELModel"] = 949564587L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.TextToImage.RecraftV3Model"] = 3747594771L,
+        ["AiDotNet.Diffusion.TextToImage.RecraftV3Model"] = 2321484435L,
         ["AiDotNet.Diffusion.TextToImage.SANAModel"] = 482477091L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.SDXLModel"] = 2651117547L,
@@ -433,10 +433,10 @@ internal static class DiffusionModelCatalog
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion15Model"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the sd2-community/stable-diffusion-2-1 unet config (865,910,724) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.TextToImage.StableDiffusion2Model"] = 949564587L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion35Model"] = 3747594771L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.TextToImage.StableDiffusion3Model"] = 2146669075L,
+        // The transformer has the 2,243,171,520 parameters of adamo1139/stable-diffusion-3.5-medium-ungated without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion35Model"] = 2326992531L,
+        // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
+        ["AiDotNet.Diffusion.TextToImage.StableDiffusion3Model"] = 2112149011L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ThreeD.DreamGaussianModel"] = 943174827L,
         // Unverified: the default build's count. SDXL base's U-Net layout (transformer_layers_per_block [1, 2, 10], add-embedding 2816) with 1024-wide cross-attention, + the SDXL VAE; no reference config has been checked.

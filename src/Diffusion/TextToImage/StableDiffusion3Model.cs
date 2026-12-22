@@ -38,8 +38,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// - 16 latent channels (vs 4 in SD 1.5/SDXL)
 /// - Rectified flow (linear noise schedule, v-prediction)
 /// - SD3 Medium: 2B MMDiT parameters, 24 layers
-/// - SD3.5 Large: 8B MMDiT parameters, 38 layers
-/// - SD3.5 Large Turbo: 8B distilled for 4-step generation
+/// - Stable Diffusion 3.5 has its own model, <see cref="StableDiffusion35Model{T}"/>
 ///
 /// Advantages:
 /// - Superior text rendering in generated images
@@ -61,7 +60,6 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// - Combined pooled embedding: 2048-dim (768 + 1280)
 /// - Context dimension: 4096 (T5 embeddings for cross-attention)
 /// - SD3 Medium: 2B params, hidden 1536, 24 layers, 24 heads
-/// - SD3.5 Large: 8B params, hidden 2432, 38 layers, 38 heads
 /// - VAE: 16 latent channels, scale factor 1.5305, shift 0.0609
 /// - Training: Rectified flow matching with linear schedule
 /// - Resolution: 1024x1024 (native)
@@ -74,8 +72,12 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// // Create SD3 Medium with defaults
 /// var sd3 = new StableDiffusion3Model&lt;float&gt;();
 ///
-/// // Create SD3.5 Large
-/// var sd35 = new StableDiffusion3Model&lt;float&gt;(variant: SD3Variant.Large);
+/// // Load the published transformer
+/// var options = new StableDiffusion3Options&lt;float&gt;
+/// {
+///     Transformer = new MMDiTOptions { Pretrained = PretrainedSource.HuggingFace("stabilityai/stable-diffusion-3-medium-diffusers/transformer") }
+/// };
+/// var trained = new StableDiffusion3Model&lt;float&gt;(options: options);
 ///
 /// // Generate an image
 /// var image = sd3.GenerateFromText(
@@ -167,7 +169,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
     /// <param name="mmdit">Custom MMDiT noise predictor.</param>
     /// <param name="vae">Custom 16-channel VAE.</param>
     /// <param name="conditioner">Triple text encoder conditioning module.</param>
-    /// <param name="variant">Model variant: Medium, Large, or LargeTurbo (default: Medium).</param>
+    /// <param name="variant">Model variant (default: Medium).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public StableDiffusion3Model(
         NeuralNetworkArchitecture<T>? architecture = null,
@@ -207,23 +209,9 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
         StandardVAE<T>? vae,
         int? seed)
     {
-        // Select architecture based on variant
-        var (hiddenSize, numLayers, numHeads) = _variant switch
-        {
-            SD3Variant.Large or SD3Variant.LargeTurbo => (2432, 38, 38),
-            _ => (1536, 24, 24)  // SD3 Medium
-        };
-
-        // MMDiT with joint text-image attention
+        var transformer = ((StableDiffusion3Options<T>)DiffusionOptions).Transformer ?? new MMDiTOptions();
         _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
-            inputChannels: SD3_LATENT_CHANNELS,
-            hiddenSize: PredictorSize.HiddenSize ?? hiddenSize,
-            numJointLayers: PredictorSize.NumLayers ?? numLayers,
-            numHeads: PredictorSize.NumHeads ?? numHeads,
-            patchSize: 2,
-            contextDim: SD3_CONTEXT_DIM,
-            seed: seed,
-            numSingleLayers: PredictorSize.NumSingleLayers ?? 0);
+            transformer.With(PredictorSize), PredictorSize.NumSingleLayers ?? 0, lossFunction: null, seed);
 
         // 16-channel VAE with different scale factor than SD 1.5/SDXL
         _vae = vae ?? new StandardVAE<T>(
@@ -301,13 +289,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var variantName = _variant switch
-        {
-            SD3Variant.Medium => "3-Medium",
-            SD3Variant.Large => "3.5-Large",
-            SD3Variant.LargeTurbo => "3.5-Large-Turbo",
-            _ => _variant.ToString()
-        };
+        string variantName = $"3-{_variant}";
         var metadata = new ModelMetadata<T>
         {
             Name = $"Stable Diffusion {variantName}",

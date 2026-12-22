@@ -1,4 +1,5 @@
 using System.Reflection;
+using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
@@ -18,9 +19,9 @@ public sealed class MmditReplayTests : IDisposable
     public void Dispose() => AiDotNetEngine.Current = _prior;
 
     [Fact]
-    public void Patch_layout_and_inverse_preserve_batch_channel_and_non_square_pixel_order()
+    public void Patch_layouts_keep_batch_channel_and_non_square_pixel_order()
     {
-        using var fixture = new Fixture(channels: 2, height: 4, width: 6, hidden: 8, joint: 0, single: 0);
+        using var fixture = new Fixture(channels: 2, height: 4, width: 6, hidden: 8, single: 0);
         var dense = (DenseLayer<double>)fixture.Layers["patch"];
         var parameters = new double[checked((int)dense.ParameterCount)];
         for (int i = 0; i < 8; i++) parameters[i * 8 + i] = 1;
@@ -30,14 +31,24 @@ public sealed class MmditReplayTests : IDisposable
         var patches = InvokeTensor(fixture.Model, "PatchifyAndEmbed", image);
         var expected = PatchRows(pixels, 2, 2, 4, 6, 2).SelectMany(row => row).ToArray();
         Check(expected, patches.ToArray(), 1e-12);
-        Check(pixels, InvokeTensor(fixture.Model, "Unpatchify", patches, 4, 6).ToArray(), 1e-12);
+        // A predicted patch holds each pixel's channels together, unlike an embedded one: [y, x, channel].
+        double[] ChannelsLast(double[] rows)
+        {
+            var result = new double[rows.Length];
+            for (int start = 0; start < rows.Length; start += 8)
+            for (int c = 0; c < 2; c++)
+            for (int p = 0; p < 4; p++) result[start + p * 2 + c] = rows[start + c * 4 + p];
+            return result;
+        }
+        var predicted = new Tensor<double>(ChannelsLast(expected), patches.Shape.ToArray());
+        Check(pixels, InvokeTensor(fixture.Model, "Unpatchify", predicted, 4, 6).ToArray(), 1e-12);
 
         using var tape = new GradientTape<double>();
-        var output = InvokeTensor(fixture.Model, "Unpatchify",
-            InvokeTensor(fixture.Model, "PatchifyAndEmbed", image), 4, 6);
+        var output = InvokeTensor(fixture.Model, "Unpatchify", predicted, 4, 6);
         var weights = new Tensor<double>(pixels.Select(v => 0.01 * v).ToArray(), [2, 2, 4, 6]);
         var loss = AiDotNetEngine.Current.ReduceSum(AiDotNetEngine.Current.TensorMultiply(output, weights), null);
-        Check(weights.ToArray(), tape.ComputeGradients(loss, new[] { image })[image].ToArray(), 1e-11);
+        Check(ChannelsLast(PatchRows(weights.ToArray(), 2, 2, 4, 6, 2).SelectMany(row => row).ToArray()),
+            tape.ComputeGradients(loss, new[] { predicted })[predicted].ToArray(), 1e-11);
     }
 
     [Theory]
@@ -83,13 +94,15 @@ public sealed class MmditReplayTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void Compiled_objective_rebinds_three_batches_and_preserves_frozen_parameters(bool conditioned, bool checkpoint)
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 1)]
+    [InlineData(false, true, 1)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, false, 0)]
+    public void Compiled_objective_rebinds_three_batches_and_preserves_frozen_parameters(
+        bool conditioned, bool checkpoint, int singleLayers)
     {
-        using var fixture = new Fixture();
+        using var fixture = new Fixture(single: singleLayers);
         fixture.Model.ActivationCheckpointingEnabled = checkpoint;
         var frozen = fixture.LayerParameters("joint.TextQProj").ToArray();
         var frozenValues = frozen.Select(t => t.ToArray()).ToArray();
@@ -185,7 +198,7 @@ public sealed class MmditReplayTests : IDisposable
         var gate = new Tensor<double>([2, 1, 4]);
         var weights = new Tensor<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 * i)).ToArray(), [2, 3, 4]);
         using var tape = new GradientTape<double>();
-        var output = InvokeTensor(fixture.Model, "AddWithGate", input, residual, gate);
+        var output = new DiffusionTransformerMath<double>(4, 2).AddGated(input, residual, gate);
         Assert.Equal(input.ToArray(), output.ToArray());
         var loss = AiDotNetEngine.Current.ReduceSum(AiDotNetEngine.Current.TensorMultiply(output, weights), null);
         var gradients = tape.ComputeGradients(loss, new[] { input, residual, gate });
@@ -234,8 +247,8 @@ public sealed class MmditReplayTests : IDisposable
                 mlpRatio: 1, seed: 42);
             Forward(Image(0), Times(0), Context(0)).ToArray(); // Resolve lazy weights before recording or selecting leaves.
             foreach (var pair in new[] { ("patch", "_patchEmbed"), ("time1", "_timeEmbed1"), ("time2", "_timeEmbed2"),
-                ("context", "_contextProj"), ("finalNorm", "_finalNorm"), ("finalMod", "_adalnModulation"), ("output", "_outputProj") })
-                Layers.Add(pair.Item1, Field<object>(Model, pair.Item2));
+                ("context", "_contextProj"), ("pooled1", "_pooledEmbed1"), ("pooled2", "_pooledEmbed2"), ("finalMod", "_adalnModulation"), ("output", "_outputProj") })
+                if (FieldOrNull(Model, pair.Item2) is { } layer) Layers.Add(pair.Item1, layer);
             var joints = Field<List<MMDiTNoisePredictor<double>.MMDiTBlock>>(Model, "_jointBlocks");
             var singles = Field<List<MMDiTNoisePredictor<double>.MMDiTSingleBlock>>(Model, "_singleBlocks");
             if (joints.Count > 0) AddBlock("joint", joints[0]);
@@ -258,7 +271,8 @@ public sealed class MmditReplayTests : IDisposable
         }
         private void AddBlock(string prefix, object block)
         {
-            foreach (var property in block.GetType().GetProperties()) Layers.Add(prefix + "." + property.Name, property.GetValue(block)!);
+            foreach (var property in block.GetType().GetProperties())
+                if (property.GetValue(block) is { } layer) Layers.Add(prefix + "." + property.Name, layer);
         }
         internal IEnumerable<Tensor<double>> LayerParameters(string name)
         {
@@ -272,8 +286,14 @@ public sealed class MmditReplayTests : IDisposable
             Enumerable.Range(0, 2 * Channels * Height * Width).Select(i => Math.Sin(0.41 * i + 0.31 * step)).ToArray(),
             [2, Channels, Height, Width]);
         internal Tensor<double> Times(int step) => new(new[] { 0.7 + 0.2 * step, 2.1 - 0.15 * step }, [2]);
-        internal Tensor<double> Context(int step) => new(
-            Enumerable.Range(0, 12).Select(i => 0.5 * Math.Cos(0.37 * i - 0.23 * step)).ToArray(), [2, 2, 3]);
+        internal double[] Pooled { get; } = Enumerable.Range(0, 2 * 2048).Select(i => 0.02 * Math.Cos(0.83 * i)).ToArray();
+        internal Tensor<double> Context(int step)
+        {
+            var context = new Tensor<double>(
+                Enumerable.Range(0, 12).Select(i => 0.5 * Math.Cos(0.37 * i - 0.23 * step)).ToArray(), [2, 2, 3]);
+            if (Model.PooledTextDimension > 0) PooledText<double>.Attach(context, new Tensor<double>(Pooled, [2, 2048]));
+            return context;
+        }
         internal Tensor<double> Weights() => new(
             Enumerable.Range(0, 2 * Channels * Height * Width).Select(i => Math.Cos(0.29 * i)).ToArray(),
             [2, Channels, Height, Width]);
@@ -303,16 +323,16 @@ public sealed class MmditReplayTests : IDisposable
                     ? 0.5 * value * (1 + Math.Tanh(Math.Sqrt(2 / Math.PI) * (value + 0.044715 * value * value * value))) : value;
             }).ToArray()).ToArray();
         }
-        double[][] Normalize(double[][] rows, string name)
+        double[][] Normalize(double[][] rows, string? name = null)
         {
-            var layer = (LayerNormalizationLayer<double>)f.Layers[name];
-            var gamma = state[layer.GetGammaTensor()];
-            var beta = state[layer.GetBetaTensor()];
-            double epsilon = layer.GetEpsilon();
+            var layer = name is null ? null : (LayerNormalizationLayer<double>)f.Layers[name];
+            var gamma = layer is null ? null : state[layer.GetGammaTensor()];
+            var beta = layer is null ? null : state[layer.GetBetaTensor()];
+            double epsilon = layer?.GetEpsilon() ?? 1e-6;
             return rows.Select(row =>
             {
                 double mean = row.Average(), variance = row.Sum(x => (x - mean) * (x - mean)) / row.Length;
-                return row.Select((x, h) => (x - mean) / Math.Sqrt(variance + epsilon) * gamma[h] + beta[h]).ToArray();
+                return row.Select((x, h) => (x - mean) / Math.Sqrt(variance + epsilon) * (gamma?[h] ?? 1) + (beta?[h] ?? 0)).ToArray();
             }).ToArray();
         }
         double[][] Modulate(double[][] rows, double[][] modulation, int tokens, int shiftOffset, int scaleOffset) =>
@@ -342,19 +362,30 @@ public sealed class MmditReplayTests : IDisposable
             }
             return result;
         }
-        int half = f.Model.TimeEmbeddingDim / 2;
+        const int half = 128;
         var rawTime = times.Select(t => Enumerable.Range(0, half).Select(i =>
-            Math.Sin(t * Math.Exp(-i * Math.Log(10000) / (half - 1)))).Concat(Enumerable.Range(0, half).Select(i =>
-            Math.Cos(t * Math.Exp(-i * Math.Log(10000) / (half - 1))))).ToArray()).ToArray();
-        var time = Linear(Linear(rawTime, "time1", 1), "time2", 1);
+            Math.Cos(t * Math.Exp(-i * Math.Log(10000) / half))).Concat(Enumerable.Range(0, half).Select(i =>
+            Math.Sin(t * Math.Exp(-i * Math.Log(10000) / half)))).ToArray()).ToArray();
+        var time = Linear(Linear(rawTime, "time1", 1), "time2");
+        if (f.Layers.ContainsKey("pooled1"))
+        {
+            var pooled = Linear(Linear(Enumerable.Range(0, batch).Select(b => context is null
+                ? new double[2048] : f.Pooled.Skip(b * 2048).Take(2048).ToArray()).ToArray(), "pooled1", 1), "pooled2");
+            time = time.Select((row, b) => row.Select((x, h) => x + pooled[b][h]).ToArray()).ToArray();
+        }
+        time = time.Select(row => row.Select(x => x / (1 + Math.Exp(-x))).ToArray()).ToArray();
         var imageRows = Linear(PatchRows(image, batch, f.Channels, f.Height, f.Width, f.Patch), "patch");
+        // Positions: the centre of a 192 x 192 table for 64 x 64 patches, half the channels the column's and half the row's.
+        int patchColumns = f.Width / f.Patch, patchRows = f.Height / f.Patch, quarter = hidden / 4;
         for (int b = 0; b < batch; b++)
         for (int n = 0; n < imageCount; n++)
-        for (int h = 0; h < hidden; h += 2)
+        for (int axis = 0; axis < 2; axis++)
+        for (int i = 0; i < quarter; i++)
         {
-            double angle = n * Math.Pow(10000, -(double)h / hidden);
-            imageRows[b * imageCount + n][h] += Math.Sin(angle);
-            imageRows[b * imageCount + n][h + 1] += Math.Cos(angle);
+            int place = axis == 0 ? (192 - patchColumns) / 2 + n % patchColumns : (192 - patchRows) / 2 + n / patchColumns;
+            double angle = (place - 64) / 4.0 * Math.Pow(10000, -(double)i / quarter);
+            imageRows[b * imageCount + n][(2 * axis) * quarter + i] += Math.Sin(angle);
+            imageRows[b * imageCount + n][(2 * axis + 1) * quarter + i] += Math.Cos(angle);
         }
         var textRows = Linear(Enumerable.Range(0, batch * textCount).Select(i => context is null
             ? new double[3] : context.Skip(i * 3).Take(3).ToArray()).ToArray(), "context");
@@ -362,18 +393,23 @@ public sealed class MmditReplayTests : IDisposable
         {
             var im = Linear(time, "joint.ImageAdaLN");
             var tm = Linear(time, "joint.TextAdaLN");
-            var ni = Modulate(Normalize(imageRows, "joint.ImageNorm1"), im, imageCount, 0, hidden);
-            var nt = Modulate(Normalize(textRows, "joint.TextNorm1"), tm, textCount, 0, hidden);
+            var ni = Modulate(Normalize(imageRows), im, imageCount, 0, hidden);
+            // The last joint block without single-stream blocks after it updates the image only: text scale, then shift.
+            bool updatesText = f.Layers.ContainsKey("joint.TextOutProj");
+            var nt = Modulate(Normalize(textRows), tm, textCount, updatesText ? 0 : hidden, updatesText ? hidden : 0);
             var keys = Concat(Linear(nt, "joint.TextKProj"), textCount, Linear(ni, "joint.ImageKProj"), imageCount);
             var values = Concat(Linear(nt, "joint.TextVProj"), textCount, Linear(ni, "joint.ImageVProj"), imageCount);
             var ai = Attention(Linear(ni, "joint.ImageQProj"), keys, values, imageCount, imageCount + textCount);
-            var at = Attention(Linear(nt, "joint.TextQProj"), keys, values, textCount, imageCount + textCount);
+            var at = !updatesText ? Array.Empty<double[]>() : Attention(Linear(nt, "joint.TextQProj"), keys, values, textCount, imageCount + textCount);
             imageRows = Residual(imageRows, Linear(ai, "joint.ImageOutProj"), im, imageCount, 2 * hidden);
-            textRows = Residual(textRows, Linear(at, "joint.TextOutProj"), tm, textCount, 2 * hidden);
-            ni = Modulate(Normalize(imageRows, "joint.ImageNorm2"), im, imageCount, 3 * hidden, 4 * hidden);
-            nt = Modulate(Normalize(textRows, "joint.TextNorm2"), tm, textCount, 3 * hidden, 4 * hidden);
+            if (updatesText) textRows = Residual(textRows, Linear(at, "joint.TextOutProj"), tm, textCount, 2 * hidden);
+            ni = Modulate(Normalize(imageRows), im, imageCount, 3 * hidden, 4 * hidden);
             imageRows = Residual(imageRows, Linear(Linear(ni, "joint.ImageMLP1", 2), "joint.ImageMLP2"), im, imageCount, 5 * hidden);
-            textRows = Residual(textRows, Linear(Linear(nt, "joint.TextMLP1", 2), "joint.TextMLP2"), tm, textCount, 5 * hidden);
+            if (updatesText)
+            {
+                nt = Modulate(Normalize(textRows), tm, textCount, 3 * hidden, 4 * hidden);
+                textRows = Residual(textRows, Linear(Linear(nt, "joint.TextMLP1", 2), "joint.TextMLP2"), tm, textCount, 5 * hidden);
+            }
         }
         if (f.Layers.ContainsKey("single.AdaLN"))
         {
@@ -389,16 +425,15 @@ public sealed class MmditReplayTests : IDisposable
             imageRows = Enumerable.Range(0, batch).SelectMany(b => combined.Skip(b * count + textCount).Take(imageCount)).ToArray();
         }
         var finalMod = Linear(time, "finalMod");
-        var outputRows = Linear(Modulate(Normalize(imageRows, "finalNorm"), finalMod, imageCount, 0, hidden), "output");
+        var outputRows = Linear(Modulate(Normalize(imageRows), finalMod, imageCount, hidden, 0), "output");
         var output = new double[image.Length];
-        int patchColumns = f.Width / f.Patch;
         for (int b = 0; b < batch; b++)
         for (int n = 0; n < imageCount; n++)
         for (int c = 0; c < f.Channels; c++)
         for (int py = 0; py < f.Patch; py++)
         for (int px = 0; px < f.Patch; px++)
             output[((b * f.Channels + c) * f.Height + n / patchColumns * f.Patch + py) * f.Width + n % patchColumns * f.Patch + px] =
-                outputRows[b * imageCount + n][(c * f.Patch + py) * f.Patch + px];
+                outputRows[b * imageCount + n][(py * f.Patch + px) * f.Channels + c];
         return output;
     }
 
@@ -433,6 +468,10 @@ public sealed class MmditReplayTests : IDisposable
         }
     }
     private static Tensor<double> DenseWeights(object layer) => Field<Tensor<double>>(layer, "_weights");
+    private static object? FieldOrNull(object instance, string name) =>
+        (instance.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingFieldException(instance.GetType().Name, name)).GetValue(instance);
+
     private static T Field<T>(object instance, string name) =>
         (T)instance.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(instance)!;
     // Optional parameters the call leaves out are passed as Type.Missing, so they take their defaults.
