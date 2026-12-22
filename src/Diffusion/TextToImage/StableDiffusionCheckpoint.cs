@@ -97,7 +97,7 @@ internal sealed class StableDiffusionCheckpoint
             "DownBlock2D" => false,
             _ => throw Unsupported(config, "down_block_types"),
         }).ToArray();
-        if (!up.Reverse().SequenceEqual(attends.Select(attention => attention ? "CrossAttnUpBlock2D" : "UpBlock2D")))
+        if (!Enumerable.Reverse(up).SequenceEqual(attends.Select(attention => attention ? "CrossAttnUpBlock2D" : "UpBlock2D")))
             throw Unsupported(config, "up_block_types");
         Require(config, "mid_block_type", "UNetMidBlock2DCrossAttn");
         Require(config, "flip_sin_to_cos", true);
