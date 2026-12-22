@@ -79,9 +79,9 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </summary>
     /// <param name="options">The configuration options for STL decomposition. If null, default options are used.</param>
     public STLDecomposition(STLDecompositionOptions<T>? options = null)
-        : base(options ?? new STLDecompositionOptions<T>())
+        : base(options ??= new STLDecompositionOptions<T>())
     {
-        _stlOptions = options ?? new STLDecompositionOptions<T>();
+        _stlOptions = options;
         _trend = Vector<T>.Empty();
         _seasonal = Vector<T>.Empty();
         _residual = Vector<T>.Empty();

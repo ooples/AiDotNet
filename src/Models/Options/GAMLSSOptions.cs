@@ -26,7 +26,7 @@ namespace AiDotNet.Models.Options;
 /// - You want probabilistic predictions with feature-dependent confidence intervals
 /// </para>
 /// </remarks>
-public class GAMLSSOptions
+public class GAMLSSOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of outer iterations for fitting all parameters.
@@ -92,11 +92,6 @@ public class GAMLSSOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double RegularizationStrength { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 }
 
 /// <summary>

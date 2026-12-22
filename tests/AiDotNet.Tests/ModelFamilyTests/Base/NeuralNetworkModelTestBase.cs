@@ -1240,6 +1240,24 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         || network is AiDotNet.Interfaces.IDetectionBackbone<T>
         || network is AiDotNet.Interfaces.ISyntheticTabularGenerator<T>;
 
+    /// <summary>
+    /// <c>GetOptions()</c> must hand back the options object the model reads, not another one its base class made.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task GetOptions_ReturnsTheOptionsTheModelUses()
+    {
+        await Task.Yield();
+        var model = CreateNetwork();
+        try
+        {
+            ReportedOptions.AssertOwn(model);
+        }
+        finally
+        {
+            (model as System.IDisposable)?.Dispose();
+        }
+    }
+
     // =====================================================
     // GENERATED INPUT-CONTRACT GATES
     // Every model-family fixture inherits these. Model authors do not create probe values or copy

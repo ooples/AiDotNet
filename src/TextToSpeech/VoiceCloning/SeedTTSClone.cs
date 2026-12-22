@@ -47,9 +47,9 @@ public partial class SeedTTSClone<T> : SeedTTS<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         SeedTTSCloneOptions? options = null)
-        : base(architecture, modelPath, options ?? new SeedTTSCloneOptions())
+        : base(architecture, modelPath, options ??= new SeedTTSCloneOptions())
     {
-        _cloneOptions = options ?? new SeedTTSCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <summary>Creates the facade over the native Seed-TTS pipeline.</summary>
@@ -57,9 +57,9 @@ public partial class SeedTTSClone<T> : SeedTTS<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         SeedTTSCloneOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? new SeedTTSCloneOptions(), optimizer)
+        : base(architecture, options ??= new SeedTTSCloneOptions(), optimizer)
     {
-        _cloneOptions = options ?? new SeedTTSCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <inheritdoc />

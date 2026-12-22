@@ -116,9 +116,9 @@ public partial class GammaRegression<T> : RegressionBase<T>
     /// </para>
     /// </remarks>
     public GammaRegression(GammaRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new GammaRegressionOptions<T>(), regularization)
     {
-        _options = options ?? new GammaRegressionOptions<T>();
+        _options = options;
         _dispersion = NumOps.FromDouble(_options.InitialDispersion);
     }
 

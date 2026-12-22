@@ -25,7 +25,7 @@ namespace AiDotNet.Models.Options;
 /// - Handles skewed proportions well
 /// </para>
 /// </remarks>
-public class BetaRegressionOptions
+public class BetaRegressionOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -83,11 +83,6 @@ public class BetaRegressionOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double RegularizationStrength { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// When true, target values of exactly 0 or 1 are compressed into the open interval (0,1) using the

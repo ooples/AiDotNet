@@ -36,7 +36,7 @@ namespace AiDotNet.Models.Options;
 /// Statistical Applications in Genetics and Molecular Biology.
 /// </para>
 /// </remarks>
-public class SuperLearnerOptions
+public class SuperLearnerOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of cross-validation folds for generating meta-features.
@@ -94,11 +94,6 @@ public class SuperLearnerOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double MetaLearnerRegularization { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to retrain base models on full data after cross-validation.

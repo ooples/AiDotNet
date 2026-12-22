@@ -53,9 +53,9 @@ public partial class CosyVoiceClone<T> : CosyVoice<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         CosyVoiceCloneOptions? options = null)
-        : base(architecture, modelPath, options ?? new CosyVoiceCloneOptions())
+        : base(architecture, modelPath, options ??= new CosyVoiceCloneOptions())
     {
-        _cloneOptions = options ?? new CosyVoiceCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <summary>Creates the facade with CosyVoice's native paper architecture.</summary>
@@ -63,9 +63,9 @@ public partial class CosyVoiceClone<T> : CosyVoice<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         CosyVoiceCloneOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? new CosyVoiceCloneOptions(), optimizer)
+        : base(architecture, options ??= new CosyVoiceCloneOptions(), optimizer)
     {
-        _cloneOptions = options ?? new CosyVoiceCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <inheritdoc />

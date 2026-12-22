@@ -150,9 +150,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     /// </summary>
     /// <param name="options">Configuration options for ROCKET.</param>
     public RocketClassifier(RocketOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new RocketOptions<T>())
     {
-        _rocketOptions = options ?? new RocketOptions<T>();
+        _rocketOptions = options;
         _kernels = new List<RocketKernel>(_rocketOptions.NumKernels);
         // RandomSeed, else the inherited ModelOptions.Seed every other classifier honors.
         int? seed = _rocketOptions.RandomSeed ?? _rocketOptions.Seed;

@@ -233,6 +233,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new MedGANOptions<T>()).MaxGradNorm)
     {
         _options = options;
+        base.Options = _options;
 
         Guard.Positive(_options.EmbeddingDimension, nameof(_options.EmbeddingDimension));
         foreach (int width in _options.GeneratorDimensions)

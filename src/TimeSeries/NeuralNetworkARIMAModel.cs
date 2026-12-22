@@ -224,9 +224,9 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// Think of it as assembling and configuring your crystal ball before you start making predictions.
     /// </para>
     /// </remarks>
-    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ?? new())
+    public NeuralNetworkARIMAModel(NeuralNetworkARIMAOptions<T>? options = null) : base(options ??= new())
     {
-        _nnarimaOptions = options ?? new NeuralNetworkARIMAOptions<T>();
+        _nnarimaOptions = options;
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.AROrder));
         _maParameters = new Vector<T>(Math.Max(0, _nnarimaOptions.MAOrder));
