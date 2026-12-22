@@ -251,8 +251,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Classification.Ordinal.OrdinalRidgeRegression<T>",
             "global::AiDotNet.Classification.OrdinalRegression<T>",
             "global::AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>",
-            "global::AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>",
-            "global::AiDotNet.Classification.SVM.SupportVectorClassifier<T>",
             "global::AiDotNet.Classification.SemiSupervised.LabelPropagation<T>",
             "global::AiDotNet.Classification.SemiSupervised.LabelSpreading<T>",
             "global::AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>",

@@ -98,10 +98,8 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
     /// Initializes a new instance of the LinearSupportVectorClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for the Linear SVC.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public LinearSupportVectorClassifier(SVMOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public LinearSupportVectorClassifier(SVMOptions<T>? options = null)
+        : base(options)
     {
         _bias = NumOps.Zero;
         // Override kernel to Linear for this classifier

@@ -1,5 +1,8 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Options;
 
@@ -33,7 +36,7 @@ namespace AiDotNet.Models.Options;
 /// - You need a robust classifier
 /// </para>
 /// </remarks>
-public class SVMOptions<T> : ClassifierOptions<T>
+public class SVMOptions<T> : ClassifierOptions<T>, IClassWeightOptions
 {
     /// <summary>
     /// Gets or sets the regularization parameter C.
@@ -82,6 +85,21 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// </para>
     /// </remarks>
     public KernelType Kernel { get; set; } = KernelType.RBF;
+
+    /// <summary>
+    /// Gets or sets a kernel of your own, or null (the default) for <see cref="Kernel"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It replaces <see cref="Kernel"/> and must be symmetric. It is called from one thread at a time. A saved model does
+    /// not contain it, so set it in the options of the model that loads the file.
+    /// </para>
+    /// <para><b>For Beginners:</b> A kernel tells the model how alike two rows are. Write your own when you know what
+    /// makes two of your rows alike and the built-in choices do not capture it.
+    /// </para>
+    /// </remarks>
+    [JsonIgnore]
+    public IKernelFunction<T>? CustomKernel { get; set; }
 
     /// <summary>
     /// Gets or sets the kernel coefficient gamma.
@@ -145,12 +163,16 @@ public class SVMOptions<T> : ClassifierOptions<T>
     public double Tolerance { get; set; } = 0.001;
 
     /// <summary>
-    /// Gets or sets the maximum number of iterations.
+    /// Gets or sets the maximum number of solver steps for each two-class machine.
     /// </summary>
     /// <value>
-    /// The maximum iterations, or -1 for unlimited. Default is 1000.
+    /// The maximum number of steps, or -1 (the default) for no limit.
     /// </value>
-    public int MaxIterations { get; set; } = 1000;
+    /// <remarks>
+    /// A step changes two training rows, so a fit usually needs more steps than there are rows. When the limit is reached
+    /// the model works but is not the best one, and its <c>Converged</c> is false.
+    /// </remarks>
+    public int MaxIterations { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets whether to use shrinking heuristic.
@@ -180,16 +202,51 @@ public class SVMOptions<T> : ClassifierOptions<T>
     ///
     /// With Probability = true:
     /// - PredictProbabilities() returns actual probabilities (0.0 to 1.0)
-    /// - Training takes longer (needs calibration)
+    /// - Training takes longer (it repeats on parts of the data, see CalibrationFolds)
     ///
     /// With Probability = false:
-    /// - PredictProbabilities() returns estimates based on decision function
+    /// - PredictProbabilities() throws, because the model has no probabilities
     /// - Faster training
     ///
     /// Enable this if you need calibrated probability outputs.
     /// </para>
     /// </remarks>
     public bool Probability { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the number of cross-validation folds behind the probabilities.
+    /// </summary>
+    /// <value>At least 2. Default is 5, as in LIBSVM and scikit-learn.</value>
+    /// <remarks>
+    /// Only used with <see cref="Probability"/>. Every machine is trained once more per fold. The rows are dealt into the
+    /// folds at random; set <c>Seed</c> to repeat a result. The seed that was used is stored there.
+    /// </remarks>
+    public int CalibrationFolds { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets whether a tie between classes goes to the one with the largest decision value.
+    /// </summary>
+    /// <value>False (the default, as in scikit-learn) for the first of the tied classes.</value>
+    /// <remarks>
+    /// With more than two classes and one machine per pair, several classes can win equally many pairs. Has no effect with
+    /// two classes or <see cref="OneVsRest"/>, which always takes the largest decision value.
+    /// </remarks>
+    public bool BreakTies { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the classes are weighted.
+    /// </summary>
+    /// <value>Default is <see cref="Enums.ClassWeightMode.None"/>.</value>
+    /// <remarks>
+    /// The weight of its class multiplies the C of a row, so mistakes on a class with a large weight cost more.
+    /// <c>Balanced</c> gives a class the weight rows / (classes * rows of the class).
+    /// </remarks>
+    public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
+
+    /// <summary>
+    /// Gets or sets the weight per class label, for <see cref="Enums.ClassWeightMode.Custom"/>. Unlisted labels weigh 1.
+    /// </summary>
+    public Dictionary<double, double>? ClassWeights { get; set; }
 
     /// <summary>
     /// Gets or sets whether to use one-vs-rest or one-vs-one for multi-class.
@@ -226,4 +283,31 @@ public class SVMOptions<T> : ClassifierOptions<T>
     /// </value>
     [OptionBehaviourExempt("Bounds the kernel-row cache of the SMO solver only: every cache size gives the same multipliers, so a fit cannot show it.")]
     public double CacheSize { get; set; } = 200.0;
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (!(C > 0.0) || double.IsInfinity(C)) throw new InvalidOperationException($"C must be positive and finite, but is {C}.");
+        if (!Enum.IsDefined(typeof(KernelType), Kernel)) throw new InvalidOperationException($"Unknown Kernel {Kernel}.");
+        if (Gamma is { } gamma && (!(gamma >= 0.0) || double.IsInfinity(gamma)))
+            throw new InvalidOperationException($"Gamma must be zero or more and finite, but is {gamma}.");
+        if (Degree < 0) throw new InvalidOperationException($"Degree must be zero or more, but is {Degree}.");
+        if (double.IsNaN(Coef0) || double.IsInfinity(Coef0))
+            throw new InvalidOperationException($"Coef0 must be finite, but is {Coef0}.");
+        if (!(Tolerance > 0.0) || double.IsInfinity(Tolerance))
+            throw new InvalidOperationException($"Tolerance must be positive and finite, but is {Tolerance}.");
+        if (MaxIterations < 1 && MaxIterations != -1)
+            throw new InvalidOperationException($"MaxIterations must be at least 1, or -1 for no limit, but is {MaxIterations}.");
+        if (!(CacheSize >= 0.0)) throw new InvalidOperationException($"CacheSize must be zero or more, but is {CacheSize}.");
+        if (CalibrationFolds < 2)
+            throw new InvalidOperationException($"CalibrationFolds must be at least 2, but is {CalibrationFolds}.");
+        if (!(DecisionThreshold >= 0.0 && DecisionThreshold <= 1.0))
+            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {DecisionThreshold}.");
+        if (DecisionThreshold != 0.5 && !Probability)
+            throw new InvalidOperationException("DecisionThreshold is a probability, so it needs Probability set to true.");
+        TrainingWeights.ValidateOptions(this);
+    }
 }

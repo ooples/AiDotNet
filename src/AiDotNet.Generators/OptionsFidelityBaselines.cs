@@ -374,7 +374,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth",
             "AiDotNet.Models.Options.STLDecompositionOptions<T>.SeasonalBandwidth",
             "AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendBandwidth",
-            "AiDotNet.Models.Options.SVMOptions<T>.Probability",
             "AiDotNet.Models.Options.ScoreGradOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.BatchSize",
             "AiDotNet.Models.Options.SignatureInformedTransformerOptions<T>.EarlyStoppingPatience",

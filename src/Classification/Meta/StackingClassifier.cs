@@ -299,10 +299,9 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
         // Get predictions from each estimator
         foreach (var estimator in estimators)
         {
-            if (Options.UseProbabilities && estimator is IProbabilisticClassifier<T> probClassifier)
+            if (Options.UseProbabilities && ClassifierProbabilities.OrSquashedDecisions(estimator, input) is { } probabilities)
             {
                 // Columns follow the estimator's own ClassLabels (a fold may miss a class): put them in this order.
-                var probabilities = probClassifier.PredictProbabilities(input);
                 blocks.Add(Tensor<T>.FromMatrix(estimator.ClassLabels is { } estimatorLabels
                     ? AlignProbabilities(probabilities, estimatorLabels)
                     : LeadingColumns(probabilities, NumClasses)));
@@ -355,7 +354,7 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
 
         var metaFeatures = CreatePredictionMetaFeatures(input);
 
-        if (_finalEstimator is IProbabilisticClassifier<T> probClassifier)
+        if (ClassifierProbabilities.Of<T>(_finalEstimator) is { } probClassifier)
         {
             return probClassifier.PredictProbabilities(metaFeatures);
         }

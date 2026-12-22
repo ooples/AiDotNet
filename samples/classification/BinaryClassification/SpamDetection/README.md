@@ -136,8 +136,8 @@ var svmOptions = new SVMOptions<double>
     Kernel = KernelType.RBF,
     Gamma = 0.1,
     Tolerance = 1e-3,
-    MaxIterations = 1000,
-    RandomState = 42
+    Probability = true,
+    Seed = 42
 };
 var classifier = new SupportVectorClassifier<double>(svmOptions);
 ```

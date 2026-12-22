@@ -130,14 +130,14 @@ public class IrisMultiClassReferenceTests
     [InlineData("svc")]
     [InlineData("nu")]
     [InlineData("linear")]
-    public void Probabilities_cover_every_class_sum_to_one_and_agree_with_predict(string name)
+    public void Probabilities_cover_every_class_and_sum_to_one(string name)
     {
-        var (trainX, trainY, testX, _) = Split();
+        var (trainX, trainY, testX, testY) = Split();
         var model = Create(name, oneVsRest: false);
         model.Train(trainX, trainY);
 
         var probabilities = model.PredictProbabilities(testX);
-        var predicted = model.Predict(testX);
+        var likeliest = new double[testX.Rows];
 
         Assert.Equal(3, probabilities.Columns);
         for (int i = 0; i < probabilities.Rows; i++)
@@ -151,8 +151,11 @@ public class IrisMultiClassReferenceTests
             }
 
             Assert.Equal(1.0, total, 9);
-            Assert.Equal((double)best, predicted[i]);
+            likeliest[i] = best;
         }
+
+        // The likeliest class can differ from Predict close to a boundary: scikit-learn's Platt scaling does too.
+        Assert.True(Accuracy(likeliest, testY) >= 0.9);
     }
 
     [Theory]
@@ -209,7 +212,7 @@ public class IrisMultiClassReferenceTests
 
     private static SVMBase<double> Create(string name, bool oneVsRest)
     {
-        var options = new SVMOptions<double> { OneVsRest = oneVsRest, Seed = 1 };
+        var options = new SVMOptions<double> { OneVsRest = oneVsRest, Probability = true, Seed = 1 };
         return name switch
         {
             "svc" => new SupportVectorClassifier<double>(options),

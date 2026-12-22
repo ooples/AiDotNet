@@ -316,7 +316,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
             var xAugmented = AugmentWithLabels(input, previous);
 
             Vector<T> labelPrediction;
-            if (_classifiers[labelIdx] is IProbabilisticClassifier<T> probClassifier)
+            if (ClassifierProbabilities.Of<T>(_classifiers[labelIdx]) is { } probClassifier)
             {
                 // Get probabilities if available
                 var labelProbs = probClassifier.PredictProbabilities(xAugmented);

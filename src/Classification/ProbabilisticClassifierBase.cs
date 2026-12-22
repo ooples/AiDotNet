@@ -82,6 +82,9 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
         return ClassIndicesToLabels(ArgMaxRows(classScores));
     }
 
+    /// <summary>Whether <see cref="PredictProbabilities"/> works with the current settings.</summary>
+    internal virtual bool GivesProbabilities => true;
+
     /// <summary>
     /// Predicts class probabilities for each sample in the input.
     /// </summary>
