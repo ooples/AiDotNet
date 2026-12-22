@@ -165,7 +165,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     /// <summary>Whether the caller passed a loss, which is then added to the likelihood.</summary>
-    private readonly bool _hasCustomLoss;
+    private bool HasCustomLoss => LossFunction is not PublishedForecastLoss<T>;
     private readonly LagLlamaOptions<T> _options;
 
     private int _contextLength;
@@ -252,7 +252,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         LagLlamaOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -270,7 +270,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _hasCustomLoss = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -304,7 +303,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         LagLlamaOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new LagLlamaOptions<T>();
         _options = options;
@@ -317,7 +316,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _hasCustomLoss = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -518,7 +516,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             ? ForecastQuantiles<T>.NormalLogDensity(actual, location, scale)
             : ForecastQuantiles<T>.StudentTLogDensity(actual, degreesOfFreedom, location, scale);
         var loss = Engine.TensorNegate(Engine.ReduceMean(logDensity, new[] { 0, 1 }, keepDims: false));
-        if (!_hasCustomLoss) return loss;
+        if (!HasCustomLoss) return loss;
 
         var custom = LossFunction.ComputeTapeLoss(location, actual);
         return Engine.TensorAdd(custom, Engine.Reshape(loss, custom._shape));

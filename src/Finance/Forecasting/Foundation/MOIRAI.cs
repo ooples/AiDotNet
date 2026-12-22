@@ -2,6 +2,7 @@
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.Finance.Interfaces;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -147,7 +148,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     private readonly ILossFunction<T> _lossFunction;
 
     /// <summary>Whether the caller passed a loss, which is then added to the published one.</summary>
-    private readonly bool _hasCustomLoss;
+    private bool HasCustomLoss => LossFunction is not PublishedForecastLoss<T>;
     private readonly MOIRAIOptions<T> _options;
 
     /// <summary>
@@ -313,7 +314,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         MOIRAIOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -330,8 +331,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        _hasCustomLoss = lossFunction is not null;
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -384,7 +384,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         MOIRAIOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new MOIRAIOptions<T>();
         _options = options;
@@ -404,8 +404,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // configured Adam (initial lr=1e-6, ramping toward the paper's
         // headline lr=1e-3), not the framework default.
         SetBaseTrainOptimizer(_optimizer);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        _hasCustomLoss = lossFunction is not null;
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         // Wire the loss into the base slot too. _lossFunction was assigned in both constructors
         // and never read, so a caller-supplied lossFunction was silently discarded and training
         // always used the framework default — the same dead-field shape as the optimizer above,
@@ -560,7 +559,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             : Engine.TensorNegate(MixtureLogDensity(head, normalized));
         var axes = Enumerable.Range(0, perEntry.Rank).ToArray();
         var loss = Engine.ReduceMean(perEntry, axes, keepDims: false);
-        if (!_hasCustomLoss) return loss;
+        if (!HasCustomLoss) return loss;
 
         var point = Engine.Reshape(PointForecast(head, mean, deviation), new[] { batch, _forecastHorizon });
         var custom = LossFunction.ComputeTapeLoss(point, actual);

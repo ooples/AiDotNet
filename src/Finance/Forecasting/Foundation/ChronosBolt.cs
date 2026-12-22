@@ -80,7 +80,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     /// <summary>Whether the caller passed a loss, which is then added to the published one.</summary>
-    private readonly bool _hasCustomLoss;
+    private bool HasCustomLoss => LossFunction is not PublishedForecastLoss<T>;
     private readonly ChronosBoltOptions<T> _options;
 
     private int _contextLength;
@@ -133,7 +133,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         ChronosBoltOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -150,7 +150,6 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _hasCustomLoss = lossFunction is not null;
 
         CopyOptionsToFields(options);
     }
@@ -163,7 +162,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         ChronosBoltOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new ChronosBoltOptions<T>();
         _options = options;
@@ -193,7 +192,6 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
                     endLr: options.EndLearningRate),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
             });
-        _hasCustomLoss = lossFunction is not null;
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -503,7 +501,7 @@ public partial class ChronosBolt<T> : TimeSeriesFoundationModelBase<T>
         var pinball = ForecastQuantiles<T>.PinballLoss(predicted, normalized, ForecastQuantiles<T>.EvenLevels(_numQuantiles));
         var loss = Engine.TensorMultiplyScalar(
             Engine.ReduceMean(pinball, new[] { 0, 1, 2 }, keepDims: false), NumOps.FromDouble(2.0 * _forecastHorizon));
-        if (!_hasCustomLoss) return loss;
+        if (!HasCustomLoss) return loss;
 
         var median = PointForecast(actual, DenormalizeOutput(predicted, loc, scale));
         var custom = LossFunction.ComputeTapeLoss(median, actual);
