@@ -30133,3 +30133,5 @@ AiDotNet.Models.Options.DeepStateOptions<T>.MaxInnovationStd.set -> void
 AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.get -> int
 AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.set -> void
 override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.NumKnownFutureFeatures.set -> void

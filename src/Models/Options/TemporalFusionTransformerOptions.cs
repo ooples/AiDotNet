@@ -56,6 +56,7 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
         QuantileLevels = other.QuantileLevels != null ? (double[])other.QuantileLevels.Clone() : new double[] { 0.1, 0.5, 0.9 };
         UseVariableSelection = other.UseVariableSelection;
         StaticCovariateSize = other.StaticCovariateSize;
+        NumKnownFutureFeatures = other.NumKnownFutureFeatures;
     }
 
     /// <summary>
@@ -97,7 +98,10 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// </summary>
     /// <value>The number of layers, defaulting to 2.</value>
     /// <remarks>
-    /// <para>Each layer is an interpretable multi-head attention block followed by its gated residual network.</para>
+    /// <para>
+    /// Each layer is an interpretable multi-head attention with its gated skip connection, followed by a gated residual
+    /// network. The paper and its official code use one.
+    /// </para>
     /// <para><b>For Beginners:</b> Each layer adds one attention block and one gated residual network, so the model
     /// gets deeper. More layers increase capacity, computation and memory use; too many can overfit small series.</para>
     /// </remarks>
@@ -149,6 +153,10 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// </summary>
     /// <value>True to use variable selection, defaulting to true.</value>
     /// <remarks>
+    /// <para>
+    /// With variable selection every input column gets a learned weight at every time step. Without it the embedded columns
+    /// are added up with equal weight, which is faster and needs far fewer parameters when there are many columns.
+    /// </para>
     /// <para><b>For Beginners:</b> Variable selection automatically determines which
     /// input features are most important for making predictions, improving both
     /// accuracy and interpretability.
@@ -161,12 +169,33 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// </summary>
     /// <value>The number of static covariates, defaulting to 0.</value>
     /// <remarks>
-    /// Read by the finance TFT (<c>AiDotNet.Finance.Forecasting.Transformers.TFT</c>). The univariate
-    /// <c>AiDotNet.TimeSeries.TemporalFusionTransformer</c> forecasts from the series alone and rejects a non-zero
-    /// value rather than ignoring it.
-    /// <para><b>For Beginners:</b> Static covariates describe a series with values that never change over time,
-    /// such as a store's region. The univariate model has no input for them, so leave this at 0 there; a non-zero
-    /// value would be silently unused, which is why it is rejected.</para>
+    /// <para>
+    /// The static covariates are the last columns of the input, after the known future columns. They are read from the first
+    /// row of each window, and the architecture's input size counts them. They set the start of the LSTM, the variable
+    /// selection and the enrichment of every time step (Lim et al. 2021, section 4.3). They are used as given, so bring them
+    /// to a range of about -1 to 1.
+    /// </para>
+    /// <para><b>For Beginners:</b> Static covariates describe a series with values that never change over time, such as a
+    /// store's region or size. Repeat the value in every row of the window.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Widens the input by covariate columns, so it cannot vary on a fixed input; TftNetworkTests covers it.")]
     public int StaticCovariateSize { get; set; } = 0;
+
+    /// <summary>
+    /// Gets or sets the number of input columns whose future values are known, such as the day of the week or a planned
+    /// price. They stand after the target columns of the input and before the static ones.
+    /// </summary>
+    /// <value>The number of known columns, defaulting to 0.</value>
+    /// <remarks>
+    /// <para>
+    /// With a value above 0 the input also covers the horizon: [batch, LookbackWindow + ForecastHorizon, targets + known + static].
+    /// The target columns of the future rows are ignored, so any value can stand there. The architecture's input size
+    /// counts all columns. The known columns are used as given, so bring them to a range of about -1 to 1.
+    /// </para>
+    /// <para><b>For Beginners:</b> If tomorrow is a holiday, you know that today. Passing such facts to the model lets it
+    /// use them in the forecast.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Widens the input by covariate columns and the horizon's rows, so it cannot vary on a fixed input; KnownFutureFeatureTests covers it.")]
+    public int NumKnownFutureFeatures { get; set; } = 0;
 }

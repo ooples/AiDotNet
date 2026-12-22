@@ -5,6 +5,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -36,6 +37,11 @@ public class KnownFutureFeatureTests
                 LookbackWindow = Window, ForecastHorizon = Horizon, HiddenDimension = 8, NumRnnLayers = 1, DropoutRate = 0,
                 UseSeasonality = false, UseTrend = false, LearningRate = 0.01, Seed = 4, NumKnownFutureFeatures = 1,
             }),
+            "TFT" => new TFT<double>(architecture, new TemporalFusionTransformerOptions<double>
+            {
+                LookbackWindow = Window, ForecastHorizon = Horizon, HiddenSize = 8, NumAttentionHeads = 2, NumLayers = 1,
+                DropoutRate = 0, LearningRate = 0.01, Seed = 4, NumKnownFutureFeatures = 1,
+            }),
             _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model."),
         };
     }
@@ -63,6 +69,7 @@ public class KnownFutureFeatureTests
     [Theory]
     [InlineData("WaveNet")]
     [InlineData("DeepState")]
+    [InlineData("TFT")]
     public void Training_LearnsFromTheKnownFuture(string name)
     {
         var model = Model(name);
@@ -84,6 +91,7 @@ public class KnownFutureFeatureTests
     [Theory]
     [InlineData("WaveNet")]
     [InlineData("DeepState")]
+    [InlineData("TFT")]
     public void Forecast_IgnoresTargetsInTheHorizon(string name)
     {
         var model = Model(name);
@@ -96,12 +104,14 @@ public class KnownFutureFeatureTests
     [Theory]
     [InlineData("WaveNet")]
     [InlineData("DeepState")]
+    [InlineData("TFT")]
     public void Input_WithoutTheHorizonsRowsIsRefused(string name)
         => Assert.ThrowsAny<ArgumentException>(() => Model(name).Predict(new Tensor<double>(new[] { 1, Window, 2 })));
 
     [Theory(Timeout = 120000)]
     [InlineData("WaveNet")]
     [InlineData("DeepState")]
+    [InlineData("TFT")]
     public async Task Builder_TrainsAndPredicts(string name)
     {
         var (x, y) = Data(new Random(3), 40, hidden: 0);
