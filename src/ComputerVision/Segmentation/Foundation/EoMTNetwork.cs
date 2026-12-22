@@ -59,6 +59,17 @@ internal sealed record EoMTConfiguration
         }
     }
 
+    /// <summary>
+    /// This configuration reduced by <paramref name="scale"/> (tests): the ViT width narrows and its blocks and query blocks
+    /// shorten (the query blocks stay among the blocks); the head count, patch size and registers stay.
+    /// </summary>
+    public EoMTConfiguration Scaled(AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale scale) => this with
+    {
+        EmbedDim = scale.Narrow(EmbedDim),
+        Depth = scale.Shallow(Depth),
+        QueryBlocks = Math.Min(scale.Shallow(QueryBlocks), scale.Shallow(Depth)),
+    };
+
     /// <summary>The published DINOv2 sizes with EoMT's L2 for each (the official <c>configs/dinov2/coco/panoptic</c>).</summary>
     public static EoMTConfiguration For(EoMTModelSize size) => size switch
     {

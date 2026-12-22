@@ -42,6 +42,7 @@ public class XDecoderOptions : PanopticSegmentationOptions
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;
         ClassNames = other.ClassNames?.ToArray();
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -56,6 +57,13 @@ public class XDecoderOptions : PanopticSegmentationOptions
 
     /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
     internal XDecoderConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
 
     /// <summary>
     /// Number of stuff (non-countable background) classes for panoptic segmentation.
@@ -88,6 +96,7 @@ public class XDecoderOptions : PanopticSegmentationOptions
     public void Validate()
     {
         ValidateCore();
+        ArchitectureScale?.Validate();
 
         if (NumStuffClasses is int stuff && (stuff <= 0 || stuff >= NumClasses))
         {

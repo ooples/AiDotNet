@@ -178,8 +178,15 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         };
 
     private Common.Mask2FormerNetworkConfiguration Configuration()
-        => (_options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels))
-            with { Classes = _numClasses, Queries = _options.NumQueries, LinearClassHead = false, InputProjectionBias = false };
+    {
+        var configuration = _options.ArchitectureOverride ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _channels);
+        if (_options.ArchitectureScale is { } scale) configuration = configuration.Scaled(scale);
+        return configuration with { Classes = _numClasses, Queries = _options.NumQueries, LinearClassHead = false, InputProjectionBias = false };
+    }
+
+    /// <summary>The CLIP text-space width: the override, else the size's, narrowed by the architecture scale.</summary>
+    private int TextSpaceDim()
+        => _options.TextDimOverride ?? (_options.ArchitectureScale is { } scale ? scale.Narrow(TextDim(_options.ModelSize)) : TextDim(_options.ModelSize));
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -289,7 +296,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
 
         var layers = new List<LayerBase<T>>();
         int seed = _options.Seed ?? 42;
-        _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), _options.TextDimOverride ?? TextDim(_options.ModelSize),
+        _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), TextSpaceDim(),
             Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;

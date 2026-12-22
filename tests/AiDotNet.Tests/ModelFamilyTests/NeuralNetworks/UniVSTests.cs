@@ -3,6 +3,10 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tests.ModelFamilyTests.Base;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Models.Options;
+using AiDotNet.Optimizers;
+using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 
@@ -54,15 +58,25 @@ public class UniVSTests : SegmentationTestBase
     // wall clock. No tolerance is relaxed.
     protected override int MemorizationTaskIterations => 25;
 
-    // UniVS trains Mask2Former's Hungarian set-prediction loss under its paper solver (configs/univs/Base.yaml: AdamW
-    // 5e-5, backbone x0.1, full-model clipping 0.01, no effective warmup). On this fixture the first update overshoots,
-    // then the objective falls. Measured set loss (untrained 164.78), after each of 15 steps:
-    //   239.54 186.19 145.45 136.04 133.56 140.56 123.68 118.73 117.25 124.58 134.12 121.31 112.92 114.07 113.63
-    // Every step from the third on is below the untrained baseline, so the trained-versus-untrained comparisons judge
-    // the model after three updates instead of one. The tolerance is unchanged.
-    protected override int? MeasuredTransientRecoveryBudget => 3;
-
     protected override INeuralNetworkModel<double> CreateNetwork()
+    {
+        var model = CreatePaperDefaultNetwork();
+        // The fixture, and only the fixture, trains with detectron2's warmup (WarmupMultiStepLR's library default:
+        // WARMUP_FACTOR 0.001, WARMUP_ITERS 10, linear). UniVS's own configs/univs/Base.yaml sets WARMUP_FACTOR 1.0, so
+        // production has no effective warmup and keeps it (PaperDefaultOptimizer_MatchesBaseYaml guards that).
+        // Measured on this fixture (CI, full deep-supervised set loss, untrained 164.78): the paper solver's first AdamW
+        // step overshoots to 239.54, the loss is back below the start at step 3 (145.92) and at 107.13 by step 16; with
+        // the warmup it is 164.66 after step 1 and 117.77 at step 16, never above the start. The overshoot is the
+        // paper schedule on a one-sample, randomly initialised fixture, not an implementation defect (freezing the
+        // backbone left it unchanged: 237.12). Step counts and tolerances are the shared ones.
+        if (model.TrainingOptimizer is GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer)
+            optimizer.SetLearningRateScheduler(new LinearWarmupScheduler(PaperLearningRate, warmupSteps: 10, warmupInitLr: PaperLearningRate * 0.001));
+        return model;
+    }
+
+    private const double PaperLearningRate = 5e-5;
+
+    private static UniVS<double> CreatePaperDefaultNetwork()
     {
         var architecture = new NeuralNetworkArchitecture<double>(
             inputType: InputType.ThreeDimensional,
@@ -73,5 +87,37 @@ public class UniVSTests : SegmentationTestBase
             outputSize: NumClasses);
 
         return new UniVS<double>(architecture, options: new UniVSOptions { NumClasses = NumClasses, DropRate = 0.0, NumQueries = 8 });
+    }
+
+    /// <summary>Advances the fixture's warmup once per training step (detectron2 steps its scheduler every iteration).</summary>
+    protected override void TrainOn(INeuralNetworkModel<double> network, Tensor<double> input, Tensor<double> target)
+    {
+        base.TrainOn(network, input, target);
+        if (network is UniVS<double> univs
+            && univs.TrainingOptimizer is GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer)
+            optimizer.StepScheduler();
+    }
+
+    /// <summary>
+    /// The fixture's warmup must not hide a changed production default: UniVS's own optimizer is still
+    /// configs/univs/Base.yaml's solver - AdamW at BASE_LR 5e-5, weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model
+    /// clipping at 0.01 and WARMUP_FACTOR 1.0 (the first steps already train at the full rate).
+    /// </summary>
+    [Fact]
+    public void PaperDefaultOptimizer_MatchesBaseYaml()
+    {
+        using var model = CreatePaperDefaultNetwork();
+        var optimizer = Assert.IsType<AdamWOptimizer<double, Tensor<double>, Tensor<double>>>(model.TrainingOptimizer);
+        var options = (AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        Assert.Equal(PaperLearningRate, optimizer.GetCurrentLearningRate(), 12);
+        Assert.Equal(0.05, options.WeightDecay, 12);
+        Assert.True(options.EnableGradientClipping);
+        Assert.Equal(0.01, options.MaxGradientNorm, 12);
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("UniVS's solver has no per-parameter rate mask.");
+        var distinct = Enumerable.Range(0, rates.Length).Select(i => Math.Round(rates[i], 12)).Distinct().OrderBy(r => r).ToArray();
+        Assert.Equal(new[] { 0.1, 1.0 }, distinct);
+        // WARMUP_FACTOR 1.0: no warmup, so the rate stays at BASE_LR across the first steps.
+        for (int step = 0; step < 10; step++)
+            Assert.Equal(PaperLearningRate, optimizer.StepScheduler(), 12);
     }
 }

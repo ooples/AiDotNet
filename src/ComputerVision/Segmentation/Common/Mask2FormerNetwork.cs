@@ -40,6 +40,29 @@ internal enum MultiScaleBackboneKind
 /// A hierarchical backbone that emits the four maps <c>res2..res5</c> (strides 4, 8, 16, 32) the Mask2Former pixel
 /// decoder reads.
 /// </summary>
+/// <summary>
+/// A proportional reduction of a paper configuration, so a test can build every model size small while the sizes stay
+/// distinct: widths divide by <see cref="Width"/> (at least one), depths by <see cref="Depth"/> (rounded up, at least
+/// one), and head counts are kept (a head keeps <c>width / heads / Width</c> channels).
+/// </summary>
+/// <param name="Width">The width divisor (1 keeps the paper's widths).</param>
+/// <param name="Depth">The depth divisor (1 keeps the paper's depths).</param>
+internal sealed record ArchitectureScale(int Width, int Depth)
+{
+    /// <summary>A width divided by <see cref="Width"/>, at least one.</summary>
+    public int Narrow(int width) => Math.Max(1, width / Width);
+
+    /// <summary>A depth divided by <see cref="Depth"/>, rounded up and at least one.</summary>
+    public int Shallow(int depth) => Math.Max(1, (depth + Depth - 1) / Depth);
+
+    /// <summary>Rejects a non-positive divisor.</summary>
+    public void Validate()
+    {
+        if (Width < 1 || Depth < 1)
+            throw new ArgumentException($"An architecture scale divides by positive factors; got width {Width}, depth {Depth}.");
+    }
+}
+
 internal sealed record MultiScaleBackboneConfiguration
 {
     public MultiScaleBackboneKind Kind { get; init; } = MultiScaleBackboneKind.Swin;
@@ -89,7 +112,54 @@ internal sealed record MultiScaleBackboneConfiguration
     public double DropPathRate { get; init; } = 0.3;
 
     /// <summary>Channels of res2..res5.</summary>
-    public int[] Channels => Kind == MultiScaleBackboneKind.ResNet ? Widths.Select(w => w * Expansion).ToArray() : Widths.ToArray();
+    public int[] Channels => Kind == MultiScaleBackboneKind.ResNet ? ResNetWidths.Select(w => w * Expansion).ToArray() : Widths.ToArray();
+
+    /// <summary>
+    /// The ResNet widths' divisor (1: torchvision's widths, which the checkpoints need). The torchvision layout fixes
+    /// <see cref="Widths"/> and <see cref="StemWidth"/>, so a reduced-width ResNet (test scale) keeps them and divides
+    /// them here; the block counts stay the variant's.
+    /// </summary>
+    public int WidthDivisor { get; init; } = 1;
+
+    /// <summary>The ResNet stage widths the trunk is built with (<see cref="Widths"/> over <see cref="WidthDivisor"/>).</summary>
+    public int[] ResNetWidths => Widths.Select(w => w / WidthDivisor).ToArray();
+
+    /// <summary>The ResNet stem width the trunk is built with (<see cref="StemWidth"/> over <see cref="WidthDivisor"/>).</summary>
+    public int ResNetStemWidth => StemWidth / WidthDivisor;
+
+    /// <summary>
+    /// This configuration reduced by <paramref name="scale"/>: a ResNet keeps its block counts and divides its widths
+    /// (<see cref="WidthDivisor"/>); a Swin or ConvNeXt divides its widths and its stage depths and keeps its head counts
+    /// and window, so every size stays distinct and keeps its own shape.
+    /// </summary>
+    public MultiScaleBackboneConfiguration Scaled(ArchitectureScale scale)
+    {
+        if (Kind == MultiScaleBackboneKind.ResNet) return this with { WidthDivisor = WidthDivisor * scale.Width };
+        if (Kind == MultiScaleBackboneKind.FocalNet)
+        {
+            // FocalNet is built from its own configuration: narrow and shorten that, then re-derive the stage shape.
+            var focal = FocalConfiguration ?? throw new InvalidOperationException("A FocalNet backbone needs its configuration.");
+            var scaled = focal with
+            {
+                EmbedDim = scale.Narrow(focal.EmbedDim),
+                StageWidths = focal.StageWidths?.Select(scale.Narrow).ToArray(),
+                Depths = focal.Depths.Select(scale.Shallow).ToArray(),
+            };
+            return this with { FocalConfiguration = scaled, Depths = scaled.Depths, Widths = Enumerable.Range(0, 4).Select(scaled.StageChannels).ToArray() };
+        }
+        if (Kind == MultiScaleBackboneKind.DaViT)
+        {
+            // DaViT likewise; its head and group counts stay, so each keeps width / count / scale channels.
+            var davit = DaViTConfiguration ?? throw new InvalidOperationException("A DaViT backbone needs its configuration.");
+            var scaled = davit with
+            {
+                EmbedDims = davit.EmbedDims.Select(scale.Narrow).ToArray(),
+                Depths = davit.Depths.Select(scale.Shallow).ToArray(),
+            };
+            return this with { DaViTConfiguration = scaled, Depths = scaled.Depths, Widths = scaled.EmbedDims };
+        }
+        return this with { Widths = Widths.Select(scale.Narrow).ToArray(), Depths = Depths.Select(scale.Shallow).ToArray() };
+    }
 
     /// <summary>
     /// ResNet: detectron2's FrozenBatchNorm2d in the backbone (the reference R50 configurations of Mask2Former, MaskDINO
@@ -174,10 +244,11 @@ internal sealed record MultiScaleBackboneConfiguration
     public long BatchNormStatistics()
     {
         if (Kind != MultiScaleBackboneKind.ResNet) return 0;
-        long channels = StemWidth, inputs = StemWidth;
+        var widths = ResNetWidths;
+        long channels = ResNetStemWidth, inputs = ResNetStemWidth;
         for (int s = 0; s < 4; s++)
         {
-            long w = Widths[s], o = Expansion * w;
+            long w = widths[s], o = Expansion * w;
             for (int b = 0; b < Depths[s]; b++)
             {
                 channels += Bottleneck ? 2 * w + o : w + o;
@@ -210,11 +281,12 @@ internal sealed record MultiScaleBackboneConfiguration
 
         if (Kind == MultiScaleBackboneKind.ResNet)
         {
-            long total = (long)InputChannels * StemWidth * 49 + 2L * StemWidth;
-            long inputs = StemWidth;
+            var widths = ResNetWidths;
+            long total = (long)InputChannels * ResNetStemWidth * 49 + 2L * ResNetStemWidth;
+            long inputs = ResNetStemWidth;
             for (int s = 0; s < 4; s++)
             {
-                long w = Widths[s], o = Expansion * w;
+                long w = widths[s], o = Expansion * w;
                 for (int b = 0; b < Depths[s]; b++)
                 {
                     total += Bottleneck
@@ -311,16 +383,25 @@ internal sealed class ResNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
         _ = engine;
         if (c.StemWidth != 64 || !c.Widths.SequenceEqual(new[] { 64, 128, 256, 512 }))
             throw new ArgumentException("The ResNet backbone has torchvision's widths.", nameof(c));
-        Network = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions
-            {
-                Variant = c.ResNetVariant,
-                InChannels = c.InputChannels,
-                FrozenBatchNorm = c.FrozenBatchNorm,
-                // The torchvision initialization draws from the owner's seeded stream: left unseeded, the nested model
-                // construction initialized the trunk from an unseeded generator, so a seeded owner differed per build.
-                Seed = random.Next(),
-            });
+        if (c.WidthDivisor < 1 || c.StemWidth % c.WidthDivisor != 0)
+            throw new ArgumentException("The ResNet width divisor must be positive and divide the stem width (64).", nameof(c));
+        var variant = c.ResNetVariant;   // the block counts are a torchvision variant's at any width
+        // The torchvision initialization draws from the owner's seeded stream: left unseeded, the nested model
+        // construction initialized the trunk from an unseeded generator, so a seeded owner differed per build.
+        int seed = random.Next();
+        Network = c.WidthDivisor == 1
+            ? new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
+                new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions
+                {
+                    Variant = variant,
+                    InChannels = c.InputChannels,
+                    FrozenBatchNorm = c.FrozenBatchNorm,
+                    Seed = seed,
+                })
+            // A reduced width (test scale) builds the same shared trunk at the divided widths.
+            : new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
+                new AiDotNet.NeuralNetworks.ResNetTrunkConfiguration(c.Depths.ToArray(), c.Bottleneck, c.InputChannels,
+                    new[] { c.ResNetStemWidth }.Concat(c.ResNetWidths).ToArray(), FrozenBatchNorm: c.FrozenBatchNorm), seed);
         layers.AddRange(Network.Layers.Cast<LayerBase<T>>());
         Channels = c.Channels;
     }
@@ -740,6 +821,21 @@ internal sealed record Mask2FormerNetworkConfiguration
 
     /// <summary>GroupNorm groups (32, or the largest divisor of the width below 32 for narrow test widths).</summary>
     public int Groups => GreatestCommonDivisor(32, Dim);
+
+    /// <summary>
+    /// This configuration reduced by <paramref name="scale"/> (tests): the backbone (see
+    /// <see cref="MultiScaleBackboneConfiguration.Scaled"/>), the decoder width and both feed-forward widths narrow, the
+    /// encoder and decoder layer counts shorten, and the head counts, levels, points, queries and classes stay.
+    /// </summary>
+    public Mask2FormerNetworkConfiguration Scaled(ArchitectureScale scale) => this with
+    {
+        Backbone = Backbone.Scaled(scale),
+        Dim = scale.Narrow(Dim),
+        EncoderFeedForward = scale.Narrow(EncoderFeedForward),
+        FeedForward = scale.Narrow(FeedForward),
+        EncoderLayers = scale.Shallow(EncoderLayers),
+        DecoderLayers = scale.Shallow(DecoderLayers),
+    };
 
     /// <summary>One deformable encoder layer: MSDeformAttn (offsets, weights, value, output), FFN and two LayerNorms.</summary>
     public long EncoderLayerParameterCount()

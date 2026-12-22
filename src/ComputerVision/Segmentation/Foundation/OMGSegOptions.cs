@@ -40,6 +40,7 @@ public class OMGSegOptions : PanopticSegmentationOptions
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;
         TextDimOverride = other.TextDimOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -58,10 +59,21 @@ public class OMGSegOptions : PanopticSegmentationOptions
     internal int? TextDimOverride { get; set; }
 
     /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        ArchitectureScale?.Validate();
+    }
 }
