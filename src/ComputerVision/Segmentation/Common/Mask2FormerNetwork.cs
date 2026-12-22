@@ -1169,8 +1169,8 @@ internal sealed class Mask2FormerNetwork<T>
     /// The value of the objective a model of this family trains, for <see cref="ITrainingObjectiveProvider{T}"/>: the
     /// set-prediction loss when Train runs it, else the standard objective Train then descends (the configured loss on
     /// the training forward, through <see cref="NeuralNetworkBase{T}.EvaluateTrainingObjective"/>). Nothing is recorded
-    /// for gradients and no parameter or other state changes (running statistics do not advance); the caller's training
-    /// mode (dropout) is kept.
+    /// for gradients and no parameter or other state changes (running statistics do not advance, and the random progress
+    /// of the drop-path masks and sampled points is put back); the caller's training mode (dropout) is kept.
     /// </summary>
     /// <param name="model">The model.</param>
     /// <param name="setPredictionLoss">The model's set-prediction loss of <c>(input, target)</c>, or null when its Train
@@ -1186,7 +1186,7 @@ internal sealed class Mask2FormerNetwork<T>
         if (setPredictionLoss is null) return model.EvaluateTrainingObjective(input, target);
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGradient = new NoGradScope<T>();
-        using var notAStep = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        using var notAStep = model.BeginObjectiveEvaluation();
         return setPredictionLoss(input, target)[0];
     }
 

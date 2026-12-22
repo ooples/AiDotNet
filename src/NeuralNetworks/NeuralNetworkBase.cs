@@ -27826,7 +27826,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// the caller's current training mode so the numerical objective has exactly the same forward
     /// semantics as the objective differentiated by <see cref="BuildTrainingObjective"/>. It is not a step, so per-step
     /// state does not advance: a training-mode BatchNorm normalizes with the batch's statistics but leaves its running
-    /// statistics alone, and the next Train finds the model exactly as it was.
+    /// statistics alone, the random draws (a drop-path mask) are put back, and the next Train finds the model exactly
+    /// as it was.
     /// </remarks>
     internal T EvaluateTrainingObjective(
         Tensor<T> input,
@@ -27834,7 +27835,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ILossFunction<T>? lossFunction = null)
     {
         using var _ = new NoGradScope<T>();
-        using var notAStep = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        using var notAStep = BeginObjectiveEvaluation();
         var pair = PrepareTrainingPair(input, target, _trainingPairDraws);
         var pairedTarget = pair.Target ?? target;
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
@@ -27843,6 +27844,57 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var prediction = AdaptedTrainingForward(trainingInput);
         var objective = ComputeObjectiveFromPrediction(pair.Input, prediction, pairedTarget, lossFunction);
         return objective.Length > 0 ? objective[0] : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// Starts an evaluation of the training objective that is not a training step: per-step state does not advance
+    /// (<see cref="AiDotNet.Training.CompiledStepRandom{T}.HoldStepState"/>), and disposing puts back the random progress
+    /// the evaluation's draws made, so evaluating the objective between two steps does not change the training that
+    /// follows.
+    /// </summary>
+    /// <remarks>
+    /// The forward draws what a step draws (a drop-path mask, a set-prediction loss's sampled points), and those draws
+    /// advance two kinds of state: each layer's seeded stream and per-step draw counter, and the generators the model
+    /// itself owns (its component stream, a family's training generator that its backbone and loss share by
+    /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
+    /// every component that holds the same instance sees the rewind.
+    /// </remarks>
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+
+    /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
+    internal sealed class ObjectiveEvaluationScope : IDisposable
+    {
+        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope _hold;
+        private readonly List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)> _layers;
+        private readonly List<(Random Live, Random Saved)> _generators = new();
+        private bool _disposed;
+
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model)
+        {
+            _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
+            for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
+            {
+                foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
+                                                     | BindingFlags.DeclaredOnly))
+                {
+                    if (!typeof(Random).IsAssignableFrom(field.FieldType) || field.GetValue(model) is not Random live)
+                        continue;
+                    if (_generators.Exists(g => ReferenceEquals(g.Live, live))) continue;
+                    _generators.Add((live, LayerCloning.CloneRandom(live)));
+                }
+            }
+
+            _hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _hold.Dispose();
+            foreach (var (layer, state) in _layers) layer.RestoreRandomState(state);
+            foreach (var (live, saved) in _generators) LayerCloning.RestoreRandomInPlace(live, saved);
+        }
     }
 
     /// <summary>
