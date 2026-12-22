@@ -96,6 +96,31 @@ public class ImageTrainingCallbackTests
     }
 
     [Fact]
+    public async Task A_stopping_criterion_alone_stops_image_space_training()
+    {
+        var criterion = new StopAtSecondEpoch();
+
+        await BuilderWithEpochs(6).ConfigureStoppingCriterion(criterion).BuildAsync();
+
+        Assert.Equal(2, criterion.Asked);
+    }
+
+    private sealed class StopAtSecondEpoch : AiDotNet.ActiveLearning.Interfaces.IStoppingCriterion<float>
+    {
+        public int Asked { get; private set; }
+
+        public string Name => "Second epoch";
+
+        public string Description => "Stops at the second epoch.";
+
+        public bool ShouldStop(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<float> context) => ++Asked == 2;
+
+        public float GetProgress(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<float> context) => 0f;
+
+        public void Reset() => Asked = 0;
+    }
+
+    [Fact]
     public async Task The_callback_sees_the_real_epoch_budget_not_a_synthetic_total()
     {
         const int Epochs = 5;
