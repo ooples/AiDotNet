@@ -732,10 +732,6 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
     {
-        var metrics = new Dictionary<string, T>();
-
-        // Calculate overall quantile loss
-        T totalQuantileLoss = CalculateQuantileLoss(forecast, actuals);
         if (predictions is null) throw new ArgumentNullException(nameof(predictions));
         if (actuals is null) throw new ArgumentNullException(nameof(actuals));
         var forecast = Forecast(predictions).Contiguous();
@@ -745,6 +741,10 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
                 $"MQCNN forecast {forecast.Length / _quantiles.Length} values but got {actuals.Length} targets: pass one for " +
                 "each forecast step of each row.", nameof(actuals));
 
+        var metrics = new Dictionary<string, T>();
+
+        // Calculate overall quantile loss
+        T totalQuantileLoss = CalculateQuantileLoss(forecast, actuals);
         metrics["QuantileLoss"] = totalQuantileLoss;
 
         // Calculate MSE and MAE for median prediction
