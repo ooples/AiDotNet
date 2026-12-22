@@ -13,7 +13,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// model the paper's main results use.
 /// </para>
 /// </remarks>
-public class SAMHQOptions : SegmentationModelOptions
+public class SAMHQOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public SAMHQOptions()
@@ -118,4 +118,19 @@ public class SAMHQOptions : SegmentationModelOptions
     }
 
     private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    /// <summary>Carries the internal overrides (ViT width, depth, heads, global-attention blocks and the mask loss), which
+    /// the property-based options copy does not see: without them a clone rebuilt the preset ViT.</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var copy = (SAMHQOptions)source;
+        EncoderDim = copy.EncoderDim;
+        EncoderDepth = copy.EncoderDepth;
+        EncoderHeads = copy.EncoderHeads;
+        GlobalAttentionBlocks = copy.GlobalAttentionBlocks is null ? null : (int[])copy.GlobalAttentionBlocks.Clone();
+        MaskFocalWeight = copy.MaskFocalWeight;
+        MaskDiceWeight = copy.MaskDiceWeight;
+        FocalGamma = copy.FocalGamma;
+        FocalAlpha = copy.FocalAlpha;
+    }
 }
