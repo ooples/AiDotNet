@@ -392,7 +392,7 @@ public class EnsembleTreeOptionsTests
             => System.Threading.Tasks.Task.CompletedTask;
     }
 
-    public static TheoryData<string> SoftSplitModels() => new() { "QuantileForests", "M5", "DART" };
+    public static TheoryData<string> SoftSplitModels() => new() { "QuantileForests", "M5", "DART", "EBM" };
 
     // One feature on [0, 20) with a step of 10 at x = 10, so every model splits there.
     private static (Matrix<double> X, Vector<double> Y) StepData()
@@ -412,7 +412,8 @@ public class EnsembleTreeOptionsTests
     {
         "QuantileForests" => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 5, MaxDepth = 1, Seed = 7 }),
         "M5" => new M5ModelTree<double>(new M5ModelTreeOptions { MaxDepth = 1 }),
-        _ => new DARTRegression<double>(new DARTOptions { NumberOfIterations = 20, MaxDepth = 1, MinSamplesLeaf = 5, DropoutRate = 0.0, Seed = 7 }),
+        "DART" => new DARTRegression<double>(new DARTOptions { NumberOfIterations = 20, MaxDepth = 1, MinSamplesLeaf = 5, DropoutRate = 0.0, Seed = 7 }),
+        _ => new ExplainableBoostingMachineRegression<double>(new ExplainableBoostingMachineOptions { Seed = 7 }),
     };
 
     /// <summary>
@@ -618,14 +619,14 @@ public class EnsembleTreeOptionsTests
     public static TheoryData<string> AllSoftModels() => new()
     {
         "RandomForest", "GradientBoosting", "ExtremelyRandomizedTrees", "NGBoost", "AdaBoostR2", "ConditionalInference",
-        "QuantileForests", "M5", "DART",
+        "QuantileForests", "M5", "DART", "EBM",
     };
 
     private static AsyncDecisionTreeRegressionBase<double> AnySoftModel(string name, bool soft)
     {
         AsyncDecisionTreeRegressionBase<double> model = name switch
         {
-            "QuantileForests" or "M5" or "DART" => SoftSplitModel(name),
+            "QuantileForests" or "M5" or "DART" or "EBM" => SoftSplitModel(name),
             "AdaBoostR2" => new AdaBoostR2Regression<double>(new AdaBoostR2RegressionOptions { NumberOfEstimators = 5, MaxDepth = 3, Seed = 7 }),
             "ConditionalInference" => new ConditionalInferenceTreeRegression<double>(new ConditionalInferenceTreeOptions { MaxDepth = 3, Seed = 7 }),
             _ => Ensemble(name, soft: false),

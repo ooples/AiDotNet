@@ -133,6 +133,17 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;  // EBM is not truly tree-based, but uses boosting
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Opt-in soft shape functions, after NODE-GAM (Chang, Caruana and Goldenberg, ICLR 2022): with
+    /// <see cref="AsyncDecisionTreeRegressionBase{T}.UseSoftTree"/> set, each main-effect shape function, a step
+    /// function <c>f(x) = s_0 + sum_k (s_{k+1} - s_k) 1[x &gt;= e_k]</c> over the bin edges <c>e_k</c>, is predicted
+    /// with every step replaced by the sigmoid gate <c>sigma((x - e_k) / SoftTreeTemperature)</c>, so the prediction
+    /// varies smoothly in each feature. The fit is unchanged (InterpretML's boosting of exact bins); pair terms keep
+    /// their exact cells. The default is the exact step functions.
+    /// </remarks>
+    private protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// Initializes a new instance of ExplainableBoostingMachineRegression.
     /// </summary>
@@ -162,26 +173,40 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <para>
     /// The pairwise interactions are boosted the same way after the main effects, on each pair's grid of at most
     /// <see cref="InteractionBinsPerFeature"/> coarse bins per feature, with trees of four leaves (one cut on one feature,
-    /// then one cut on the other feature in each half). Fitting and prediction share one bin-to-cell map.
+    /// then one cut on the other feature in each half). Fitting and prediction share one bin-to-cell map. As in
+    /// InterpretML, each outer bag ranks the pairs on its own training rows, the ranks are averaged over the bags, and
+    /// the <see cref="ExplainableBoostingMachineOptions.MaxInteractionBins"/> pairs of best mean rank are boosted in
+    /// every bag.
     /// </para>
     /// <para>
-    /// All randomness (feature order, subsamples, the validation split) comes from one generator seeded by
-    /// <see cref="ModelOptions.Seed"/> (42 when unset, InterpretML's default), so a seeded fit is reproducible. With
-    /// <see cref="ExplainableBoostingMachineOptions.EarlyStoppingRounds"/> set, a
-    /// <see cref="ExplainableBoostingMachineOptions.ValidationFraction"/> share of the rows is held out, boosting stops
-    /// once that many rounds bring no improvement of the held-out mean squared error, and the best model is kept.
+    /// All randomness (feature order, subsamples, the validation splits) comes from one generator seeded by
+    /// <see cref="ModelOptions.Seed"/> (42 when unset, InterpretML's default), so a seeded fit is reproducible.
+    /// As in InterpretML's ExplainableBoostingRegressor, the model is the average of
+    /// <see cref="ExplainableBoostingMachineOptions.OuterBags"/> boosting runs (14 by default). With
+    /// <see cref="ExplainableBoostingMachineOptions.EarlyStoppingRounds"/> set (100 by default), each run holds out its
+    /// own random <see cref="ExplainableBoostingMachineOptions.ValidationFraction"/> share of the rows (0.15), stops once
+    /// that many rounds bring no improvement of the held-out mean squared error, and keeps its best model. When nothing
+    /// random separates the bags (no validation split, cyclic feature order and no row subsampling), a single run is
+    /// fitted, since every bag would repeat it.
     /// </para>
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         _numFeatures = x.Columns;
         int n = x.Rows;
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        int bags = Math.Max(1, _options.OuterBags);
 
-        // The validation rows are held out before the bin edges are fitted, so they cannot move the edges the trees cut.
-        var (trainRows, validationRows) = SplitRows(n, random);
-        CreateBins(validationRows.Length > 0 ? x.GetRows(trainRows) : x);
+        // The bags differ only through their validation splits, shuffled feature orders and row subsamples. Without
+        // any of those every bag repeats the same fit from the same rows, so one run gives the same average.
+        if (ValidationCount(n) == 0 && _options.CyclicTraining && _options.SubsampleRatio >= 1.0)
+        {
+            bags = 1;
+        }
+
+        // The bin edges come from every row, as in InterpretML, which bins once before it draws the outer bags'
+        // validation splits (each bag holds out different rows, so no one split may shape the shared bins).
+        CreateBins(x);
 
         // Every sample's bin per feature (one searchsorted per feature)
         var bins = new int[_numFeatures][];
@@ -194,6 +219,127 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
         double[] targets = y.AsTensor().Contiguous().Cast<double>().ToArray();
 
+        // ---- main effects, one boosting run per outer bag -----------------------------------------------------------
+        var splits = new (int[] Train, int[] Validation)[bags];
+        var bagShapes = new double[bags][][];
+        var bagIntercepts = new double[bags];
+        _outerIterationsRun = 0;
+        for (int bag = 0; bag < bags; bag++)
+        {
+            splits[bag] = SplitRows(n, random);
+            int rounds;
+            (bagShapes[bag], bagIntercepts[bag], rounds) = BoostMainEffects(splits[bag].Train, splits[bag].Validation, bins, numBins, targets, random);
+            _outerIterationsRun = Math.Max(_outerIterationsRun, rounds);
+        }
+
+        // The returned main effects and intercept: the bags' averages.
+        var shapes = new double[_numFeatures][];
+        for (int f = 0; f < _numFeatures; f++)
+        {
+            shapes[f] = new double[numBins[f]];
+            for (int bag = 0; bag < bags; bag++)
+            {
+                for (int b = 0; b < numBins[f]; b++) shapes[f][b] += bagShapes[bag][f][b] / bags;
+            }
+        }
+
+        // Each intercept is divided before the sum, so bag intercepts near the largest double do not overflow it.
+        double intercept = bagIntercepts.Sum(bagIntercept => bagIntercept / bags);
+
+        // ---- pairwise interactions ----------------------------------------------------------------------------------
+        var pairs = new List<(int F1, int F2)>();
+        var pairTerms = new List<double[]>();
+        var coarse = new int[_numFeatures][];
+        var coarseCount = new int[_numFeatures];
+        for (int f = 0; f < _numFeatures; f++)
+        {
+            coarseCount[f] = Math.Min(numBins[f], InteractionBinsPerFeature);
+            coarse[f] = new int[n];
+            for (int i = 0; i < n; i++) coarse[f][i] = CoarseBin(bins[f][i], numBins[f], coarseCount[f]);
+        }
+
+        if (_options.DetectInteractions && _numFeatures > 1 && _options.MaxInteractionBins > 0 && n > 0)
+        {
+            // Each bag's pairs are fitted on top of that bag's own main effects, on its own training rows.
+            var bagScores = new double[bags][];
+            for (int bag = 0; bag < bags; bag++)
+            {
+                bagScores[bag] = new double[n];
+                RecomputeScores(bagScores[bag], bagIntercepts[bag], bagShapes[bag], bins);
+            }
+
+            // InterpretML 0.7.8 (EBMModel.fit): every bag ranks every pair by its FAST strength on that bag's own
+            // training rows (the interaction detector skips held-out rows), the per-bag ranks are averaged, and the
+            // MaxInteractionBins pairs of lowest mean rank are boosted in every bag.
+            var candidates = new List<(int F1, int F2)>();
+            for (int f1 = 0; f1 < _numFeatures; f1++)
+            {
+                for (int f2 = f1 + 1; f2 < _numFeatures; f2++)
+                {
+                    if (coarseCount[f1] >= 2 && coarseCount[f2] >= 2) candidates.Add((f1, f2));
+                }
+            }
+
+            var bagGains = new double[bags][];
+            for (int bag = 0; bag < bags; bag++)
+            {
+                bagGains[bag] = new double[candidates.Count];
+                if (splits[bag].Train.Length == 0) continue;
+                for (int c = 0; c < candidates.Count; c++)
+                {
+                    var (f1, f2) = candidates[c];
+                    bagGains[bag][c] = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], splits[bag].Train, targets, bagScores[bag]).Gain;
+                }
+            }
+
+            foreach (var pair in PoolPairRanks(candidates, bagGains, _options.MaxInteractionBins))
+            {
+                pairs.Add(pair);
+                pairTerms.Add(new double[coarseCount[pair.F1] * coarseCount[pair.F2]]);
+            }
+
+            for (int bag = 0; bag < bags && pairs.Count > 0; bag++)
+            {
+                var bagPairTerms = BoostPairs(pairs, splits[bag].Train, splits[bag].Validation, coarse, coarseCount, targets, bagScores[bag], random);
+                for (int p = 0; p < pairs.Count; p++)
+                {
+                    for (int c = 0; c < bagPairTerms[p].Length; c++) pairTerms[p][c] += bagPairTerms[p][c] / bags;
+                }
+            }
+        }
+
+        _intercept = NumOps.FromDouble(intercept);
+        _shapeFunctions = new List<Vector<T>>(_numFeatures);
+        for (int f = 0; f < _numFeatures; f++)
+        {
+            _shapeFunctions.Add(new Vector<double>(shapes[f]).AsTensor().Cast<T>().ToVector());
+        }
+
+        _interactionPairs = new int[2 * pairs.Count];
+        _interactionMatrices = new List<Matrix<T>>(pairs.Count);
+        for (int p = 0; p < pairs.Count; p++)
+        {
+            var (f1, f2) = pairs[p];
+            _interactionPairs[2 * p] = f1;
+            _interactionPairs[2 * p + 1] = f2;
+            _interactionMatrices.Add(new Vector<double>(pairTerms[p]).AsTensor().Cast<T>()
+                .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix());
+        }
+
+        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// One outer bag's main effects: cyclic (or shuffled) per-feature tree boosting from the mean of the bag's training
+    /// rows, early-stopped on the bag's validation rows when it has any. The checkpoints are scored as the model will
+    /// return them, with the shape smoothing applied, and round 0 (the intercept alone) is a checkpoint too, so a first
+    /// round that worsens the held-out error is not kept. Returns the selected checkpoint smoothed once, the bag's
+    /// intercept and the number of rounds run.
+    /// </summary>
+    private (double[][] Shapes, double Intercept, int Rounds) BoostMainEffects(
+        int[] trainRows, int[] validationRows, int[][] bins, int[] numBins, double[] targets, Random random)
+    {
+        int n = targets.Length;
         double intercept = 0.0;
         foreach (int i in trainRows) intercept += targets[i];
         intercept = trainRows.Length > 0 ? intercept / trainRows.Length : 0.0;
@@ -205,11 +351,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         for (int f = 0; f < _numFeatures; f++) shapes[f] = new double[numBins[f]];
 
         int[] featureOrder = Enumerable.Range(0, _numFeatures).ToArray();
-        _outerIterationsRun = 0;
+        int rounds = 0;
 
-        // ---- main effects -------------------------------------------------------------------------------------------
-        // The checkpoints are scored as the model will return them: with the shape smoothing applied. Round 0 (the
-        // intercept alone) is a checkpoint too, so a first round that worsens the held-out error is not kept.
         var stopper = new EarlyStopping(_options.EarlyStoppingRounds, validationRows.Length > 0);
         var bestShapes = CopyTerms(shapes);
         if (stopper.Enabled)
@@ -235,7 +378,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 }
             }
 
-            _outerIterationsRun++;
+            rounds++;
             if (stopper.Enabled)
             {
                 var (improved, stop) = stopper.Record(SmoothedValidationError(validationRows, targets, intercept, shapes, bins));
@@ -244,97 +387,81 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
         }
 
-        // The returned main effects: the selected checkpoint, smoothed once. The pairs are fitted on top of exactly
-        // these terms and are not smoothed again.
-        shapes = SmoothShapes(stopper.Enabled ? bestShapes : shapes);
-        RecomputeScores(scores, intercept, shapes, bins);
+        return (SmoothShapes(stopper.Enabled ? bestShapes : shapes), intercept, rounds);
+    }
 
-        // ---- pairwise interactions ----------------------------------------------------------------------------------
-        var pairs = new List<(int F1, int F2)>();
-        var pairTerms = new List<double[]>();
-        var coarse = new int[_numFeatures][];
-        var coarseCount = new int[_numFeatures];
-        for (int f = 0; f < _numFeatures; f++)
+    /// <summary>
+    /// The pairs to boost, as InterpretML 0.7.8 merges its bags' FAST rankings: each bag orders the pairs by strength,
+    /// strongest first (ties: larger feature indices first, Python's reverse tuple sort), a pair's rank in each bag is
+    /// averaged with a running mean, and the <paramref name="count"/> pairs of lowest mean rank are kept (ties: smaller
+    /// feature indices first).
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A running mean over permutation-indexed ranks; each bag scatters one rank per pair.")]
+    internal static List<(int F1, int F2)> PoolPairRanks(IReadOnlyList<(int F1, int F2)> candidates, IReadOnlyList<double[]> bagGains, int count)
+    {
+        var meanRank = new double[candidates.Count];
+        for (int bag = 0; bag < bagGains.Count; bag++)
         {
-            coarseCount[f] = Math.Min(numBins[f], InteractionBinsPerFeature);
-            coarse[f] = new int[n];
-            for (int i = 0; i < n; i++) coarse[f][i] = CoarseBin(bins[f][i], numBins[f], coarseCount[f]);
-        }
-
-        if (_options.DetectInteractions && _numFeatures > 1 && _options.MaxInteractionBins > 0 && trainRows.Length > 0)
-        {
-            // Rank the pairs by the gain of their best four-leaf tree on the main-effect residuals (FAST-style).
-            var ranked = new List<((int F1, int F2) Pair, double Gain)>();
-            for (int f1 = 0; f1 < _numFeatures; f1++)
+            var gains = bagGains[bag];
+            var order = Enumerable.Range(0, candidates.Count)
+                .OrderByDescending(c => gains[c]).ThenByDescending(c => candidates[c].F1).ThenByDescending(c => candidates[c].F2)
+                .ToArray();
+            for (int rank = 0; rank < order.Length; rank++)
             {
-                for (int f2 = f1 + 1; f2 < _numFeatures; f2++)
-                {
-                    if (coarseCount[f1] < 2 || coarseCount[f2] < 2) continue;
-                    var (_, gain) = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], trainRows, targets, scores);
-                    if (gain > 0) ranked.Add(((f1, f2), gain));
-                }
-            }
-
-            ranked.Sort((a, b) => b.Gain.CompareTo(a.Gain));
-            for (int k = 0; k < Math.Min(_options.MaxInteractionBins, ranked.Count); k++)
-            {
-                pairs.Add(ranked[k].Pair);
-                pairTerms.Add(new double[coarseCount[ranked[k].Pair.F1] * coarseCount[ranked[k].Pair.F2]]);
-            }
-
-            var pairStopper = new EarlyStopping(_options.EarlyStoppingRounds, validationRows.Length > 0);
-            var bestPairTerms = CopyTerms(pairTerms.ToArray());
-            if (pairStopper.Enabled)
-            {
-                // Round 0: the main effects with every pair term zero.
-                pairStopper.Record(ValidationError(validationRows, targets, scores));
-            }
-
-            for (int outer = 0; outer < _options.NumberOfOuterIterations && pairs.Count > 0; outer++)
-            {
-                int[] sample = Subsample(trainRows, random);
-                for (int p = 0; p < pairs.Count; p++)
-                {
-                    var (f1, f2) = pairs[p];
-                    var (update, _) = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], sample, targets, scores);
-                    var term = pairTerms[p];
-                    for (int c = 0; c < term.Length; c++) term[c] += update[c];
-                    for (int i = 0; i < n; i++) scores[i] += update[coarse[f1][i] * coarseCount[f2] + coarse[f2][i]];
-                }
-
-                if (pairStopper.Enabled)
-                {
-                    var (improved, stop) = pairStopper.Record(ValidationError(validationRows, targets, scores));
-                    if (improved) bestPairTerms = CopyTerms(pairTerms.ToArray());
-                    if (stop) break;
-                }
-            }
-
-            if (pairStopper.Enabled)
-            {
-                pairTerms = bestPairTerms.ToList();
+                int c = order[rank];
+                meanRank[c] += (rank - meanRank[c]) / (bag + 1);
             }
         }
 
-        _intercept = NumOps.FromDouble(intercept);
-        _shapeFunctions = new List<Vector<T>>(_numFeatures);
-        for (int f = 0; f < _numFeatures; f++)
+        return Enumerable.Range(0, candidates.Count)
+            .OrderBy(c => meanRank[c]).ThenBy(c => candidates[c].F1).ThenBy(c => candidates[c].F2)
+            .Take(Math.Max(0, count)).Select(c => candidates[c]).ToList();
+    }
+
+    /// <summary>
+    /// One outer bag's pair terms, boosted on top of the bag's main-effect scores (which this updates) and
+    /// early-stopped on the bag's validation rows when it has any; returns the best checkpoint.
+    /// </summary>
+    private double[][] BoostPairs(List<(int F1, int F2)> pairs, int[] trainRows, int[] validationRows, int[][] coarse,
+        int[] coarseCount, double[] targets, double[] scores, Random random)
+    {
+        int n = targets.Length;
+        var pairTerms = new double[pairs.Count][];
+        for (int p = 0; p < pairs.Count; p++) pairTerms[p] = new double[coarseCount[pairs[p].F1] * coarseCount[pairs[p].F2]];
+        if (trainRows.Length == 0)
         {
-            _shapeFunctions.Add(new Vector<double>(shapes[f]).AsTensor().Cast<T>().ToVector());
+            return pairTerms;
         }
 
-        _interactionPairs = new int[2 * pairs.Count];
-        _interactionMatrices = new List<Matrix<T>>(pairs.Count);
-        for (int p = 0; p < pairs.Count; p++)
+        var stopper = new EarlyStopping(_options.EarlyStoppingRounds, validationRows.Length > 0);
+        var bestPairTerms = CopyTerms(pairTerms);
+        if (stopper.Enabled)
         {
-            var (f1, f2) = pairs[p];
-            _interactionPairs[2 * p] = f1;
-            _interactionPairs[2 * p + 1] = f2;
-            _interactionMatrices.Add(new Vector<double>(pairTerms[p]).AsTensor().Cast<T>()
-                .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix());
+            // Round 0: the main effects with every pair term zero.
+            stopper.Record(ValidationError(validationRows, targets, scores));
         }
 
-        await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
+        for (int outer = 0; outer < _options.NumberOfOuterIterations; outer++)
+        {
+            int[] sample = Subsample(trainRows, random);
+            for (int p = 0; p < pairs.Count; p++)
+            {
+                var (f1, f2) = pairs[p];
+                var (update, _) = FitPairTree(coarse[f1], coarse[f2], coarseCount[f1], coarseCount[f2], sample, targets, scores);
+                var term = pairTerms[p];
+                for (int c = 0; c < term.Length; c++) term[c] += update[c];
+                for (int i = 0; i < n; i++) scores[i] += update[coarse[f1][i] * coarseCount[f2] + coarse[f2][i]];
+            }
+
+            if (stopper.Enabled)
+            {
+                var (improved, stop) = stopper.Record(ValidationError(validationRows, targets, scores));
+                if (improved) bestPairTerms = CopyTerms(pairTerms);
+                if (stop) break;
+            }
+        }
+
+        return stopper.Enabled ? bestPairTerms : pairTerms;
     }
 
     /// <inheritdoc/>
@@ -359,8 +486,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         var binIndices = new int[_numFeatures][];
         for (int f = 0; f < _numFeatures; f++)
         {
-            binIndices[f] = BinIndices(f, Engine.GetColumn(input, f));
-            prediction = Engine.Add(prediction, RegressionEngineOps.Gather(_shapeFunctions[f], binIndices[f]));
+            var column = Engine.GetColumn(input, f);
+            binIndices[f] = BinIndices(f, column);
+            prediction = Engine.Add(prediction, MainEffect(f, column, binIndices[f]));
         }
 
         for (int p = 0; p < _interactionMatrices.Count; p++)
@@ -420,7 +548,11 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         var contributions = Vector<T>.Concatenate(Enumerable.Range(0, _numFeatures)
-            .Select(f => RegressionEngineOps.Gather(_shapeFunctions[f], BinIndices(f, sample.GetSubVector(f, 1))))
+            .Select(f =>
+            {
+                var value = sample.GetSubVector(f, 1);
+                return MainEffect(f, value, BinIndices(f, value));
+            })
             .ToList());
 
         return contributions.Select((value, f) => (f, value)).ToDictionary(entry => entry.f, entry => entry.value);
@@ -527,6 +659,56 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <summary>
+    /// The main-effect contribution of feature <paramref name="featureIndex"/> for each of <paramref name="values"/>:
+    /// the shape function's value in the value's bin, or with <see cref="AsyncDecisionTreeRegressionBase{T}.UseSoftTree"/>
+    /// set, the shape function with every step at a bin edge replaced by a sigmoid gate.
+    /// </summary>
+    private Vector<T> MainEffect(int featureIndex, Vector<T> values, int[] bins)
+    {
+        var shape = _shapeFunctions[featureIndex];
+        if (!UseSoftTree)
+        {
+            return RegressionEngineOps.Gather(shape, bins);
+        }
+
+        return new Vector<T>(SoftShape(
+            DecisionTreeRegression<T>.ToDoubles(shape), DecisionTreeRegression<T>.ToDoubles(_binEdges[featureIndex]),
+            DecisionTreeRegression<T>.ToDoubles(values), bins, Options.SoftTreeTemperature).Select(NumOps.FromDouble));
+    }
+
+    /// <summary>
+    /// The soft shape function <c>s_0 + sum_k (s_{k+1} - s_k) sigma((x - e_k) / temperature)</c> at each value. A
+    /// missing value keeps its exact bin, as the hard shape function places it.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Per value, a sum of one sigmoid gate per bin edge; the shape functions are short and per-feature.")]
+    private static double[] SoftShape(double[] shape, double[] edges, double[] values, int[] bins, double temperature)
+    {
+        SoftSplit.ValidateTemperature(temperature);
+        var result = new double[values.Length];
+        int steps = Math.Min(edges.Length, shape.Length - 1);
+        for (int i = 0; i < values.Length; i++)
+        {
+            double x = values[i];
+            if (double.IsNaN(x) || steps <= 0)
+            {
+                result[i] = shape[Math.Min(Math.Max(bins[i], 0), shape.Length - 1)];
+                continue;
+            }
+
+            double value = shape[0];
+            for (int k = 0; k < steps; k++)
+            {
+                // The gate toward the upper bin: 1 - sigma((e_k - x) / temperature) = sigma((x - e_k) / temperature).
+                value += (shape[k + 1] - shape[k]) * (1.0 - SoftSplit.LeftWeight(edges[k], x, temperature, missingGoesLeft: false));
+            }
+
+            result[i] = value;
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Bin of each value for the feature: the number of edges at or below it (NaN goes past the last edge).
     /// </summary>
     private int[] BinIndices(int featureIndex, Vector<T> values)
@@ -563,16 +745,13 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     }
 
     /// <summary>
-    /// The training and validation rows: a random ValidationFraction share is held out only when early stopping is on.
+    /// One outer bag's training and validation rows: a random ValidationFraction share is held out only when early
+    /// stopping is on.
     /// </summary>
     private (int[] Train, int[] Validation) SplitRows(int n, Random random)
     {
         var all = Enumerable.Range(0, n).ToArray();
-        int rounds = _options.EarlyStoppingRounds ?? 0;
-        double fraction = _options.ValidationFraction;
-        int validationCount = rounds > 0 && fraction > 0 && fraction < 1 && n >= 2
-            ? Math.Min(n - 1, Math.Max(1, (int)Math.Floor(n * fraction)))
-            : 0;
+        int validationCount = ValidationCount(n);
         if (validationCount == 0)
         {
             return (all, Array.Empty<int>());
@@ -582,6 +761,16 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         var validation = all.Take(validationCount).OrderBy(i => i).ToArray();
         var train = all.Skip(validationCount).OrderBy(i => i).ToArray();
         return (train, validation);
+    }
+
+    /// <summary>The number of rows each outer bag holds out for early stopping: none when early stopping is off.</summary>
+    private int ValidationCount(int n)
+    {
+        int rounds = _options.EarlyStoppingRounds ?? 0;
+        double fraction = _options.ValidationFraction;
+        return rounds > 0 && fraction > 0 && fraction < 1 && n >= 2
+            ? Math.Min(n - 1, Math.Max(1, (int)Math.Floor(n * fraction)))
+            : 0;
     }
 
     /// <summary>

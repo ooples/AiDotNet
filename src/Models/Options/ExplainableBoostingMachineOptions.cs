@@ -50,12 +50,12 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <summary>
     /// Gets or sets the learning rate.
     /// </summary>
-    /// <value>Default is 0.01.</value>
+    /// <value>Default is 0.04, InterpretML's ExplainableBoostingRegressor default (learning_rate=0.04).</value>
     /// <remarks>
     /// Lower learning rates typically produce better generalization but require
     /// more iterations. EBM works best with small learning rates.
     /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
+    public double LearningRate { get; set; } = 0.04;
 
     /// <summary>
     /// Gets or sets the maximum number of bins for continuous features.
@@ -82,7 +82,8 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <para>
     /// Interaction terms capture how pairs of features work together. For example,
     /// the effect of "age" might depend on "income". More interactions can improve
-    /// accuracy but reduce interpretability.
+    /// accuracy but reduce interpretability. As in InterpretML, every outer bag ranks the pairs on its own training rows,
+    /// the ranks are averaged over the bags, and this many pairs of best mean rank are fitted in every bag.
     /// </para>
     /// <para><b>For Beginners:</b> Sometimes two features together have an effect that
     /// neither has alone. For example, "hot weather" and "ice cream store nearby" together
@@ -114,12 +115,13 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <summary>
     /// Gets or sets the subsampling ratio for each iteration.
     /// </summary>
-    /// <value>Default is 0.5.</value>
+    /// <value>Default is 1.0: every training row in every round, as InterpretML's ExplainableBoostingRegressor does with
+    /// its default inner_bags=0.</value>
     /// <remarks>
     /// Using less than 100% of data per iteration helps prevent overfitting
     /// and speeds up training.
     /// </remarks>
-    public double SubsampleRatio { get; set; } = 0.5;
+    public double SubsampleRatio { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets whether to use cyclic training order.
@@ -134,13 +136,45 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     /// <summary>
     /// Gets or sets the number of early stopping rounds.
     /// </summary>
-    /// <value>Default is null (no early stopping).</value>
-    public int? EarlyStoppingRounds { get; set; }
+    /// <value>Default is 100, InterpretML's ExplainableBoostingRegressor default (early_stopping_rounds=100); null or 0
+    /// turns early stopping off and trains on every row.</value>
+    /// <remarks>
+    /// <para>
+    /// Boosting stops once this many rounds bring no improvement of the held-out mean squared error, and the best
+    /// model is kept. Without it the shape functions keep fitting the training rows for all
+    /// <see cref="NumberOfOuterIterations"/> rounds.
+    /// </para>
+    /// <para><b>For Beginners:</b> The model sets aside a share of the rows (<see cref="ValidationFraction"/>) and
+    /// checks after every round whether its error on those unseen rows went down. This setting is how many rounds in a
+    /// row may pass without improvement before training stops; the best model seen so far is kept. That stops the model
+    /// from memorizing the training rows. Set it to null or 0 to train for every round on all the rows.
+    /// </para>
+    /// </remarks>
+    public int? EarlyStoppingRounds { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets the number of outer bags: independent boosting runs, each with its own random validation split,
+    /// whose shape functions, interaction terms and intercepts are averaged.
+    /// </summary>
+    /// <value>Default is 14, InterpretML's ExplainableBoostingRegressor default (outer_bags=14).</value>
+    /// <remarks>
+    /// <para>
+    /// Averaging the bags smooths the shape functions and lowers the variance of the fit. Values below 1 are treated
+    /// as 1. Training time grows linearly with the number of bags. When nothing random separates the bags (early
+    /// stopping off, <see cref="CyclicTraining"/> on and <see cref="SubsampleRatio"/> 1), they would all be the same fit,
+    /// so one is trained.
+    /// </para>
+    /// <para><b>For Beginners:</b> This is how many separate models are trained and averaged. Each one holds out a
+    /// different random share of the rows to decide when to stop, so the average depends less on which rows any single
+    /// split happened to hold out. More bags take proportionally longer to train.
+    /// </para>
+    /// </remarks>
+    public int OuterBags { get; set; } = 14;
 
     /// <summary>
     /// Gets or sets the fraction of data to use for validation during early stopping.
     /// </summary>
-    /// <value>Default is 0.15.</value>
+    /// <value>Default is 0.15, InterpretML's validation_size. Each outer bag draws its own validation rows.</value>
     public double ValidationFraction { get; set; } = 0.15;
 
     /// <summary>

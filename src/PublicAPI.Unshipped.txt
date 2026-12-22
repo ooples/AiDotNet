@@ -30206,3 +30206,5 @@ AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions
 AiDotNet.Regression.GAMLSSRegression<T>.GAMLSSRegression(AiDotNet.Models.Options.GAMLSSOptions? options = null) -> void
 *REMOVED*AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
