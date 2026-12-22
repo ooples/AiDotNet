@@ -30437,3 +30437,86 @@ AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ModelFac
 AiDotNet.Models.HyperparameterValues
 AiDotNet.Models.HyperparameterValues.Get<TValue>(string! name) -> TValue
 AiDotNet.Models.HyperparameterValues.Contains(string! name) -> bool
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions? univstOptions = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions!
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampEnd.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.BetaAtRampStart.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.DdimSteps.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.KeyValueAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.LatentAdaInStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskAnchorHistory.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskDownsampleRate.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureTimestepFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskFeatureUpBlockIndex.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.MaskMatchNeighbors.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.NumFrames.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.QueryBlendGamma.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingEndFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.get -> int
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingHalfWindow.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.get -> double
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.SmoothingStartFraction.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.UniVSTOptions() -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTOptions.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTAdaInStylization<T>.UniVSTAdaInStylization(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTConsistentSmoothing<T>.UniVSTConsistentSmoothing(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.UniVSTOptions.get -> AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>!
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampEnd.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.BetaAtRampStart.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.DdimSteps.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.KeyValueAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.LatentAdaInStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskAnchorHistory.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskDownsampleRate.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureTimestepFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskFeatureUpBlockIndex.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.MaskMatchNeighbors.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.NumFrames.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.QueryBlendGamma.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingEndFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.get -> int
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingHalfWindow.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.get -> double
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void

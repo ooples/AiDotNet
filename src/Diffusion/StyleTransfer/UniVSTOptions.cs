@@ -1,4 +1,6 @@
 using System;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.Diffusion.StyleTransfer;
 
@@ -21,9 +23,47 @@ namespace AiDotNet.Diffusion.StyleTransfer;
 /// alone. It does not train anything — it steers a pretrained image diffusion model. These settings
 /// control which region is tracked, how strongly the style is applied, and how much the result is
 /// smoothed across frames so it does not flicker.</para>
+/// <para>
+/// The settings of the underlying diffusion model are inherited. Their noise schedule defaults to Stable
+/// Diffusion's: 1000 training steps, scaled linear, from 0.00085 to 0.012.
+/// </para>
 /// </remarks>
-public class UniVSTOptions
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class UniVSTOptions<T> : DiffusionModelOptions<T>
 {
+    /// <summary>Initializes the settings with the published values.</summary>
+    public UniVSTOptions()
+    {
+        TrainTimesteps = 1000;
+        BetaStart = 0.00085;
+        BetaEnd = 0.012;
+        BetaSchedule = BetaSchedule.ScaledLinear;
+    }
+
+    /// <summary>Copies the settings of <paramref name="other"/>.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public UniVSTOptions(UniVSTOptions<T> other)
+        : base(other)
+    {
+        DdimSteps = other.DdimSteps;
+        NumFrames = other.NumFrames;
+        MaskFeatureTimestepFraction = other.MaskFeatureTimestepFraction;
+        MaskFeatureUpBlockIndex = other.MaskFeatureUpBlockIndex;
+        MaskMatchNeighbors = other.MaskMatchNeighbors;
+        MaskAnchorHistory = other.MaskAnchorHistory;
+        MaskDownsampleRate = other.MaskDownsampleRate;
+        LatentAdaInStartFraction = other.LatentAdaInStartFraction;
+        LatentAdaInEndFraction = other.LatentAdaInEndFraction;
+        QueryBlendGamma = other.QueryBlendGamma;
+        KeyValueAdaInStartFraction = other.KeyValueAdaInStartFraction;
+        KeyValueAdaInEndFraction = other.KeyValueAdaInEndFraction;
+        BetaAtRampStart = other.BetaAtRampStart;
+        BetaAtRampEnd = other.BetaAtRampEnd;
+        SmoothingStartFraction = other.SmoothingStartFraction;
+        SmoothingEndFraction = other.SmoothingEndFraction;
+        SmoothingHalfWindow = other.SmoothingHalfWindow;
+    }
+
     /// <summary>Gets or sets the number of DDIM steps (T). Default 50, the paper's value.</summary>
     public int DdimSteps { get; set; } = 50;
 

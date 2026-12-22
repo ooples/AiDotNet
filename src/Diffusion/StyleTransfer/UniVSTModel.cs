@@ -89,7 +89,7 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly int _latentChannels;
-    private readonly UniVSTOptions _univstOptions;
+    private readonly UniVSTOptions<T> _univstOptions;
 
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
@@ -106,7 +106,7 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
 
     /// <summary>Gets the UniVST-specific settings (schedules and mask hyperparameters).</summary>
-    public UniVSTOptions UniVSTOptions => _univstOptions;
+    public UniVSTOptions<T> UniVSTOptions => _univstOptions;
 
     /// <summary>Gets the point-matching mask propagator.</summary>
     public UniVSTMaskPropagation<T> MaskPropagation { get; }
@@ -130,11 +130,8 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
 
     /// <summary>Creates a UniVST model.</summary>
     /// <param name="architecture">Optional network architecture.</param>
-    /// <param name="options">
-    /// Diffusion options. Defaults match Stable Diffusion v1.5's schedule, which is the backbone the
-    /// paper steers.
+    /// <param name="options">Settings of UniVST and of its diffusion model. Defaults to the published values.</param>
     /// </param>
-    /// <param name="univstOptions">UniVST's own schedules and mask settings; defaults are the paper's.</param>
     /// <param name="scheduler">Noise scheduler. Defaults to DDIM, which UniVST requires for inversion.</param>
     /// <param name="predictor">Optional pretrained noise predictor.</param>
     /// <param name="vae">Optional pretrained VAE.</param>
@@ -142,29 +139,25 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// <param name="seed">Optional seed for weight initialization and anchor downsampling.</param>
     public UniVSTModel(
         NeuralNetworkArchitecture<T>? architecture = null,
-        DiffusionModelOptions<T>? options = null,
-        UniVSTOptions? univstOptions = null,
+        UniVSTOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? predictor = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
-        : base(options ?? new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
-        },
+        : base(options ??= new UniVSTOptions<T>(),
             // DDIM specifically: UniVST's mask propagation reads features from a DDIM INVERSION pass,
             // which a non-invertible sampler cannot provide.
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
-        _univstOptions = univstOptions ?? new UniVSTOptions();
+        _univstOptions = options;
         _univstOptions.Validate();
         _conditioner = conditioner;
 
         // A supplied VAE is authoritative: its latent depth is a property of trained weights, so it
         // wins over a requested value that would silently disagree with them.
-        int requested = options?.LatentChannels ?? DEFAULT_LATENT_CHANNELS;
+        int requested = options.LatentChannels ?? DEFAULT_LATENT_CHANNELS;
         _latentChannels = vae?.LatentChannels ?? requested;
 
         InitializeLayers(predictor, vae, seed);
