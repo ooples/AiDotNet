@@ -1813,7 +1813,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::SeasonalPeriod", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Transformers.PatchTST`1::Dropout", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::BatchSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::DropoutRate", OptionSensitivityOutcome.Insensitive },

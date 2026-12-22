@@ -70,6 +70,18 @@ public class PatchTSTOptions<T> : ModelOptions
     public int Stride { get; set; } = 8;
 
     /// <summary>
+    /// Gets or sets whether the last value of the window is repeated <see cref="Stride"/> times, which adds one patch.
+    /// Default: true, as in the official code (<c>padding_patch = 'end'</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The extra patch makes sure the most recent values, usually the most useful ones, are fully
+    /// covered by patches.
+    /// </para>
+    /// </remarks>
+    public bool PadEnd { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the number of transformer encoder layers.
     /// Default: 3.
     /// </summary>
@@ -83,7 +95,7 @@ public class PatchTSTOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the number of attention heads.
-    /// Default: 4.
+    /// Default: 16, as in the official code. <see cref="ModelDimension"/> must be divisible by it.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -91,7 +103,7 @@ public class PatchTSTOptions<T> : ModelOptions
     /// the sequence simultaneously, capturing various types of temporal patterns.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 4;
+    public int NumHeads { get; set; } = 16;
 
     /// <summary>
     /// Gets or sets the model dimension (embedding size).
@@ -139,6 +151,40 @@ public class PatchTSTOptions<T> : ModelOptions
     /// </remarks>
     public bool ChannelIndependent { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets whether every channel has its own forecast head. The encoder stays shared.
+    /// Needs <see cref="ChannelIndependent"/>.
+    /// Default: false, as in the official code.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Turn this on when your variables behave very differently from each other. It adds one output
+    /// layer per variable.
+    /// </para>
+    /// </remarks>
+    public bool IndividualHead { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the window is split into a trend and a remainder, each forecast by its own network. The
+    /// forecast is their sum. Not available with a <see cref="DistributionOutput"/>.
+    /// Default: false, as in the official code.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The trend is a moving average. This can help on data with a strong trend, and doubles the
+    /// size of the model.
+    /// </para>
+    /// </remarks>
+    public bool UseDecomposition { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the length of the moving average that gives the trend, an odd number of steps. Used only with
+    /// <see cref="UseDecomposition"/>.
+    /// Default: 25, as in the official code.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only with UseDecomposition; PatchTSTOfficialNetworkTests covers that case.")]
+    public int DecompositionKernelSize { get; set; } = 25;
+
     #endregion
 
     #region Regularization
@@ -165,6 +211,12 @@ public class PatchTSTOptions<T> : ModelOptions
     /// </para>
     /// </remarks>
     public double AttentionDropout { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets the dropout rate applied to the forecast head's output.
+    /// Default: 0.0, as in the official code.
+    /// </summary>
+    public double HeadDropout { get; set; } = 0.0;
 
     #endregion
 
@@ -207,16 +259,52 @@ public class PatchTSTOptions<T> : ModelOptions
     public ForecastDistribution DistributionOutput { get; set; } = ForecastDistribution.None;
 
     /// <summary>
-    /// Gets or sets whether to use pre-norm (LayerNorm before attention/FFN) or post-norm.
-    /// Default: true (pre-norm, recommended).
+    /// Gets or sets whether a gain and an offset per feature are learned after the input scaling, and undone on the
+    /// forecast. Has no effect when <see cref="InputScaling"/> is None.
+    /// Default: false, as in the official scripts (<c>affine = 0</c>).
+    /// </summary>
+    public bool UseAffineScaling { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the window's last value is subtracted instead of its mean. Used with StandardDeviation scaling.
+    /// Default: false, as in the official code.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Pre-norm applies layer normalization before the attention and feedforward layers,
-    /// which typically leads to more stable training.
+    /// <b>For Beginners:</b> This can help when a series drifts, because its latest value is then a better guide to the
+    /// future than its average.
     /// </para>
     /// </remarks>
-    public bool UsePreNorm { get; set; } = true;
+    public bool SubtractLast { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the encoder normalizes before (true) or after (false) the attention and feed-forward parts.
+    /// Default: false, as in the official code.
+    /// </summary>
+    public bool UsePreNorm { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether the encoder uses batch normalization (true) or layer normalization (false).
+    /// Default: true, as in the paper.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> The paper found batch normalization better for time series, because it is less affected by
+    /// unusual values in a single window.
+    /// </para>
+    /// </remarks>
+    public bool UseBatchNorm { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether each encoder layer adds the attention scores of the layer before it to its own.
+    /// Default: true, as in the official code (<c>res_attention</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It needs at least two encoder layers to have an effect (He et al. 2021, "RealFormer").
+    /// </para>
+    /// </remarks>
+    public bool UseResidualAttention { get; set; } = true;
 
     #endregion
 
@@ -280,7 +368,7 @@ public class PatchTSTOptions<T> : ModelOptions
             errors.Add("NumHeads must be at least 1.");
         if (ModelDimension < 1)
             errors.Add("ModelDimension must be at least 1.");
-        if (ModelDimension % NumHeads != 0)
+        if (NumHeads >= 1 && ModelDimension % NumHeads != 0)
             errors.Add("ModelDimension must be divisible by NumHeads.");
         if (FeedForwardDimension < 1)
             errors.Add("FeedForwardDimension must be at least 1.");
@@ -288,6 +376,14 @@ public class PatchTSTOptions<T> : ModelOptions
             errors.Add("Dropout must be in [0, 1).");
         if (AttentionDropout < 0.0 || AttentionDropout >= 1.0)
             errors.Add("AttentionDropout must be in [0, 1).");
+        if (!(HeadDropout >= 0.0 && HeadDropout < 1.0))
+            errors.Add("HeadDropout must be in [0, 1).");
+        if (IndividualHead && !ChannelIndependent)
+            errors.Add("IndividualHead needs ChannelIndependent.");
+        if (UseDecomposition && (DecompositionKernelSize < 1 || DecompositionKernelSize % 2 == 0))
+            errors.Add("DecompositionKernelSize must be an odd number of at least 1.");
+        if (UseDecomposition && DistributionOutput != ForecastDistribution.None)
+            errors.Add("UseDecomposition gives a point forecast, so it needs DistributionOutput = None.");
         if (LearningRate <= 0)
             errors.Add("LearningRate must be positive.");
         if (SequenceLength < PatchSize)
@@ -306,7 +402,7 @@ public class PatchTSTOptions<T> : ModelOptions
     /// <returns>The number of patches.</returns>
     public int CalculateNumPatches()
     {
-        return (SequenceLength - PatchSize) / Stride + 1;
+        return (SequenceLength - PatchSize) / Stride + (PadEnd ? 2 : 1);
     }
 
     #endregion

@@ -42,18 +42,18 @@ public class ForecasterPaperReferenceIssue3089Tests
         model.SetTrainingMode(false);
         model.Predict(Series());
 
-        // N = (8 - 4) / 2 + 1 = 3 patches: Linear(3 * 4, 2) has 3 * 4 * 2 + 2 = 26 parameters (the per-patch head had 10).
-        Assert.Equal(26, model.Layers[^1].ParameterCount);
-        Assert.IsType<FlattenLayer<double>>(model.Layers[^2]);
+        // N = (8 - 4) / 2 + 2 = 4 patches with the padded one: Linear(4 * 4, 2) has 4 * 4 * 2 + 2 = 34 parameters (a
+        // per-patch head would have 10).
+        Assert.Equal(34, model.Layers[^1].ParameterCount);
     }
 
     [Fact]
     public void PatchTST_HeadIsSizedForEveryPatchAtConstruction()
     {
         // The construction-time shape walk used to drop the patch axis at the patch embedding, so the head exposed
-        // Linear(4, 2) = 10 parameters until the first forecast widened it to 26 with randomly drawn rows.
+        // Linear(4, 2) = 10 parameters until the first forecast widened it with randomly drawn rows.
         var model = CreatePatchTst();
-        Assert.Equal(26, model.Layers[^1].ParameterCount);
+        Assert.Equal(34, model.Layers[^1].ParameterCount);
         long total = model.ParameterCount;
         var parameters = model.GetParameters().ToArray();
         model.SetTrainingMode(false);
@@ -78,10 +78,10 @@ public class ForecasterPaperReferenceIssue3089Tests
         });
         model.SetTrainingMode(false);
 
-        // W_P maps a 4 x 3 = 12-value token to 4: 12 * 4 + 4 = 52 parameters. The head maps the 3 x 4 flattened
-        // encoding to 2 x 3 forecasts: 12 * 6 + 6 = 78.
+        // W_P maps a 4 x 3 = 12-value token to 4: 12 * 4 + 4 = 52 parameters. The head maps the 4 x 4 flattened
+        // encoding to 2 x 3 forecasts: 16 * 6 + 6 = 102.
         Assert.Equal(52, model.Layers[0].ParameterCount);
-        Assert.Equal(78, model.Layers[^1].ParameterCount);
+        Assert.Equal(102, model.Layers[^1].ParameterCount);
 
         var window = new Tensor<double>(new[] { 1, 8, 3 },
             new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
@@ -155,9 +155,12 @@ public class ForecasterPaperReferenceIssue3089Tests
         var x = Series();
         var before = model.Predict(x).ToArray();
 
-        var position = Assert.IsType<LearnedPositionalEmbeddingLayer<double>>(model.Layers[1]);
-        int n = (int)position.ParameterCount;
-        position.SetParameters(new Vector<double>(Enumerable.Range(0, n).Select(i => 0.5 * Math.Cos(i)).ToArray()));
+        var field = typeof(PatchTST<double>).GetField("_positionEncoding", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingFieldException("_positionEncoding");
+        var position = Assert.IsType<Tensor<double>>(field.GetValue(model));
+        Assert.Equal(new[] { 1, 4, 4 }, position.Shape.ToArray());
+        field.SetValue(model, new Tensor<double>(
+            Enumerable.Range(0, position.Length).Select(i => 0.5 * Math.Cos(i)).ToArray(), position.Shape.ToArray()));
         var after = model.Predict(x).ToArray();
 
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-6);

@@ -1,5 +1,6 @@
 ﻿using AiDotNet.LearningRateSchedulers;
 using System.IO;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Interfaces;

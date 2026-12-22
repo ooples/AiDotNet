@@ -30099,3 +30099,22 @@ AiDotNet.Models.Options.TSMixerOptions<T>.FeedForwardDimension.set -> void
 AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.get -> bool
 AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.set -> void
 override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.PadEnd.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.PadEnd.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseBatchNorm.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseBatchNorm.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseResidualAttention.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseResidualAttention.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.HeadDropout.get -> double
+AiDotNet.Models.Options.PatchTSTOptions<T>.HeadDropout.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseAffineScaling.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseAffineScaling.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.SubtractLast.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.SubtractLast.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.IndividualHead.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.IndividualHead.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.get -> int
+AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
