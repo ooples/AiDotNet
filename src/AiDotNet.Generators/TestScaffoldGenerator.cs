@@ -9158,7 +9158,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // Biaffine-NER (Yu et al., ACL 2020) keeps the BERT-base span-scoring stack in
                 // production: 768-wide, 12 layers, 12 heads, 3072 FFN, 256-token sequences,
-                // 256-d span embeddings and NegativeSpanSampleRatio = 100. A span-based tagger
+                // 256-d span embeddings and NegativeSpansPerSentence = 100. A span-based tagger
                 // scores every candidate span, so its cost grows with
                 // MaxSequenceLength x MaxSpanLength and is then multiplied by the negative
                 // sampling ratio — which is why it is the third most expensive class in the
@@ -9168,7 +9168,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // encoder so the reduction actually reaches the dominant term. Production
                 // defaults and every customization point are unchanged.
                 //
-                // The span bound is tighter than it was, and NegativeSpanSampleRatio is gone,
+                // The span bound is tighter than it was, and the negative sampling setting is gone,
                 // because the model no longer subsamples negatives: Yu et al. score every
                 // candidate span and the sampling was removed as unfaithful. That made the
                 // dominant term grow rather than shrink and pushed DifferentInputs_AfterTraining

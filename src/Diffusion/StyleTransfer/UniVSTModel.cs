@@ -219,7 +219,7 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// The features are those of decoder level <see cref="UniVSTOptions{T}.MaskFeatureUpBlockIndex"/> when the video's
     /// latents, inverted with DDIM, reach <see cref="UniVSTOptions{T}.MaskFeatureTimestepFraction"/> of the noise schedule.
     /// </remarks>
-    internal Tensor<T> PropagateMask(Tensor<T> frames, Tensor<T> firstFrameMask)
+    public Tensor<T> PropagateMask(Tensor<T> frames, Tensor<T> firstFrameMask)
     {
         if (frames is null) throw new ArgumentNullException(nameof(frames));
         if (firstFrameMask is null) throw new ArgumentNullException(nameof(firstFrameMask));

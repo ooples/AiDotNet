@@ -28,7 +28,7 @@ public class SpanBasedNEROptions : ModelOptions
     private int _spanEmbeddingDimension = 256;
     private double _dropoutRate = 0.1;
     private double _learningRate = 5e-5;
-    private int _negativeSpanSampleRatio = 100;
+    private int _negativeSpansPerSentence = 100;
 
     #endregion
 
@@ -206,13 +206,13 @@ public class SpanBasedNEROptions : ModelOptions
     /// spans per sentence. A sentence with fewer other spans uses them all.
     /// </remarks>
     [PaperDefault(100, Source = "Eberts and Ulges 2020, Sec. 4: Ne = 100 negative entity samples per sentence")]
-    public int NegativeSpanSampleRatio
+    public int NegativeSpansPerSentence
     {
-        get => _negativeSpanSampleRatio;
+        get => _negativeSpansPerSentence;
         set
         {
-            if (value < 1) throw new ArgumentOutOfRangeException(nameof(value), "NegativeSpanSampleRatio must be >= 1.");
-            _negativeSpanSampleRatio = value;
+            if (value < 1) throw new ArgumentOutOfRangeException(nameof(value), "NegativeSpansPerSentence must be >= 1.");
+            _negativeSpansPerSentence = value;
         }
     }
 
@@ -220,26 +220,14 @@ public class SpanBasedNEROptions : ModelOptions
     /// Gets or sets whether negative spans are sub-sampled during training.
     /// </summary>
     /// <value>
-    /// Unless it is set, each model does what its paper does: SpERT samples, the other models train on every span.
+    /// Default null: each model does what its paper does. SpERT samples, the other models train on every span.
     /// </value>
     /// <remarks>
-    /// <para>Span-based NER models differ on this point, so it cannot be expressed by
-    /// <see cref="NegativeSpanSampleRatio"/> alone. SpERT (Eberts &amp; Ulges) draws a fixed number
-    /// of negative spans per sentence, which is what the ratio controls. Biaffine-NER
-    /// (Yu et al., ACL 2020) instead enumerates EVERY span with start &lt;= end and classifies it,
-    /// using a dedicated non-entity category rather than sampling.</para>
-    /// <para>Set to <c>false</c> to enumerate all spans; <see cref="NegativeSpanSampleRatio"/> is
-    /// then unused. It is a separate flag rather than a zero ratio because the ratio validates
-    /// as &gt;= 1.</para>
+    /// <para>SpERT (Eberts &amp; Ulges 2020) draws <see cref="NegativeSpansPerSentence"/> spans that are no entity from
+    /// each sentence. Biaffine-NER (Yu et al. 2020) and the others classify every span with start &lt;= end. True samples
+    /// and false uses every span, whatever the model.</para>
     /// </remarks>
-    public bool UseNegativeSampling
-    {
-        get => NegativeSampling ?? true;
-        set => NegativeSampling = value;
-    }
-
-    /// <summary>The choice made for <see cref="UseNegativeSampling"/>, or null when it was never set.</summary>
-    internal bool? NegativeSampling { get; private set; }
+    public bool? UseNegativeSampling { get; set; }
 
     /// <summary>
     /// Gets or sets the NER model variant.
@@ -292,8 +280,8 @@ public class SpanBasedNEROptions : ModelOptions
         _spanEmbeddingDimension = other._spanEmbeddingDimension;
         _dropoutRate = other._dropoutRate;
         _learningRate = other._learningRate;
-        _negativeSpanSampleRatio = other._negativeSpanSampleRatio;
-        NegativeSampling = other.NegativeSampling;
+        _negativeSpansPerSentence = other._negativeSpansPerSentence;
+        UseNegativeSampling = other.UseNegativeSampling;
         Variant = other.Variant;
         ModelPath = other.ModelPath;
         FfnnDepth = other.FfnnDepth;
