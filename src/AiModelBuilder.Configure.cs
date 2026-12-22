@@ -1501,11 +1501,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    // The built model could not repeat the loader's transform on new rows, so its predictions would be wrong.
+    private void RefuseTransformedDataLoader()
+    {
+        if (_dataLoader is not Data.Loaders.TransformedDataLoader<T>) return;
+        throw new NotSupportedException(
+            "BuildAsync does not support a TransformedDataLoader, because the built model would not apply its transform to " +
+            $"new rows. Pass the loader it wraps to {nameof(ConfigureDataLoader)} and configure the preparation with " +
+            $"{nameof(ConfigurePreprocessing)}: that applies to the training rows and to every new row in Predict.");
+    }
+
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
+        RefuseTransformedDataLoader();
         ResetPerBuildRobustnessState();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
@@ -1602,12 +1613,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Get features and labels from the typed loader
             var features = inputOutputLoader.Features;
             var labels = inputOutputLoader.Labels;
-            if (_dataLoader is Data.Loaders.TransformedDataLoader<T>)
-            {
-                System.Diagnostics.Trace.TraceWarning(
-                    "[AiDotNet] The model is trained on rows that the TransformedDataLoader transformed. Predict does not " +
-                    "repeat that transform: apply it to new inputs first, or use ConfigurePreprocessing instead.");
-            }
 
             // Delegate to the internal supervised training method
             result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);

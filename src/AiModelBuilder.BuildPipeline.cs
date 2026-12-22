@@ -2494,6 +2494,47 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : null;
 
     /// <summary>
+    /// A copy of the optimizer with a trial's values. They are set before it is built, because some optimizers read their
+    /// options only then. An optimizer that cannot be copied gets them itself and starts over.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateSearchedOptimizer(
+        IOptimizer<T, TInput, TOutput> configured, IFullModel<T, TInput, TOutput> model, Dictionary<string, object> values)
+    {
+        var draft = CreateFoldOptimizer(model, configured);
+        ApplyTrialHyperparameters(draft.GetOptions(), values);
+        var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
+        searched.Reset();
+        searched.SetModel(model);
+        return searched;
+    }
+
+    /// <summary>
+    /// Copies a result with every score negated. The search optimizer keeps its own trials as it ranked them.
+    /// </summary>
+    private static HyperparameterOptimizationResult<T> WithNegatedScores(HyperparameterOptimizationResult<T> result)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        var trials = result.AllTrials.ToDictionary(trial => trial, trial => trial.WithScores(ops.Negate));
+        var best = result.BestTrial is null ? null
+            : trials.TryGetValue(result.BestTrial, out var copy) ? copy : result.BestTrial.WithScores(ops.Negate);
+        return new HyperparameterOptimizationResult<T>
+        {
+            BestTrial = best,
+            AllTrials = result.AllTrials.Select(trial => trials[trial]).ToList(),
+            BestParameters = result.BestParameters,
+            BestObjectiveValue = best is null ? result.BestObjectiveValue : best.ObjectiveValue,
+            SearchSpace = result.SearchSpace,
+            TotalTrials = result.TotalTrials,
+            CompletedTrials = result.CompletedTrials,
+            PrunedTrials = result.PrunedTrials,
+            FailedTrials = result.FailedTrials,
+            TotalTime = result.TotalTime,
+            StartTime = result.StartTime,
+            EndTime = result.EndTime,
+        };
+    }
+
+    /// <summary>
     /// A copy of the optimizer for the folds, so that the returned model's optimizer keeps the state of the final
     /// training. An optimizer that cannot be copied is lent to the folds.
     /// </summary>
@@ -5909,18 +5950,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
                 }
 
+                // The trials are scored with an error. A search that looks for the highest value gets it negated.
+                bool negates = _hyperparameterOptimizer
+                    is HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput> { LooksForHighest: true };
+                T Score(T error)
+                {
+                    double value = Convert.ToDouble(error);
+                    if (double.IsNaN(value) || double.IsInfinity(value)) error = numOps.MaxValue;
+                    return negates ? numOps.Negate(error) : error;
+                }
+
                 // Create objective function that trains the model and returns validation loss
                 T ObjectiveFunction(Dictionary<string, object> trialHyperparameters)
                 {
-                    // Apply trial hyperparameters first so Reset() initializes adaptive state from them
-                    var optimizerOptions = finalOptimizer.GetOptions();
-                    ApplyTrialHyperparameters(optimizerOptions, trialHyperparameters);
-
-                    // Reset optimizer state to reinitialize adaptive parameters from new hyperparameters
-                    finalOptimizer.Reset();
-
-                    // Ensure the optimizer has a model set (required if optimizer was constructed without one)
-                    finalOptimizer.SetModel(model);
+                    // Every trial trains its own copy of the configured model, which stays as it is for the final training.
+                    var trialModel = model.DeepCopy();
+                    var trialOptimizer = CreateSearchedOptimizer(finalOptimizer, trialModel, trialHyperparameters);
 
                     // Log hyperparameters for this trial to experiment tracker
                     if (experimentRun is not null)
@@ -5937,7 +5982,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
                     using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
                     {
-                        trialResult = finalOptimizer.Optimize(
+                        trialResult = trialOptimizer.Optimize(
                             OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
                                 XTrain, yTrain, XVal, yVal, XTest, yTest));
                     }
@@ -5946,29 +5991,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Return validation MSE as objective (minimizing)
                     if (trialResult.ValidationResult.ErrorStats is not null)
                     {
-                        return trialResult.ValidationResult.ErrorStats.MSE;
+                        return Score(trialResult.ValidationResult.ErrorStats.MSE);
                     }
 
                     // Fallback to training loss if validation unavailable
                     if (trialResult.TrainingResult.ErrorStats is not null)
                     {
-                        return trialResult.TrainingResult.ErrorStats.MSE;
+                        return Score(trialResult.TrainingResult.ErrorStats.MSE);
                     }
 
                     // Return maximum value for failed trials to penalize them heavily
                     // when minimizing (zero would incorrectly indicate perfect performance)
-                    return numOps.MaxValue;
+                    return Score(numOps.MaxValue);
                 }
 
                 // Run hyperparameter optimization
                 // No arena scope here (#1804): the HPO sampler runs no tensor ops of its own;
-                // all actual training happens inside ObjectiveFunction -> finalOptimizer.Optimize,
+                // all actual training happens inside ObjectiveFunction -> trialOptimizer.Optimize,
                 // which is already arena-scoped above. An outer arena here would only redundantly
                 // enclose the per-trial arena.
                 hyperparameterOptimizationResult = _hyperparameterOptimizer.Optimize(
                     ObjectiveFunction,
                     _hyperparameterSearchSpace,
                     _hyperparameterTrials);
+                if (negates) hyperparameterOptimizationResult = WithNegatedScores(hyperparameterOptimizationResult);
 
                 // Extract best trial information
                 if (hyperparameterOptimizationResult.BestTrial is not null)
@@ -5995,8 +6041,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                // Reset optimizer for final training
-                finalOptimizer.Reset();
+                // The final training uses the winning values. The configured optimizer gets them too, because the rest of
+                // the build reads its options.
+                if (bestHyperparameters is not null)
+                {
+                    ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
+                    finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
+                }
+                else
+                {
+                    finalOptimizer.Reset();
+                    finalOptimizer.SetModel(model);
+                }
             }
             catch (Exception ex)
             {
