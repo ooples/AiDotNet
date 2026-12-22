@@ -865,6 +865,23 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// Throws when quantiles are requested from a model whose published version gives point forecasts only.
+    /// </summary>
+    private protected void RejectQuantiles(double[]? quantiles)
+    {
+        if (quantiles is { Length: > 0 })
+        {
+            string name = GetType().Name;
+            int arity = name.IndexOf('`');
+            throw new NotSupportedException(
+                $"{(arity < 0 ? name : name.Substring(0, arity))} does not support quantile forecasting: the published model "
+                + "gives point forecasts only. Pass null for a point forecast. For an interval of one width around it, build "
+                + "with AiModelBuilder.ConfigureUncertaintyQuantification, the ConformalPrediction method and calibration data, "
+                + "and call AiModelResult.PredictWithUncertainty.");
+        }
+    }
+
+    /// <summary>
     /// [1, horizon, Q] quantiles of the first horizon values of every sample: level q reads sorted
     /// position min((int)(q * n), n - 1). False (leaving the element-wise path) when a sample is
     /// shorter than the horizon, a level maps below zero, or a value is NaN (its sort order differs).
