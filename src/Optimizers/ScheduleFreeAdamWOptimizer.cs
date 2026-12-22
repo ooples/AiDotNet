@@ -49,13 +49,6 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
 
     private int _tapeStep;
 
-    /// <summary>
-    /// Step count of the flat-vector path (<see cref="UpdateParameters"/>), kept apart from the tape path's
-    /// <see cref="_tapeStep"/>: the two paths keep separate state, so switching between them must not restart the
-    /// other's step size, averaging weight or bias correction.
-    /// </summary>
-    private int _flatStep;
-
     /// <summary>Creates a schedule-free AdamW optimizer for a model.</summary>
     public ScheduleFreeAdamWOptimizer(
         IFullModel<T, TInput, TOutput>? model = null,
@@ -235,44 +228,6 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         return engine.TensorAddScaled(newZ, newX, NumOps.FromDouble(1 - beta), NumOps.FromDouble(beta));
     }
 
-    /// <inheritdoc />
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length "
-                + $"({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_flatZ.Length != parameters.Length)
-        {
-            // A differently sized vector is a different parameter set, so its schedule restarts too: the step
-            // count drives the step size, the averaging weight c = 1/t and the second-moment bias correction.
-            _flatStep = 0;
-            _flatZ = parameters.Clone();
-            _flatX = parameters.Clone();
-            _flatV = new Vector<T>(parameters.Length);
-        }
-
-        _flatStep++;
-        double beta = _options.Interpolation;
-        double beta2 = _options.Beta2;
-        double epsilon = _options.Epsilon;
-        double decay = _options.WeightDecay;
-        bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
-        double gamma = StepSize(_flatStep);
-        double c = 1.0 / _flatStep;
-
-        return ScheduleFreeStep(gradient.AsTensor(), _flatZ.AsTensor(), _flatX.AsTensor(), _flatV.AsTensor(), _flatStep,
-            beta, beta2, epsilon, decay, applyWeightDecay, gamma, c).AsVector();
-    }
-
-    private Vector<T> _flatZ = new Vector<T>(0);
-    private Vector<T> _flatX = new Vector<T>(0);
-    private Vector<T> _flatV = new Vector<T>(0);
-
     /// <summary>The running average, which is the point the method converges on.</summary>
     /// <remarks>
     /// <para>
@@ -280,9 +235,8 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     /// gradients are taken at, and x is what should be evaluated and saved.
     /// </para>
     /// <para>
-    /// A neural network trained through the tape path keeps its average per parameter tensor rather than in the flat
-    /// vector. In that case the average is returned in the model's own <c>GetParameters()</c> order: each updated
-    /// tensor temporarily holds its average while the model's flat vector is read, then gets its value back. Entries
+    /// A neural network trained through the tape path keeps its average per parameter tensor, and it is
+    /// returned in the model's own <c>GetParameters()</c> order: each updated tensor temporarily holds its average while the model's flat vector is read, then gets its value back. Entries
     /// the optimizer does not update (normalization buffers, frozen parameters) keep their current values.
     /// </para>
     /// </remarks>
@@ -329,7 +283,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
                 "next training step; run one before reading them.");
         }
 
-        return _flatX.Clone();
+        return new Vector<T>(0);
     }
 
     /// <inheritdoc />
@@ -350,11 +304,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         _tapeV.Clear();
         _lastTapeParameters.Clear();
         _tapeModel = null;
-        _flatZ = new Vector<T>(0);
-        _flatX = new Vector<T>(0);
-        _flatV = new Vector<T>(0);
         _tapeStep = 0;
-        _flatStep = 0;
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)

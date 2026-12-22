@@ -55,7 +55,7 @@ public sealed class AMSGradBiasCorrectionTests
         var optimizer = Create(mode);
 
         var p = new Vector<double>(p0);
-        foreach (var g in grads) p = optimizer.UpdateParameters(p, new Vector<double>(g));
+        foreach (var g in grads) p = optimizer.StepJoined(p, new Vector<double>(g));
 
         var expected = Reference(mode, p0, grads);
         for (int i = 0; i < expected.Length; i++)

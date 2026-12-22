@@ -6416,47 +6416,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
            || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive;
 
     /// <summary>
-    /// Updates a matrix of parameters based on the calculated gradient.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method adjusts the model's parameters to improve its performance.
-    /// It's like taking a step in the direction you've determined will lead you downhill.
-    /// </para>
-    /// </remarks>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The calculated gradient.</param>
-    /// <returns>The updated parameters.</returns>
-    public virtual Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        var learningRate = NumOps.FromDouble(_currentLearningRate);
-        return parameters.Subtract(gradient.Multiply(learningRate));
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters based on the calculated gradient.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method is similar to UpdateMatrix, but for when the parameters
-    /// are in a vector format instead of a matrix. It's another way of taking a step to improve the model.
-    /// </para>
-    /// </remarks>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The calculated gradient.</param>
-    /// <returns>The updated parameters.</returns>
-    public virtual Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        var learningRate = NumOps.FromDouble(_currentLearningRate);
-        return (Vector<T>)Engine.Subtract(parameters, Engine.Multiply(gradient, learningRate));
-    }
-
-    /// <summary>
     /// Updates the options for the gradient-based optimizer.
     /// </summary>
     /// <remarks>

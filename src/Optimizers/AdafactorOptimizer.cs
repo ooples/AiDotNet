@@ -91,32 +91,6 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
             ? 1.0 - Math.Pow(step, -0.8)
             : _options.Beta2;
 
-    /// <summary>The step size for this step, before the update is scaled by it.</summary>
-    /// <remarks>
-    /// With the relative rule the size is min(1e-2, 1/sqrt(t)) scaled by the RMS of the parameters,
-    /// so the step stays proportional to the weights it moves — a layer whose weights are tiny takes
-    /// tiny steps without anyone tuning a rate for it. The floor keeps a zero-initialised layer from
-    /// being frozen at a step size of zero.
-    /// </remarks>
-    private double StepSize(int step, double parameterRms)
-    {
-        double rate = _options.UseRelativeStepSize
-            ? Math.Min(1e-2, 1.0 / Math.Sqrt(step))
-            : _options.InitialLearningRate > 0 ? _options.InitialLearningRate : NumOps.ToDouble(CurrentLearningRate);
-        bool scaleByParameters = _options.MultiplyByParameterScale is bool explicitScale ? explicitScale : _options.UseRelativeStepSize;
-        return scaleByParameters ? rate * Math.Max(_options.ParameterScaleFloor, parameterRms) : rate;
-    }
-
-    /// <summary>
-    /// Root mean square of every element, from one engine sum-of-squares reduction that cannot overflow a
-    /// narrow <typeparamref name="T"/> such as Half (see <c>SparseEmbeddingOptimizerHelpers.SumOfSquares</c>).
-    /// </summary>
-    private static double Rms(Tensor<T> values)
-    {
-        if (values.Length == 0) return 0.0;
-        return Math.Sqrt(SparseEmbeddingOptimizerHelpers.SumOfSquares(values) / values.Length);
-    }
-
     /// <summary>Whether a parameter has enough structure for the factored estimate to save anything.</summary>
     /// <remarks>
     /// Rank one is a vector, where a row and a column sum together cost as much as the full moment
@@ -326,65 +300,6 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
     }
 
     /// <inheritdoc />
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length "
-                + $"({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        // A flat vector carries no shape, so there is nothing to factor over. That is not a
-        // shortcut: the paper keeps a full second moment for parameters it cannot factor, which is
-        // exactly this case.
-        _tapeStep++;
-        double beta2 = SecondMomentDecay(_tapeStep);
-        double epsilon = _options.Epsilon;
-        double clip = _options.UpdateClippingThreshold;
-
-        if (_flatState.Length != parameters.Length) _flatState = new Vector<T>(parameters.Length);
-
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var state = _flatState.AsTensor();
-        var squared = engine.TensorAddScalar(engine.TensorMultiply(g, g), NumOps.FromDouble(epsilon));
-        var newState = engine.TensorAddScaled(state, squared, NumOps.FromDouble(beta2), NumOps.FromDouble(1 - beta2));
-        engine.TensorCopy(newState, state);
-        var update = engine.TensorDivide(
-            g, engine.TensorSqrt(engine.TensorMax(newState, NumOps.FromDouble(epsilon))));
-
-        double sumSquares = parameters.Length == 0 ? 0.0 : SparseEmbeddingOptimizerHelpers.SumOfSquares(update);
-        double updateRms = Math.Sqrt(sumSquares / Math.Max(1, parameters.Length));
-        double scale = updateRms > clip && clip > 0 ? clip / updateRms : 1.0;
-        double decay = _options.WeightDecay;
-        bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
-
-        var p = parameters.AsTensor();
-        double alpha = StepSize(_tapeStep, Rms(p));
-        update = engine.TensorMultiplyScalar(update, NumOps.FromDouble(scale * alpha));
-        if (!double.IsNaN(_options.Beta1))
-        {
-            if (_flatMomentum.Length != parameters.Length) _flatMomentum = new Vector<T>(parameters.Length);
-            var mState = _flatMomentum.AsTensor();
-            var m = engine.TensorAddScaled(
-                mState, update, NumOps.FromDouble(_options.Beta1), NumOps.FromDouble(1 - _options.Beta1));
-            engine.TensorCopy(m, mState);
-            update = m;
-        }
-
-        var next = engine.TensorSubtract(p, update);
-        if (applyWeightDecay)
-            next = engine.TensorSubtract(next, engine.TensorMultiplyScalar(p, NumOps.FromDouble(alpha * decay)));
-
-        return next.AsVector();
-    }
-
-    private Vector<T> _flatState = new Vector<T>(0);
-    private Vector<T> _flatMomentum = new Vector<T>(0);
-
-    /// <inheritdoc />
     protected override bool SupportsModelOwnStep => true;
 
     /// <inheritdoc />
@@ -402,8 +317,6 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
         _tapeColumns.Clear();
         _tapeFull.Clear();
         _tapeMomentum.Clear();
-        _flatState = new Vector<T>(0);
-        _flatMomentum = new Vector<T>(0);
         _tapeStep = 0;
         InitializeAdaptiveParameters();
 

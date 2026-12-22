@@ -72,58 +72,6 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     private AdaDeltaOptimizerOptions<T, TInput, TOutput> _options => (AdaDeltaOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Stores the exponential moving average of squared gradients for each parameter.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector accumulates the squared gradients for each parameter with an exponential decay,
-    /// controlled by the rho parameter. It's used to normalize the parameter updates in the AdaDelta algorithm.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like the optimizer's memory of how much each part of the solution
-    /// has been changing recently.
-    /// 
-    /// Imagine you're learning different subjects:
-    /// - For each subject, this keeps track of how much your knowledge has been changing
-    /// - It gives more weight to recent changes and gradually forgets older ones
-    /// - This information helps determine how big your next learning step should be
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _accumulatedSquaredGradients;
-
-    /// <summary>
-    /// Stores the exponential moving average of squared parameter updates for each parameter.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector accumulates the squared parameter updates with an exponential decay,
-    /// controlled by the rho parameter. It's used to adapt the effective learning rate in the AdaDelta algorithm,
-    /// allowing the optimizer to proceed without requiring an explicit learning rate setting.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like keeping track of how big your recent learning steps have been
-    /// for each part of what you're learning.
-    /// 
-    /// The optimizer uses this information to:
-    /// - Adjust future step sizes based on how big previous steps were
-    /// - Make learning more consistent across different parts of the model
-    /// - Allow the model to learn effectively without needing to set a specific learning rate
-    /// 
-    /// This is one of the key features that makes AdaDelta special - it can adapt its learning
-    /// process automatically based on past experience.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _accumulatedSquaredUpdates;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of accumulated squared gradients for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousAccumulatedSquaredGradients;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of accumulated squared updates for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousAccumulatedSquaredUpdates;
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="AdaDeltaOptimizer{T}"/> class.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -243,13 +191,8 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        _accumulatedSquaredGradients = new Vector<T>(parameters.Length);
-        _accumulatedSquaredUpdates = new Vector<T>(parameters.Length);
-        // Reset the NN tape-side accumulators too. The flat-vector path
-        // gets a fresh Vector<T> per Optimize call (lines above); the
-        // tape-tracked path uses parameter-tensor-keyed dictionaries
+        // Reset the accumulators. They are parameter-tensor-keyed dictionaries
         // (_tapeAccSqGrad / _tapeAccSqUpd) that PERSIST across Optimize
         // calls on the same optimizer instance. Without this clear, a
         // second Optimize call on the same optimizer would carry the
@@ -334,104 +277,6 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         }
 
         return StepJoinedSolution(currentSolution, gradient);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the AdaDelta optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the AdaDelta update rule by maintaining exponential moving averages of both
-    /// squared gradients and squared updates. This allows AdaDelta to adapt the learning rate without
-    /// requiring an explicit learning rate parameter.
-    /// </para>
-    /// <para><b>For Beginners:</b> AdaDelta automatically adjusts learning rates by remembering both
-    /// how gradients have changed (squared gradients) and how parameters have been updated (squared updates).
-    /// This makes it largely learning-rate-free, adapting automatically to the scale of the problem.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_accumulatedSquaredGradients == null || _accumulatedSquaredUpdates == null
-            || _accumulatedSquaredGradients.Length != parameters.Length
-            || _accumulatedSquaredUpdates.Length != parameters.Length)
-        {
-            _accumulatedSquaredGradients = new Vector<T>(parameters.Length);
-            _accumulatedSquaredUpdates = new Vector<T>(parameters.Length);
-            _previousAccumulatedSquaredGradients = new Vector<T>(parameters.Length);
-            _previousAccumulatedSquaredUpdates = new Vector<T>(parameters.Length);
-        }
-
-        // Vectorized copy of accumulated state
-        // Allocated once, copied into IN PLACE: `new Vector<T>(_acc...)` ran every step, allocating
-        // two FULL-LENGTH vectors, and binds to Vector(IEnumerable<T>) so the copy went through an
-        // enumerator one element at a time instead of a memmove.
-        if (_previousAccumulatedSquaredGradients == null
-            || _previousAccumulatedSquaredGradients.Length != _accumulatedSquaredGradients.Length)
-        {
-            _previousAccumulatedSquaredGradients =
-                new Vector<T>(_accumulatedSquaredGradients.Length, skipZeroInit: true);
-        }
-        if (_previousAccumulatedSquaredUpdates == null
-            || _previousAccumulatedSquaredUpdates.Length != _accumulatedSquaredUpdates.Length)
-        {
-            _previousAccumulatedSquaredUpdates =
-                new Vector<T>(_accumulatedSquaredUpdates.Length, skipZeroInit: true);
-        }
-        _accumulatedSquaredGradients.AsSpan()
-            .CopyTo(_previousAccumulatedSquaredGradients.AsWritableSpan());
-        _accumulatedSquaredUpdates.AsSpan()
-            .CopyTo(_previousAccumulatedSquaredUpdates.AsWritableSpan());
-
-        // === Vectorized AdaDelta Update using IEngine (Phase B: US-GPU-015) ===
-        T rho = NumOps.FromDouble(_options.Rho);
-        T oneMinusRho = NumOps.FromDouble(1 - _options.Rho);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Update accumulated squared gradients: accSqGrad = rho * accSqGrad + (1 - rho) * gradient^2
-        // Whole-vector engine ops with scalar operands (no broadcast constant vectors).
-        //
-        // Per-element operand and association order preserved exactly (Zeiler 2012), including the
-        // detail the original comment flags: the accumulated-squared-updates term uses the UNSCALED
-        // update, which is what preserves AdaDelta's self-tuning property. The learning rate is only
-        // a scaling factor on the parameter step.
-        //   accSqGrad = rho*accSqGrad + (1-rho)*g*g
-        //   upd       = (sqrt(accSqUpd + eps) / sqrt(accSqGrad + eps)) * g
-        //   accSqUpd  = rho*accSqUpd + (1-rho)*upd*upd        [UNSCALED upd]
-        //   out       = p - upd*lr
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var accGState = _accumulatedSquaredGradients.AsTensor();
-        var accUState = _accumulatedSquaredUpdates.AsTensor();
-
-        var accG = engine.TensorAdd(
-            engine.TensorMultiplyScalar(accGState, rho),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusRho));
-        engine.TensorCopy(accG, accGState);
-
-        var rmsUpdate = engine.TensorSqrt(engine.TensorAddScalar(accUState, epsilon));
-        var rmsGrad = engine.TensorSqrt(engine.TensorAddScalar(accG, epsilon));
-        var updateUnscaled = engine.TensorMultiply(engine.TensorDivide(rmsUpdate, rmsGrad), g);
-
-        engine.TensorCopy(
-            engine.TensorAdd(
-                engine.TensorMultiplyScalar(accUState, rho),
-                engine.TensorMultiplyScalar(engine.TensorMultiply(updateUnscaled, updateUnscaled), oneMinusRho)),
-            accUState);
-
-        return engine.TensorSubtract(
-            parameters.AsTensor(),
-            engine.TensorMultiplyScalar(updateUnscaled, CurrentLearningRate)).AsVector();
     }
 
     // Per-parameter AdaDelta state for tape-based training
@@ -570,36 +415,6 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions()
     {
         return _options;
-    }
-
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        bool hasVector = vector is not null;
-        writer.Write(hasVector);
-        if (hasVector)
-        {
-            writer.Write((vector ?? throw new InvalidOperationException("vector has not been initialized.")).Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
     }
 
     /// <summary>

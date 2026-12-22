@@ -37,68 +37,6 @@ namespace AiDotNet.Interfaces;
 public interface IGradientBasedOptimizer<T, TInput, TOutput> : IOptimizer<T, TInput, TOutput>
 {
     /// <summary>
-    /// Updates matrix parameters based on their gradients.
-    /// </summary>
-    /// <param name="parameters">The current matrix parameter values.</param>
-    /// <param name="gradient">The gradient matrix indicating the direction of steepest increase in error.</param>
-    /// <returns>The updated matrix parameter values.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method adjusts a grid of numbers (matrix parameters) to make your model better.
-    /// 
-    /// The parameters:
-    /// - parameters: The current matrix settings of your model (like weights in a neural network layer)
-    /// - gradient: Information about which direction to change each matrix element to reduce errors
-    /// 
-    /// What this method does:
-    /// 1. Takes your current matrix parameters
-    /// 2. Looks at the gradient matrix to see which direction would reduce errors for each element
-    /// 3. Decides how big of a step to take in that direction for each element
-    /// 4. Returns a new, improved matrix of parameter values
-    /// 
-    /// Think of it like adjusting multiple rows and columns of knobs on a complex control panel:
-    /// - The parameters matrix represents the current positions of all these knobs
-    /// - The gradient matrix tells you which knobs to turn up or down and by how much
-    /// - This method returns the new positions for all the knobs, organized in the same grid
-    /// 
-    /// This matrix-specific version avoids the need to flatten matrices into vectors and then
-    /// reshape them back, making the code more efficient and easier to understand when working
-    /// with matrix parameters like neural network weights.
-    /// </remarks>
-    Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient);
-
-    /// <summary>
-    /// Updates parameters based on their gradients.
-    /// </summary>
-    /// <param name="parameters">The current parameter values.</param>
-    /// <param name="gradient">The gradient indicating the direction of steepest increase in error.</param>
-    /// <returns>The updated parameter values.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method adjusts a set of numbers (parameters) to make your model better.
-    /// 
-    /// The parameters:
-    /// - parameters: The current settings of your model (like weights in a neural network)
-    /// - gradient: Information about which direction to change each parameter to reduce errors
-    /// 
-    /// What this method does:
-    /// 1. Takes your current model parameters
-    /// 2. Looks at the gradient to see which direction would reduce errors
-    /// 3. Decides how big of a step to take in that direction
-    /// 4. Returns new, improved parameter values
-    /// 
-    /// Think of it like adjusting the volume, bass, and treble knobs on a stereo:
-    /// - The parameters are the current knob positions
-    /// - The gradient tells you which knobs to turn up or down
-    /// - This method returns the new positions for all the knobs
-    /// 
-    /// Different optimizers (like Adam, SGD, or RMSProp) will make different decisions
-    /// about how far to turn each knob based on the gradient information.
-    /// 
-    /// This method is flexible enough to handle different data structures (e.g., vectors, matrices, or tensors)
-    /// depending on the type of model and the specific implementation of the optimizer.
-    /// </remarks>
-    Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient);
-
-    /// <summary>
     /// Gets the optimizer's current learning rate, which may have been adjusted by a scheduler.
     /// </summary>
     double GetCurrentLearningRate();

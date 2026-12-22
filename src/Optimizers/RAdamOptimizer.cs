@@ -65,22 +65,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private RAdamOptimizerOptions<T, TInput, TOutput> _options => (RAdamOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (exponential moving average of gradients).
-    /// </summary>
-    private Vector<T>? _m;
-
-    /// <summary>
-    /// The second moment vector (exponential moving average of squared gradients).
-    /// </summary>
-    private Vector<T>? _v;
-
-    /// <summary>
-    /// The current time step. Drives both bias correction and the rectification term, so it must
-    /// start at 1 on the first update.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// Initializes a new instance of the RAdamOptimizer class.
     /// </summary>
     /// <param name="model">The model whose parameters this optimizer updates.</param>
@@ -107,7 +91,7 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// The Tensors fused kernel implements RAdam directly as
     /// <see cref="Tensors.Engines.Compilation.OptimizerType.RAdam"/>, including the rectification term and the
     /// un-rectified momentum branch, so the mapping is one-to-one with the eager
-    /// <see cref="UpdateParameters"/> / <see cref="Step"/> paths above -- same formula, same epsilon placement,
+    /// <see cref="Step"/> path -- same formula, same epsilon placement,
     /// same step counter semantics.
     /// </para>
     /// <para>
@@ -141,7 +125,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         base.InitializeAdaptiveParameters();
         // Learning rate is set by the base class from options.InitialLearningRate.
-        _t = 0;
     }
 
     /// <inheritdoc/>
@@ -169,10 +152,7 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _v = new Vector<T>(parameters.Length);
-        // Reset the NN tape-side state. The flat-vector path got fresh Vectors above; the tape path uses
+        // Reset the NN tape-side state. It uses
         // parameter-tensor-keyed dictionaries plus a separate _tapeStep counter that PERSIST across Optimize
         // calls on the same optimizer instance. Without this clear, a second Optimize call would carry the
         // prior run's moments AND -- critically for RAdam -- a pre-advanced step counter, which drives the
@@ -190,7 +170,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                // Note: _t is incremented inside UpdateParameters, not here.
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -228,7 +207,7 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution which synthesizes a
         // TapeStepContext and delegates to Step (one source of truth, matches PyTorch/TF/JAX).
-        // Non-NN solutions (regression, clustering, classical models) keep the flat-vector path below.
+        // Non-NN solutions (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
@@ -262,78 +241,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             ? Math.Sqrt(((rhoT - 4.0) * (rhoT - 2.0) * rhoInf) /
                         ((rhoInf - 4.0) * (rhoInf - 2.0) * rhoT))
             : 0.0;
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the RAdam optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This applies one RAdam step to a flat list of parameters. Early on it takes a
-    /// plain momentum step; once enough gradient history has accumulated it switches to the adaptive step, scaled
-    /// down by how reliable that history currently is.</para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _v == null || _m.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        _t++;
-
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-
-        // m = beta1 * m + (1 - beta1) * gradient
-        _m = (Vector<T>)Engine.Add(
-            Engine.Multiply(_m, beta1),
-            Engine.Multiply(gradient, oneMinusBeta1));
-
-        // v = beta2 * v + (1 - beta2) * gradient^2
-        _v = (Vector<T>)Engine.Add(
-            Engine.Multiply(_v, beta2),
-            Engine.Multiply((Vector<T>)Engine.Multiply(gradient, gradient), oneMinusBeta2));
-
-        // mHat = m / (1 - beta1^t)
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-
-        ComputeRectification(_t, out bool rectified, out double rt);
-
-        Vector<T> update;
-        if (rectified)
-        {
-            // update = lr * r_t * mHat / (sqrt(v / (1 - beta2^t)) + epsilon)
-            T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-            var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-            var denominator = (Vector<T>)Engine.Add(
-                Engine.Sqrt(vHat),
-                Vector<T>.CreateDefault(vHat.Length, NumOps.FromDouble(_options.Epsilon)));
-
-            var scaledLr = NumOps.Multiply(CurrentLearningRate, NumOps.FromDouble(rt));
-            update = (Vector<T>)Engine.Divide(Engine.Multiply(mHat, scaledLr), denominator);
-        }
-        else
-        {
-            // Un-rectified phase: plain bias-corrected momentum step, no adaptive scaling.
-            update = (Vector<T>)Engine.Multiply(mHat, CurrentLearningRate);
-        }
-
-        return (Vector<T>)Engine.Subtract(parameters, update);
     }
 
     // Per-parameter RAdam state for tape-based (neural-network) training.
@@ -452,44 +359,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Converts the current state of the optimizer into a byte array for storage or transmission.
-    /// </summary>
-    /// <returns>A byte array representing the serialized state of the optimizer.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This saves a snapshot of the optimizer so training can be resumed later from
-    /// exactly where it left off -- including the step count, which RAdam needs in order to know whether it is
-    /// still in its un-rectified warmup phase.</para>
-    /// </remarks>
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        writer.Write(vector is not null);
-        if (vector is not null)
-        {
-            writer.Write(vector.Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
-    }
-
-    /// <summary>
     /// Restores the optimizer's state from a byte array previously created by <see cref="Serialize"/>.
     /// </summary>
     /// <param name="data">The byte array containing the serialized optimizer state.</param>
@@ -503,6 +372,6 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_RAdam_{_options.Beta1}_{_options.Beta2}_{_t}";
+        return $"{baseKey}_RAdam_{_options.Beta1}_{_options.Beta2}";
     }
 }

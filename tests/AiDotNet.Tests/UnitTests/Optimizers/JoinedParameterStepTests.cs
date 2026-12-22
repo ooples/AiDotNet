@@ -253,6 +253,72 @@ public class JoinedParameterStepTests
         Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
     }
 
+    /// <summary>
+    /// Newton's method and Levenberg-Marquardt need more than a gradient. Optimize gives them the training data, so
+    /// through the builder they solve a linear fit, on a model with one parameter vector and on a neural network.
+    /// </summary>
+    [Theory]
+    [InlineData("Newton", false)]
+    [InlineData("Newton", true)]
+    [InlineData("LevenbergMarquardt", false)]
+    [InlineData("LevenbergMarquardt", true)]
+    public async Task Builder_TrainsWithTheSecondOrderSolvers(string name, bool network)
+    {
+        var (x, y) = LinearData(60, 3);
+        double[] predictions;
+        if (network)
+        {
+            var input = new Tensor<double>(new[] { 60, 3 });
+            var target = new Tensor<double>(new[] { 60, 1 });
+            for (int r = 0; r < 60; r++)
+            {
+                target[r, 0] = y[r];
+                for (int c = 0; c < 3; c++) input[r, c] = x[r, c];
+            }
+
+            var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1,
+                layers: new List<ILayer<double>>
+                {
+                    new DenseLayer<double>(1, (IActivationFunction<double>)new AiDotNet.ActivationFunctions.IdentityActivation<double>()),
+                }));
+            model.Predict(input);
+            var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(SecondOrder<Tensor<double>, Tensor<double>>(name, model))
+                .ConfigureDataLoader(DataLoaders.FromTensors(input, target))
+                .BuildAsync();
+            predictions = result.Predict(input).ToArray();
+        }
+        else
+        {
+            var model = new LinearVectorModel(3);
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(SecondOrder<Matrix<double>, Vector<double>>(name, model))
+                .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+                .BuildAsync();
+            predictions = result.Predict(x).ToArray();
+        }
+
+        for (int r = 0; r < predictions.Length; r++)
+            Assert.True(Math.Abs(predictions[r] - y[r]) < 1e-3, $"{name}: row {r} predicts {predictions[r]:R}, target {y[r]:R}.");
+    }
+
+    private static IOptimizer<double, TInput, TOutput> SecondOrder<TInput, TOutput>(
+        string name, IFullModel<double, TInput, TOutput> model) => name == "Newton"
+        ? new NewtonMethodOptimizer<double, TInput, TOutput>(model, new NewtonMethodOptimizerOptions<double, TInput, TOutput>
+        {
+            InitialLearningRate = 1.0,
+            UseAdaptiveLearningRate = false,
+            MaxIterations = 30,
+        })
+        : new LevenbergMarquardtOptimizer<double, TInput, TOutput>(model, new LevenbergMarquardtOptimizerOptions<double, TInput, TOutput>
+        {
+            InitialDampingFactor = 0.001,
+            MaxIterations = 6,
+        });
+
     [Theory]
     [InlineData("network")]
     [InlineData("perceptron")]

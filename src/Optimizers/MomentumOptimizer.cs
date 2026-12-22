@@ -83,23 +83,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     private MomentumOptimizerOptions<T, TInput, TOutput> _options => (MomentumOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Stores the current velocity vector for each parameter in the model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The velocity vector represents the direction and magnitude of parameter updates in the previous iteration.
-    /// It's used to add momentum to the optimization process, helping to accelerate convergence and overcome
-    /// local minima.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like keeping track of how fast and in which direction your ball is currently rolling.
-    /// For each part of your model (each parameter), it remembers both the speed and direction of movement.
-    /// This "memory" helps the ball maintain its course through small bumps and roll faster in consistent directions.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _velocity;
-
-    /// <summary>
     /// Initializes a new instance of the MomentumOptimizer class.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -205,7 +188,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        _velocity = new Vector<T>(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
         // Clear the tape-side velocity so a reused optimizer instance starts a new
         // run with fresh momentum instead of bleeding the previous run's.
         _tapeVelocity.Clear();
@@ -274,47 +256,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         }
 
         return StepJoinedSolution(currentSolution, velocity);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Momentum optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the Momentum update rule by maintaining a velocity vector that accumulates
-    /// a weighted average of past gradients. The velocity combines the previous velocity (scaled by momentum)
-    /// with the current gradient (scaled by learning rate).
-    /// </para>
-    /// <para><b>For Beginners:</b> This method applies Momentum to adjust parameters. Like a ball rolling
-    /// down a hill, it remembers its previous direction and speed (velocity) and combines it with the
-    /// current slope (gradient) to determine where to go next. This helps the optimizer move faster
-    /// in consistent directions and resist getting stuck in small bumps.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_velocity == null || _velocity.Length != parameters.Length)
-        {
-            _velocity = new Vector<T>(parameters.Length);
-        }
-
-        // velocity = momentum * velocity + lr * gradient; parameters -= velocity
-        var velocity = Engine.Add(
-            Engine.Multiply(_velocity, CurrentMomentum),
-            Engine.Multiply(gradient, CurrentLearningRate));
-        velocity.AsSpan().CopyTo(_velocity.AsWritableSpan());
-
-        return Engine.Subtract(parameters, velocity);
     }
 
 
@@ -462,7 +403,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     public override void Reset()
     {
         base.Reset();
-        _velocity = null;
         _tapeVelocity.Clear();
         InitializeAdaptiveParameters();
     }

@@ -59,16 +59,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private LionOptimizerOptions<T, TInput, TOutput> _options;
 
     /// <summary>
-    /// The momentum vector (exponentially moving average of gradients).
-    /// </summary>
-    private Vector<T> _m;
-
-    /// <summary>
-    /// The current time step (iteration count).
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// The current value of beta1 (interpolation momentum).
     /// </summary>
     private T _currentBeta1;
@@ -96,8 +86,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _m = Vector<T>.Empty();
-        _t = 0;
         _options = options ?? new();
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;
@@ -162,9 +150,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _t = 0;
 
         InitializeAdaptiveParameters();
 
@@ -177,7 +162,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -288,66 +272,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         return StepJoinedSolution(currentSolution, gradient);
     }
 
-    /// <summary>
-    /// Updates a vector of parameters using the Lion optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method applies the Lion algorithm to a vector of parameters.
-    /// Unlike Adam which considers both the direction and magnitude of gradients, Lion only cares about
-    /// the direction (sign). This makes it simpler and often more robust to different scales of gradients.</para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _m.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        _t++;
-
-        // === Vectorized Lion Update using IEngine (Phase B: US-GPU-015) ===
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Interpolate: c_t = beta1 * m_{t-1} + (1 - beta1) * g_t
-        // Whole-vector engine ops with scalar operands.
-        //
-        // ORDER MATTERS HERE and is preserved exactly (Chen et al. 2023): the interpolation AND the
-        // momentum update both read the PREVIOUS m, so the new m is computed from the old m before it
-        // is overwritten -- interpolating against an already-updated m would be a different algorithm.
-        //   c = sign(b1*m + (1-b1)*g)                      [+ wd*p when weight decay is on]
-        //   out = p - c*lr
-        //   m   = b2*m + (1-b2)*g                          [uses the SAME old m]
-        var oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
-        var oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
-        bool hasWeightDecay = !NumOps.Equals(weightDecay, NumOps.Zero);
-
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-
-        var interpolated = engine.TensorAddScaled(mState, g, _currentBeta1, oneMinusBeta1);
-        var update = engine.TensorSign(interpolated);
-        if (hasWeightDecay)
-            update = engine.TensorAdd(update, engine.TensorMultiplyScalar(p, weightDecay));
-
-        var updatedParams = engine.TensorSubtract(p, engine.TensorMultiplyScalar(update, CurrentLearningRate));
-        engine.TensorCopy(engine.TensorAddScaled(mState, g, _currentBeta2, oneMinusBeta2), mState);
-
-        return updatedParams.AsVector();
-    }
-
     // Per-parameter momentum for tape-based Lion training
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
@@ -428,65 +352,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
     }
 
-    /// <summary>
-    /// Updates a matrix of parameters using the Lion optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter matrix to be updated.</param>
-    /// <param name="gradient">The gradient matrix corresponding to the parameters.</param>
-    /// <returns>The updated parameter matrix.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method is similar to UpdateParameters for vectors, but it works on
-    /// a 2D grid of parameters instead of a 1D list. This is commonly used for weight matrices in neural networks.
-    /// Lion's sign-based updates make it particularly effective for large parameter matrices.</para>
-    /// </remarks>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        if (_m == null || _m.Length != parameters.Rows * parameters.Columns)
-        {
-            _m = new Vector<T>(parameters.Rows * parameters.Columns);
-            _t = 0;
-        }
-
-        _t++;
-
-        // === Vectorized Lion Update using IEngine (Phase B: US-GPU-015) ===
-        // Flatten matrices to vectors for vectorized processing
-        var paramVector = parameters.ToVector();
-        var gradVector = gradient.ToVector();
-
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Interpolate: c_t = beta1 * m_{t-1} + (1 - beta1) * g_t
-        var oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
-        var beta1TimesM = (Vector<T>)Engine.Multiply(_m, _currentBeta1);
-        var oneMinusBeta1TimesGrad = (Vector<T>)Engine.Multiply(gradVector, oneMinusBeta1);
-        var interpolated = (Vector<T>)Engine.Add(beta1TimesM, oneMinusBeta1TimesGrad);
-
-        // Compute sign
-        var signVec = (Vector<T>)Engine.Sign(interpolated);
-
-        // Update with weight decay
-        var update = signVec;
-        if (!NumOps.Equals(weightDecay, NumOps.Zero))
-        {
-            var weightDecayTerm = (Vector<T>)Engine.Multiply(paramVector, weightDecay);
-            update = (Vector<T>)Engine.Add(update, weightDecayTerm);
-        }
-
-        // Update parameters
-        var lrTimesUpdate = (Vector<T>)Engine.Multiply(update, CurrentLearningRate);
-        var updatedParams = (Vector<T>)Engine.Subtract(paramVector, lrTimesUpdate);
-
-        // Update momentum: m_t = beta2 * m_{t-1} + (1 - beta2) * g_t
-        var oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
-        var beta2TimesM = (Vector<T>)Engine.Multiply(_m, _currentBeta2);
-        var oneMinusBeta2TimesGrad = (Vector<T>)Engine.Multiply(gradVector, oneMinusBeta2);
-        _m = (Vector<T>)Engine.Add(beta2TimesM, oneMinusBeta2TimesGrad);
-
-        // Reshape back to matrix
-        return updatedParams.Reshape(parameters.Rows, parameters.Columns);
-    }
-
 
     /// <summary>
     /// Resets the optimizer's internal state.
@@ -499,8 +364,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override void Reset()
     {
         base.Reset();
-        _m = Vector<T>.Empty();
-        _t = 0;
         // Clear the tape-side fast-path momentum so a reused instance starts fresh.
         _tapeMomentum.Clear();
     }

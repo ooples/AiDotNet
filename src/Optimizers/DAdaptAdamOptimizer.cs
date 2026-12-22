@@ -31,7 +31,6 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     private DAdaptAdamOptimizerOptions<T, TInput, TOutput> _options => (DAdaptAdamOptimizerOptions<T, TInput, TOutput>)Options;
 
     private readonly IndexedTapeState<(double[] S, double[] M, double[] V)> _state;
-    private (double[] S, double[] M, double[] V)? _flatState;
     private double _distance;
     private double _gsqWeighted;
     private bool _distanceInitialized;
@@ -84,26 +83,6 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             var values = groups[k].Values;
             for (int i = 0; i < span.Length; i++) span[i] = NumOps.FromDouble(values[i]);
         }
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-            throw new ArgumentException($"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).", nameof(gradient));
-        if (_flatState is null || _flatState.Value.S.Length != parameters.Length)
-            _flatState = (new double[parameters.Length], new double[parameters.Length], new double[parameters.Length]);
-        var g = new double[gradient.Length];
-        var values = new double[parameters.Length];
-        for (int i = 0; i < g.Length; i++)
-        {
-            g[i] = NumOps.ToDouble(gradient[i]);
-            values[i] = NumOps.ToDouble(parameters[i]);
-        }
-        Step(new List<(double[], double[], (double[], double[], double[]))> { (values, g, _flatState.Value) });
-        var updated = new Vector<T>(parameters.Length);
-        for (int i = 0; i < parameters.Length; i++) updated[i] = NumOps.FromDouble(values[i]);
-        return updated;
     }
 
     // One D-Adaptation step over parameter groups (values, gradient, state), updating the values in place. Returns
@@ -226,7 +205,6 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         return () =>
         {
             applyBaseState();
-            _flatState = null;
             _distanceInitialized = saved.DistanceInitialized;
             _distance = saved.Distance;
             _gsqWeighted = saved.GsqWeighted;
@@ -298,7 +276,6 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     private void ClearOwnState()
     {
         _state.Clear();
-        _flatState = null;
         _distanceInitialized = false;
         _gsqWeighted = 0;
     }

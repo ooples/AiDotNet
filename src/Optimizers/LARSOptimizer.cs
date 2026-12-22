@@ -63,11 +63,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private LARSOptimizerOptions<T, TInput, TOutput> _options => (LARSOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The velocity/momentum buffer for each parameter.
-    /// </summary>
-    private Vector<T> _velocity;
-
-    /// <summary>
     /// The current time step (iteration count).
     /// </summary>
     private int _t;
@@ -76,16 +71,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// The total number of warmup steps.
     /// </summary>
     private int _warmupSteps;
-
-    /// <summary>
-    /// Previous velocity for reverse updates.
-    /// </summary>
-    private Vector<T>? _previousVelocity;
-
-    /// <summary>
-    /// Previous step count for reverse updates.
-    /// </summary>
-    private int _previousT;
 
     /// <summary>
     /// Initializes a new instance of the LARSOptimizer class.
@@ -105,7 +90,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         LARSOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _velocity = Vector<T>.Empty();
         _t = 0;
         _warmupSteps = 0;
 
@@ -168,8 +152,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // Initialize with random solution
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _velocity = new Vector<T>(parameters.Length);
         _t = 0;
 
         // Calculate warmup steps based on data size and batch size
@@ -261,80 +243,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
 
         return StepJoinedSolution(currentSolution, gradient, _options.LayerBoundaries, _options.SkipLARSLayers);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the LARS optimization algorithm.
-    /// </summary>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_velocity == null || _velocity.Length != parameters.Length)
-        {
-            _velocity = new Vector<T>(parameters.Length);
-            _previousVelocity = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // Save pre-update state
-        if (_previousVelocity == null || _previousVelocity.Length != parameters.Length)
-        {
-            _previousVelocity = new Vector<T>(parameters.Length);
-        }
-        _velocity.AsSpan().CopyTo(_previousVelocity.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        var effectiveLr = GetWarmupLearningRate();
-        return UpdateParametersLARS(parameters, gradient, effectiveLr);
-    }
-
-    /// <summary>
-    /// Internal LARS parameter update.
-    /// </summary>
-    private Vector<T> UpdateParametersLARS(Vector<T> parameters, Vector<T> gradient, double effectiveLr)
-    {
-        // Treat as single layer if no boundaries specified
-        T momentum = NumOps.FromDouble(_options.Momentum);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        T trustCoeff = NumOps.FromDouble(_options.TrustCoefficient);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T baseLr = NumOps.FromDouble(effectiveLr);
-
-        // LARS scaling, applied only if the norms are non-trivial
-        T localLr = LarsLocalLearningRate(baseLr, VectorHelper.L2Norm(parameters), VectorHelper.L2Norm(gradient),
-            weightDecay, trustCoeff, epsilon);
-
-        // update = g + wd * w ; velocity = momentum * velocity + localLr * update ; w -= velocity
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var velocityState = _velocity.AsTensor();
-        var updateWithDecay = engine.TensorAdd(gradient.AsTensor(), engine.TensorMultiplyScalar(p, weightDecay));
-        var velocity = engine.TensorAddScaled(velocityState, updateWithDecay, momentum, localLr);
-        engine.TensorCopy(velocity, velocityState);
-        return engine.TensorSubtract(p, velocity).AsVector();
-    }
-
-    /// <summary>
-    /// LARS layer-wise rate baseLr * trust_coeff * ||w|| / (||g|| + weight_decay * ||w|| + epsilon), or baseLr when
-    /// either norm is below epsilon. One scalar per layer or parameter tensor.
-    /// </summary>
-    private T LarsLocalLearningRate(T baseLr, T paramNorm, T gradNorm, T weightDecay, T trustCoeff, T epsilon)
-    {
-        if (NumOps.LessThan(paramNorm, epsilon) || NumOps.LessThan(gradNorm, epsilon))
-        {
-            return baseLr;
-        }
-
-        T denominator = NumOps.Add(gradNorm, NumOps.Add(NumOps.Multiply(weightDecay, paramNorm), epsilon));
-        return NumOps.Multiply(baseLr, NumOps.Divide(NumOps.Multiply(trustCoeff, paramNorm), denominator));
     }
 
     // Per-parameter LARS velocity for tape-based training
@@ -465,51 +373,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates a matrix of parameters using the LARS optimization algorithm.
-    /// </summary>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        int totalSize = parameters.Rows * parameters.Columns;
-
-        if (_velocity == null || _velocity.Length != totalSize)
-        {
-            _velocity = new Vector<T>(totalSize);
-            _t = 0;
-        }
-
-        _t++;
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        // Apply LARS update
-        var updatedVec = UpdateParametersLARS(paramVec, gradVec, GetWarmupLearningRate());
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
-    }
-
-    /// <summary>
-    /// Extracts a layer's parameters from the full parameter vector.
-    /// </summary>
-    private Vector<T> ExtractLayerVector(Vector<T> fullVector, int start, int length)
-    {
-        return Vector<T>.FromSpan(fullVector.AsSpan().Slice(start, length));
-    }
-
-    /// <summary>
-    /// Updates a layer's values in the full parameter vector.
-    /// </summary>
-    private void UpdateLayerVector(Vector<T> fullVector, Vector<T> layerVector, int start, int length)
-    {
-        layerVector.AsSpan().Slice(0, length).CopyTo(fullVector.AsWritableSpan().Slice(start, length));
-    }
-
-    /// <summary>
     /// Gets the size of the training data.
     /// </summary>
     private int GetDataSize(OptimizationInputData<T, TInput, TOutput> inputData)
@@ -533,8 +396,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override void Reset()
     {
         base.Reset();
-        _velocity = Vector<T>.Empty();
-        _previousVelocity = null;
         _t = 0;
     }
 

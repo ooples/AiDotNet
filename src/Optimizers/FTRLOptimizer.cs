@@ -106,26 +106,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private FTRLOptimizerOptions<T, TInput, TOutput> _options => (FTRLOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Auxiliary vector used in the FTRL update rule.
-    /// </summary>
-    private Vector<T>? _z;
-
-    /// <summary>
-    /// Vector of accumulated squared gradients.
-    /// </summary>
-    private Vector<T>? _n;
-
-    /// <summary>
-    /// The current time step or iteration count.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
-    /// Stores the pre-update parameters for approximate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousParameters;
-
-    /// <summary>
     /// Initializes a new instance of the FTRLOptimizer class.
     /// </summary>
     /// <remarks>
@@ -189,71 +169,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         base.InitializeAdaptiveParameters();
 
         CurrentLearningRate = NumOps.FromDouble(_options.Alpha);
-        _t = 0;
-        _z = null;
-        _n = null;
-    }
-
-    /// <summary>
-    /// Updates parameters using the FTRL (Follow The Regularized Leader) algorithm with L1/L2 regularization.
-    /// </summary>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The gradient at the current parameters.</param>
-    /// <returns>The updated parameters with L1 sparsity promotion.</returns>
-    /// <remarks>
-    /// FTRL uses a proximal gradient approach with soft-thresholding for L1 regularization,
-    /// which drives small coefficients to exactly zero, promoting sparsity.
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        // Validate parameters and gradient lengths match
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameters size ({parameters.Length}) must match gradient size ({gradient.Length})",
-                nameof(gradient));
-        }
-
-        // Initialize state vectors if needed
-        if (_z is null || _n is null || _z.Length != parameters.Length || _n.Length != parameters.Length)
-        {
-            _z = new Vector<T>(parameters.Length);
-            _n = new Vector<T>(parameters.Length);
-            _previousParameters = null;
-            _t = 0;
-        }
-
-        _t++;
-
-        var alpha = NumOps.FromDouble(_options.Alpha);
-        var beta = NumOps.FromDouble(_options.Beta);
-        var lambda1 = NumOps.FromDouble(_options.Lambda1);
-        var lambda2 = NumOps.FromDouble(_options.Lambda2);
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var zState = _z.AsTensor();
-        var nState = _n.AsTensor();
-
-        // n' = n + g^2 ; sigma = (sqrt(n') - sqrt(n)) / alpha ; z' = z + (g - sigma * w)
-        var newN = engine.TensorAdd(nState, engine.TensorMultiply(g, g));
-        var sigma = engine.TensorDivideScalar(
-            engine.TensorSubtract(engine.TensorSqrt(newN), engine.TensorSqrt(nState)), alpha);
-        var newZ = engine.TensorAdd(zState, engine.TensorSubtract(g, engine.TensorMultiply(sigma, p)));
-        engine.TensorCopy(newN, nState);
-        engine.TensorCopy(newZ, zState);
-
-        var newParameters = FtrlProximalWeights(newZ, newN, alpha, beta, lambda1, lambda2).AsVector();
-        var parameterSpan = parameters.AsSpan();
-
-        // Save for reverse updates
-        if (_previousParameters is null || _previousParameters.Length != parameters.Length)
-        {
-            _previousParameters = new Vector<T>(parameters.Length, skipZeroInit: true);
-        }
-        parameterSpan.CopyTo(_previousParameters.AsWritableSpan());
-
-        return newParameters;
     }
 
     // Per-parameter FTRL state for tape-based training
@@ -384,15 +299,10 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         ValidationHelper<T>.ValidateInputData(inputData);
 
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        // Initialize adaptive parameters first (this resets _z and _n to null)
-        // Then create the state vectors so they're properly initialized
         InitializeAdaptiveParameters();
-        _z = new Vector<T>(parameters.Length);
-        _n = new Vector<T>(parameters.Length);
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
@@ -401,7 +311,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 currentSolution = UpdateSolution(currentSolution, gradient);
@@ -458,22 +367,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
 
         return StepJoinedSolution(currentSolution, gradient);
-    }
-
-    /// <summary>
-    /// The FTRL-Proximal closed-form weights from the accumulators:
-    /// w = -sign(z) * (|z| - lambda1) / (lambda2 + (sqrt(n) + beta) / alpha) where |z| > lambda1, and 0 (the L1
-    /// sparsity threshold) elsewhere.
-    /// </summary>
-    private Tensor<T> FtrlProximalWeights(Tensor<T> z, Tensor<T> n, T alpha, T beta, T lambda1, T lambda2)
-    {
-        var engine = Engine;
-        var absZ = engine.TensorAbs(z);
-        var numerator = engine.TensorMultiply(engine.TensorNegate(engine.TensorSign(z)), engine.TensorSubtractScalar(absZ, lambda1));
-        var denominator = engine.TensorAddScalar(
-            engine.TensorDivideScalar(engine.TensorAddScalar(engine.TensorSqrt(n), beta), alpha), lambda2);
-        var weights = engine.TensorDivide(numerator, denominator);
-        return engine.TensorWhere(engine.TensorGreaterThan(absZ, lambda1), weights, new Tensor<T>(z._shape));
     }
 
     /// <summary>
@@ -539,6 +432,6 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_FTRL_{_options.Alpha}_{_options.Beta}_{_options.Lambda1}_{_options.Lambda2}_{_t}";
+        return $"{baseKey}_FTRL_{_options.Alpha}_{_options.Beta}_{_options.Lambda1}_{_options.Lambda2}";
     }
 }

@@ -60,16 +60,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private ASGDOptimizerOptions<T, TInput, TOutput> _options => (ASGDOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The running average of the iterates (the <c>ax</c> of the reference implementation).
-    /// </summary>
-    private Vector<T>? _ax;
-
-    /// <summary>
-    /// The current time step. Drives both the learning-rate schedule and the averaging weight.
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// Initializes a new instance of the ASGDOptimizer class.
     /// </summary>
     /// <param name="model">The model whose parameters this optimizer updates.</param>
@@ -134,7 +124,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         base.InitializeAdaptiveParameters();
         // Learning rate is set by the base class from options.InitialLearningRate.
-        _t = 0;
     }
 
     /// <summary>
@@ -146,8 +135,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <param name="mu">The averaging weight mu_t.</param>
     /// <remarks>
     /// <para>
-    /// Shared by the flat-vector path and the tape path so the two cannot drift apart, and deliberately mirrors
-    /// the arithmetic the fused plan performs before calling the kernel.
+    /// Deliberately mirrors the arithmetic the fused plan performs before calling the kernel.
     /// </para>
     /// </remarks>
     private void ComputeSchedule(int step, double gamma0, out double eta, out double mu)
@@ -161,7 +149,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// Off for ASGD. The model step can run the network's FUSED plan, which advances the compiled optimizer's own
     /// state and never calls <see cref="Step(TapeStepContext{T})"/> - the only place <c>_tapeAx</c>/<c>_tapeStep</c>
     /// advance. The averaged iterate, which is the result ASGD exists to produce, would then never be promoted. The
-    /// flat path always runs Step, so averaging stays exact.
+    /// UpdateSolution path always runs Step, so averaging stays exact.
     /// </remarks>
     protected override bool SupportsModelOwnStep => false;
 
@@ -190,11 +178,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        // ax starts at the initial iterate, not at zero: mu_1 = 1 makes the first step overwrite it anyway, but
-        // starting from the parameters keeps the invariant "ax is a convex combination of visited iterates" true
-        // at every point, including before the first step.
-        _ax = parameters.Clone();
         // Reset the tape-side state (see RAdam/AMSGrad for why this is not optional): both the per-parameter
         // averages and the step counter persist across Optimize calls on the same instance, and a carried-over
         // counter would put the schedule and the averaging window in the wrong place from iteration 1.
@@ -209,7 +192,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                // Note: _t is incremented inside UpdateParameters, not here.
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -269,10 +251,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// parameters, or null while averaging has not started (t &lt;= t0).
     /// </summary>
     /// <remarks>
-    /// A network never advances the flat-path state: both its facade model step and its flat path
-    /// (UpdateSolution -> Step) run the tape step, which keeps the average per parameter tensor in
-    /// <c>_tapeAx</c> and counts in <c>_tapeStep</c>. Reading <c>_t</c>/<c>_ax</c> for a network therefore
-    /// never promoted the average at all. The tape average is flattened by writing it into the live tensors,
+    /// The tape step keeps the average per parameter tensor in <c>_tapeAx</c>. It is flattened by writing it into the live tensors,
     /// reading the network's own parameter vector (so the ordering is the network's, not a guess), and
     /// restoring the live values, all through the same TensorCopy write path Step uses.
     /// </remarks>
@@ -317,7 +296,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <para><b>For Beginners:</b> Returns the running average of everywhere the model has been. Once averaging
     /// has started, this is usually a better model than the current one.</para>
     /// </remarks>
-    public Vector<T>? GetAveragedParameters() => JoinedAverage() ?? _ax;
+    public Vector<T>? GetAveragedParameters() => JoinedAverage();
 
     private Vector<T>? JoinedAverage()
     {
@@ -343,58 +322,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
 
         return StepJoinedSolution(currentSolution, gradient);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the ASGD optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector -- the raw iterate, not the average.</returns>
-    /// <remarks>
-    /// <para>
-    /// Returns the raw iterate deliberately. The recursion needs theta_{t-1} on the next call, so feeding the
-    /// average back in would corrupt the trajectory the average is taken over. Read the average with
-    /// <see cref="GetAveragedParameters"/>.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_ax == null || _ax.Length != parameters.Length)
-        {
-            _ax = parameters.Clone();
-            _t = 0;
-        }
-
-        _t++;
-
-        double gamma0 = NumOps.ToDouble(CurrentLearningRate);
-        ComputeSchedule(_t, gamma0, out double eta, out double mu);
-
-        // g = grad + weightDecay * theta
-        var effectiveGradient = _options.WeightDecay != 0.0
-            ? (Vector<T>)Engine.Add(gradient, Engine.Multiply(parameters, NumOps.FromDouble(_options.WeightDecay)))
-            : gradient;
-
-        // theta = theta * (1 - eta * lambda) - eta * g
-        var decayed = (Vector<T>)Engine.Multiply(parameters, NumOps.FromDouble(1.0 - eta * _options.Lambda));
-        var updated = (Vector<T>)Engine.Subtract(
-            decayed,
-            Engine.Multiply(effectiveGradient, NumOps.FromDouble(eta)));
-
-        // ax = ax + mu * (theta - ax)
-        _ax = (Vector<T>)Engine.Add(
-            _ax,
-            Engine.Multiply((Vector<T>)Engine.Subtract(updated, _ax), NumOps.FromDouble(mu)));
-
-        return updated;
     }
 
     // Per-parameter averaged iterate for tape-based (neural-network) training.
@@ -423,7 +350,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            // ax seeds from the parameter itself, matching the flat path's Clone() of the initial iterate.
+            // ax seeds from the parameter itself.
             if (!_tapeAx.TryGetValue(param, out var ax))
             {
                 ax = CreateOptimizerStateTensor(param._shape, gpuState);
@@ -493,43 +420,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Converts the current state of the optimizer into a byte array for storage or transmission.
-    /// </summary>
-    /// <returns>A byte array representing the serialized state of the optimizer.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This saves the optimizer so training can resume exactly where it left off,
-    /// including the running average and the step count that decides when averaging starts.</para>
-    /// </remarks>
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        writer.Write(vector is not null);
-        if (vector is not null)
-        {
-            writer.Write(vector.Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
-    }
-
-    /// <summary>
     /// Restores the optimizer's state from a byte array previously created by <see cref="Serialize"/>.
     /// </summary>
     /// <param name="data">The byte array containing the serialized optimizer state.</param>
@@ -543,6 +433,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_ASGD_{_options.Lambda}_{_options.Alpha}_{_options.T0}_{_t}";
+        return $"{baseKey}_ASGD_{_options.Lambda}_{_options.Alpha}_{_options.T0}";
     }
 }
