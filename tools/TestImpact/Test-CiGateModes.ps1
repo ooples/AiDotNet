@@ -35,6 +35,8 @@ function Invoke-GateCase {
         [string] $PaperFidelity = 'skipped',
         [string] $RequiresNet471Tests = 'true',
         [string] $Net471Tests = 'success',
+        [string] $RequiresModelDone = 'false',
+        [string] $ModelDone = 'skipped',
         [string] $RequiresKnownProblems = 'false',
         [string] $KnownProblems = 'skipped',
         [int] $ExpectedExit
@@ -51,6 +53,7 @@ function Invoke-GateCase {
         -PaperFidelityPlanResult $PaperFidelityPlan -PaperFidelityMode $PaperFidelityMode `
         -PaperFidelityResult $PaperFidelity -RequiresNet471Tests $RequiresNet471Tests `
         -Net471TestsResult $Net471Tests -RequiresKnownProblems $RequiresKnownProblems `
+        -RequiresModelDone $RequiresModelDone -ModelDoneResult $ModelDone `
         -KnownProblemsResult $KnownProblems *> $null
     if ($LASTEXITCODE -ne $ExpectedExit) {
         [void] $failures.Add("$Name expected exit $ExpectedExit, got $LASTEXITCODE")
@@ -115,6 +118,15 @@ Invoke-GateCase -Name paper_fidelity_not_owed_off_pull_request -Stage Validation
 Invoke-GateCase -Name paper_fidelity_not_owed_without_runtime_validation -Stage Validation -RequiresValidation false `
     -Build skipped -BuildCompat skipped -Tests skipped -Regression skipped -Aggregate skipped -SizeCheck skipped `
     -Verdict false -RequiresPaperFidelity true -PaperFidelityPlan skipped -PaperFidelity skipped -ExpectedExit 0
+
+# The model records are owed whenever a pull request owes runtime validation.
+Invoke-GateCase -Name model_done_success -Stage Validation -RequiresModelDone true -ModelDone success -ExpectedExit 0
+foreach ($outcome in 'failure', 'skipped', 'cancelled') {
+    Invoke-GateCase -Name "model_done_$outcome" -Stage Validation -RequiresModelDone true -ModelDone $outcome -ExpectedExit 1
+}
+Invoke-GateCase -Name model_done_not_owed_without_runtime_validation -Stage Validation -RequiresValidation false `
+    -Build skipped -BuildCompat skipped -Tests skipped -Regression skipped -Aggregate skipped -SizeCheck skipped `
+    -Verdict false -RequiresModelDone true -ModelDone skipped -ExpectedExit 0
 
 # No reuse requires current validation. CodeQL runs after merge and is not a gate input.
 Invoke-GateCase -Name complete_current_success -ExpectedExit 0

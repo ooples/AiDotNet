@@ -198,7 +198,8 @@ $validationJobs = @(
     'size-check',
     'ci-test-analysis',
     'paper-fidelity-plan',
-    'paper-fidelity'
+    'paper-fidelity',
+    'model-done'
 )
 $qualityJobs = @('sonarcloud')
 $expensiveJobs = @($validationJobs) + @($qualityJobs)
@@ -1063,6 +1064,13 @@ Assert-Contract ($gate -match '(?m)^\s+- known-problem-lists\s*$' -and
 Assert-Contract ($knownProblemLists.Contains('runs-on: ubuntu-latest') -and
     $knownProblemLists.Contains("git show 'HEAD^1:tools/ModelDone/Compare-KnownProblems.ps1'")) `
     'the known-problem comparison must run on a hosted runner with the base commit''s rules'
+$modelDone = Get-JobBlock -WorkflowText $validation -Job 'model-done'
+Assert-Contract ($modelDone.Contains('runs-on: ubuntu-latest') -and
+    $modelDone.Contains("git show 'HEAD^1:tools/ModelDone/Update-ModelRecords.ps1'") -and
+    (Get-JobBlock -WorkflowText $validation -Job 'validation-gate').Contains('-ModelDoneResult ''${{ needs.model-done.result }}''')) `
+    'the model records must be judged on a hosted runner, with the base commit''s rules, and reach the gate'
+# This mention is what makes Select-Shards treat a records-only change as needing validation.
+Assert-Contract ($modelDone.Contains("'verification/'")) 'a hand-edited record would skip the job that checks it'
 Assert-Contract ($gate.Contains('./tools/TestImpact/Assert-CiGate.ps1')) `
     'the complete CI boundary bypasses the typed gate policy'
 Assert-Contract ($gate.Contains('-ReuseScope ''${{ needs.validation-source.outputs.reuse_scope }}''')) `

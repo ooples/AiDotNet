@@ -1,0 +1,283 @@
+<#
+.SYNOPSIS
+    Builds the "done" record of every recorded model from one test run, and fails when a committed record differs.
+
+.DESCRIPTION
+    verification/<model>.json says which of the seven points of the definition of done (issue #3182) are proven for a
+    model and by which test. Nobody writes one by hand: this script builds it from what a run left behind, so a record
+    that claims more than the run shows differs from the rebuilt one and fails.
+
+    -EvidenceDirectory holds, at any depth:
+      *.jsonl  one line per measurement, written by the tests (ModelDoneEvidence.cs, PaperFidelityResultLog.cs)
+      *.trx    the test results. A measurement counts only when the test that made it passed here.
+
+    The speed point needs a signed receipt from the benchmark machine. No receipt format exists yet, so the point stays
+    open and no model can be "done".
+
+    Exit code 0: every record equals the rebuilt one and no proven point was lost. 1: not so. 2: the check could not run.
+
+.PARAMETER Write
+    Write the rebuilt records instead of comparing them. Models with evidence but no record get one.
+.PARAMETER BaseCommit
+    When given, a point that is proven in this commit's records must still be proven.
+.PARAMETER OutputDirectory
+    When given, the rebuilt records are also written here, to be committed by the author.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $EvidenceDirectory,
+    [string] $Repository = '.',
+    [string] $BaseCommit = '',
+    [string] $OutputDirectory = '',
+    [string] $SummaryFile = '',
+    [switch] $Write
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$recordFolder = 'verification'
+$points = 'output', 'trainingStep', 'options', 'features', 'builder', 'speed', 'lists'
+# What a measurement of the point has to cover. A model without gradients compares its fitted state instead.
+$required = @{
+    output       = @(, @('output'))
+    trainingStep = @(@('loss', 'gradients', 'weights'), @('fittedState', 'predictions'))
+    builder      = @(, @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad'))
+}
+# Strongest first; a model is only as verified as its weakest comparison.
+$kinds = 'official', 'independent', 'paper', 'approximation'
+$statusOf = @{
+    official = 'VerifiedAgainstOfficialCode'; independent = 'VerifiedAgainstIndependentCode'
+    paper = 'VerifiedAgainstPaperOnly'; approximation = 'Approximation'
+}
+
+function Read-Evidence([string] $Directory) {
+    $lines = [Collections.Generic.List[object]]::new()
+    foreach ($file in (Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.jsonl' | Sort-Object FullName)) {
+        foreach ($line in [IO.File]::ReadAllLines($file.FullName)) {
+            if ($line.Trim()) { $lines.Add(($line | ConvertFrom-Json)) }
+        }
+    }
+    return , $lines
+}
+
+# Test name without its arguments -> $true only when every row of it passed.
+function Read-TestResults([string] $Directory) {
+    $results = [Collections.Generic.Dictionary[string, bool]]::new([StringComparer]::Ordinal)
+    foreach ($file in (Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.trx')) {
+        $xml = [xml] [IO.File]::ReadAllText($file.FullName)
+        foreach ($row in $xml.GetElementsByTagName('UnitTestResult')) {
+            $name = $row.GetAttribute('testName').Split('(')[0]
+            $passed = $row.GetAttribute('outcome') -ceq 'Passed'
+            $results[$name] = $passed -and (-not $results.ContainsKey($name) -or $results[$name])
+        }
+    }
+    return , $results
+}
+
+function Get-Field($Object, [string] $Name) {
+    if ($Object.PSObject.Properties[$Name]) { return $Object.$Name }
+    return $null
+}
+
+function Get-TextHash([string] $Path) {
+    $text = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).ToLowerInvariant()
+}
+
+function New-Point([string[]] $Missing, [string[]] $Tests = @(), [object[]] $Fixtures = @()) {
+    $point = [ordered]@{ proven = ($Missing.Count -eq 0) }
+    if ($Missing.Count -gt 0) { $point['missing'] = @($Missing | Sort-Object -Unique) }
+    if ($Tests.Count -gt 0) { $point['tests'] = @($Tests | Sort-Object -Unique) }
+    if ($Fixtures.Count -gt 0) { $point['fixtures'] = $Fixtures }
+    return $point
+}
+
+function Test-Passed([string] $Name) { return $testResults.ContainsKey($Name) -and $testResults[$Name] }
+
+function Get-MeasuredPoint([string] $Point, [object[]] $Evidence) {
+    $rows = @($Evidence | Where-Object { $_.check -ceq 'ModelDone' -and $_.point -ceq $Point })
+    if ($rows.Count -eq 0) { return New-Point @('no measurement') }
+    $missing = [Collections.Generic.List[string]]::new()
+    $covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $fixtures = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($row in $rows) {
+        if ($row.outcome -cne 'Passed' -or -not (Test-Passed $row.test)) { $missing.Add("$($row.test) did not pass"); continue }
+        if ($Point -cne 'builder') {
+            $kind = Get-Field $row 'referenceKind'
+            $fixture = Get-Field $row 'fixture'
+            if ($kind -cnotin $kinds) { $missing.Add("$($row.test) names no known reference kind"); continue }
+            $path = if ($fixture) { Join-Path $Repository $fixture } else { '' }
+            if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { $missing.Add("$($row.test) names no committed fixture"); continue }
+            if ((Get-TextHash $path) -cne (Get-Field $row 'fixtureSha256')) { $missing.Add("$fixture is not the file $($row.test) read"); continue }
+            $fixtures[$fixture] = [ordered]@{ path = $fixture; sha256 = $row.fixtureSha256; referenceKind = $kind }
+        }
+        foreach ($quantity in @($row.quantities)) { [void] $covered.Add($quantity) }
+    }
+    $best = $null
+    foreach ($set in $required[$Point]) {
+        $open = @($set | Where-Object { -not $covered.Contains($_) })
+        if ($null -eq $best -or $open.Count -lt $best.Count) { $best = $open }
+    }
+    foreach ($quantity in $best) { $missing.Add("not compared: $quantity") }
+    return New-Point $missing.ToArray() @($rows.test) @($fixtures.Values)
+}
+
+function Get-OptionPoint($Inventory, [object[]] $Evidence) {
+    if ($null -eq $Inventory) { return New-Point @('no inventory of the options') }
+    if (-not $Inventory.optionsType) { return New-Point @('the model has no options class to check') }
+    $missing = [Collections.Generic.List[string]]::new()
+    foreach ($option in @($Inventory.options)) {
+        if ($option.exempt) { continue }
+        $outcomes = @($Evidence | Where-Object { $_.check -ceq 'OptionSensitivity' -and $_.property -ceq $option.name } | ForEach-Object { $_.outcome } | Sort-Object -Unique)
+        if ($outcomes.Count -eq 0) { $missing.Add("$($option.name): not measured") }
+        elseif ($outcomes.Count -ne 1 -or $outcomes[0] -cne 'Sensitive') { $missing.Add("$($option.name): $($outcomes -join ', ')") }
+    }
+    $defaults = @($allEvidence | Where-Object { $_.check -ceq 'PaperDefaults' -and $_.property -ceq $Inventory.optionsType } | ForEach-Object { $_.outcome } | Sort-Object -Unique)
+    if ($defaults.Count -ne 1 -or $defaults[0] -cne 'Matches') { $missing.Add('defaults: not shown to match the paper') }
+    $point = New-Point $missing.ToArray()
+    $exempt = @($Inventory.options | Where-Object { $_.exempt } | ForEach-Object { $_.name } | Sort-Object)
+    if ($exempt.Count -gt 0) { $point['exempt'] = $exempt }
+    return $point
+}
+
+function Get-FeaturePoint($Inventory) {
+    if ($null -eq $Inventory) { return New-Point @('no inventory of the public members') }
+    $missing = [Collections.Generic.List[string]]::new()
+    $tests = [Collections.Generic.List[string]]::new()
+    foreach ($member in @($Inventory.members)) {
+        $covering = @($member.tests)
+        if ($covering.Count -eq 0) { $missing.Add("$($member.name): no test"); continue }
+        foreach ($test in $covering) {
+            $tests.Add($test)
+            if (-not (Test-Passed $test)) { $missing.Add("$($member.name): $test did not pass") }
+        }
+    }
+    return New-Point $missing.ToArray() $tests.ToArray()
+}
+
+function Get-ListPoint([string] $Model, $Inventory) {
+    if ($null -eq $Inventory) { return New-Point @('no inventory of the options, so their list entries are unknown') }
+    $found = [Collections.Generic.List[string]]::new()
+    foreach ($type in @($Model, $Inventory.optionsType)) {
+        if (-not $type) { continue }
+        $pattern = '(?<![\w.])' + [regex]::Escape($type.Split('`')[0]) + '(?![\w.])(?!<[^>]*>\.)'
+        foreach ($file in $listLines.Keys) {
+            $count = 0
+            foreach ($line in $listLines[$file]) { if ($line -cmatch $pattern) { $count++ } }
+            if ($count -gt 0) { $found.Add("$([IO.Path]::GetFileName($file)): $count for $($type.Split('.')[-1])") }
+        }
+    }
+    return New-Point $found.ToArray()
+}
+
+function Get-Record([string] $Model) {
+    $evidence = @($allEvidence | Where-Object { $_.model -ceq $Model })
+    $inventories = @($evidence | Where-Object { $_.check -ceq 'ModelDoneInventory' -and (Test-Passed $_.test) })
+    $inventory = if ($inventories.Count -gt 0) { $inventories[0] } else { $null }
+    $result = [ordered]@{
+        output       = Get-MeasuredPoint 'output' $evidence
+        trainingStep = Get-MeasuredPoint 'trainingStep' $evidence
+        options      = Get-OptionPoint $inventory $evidence
+        features     = Get-FeaturePoint $inventory
+        builder      = Get-MeasuredPoint 'builder' $evidence
+        speed        = New-Point @('no signed speed receipt')
+        lists        = Get-ListPoint $Model $inventory
+    }
+    $done = @($points | Where-Object { -not $result[$_].proven }).Count -eq 0
+    $status = 'NotYetVerified'
+    if ($done) {
+        $used = @(@($result.output.fixtures) + @($result.trainingStep.fixtures) | ForEach-Object { $kinds.IndexOf($_.referenceKind) })
+        $status = $statusOf[$kinds[($used | Measure-Object -Maximum).Maximum]]
+    }
+    return [ordered]@{ model = $Model; status = $status; done = $done; points = $result }
+}
+
+function ConvertTo-RecordText($Record) { return ((ConvertTo-Json -InputObject $Record -Depth 8) -replace "`r`n", "`n") + "`n" }
+function Get-RecordPath([string] $Model) { return "$recordFolder/$($Model.Replace('`', '-')).json" }
+
+try {
+    if (-not (Test-Path -LiteralPath $EvidenceDirectory -PathType Container)) { throw "no evidence directory: $EvidenceDirectory" }
+    $Repository = (Resolve-Path -LiteralPath $Repository).Path
+    $kinds = [Collections.Generic.List[string]] $kinds
+    $allEvidence = Read-Evidence $EvidenceDirectory
+    $testResults = Read-TestResults $EvidenceDirectory
+    if ($testResults.Count -eq 0) { throw "no test result under $EvidenceDirectory" }
+
+    $listLines = [ordered]@{}
+    foreach ($folder in 'src', 'tests') {
+        $files = @(& git -C $Repository ls-files -- $folder | Where-Object { $_ -cmatch 'Baselines?\.(cs|txt)$' })
+        if ($LASTEXITCODE -ne 0) { throw "git ls-files exited $LASTEXITCODE" }
+        foreach ($file in $files) {
+            $listLines[$file] = @([IO.File]::ReadAllLines((Join-Path $Repository $file)) | Where-Object { $_ -notmatch '^\s*(//|#)' })
+        }
+    }
+    if ($listLines.Count -eq 0) { throw 'no known-problem list found' }
+
+    $committed = @{}
+    $folder = Join-Path $Repository $recordFolder
+    if (Test-Path -LiteralPath $folder) {
+        foreach ($file in (Get-ChildItem -LiteralPath $folder -File -Filter '*.json')) {
+            $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+            $model = Get-Field ($text | ConvertFrom-Json) 'model'
+            if (-not $model -or (Get-RecordPath $model) -cne "$recordFolder/$($file.Name)") { throw "$recordFolder/$($file.Name): the file name does not belong to its model" }
+            $committed[$model] = $text
+        }
+    }
+
+    $before = @{}
+    if ($BaseCommit) {
+        $names = @(& git -C $Repository ls-tree --name-only $BaseCommit -- "$recordFolder/")
+        if ($LASTEXITCODE -ne 0) { throw "git ls-tree exited $LASTEXITCODE" }
+        foreach ($name in ($names | Where-Object { $_.EndsWith('.json', [StringComparison]::Ordinal) })) {
+            $text = @(& git -C $Repository show "${BaseCommit}:$name") -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "git show ${BaseCommit}:$name exited $LASTEXITCODE" }
+            $record = $text | ConvertFrom-Json
+            $before[$record.model] = $record
+        }
+    }
+
+    $measured = @($allEvidence | Where-Object { $_.check -clike 'ModelDone*' -and $_.model } | ForEach-Object { $_.model })
+    $models = @(@($committed.Keys) + @($before.Keys) + $measured | Sort-Object -Unique)
+    $problems = [Collections.Generic.List[string]]::new()
+    $rows = [Collections.Generic.List[string]]::new()
+    foreach ($model in $models) {
+        $record = Get-Record $model
+        $text = ConvertTo-RecordText $record
+        $path = Get-RecordPath $model
+        $targets = @()
+        if ($Write) { $targets += Join-Path $Repository $path }
+        if ($OutputDirectory) { $targets += Join-Path $OutputDirectory $path }
+        foreach ($target in $targets) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+            [IO.File]::WriteAllText($target, $text)
+        }
+        if (-not $Write) {
+            if (-not $committed.ContainsKey($model)) { $problems.Add("${path}: missing. The run has evidence for this model, or the base commit has its record.") }
+            elseif ($committed[$model] -cne $text) { $problems.Add("${path}: differs from what this run shows. Commit the rebuilt record; do not edit it by hand.") }
+        }
+        if ($before.ContainsKey($model)) {
+            foreach ($point in $points) {
+                if ($before[$model].points.$point.proven -and -not $record.points[$point].proven) {
+                    $problems.Add("${model}: '$point' was proven and no longer is: $($record.points[$point].missing -join '; ')")
+                }
+            }
+        }
+        $rows.Add("| ``$model`` | $(($points | ForEach-Object { if ($record.points[$_].proven) { 'yes' } else { 'no' } }) -join ' | ') | $($record.status) |")
+    }
+}
+catch {
+    Write-Host "::error title=Model records::$($_.Exception.Message)"
+    exit 2
+}
+
+$report = @("## Model records", '', "| Model | $($points -join ' | ') | Status |", "|---$('|---' * $points.Count)|---|") + $rows
+if ($problems.Count -gt 0) { $report += @('', '### Problems') + @($problems | ForEach-Object { "- $_" }) }
+$report = $report -join "`n"
+if ($SummaryFile) { Add-Content -LiteralPath $SummaryFile -Value $report -Encoding utf8 }
+Write-Host $report
+if ($problems.Count -gt 0) {
+    Write-Host "::error title=Model records::$($problems.Count) problem(s); see the list above."
+    exit 1
+}
+exit 0

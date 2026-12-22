@@ -67,8 +67,7 @@ public static class PaperFidelityResultLog
     /// <param name="failure">What was observed when the outcome is not a pass; null otherwise.</param>
     public static void Record(PaperFidelityCheck check, Type fixtureType, string? modelKey, string property, string outcome, string? failure)
     {
-        string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
-        if (string.IsNullOrWhiteSpace(directory) || fixtureType is null)
+        if (fixtureType is null)
         {
             return;
         }
@@ -82,6 +81,18 @@ public static class PaperFidelityResultLog
             .Append(",\"failure\":").Append(failure is null ? "null" : Quote(failure))
             .Append('}')
             .ToString();
+        Write(line);
+    }
+
+    /// <summary>Appends one JSON object as a line, or does nothing when <see cref="DirectoryVariable"/> is unset.</summary>
+    /// <param name="line">The object, without line breaks.</param>
+    internal static void Write(string line)
+    {
+        string? directory = Environment.GetEnvironmentVariable(DirectoryVariable);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
 
         try
         {

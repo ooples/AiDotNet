@@ -7,6 +7,7 @@ using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Audio.Pitch;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tests.ModelDone;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.StyleEmotion;
 using Newtonsoft.Json.Linq;
@@ -141,15 +142,22 @@ public class EmotiVoicePaperTests
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
     public async Task Inference_MatchesJetsGenerator()
     {
         await Task.Yield();
         var (model, f) = Model();
         var wave = model.SynthesizeWave(Ints(f["phonemes"]!), (int)f["speaker"]!, Row(Values(f["style"]!)), Row(Values(f["content"]!)), new Random(0));
         Close(Values(f["inference_wave"]!), wave, "inference waveform");
+        var evidence = new ModelDoneEvidence(GetType(), typeof(EmotiVoice<>), ModelDonePoint.Output, ModelReferenceKind.Official,
+            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/emotivoice_reference.json");
+        evidence.Compare("output", f["inference_wave"] is { } stored ? Values(stored) : Array.Empty<double>(), wave.ToArray());
+        evidence.Complete();
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
+    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.StyleEmbedding))]
     public async Task StyleEncoder_MatchesBertPooler()
     {
         await Task.Yield();
@@ -158,6 +166,8 @@ public class EmotiVoicePaperTests
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
+    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.StyleTokens))]
     public async Task StyleTokens_MatchSimBertTokenizer()
     {
         await Task.Yield();

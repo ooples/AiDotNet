@@ -1,0 +1,122 @@
+<#
+.SYNOPSIS
+    Checks that Update-ModelRecords.ps1 rejects a record the run does not support.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script = Join-Path $PSScriptRoot 'Update-ModelRecords.ps1'
+$root = Join-Path ([IO.Path]::GetTempPath()) "model-records-$([guid]::NewGuid().ToString('N'))"
+$failures = [Collections.Generic.List[string]]::new()
+$pwshPath = (Get-Process -Id $PID).Path
+$model = 'N.A.Foo`1'
+$recordPath = 'repo/verification/N.A.Foo-1.json'
+
+function Write-File([string] $Path, [string] $Text) {
+    $full = Join-Path $root $Path
+    New-Item -ItemType Directory -Force -Path (Split-Path $full) | Out-Null
+    [IO.File]::WriteAllText($full, $Text)
+}
+function Invoke-TestGit { & git -C (Join-Path $root 'repo') -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.autocrlf=false @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
+function Get-Hash([string] $Text) { return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
+
+$fixtureText = "{ `"output`": [1] }`n"
+function New-Evidence {
+    $hash = Get-Hash $fixtureText
+    $reference = @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; referenceKind = 'official'; fixture = 'tests/foo.json'; fixtureSha256 = $hash }
+    return @(
+        ($reference + @{ point = 'output'; test = 'N.T.Output'; quantities = @('output') }),
+        ($reference + @{ point = 'trainingStep'; test = 'N.T.Step'; quantities = @('loss', 'gradients', 'weights') }),
+        @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; point = 'builder'; test = 'N.T.Builder'; quantities = @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad') },
+        @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'
+            options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
+        @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive' },
+        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' })
+}
+function Write-Run([object[]] $Evidence, [hashtable] $Outcomes = @{}) {
+    Write-File 'run/a/results.jsonl' ((($Evidence | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 6 }) -join "`n") + "`n")
+    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature') {
+        $outcome = if ($Outcomes.ContainsKey($test)) { $Outcomes[$test] } else { 'Passed' }
+        if ($outcome) { "<UnitTestResult testName=`"N.T.$test`" outcome=`"$outcome`" />" }
+    }
+    Write-File 'run/a/tests.trx' "<TestRun xmlns=`"http://microsoft.com/schemas/VisualStudio/TeamTest/2010`"><Results>$($rows -join '')</Results></TestRun>"
+}
+function Reset-Case {
+    Invoke-TestGit checkout -q -f base
+    Invoke-TestGit clean -qfd
+    Write-Run (New-Evidence)
+}
+function Invoke-Script([string[]] $More) {
+    $output = (& $pwshPath -NoProfile -File $script -EvidenceDirectory (Join-Path $root 'run') -Repository (Join-Path $root 'repo') @More 2>&1 | Out-String)
+    return [pscustomobject]@{ Exit = $LASTEXITCODE; Output = $output }
+}
+function Assert-Case([string] $Name, [int] $Expected, [scriptblock] $Change, [string] $Mentions = '') {
+    Reset-Case
+    & $Change
+    $result = Invoke-Script @('-BaseCommit', 'base')
+    if ($result.Exit -ne $Expected -or ($Mentions -and -not $result.Output.Contains($Mentions))) {
+        $failures.Add("${Name}: exit $($result.Exit), expected $Expected (must mention '$Mentions')`n$($result.Output)")
+    }
+    else { Write-Host "ok: $Name" }
+}
+# The run loses something and the author commits the record rebuilt from it: only the comparison with the base can object.
+function Assert-Lost([string] $Name, [string] $Point, [scriptblock] $Lose) {
+    Assert-Case $Name 1 { & $Lose; [void] (Invoke-Script @('-Write')) } "'$Point' was proven and no longer is"
+}
+function Edit-Evidence([scriptblock] $Edit) {
+    $evidence = New-Evidence
+    & $Edit $evidence
+    Write-Run $evidence
+}
+
+try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $root 'repo') | Out-Null
+    & git init -q (Join-Path $root 'repo')
+    if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+    Write-File 'repo/tests/foo.json' $fixtureText
+    Write-File 'repo/src/DefectBaselines.cs' "class D {`n  // `"global::N.A.Foo<T>`"`n  `"global::N.A.FooBar<T>`",`n}`n"
+    Invoke-TestGit add -A
+    Write-Run (New-Evidence)
+    $first = Invoke-Script @('-Write')
+    if ($first.Exit -ne 0) { throw "could not write the first record: $($first.Output)" }
+    $good = [IO.File]::ReadAllText((Join-Path $root $recordPath))
+    $parsed = $good | ConvertFrom-Json
+    $open = @($parsed.points.PSObject.Properties | Where-Object { -not $_.Value.proven } | ForEach-Object { $_.Name })
+    if (($open -join ',') -cne 'speed' -or $parsed.done -or $parsed.status -cne 'NotYetVerified') { $failures.Add("the full run must leave only 'speed' open: $good") }
+    Invoke-TestGit add -A
+    Invoke-TestGit commit -q -m base
+    Invoke-TestGit tag base
+
+    Assert-Case 'an unchanged record passes' 0 { }
+    Assert-Case 'a hand-written "done" fails' 1 { Write-File $recordPath ($good -replace '"done": false', '"done": true' -replace 'NotYetVerified', 'VerifiedAgainstOfficialCode') } 'differs from what this run shows'
+    Assert-Case 'a hand-written proven point fails' 1 { Write-File $recordPath ($good -replace '"proven": false', '"proven": true') } 'differs from what this run shows'
+    Assert-Case 'a record without any evidence fails' 1 { Write-File 'repo/verification/N.A.Other-1.json' ($good.Replace('N.A.Foo`1', 'N.A.Other`1')) } 'N.A.Other-1.json: differs'
+    Assert-Case 'a deleted record fails' 1 { Remove-Item (Join-Path $root $recordPath) } 'missing'
+    Assert-Case 'a record under another name is an error' 2 { Write-File 'repo/verification/Wrong.json' $good } 'does not belong'
+    Assert-Case 'a run without test results is an error' 2 { Remove-Item (Join-Path $root 'run/a/tests.trx') } 'no test result'
+
+    Assert-Lost 'a failed test proves nothing' 'output' { Write-Run (New-Evidence) @{ Output = 'Failed' } }
+    Assert-Lost 'a skipped test proves nothing' 'output' { Write-Run (New-Evidence) @{ Output = 'NotExecuted' } }
+    Assert-Lost 'evidence of a test that did not run proves nothing' 'builder' { Write-Run (New-Evidence) @{ Builder = '' } }
+    Assert-Lost 'a changed fixture must be measured again' 'output' { Write-File 'repo/tests/foo.json' '{ "output": [2] }' }
+    Assert-Lost 'a step without gradients is not a training step' 'trainingStep' { Edit-Evidence { param($e) $e[1].quantities = @('loss', 'weights') } }
+    Assert-Lost 'an unknown reference kind is not a reference' 'output' { Edit-Evidence { param($e) $e[0].referenceKind = 'ours' } }
+    Assert-Lost 'a dead option is a fault' 'options' { Edit-Evidence { param($e) $e[4].outcome = 'Insensitive' } }
+    Assert-Lost 'an option nobody measured is a fault' 'options' { Edit-Evidence { param($e) $e[3].options += @{ name = 'Depth'; exempt = $false } } }
+    Assert-Lost 'a default that differs from the paper is a fault' 'options' { Edit-Evidence { param($e) $e[5].outcome = 'Mismatch' } }
+    Assert-Lost 'a public member without a test is a fault' 'features' { Edit-Evidence { param($e) $e[3].members += @{ name = 'Export'; tests = @() } } }
+    Assert-Lost 'a member whose test fails is a fault' 'features' { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
+    Assert-Lost 'a builder test without saving is incomplete' 'builder' { Edit-Evidence { param($e) $e[2].quantities = @('train', 'predict', 'clone', 'trainAfterLoad') } }
+    Assert-Lost 'a list entry for the model is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n" }
+    Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
+    Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
+}
+finally {
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+if ($failures.Count -gt 0) { $failures | ForEach-Object { Write-Host "FAILED $_" }; exit 1 }
+Write-Host 'Update-ModelRecords: every case behaves.'
+exit 0
