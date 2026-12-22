@@ -21,6 +21,10 @@ internal sealed class SarimaxFilter
     private double[] _state;
     private readonly int[] _lags;
     private double[,] _covariance;
+
+    // Where each element of the state is kept, in _covariance and in _state. A step shifts whole blocks of the state by one
+    // place; moving these indices instead of the values keeps a long season cheap.
+    private int[] _at, _stateAt;
     private int _time;
 
     private SarimaxFilter(SarimaxParameters model)
@@ -38,6 +42,8 @@ internal sealed class SarimaxFilter
         _size = _arma + r;
         _state = new double[_size];
         _covariance = new double[_size, _size];
+        _at = Enumerable.Range(0, _size).ToArray();
+        _stateAt = (int[])_at.Clone();
         double diffuse = DiffuseVariance * Math.Max(1.0, model.Variance);
         for (int i = 0; i < _arma; i++) _covariance[i, i] = diffuse;
         StartStationary();
@@ -60,7 +66,7 @@ internal sealed class SarimaxFilter
         bool settled = false;
         for (int t = 0; t < series.Length; t++)
         {
-            double mean = (settled ? filter.Combine(filter._state) : filter.Observe(gain, out variance)) + filter.RegressionAt(regressors, t);
+            double mean = (settled ? filter.Combine(filter._state, filter._stateAt) : filter.Observe(gain, out variance)) + filter.RegressionAt(regressors, t);
             filter.Fitted[t] = mean;
             filter.FittedVariance[t] = variance;
             bool observed = !double.IsNaN(series[t]) && variance > 0.0;
@@ -73,6 +79,7 @@ internal sealed class SarimaxFilter
 
             settled = false;
             double[,]? before = observed && t % SettleInterval == SettleInterval - 1 ? (double[,])filter._covariance.Clone() : null;
+            var beforeAt = before is null ? filter._at : (int[])filter._at.Clone();
             if (observed)
             {
                 filter.MoveState(gain, (series[t] - mean) / variance);
@@ -81,7 +88,7 @@ internal sealed class SarimaxFilter
 
             filter.AdvanceState();
             filter.AdvanceCovariance();
-            settled = before is not null && filter.CovarianceEquals(before);
+            settled = before is not null && filter.CovarianceEquals(before, beforeAt);
             if (settled) filter.Observe(gain, out variance);
         }
 
@@ -99,6 +106,8 @@ internal sealed class SarimaxFilter
         var ahead = (SarimaxFilter)MemberwiseClone();
         ahead._state = (double[])_state.Clone();
         ahead._covariance = (double[,])_covariance.Clone();
+        ahead._at = (int[])_at.Clone();
+        ahead._stateAt = (int[])_stateAt.Clone();
         for (int h = 0; h < steps; h++)
         {
             means[h] = ahead.Observe(gain, out variances[h]) + RegressionAt(regressors, h);
@@ -160,28 +169,28 @@ internal sealed class SarimaxFilter
     {
         for (int i = 0; i < _size; i++)
         {
-            double sum = _covariance[i, _arma];
-            for (int k = 0; k < _form.D; k++) sum += _covariance[i, k];
-            for (int j = 1; j <= _form.SeasonalD; j++) sum += _covariance[i, _form.D + j * _form.Period - 1];
+            double sum = _covariance[i, _at[_arma]];
+            for (int k = 0; k < _form.D; k++) sum += _covariance[i, _at[k]];
+            for (int j = 1; j <= _form.SeasonalD; j++) sum += _covariance[i, _at[_form.D + j * _form.Period - 1]];
             gain[i] = sum;
         }
 
-        variance = Combine(gain);
-        return Combine(_state);
+        variance = Combine(gain, _at);
+        return Combine(_state, _stateAt);
     }
 
     // Z x: the ARMA value, the differenced levels, and the values one season back.
-    private double Combine(double[] x)
+    private double Combine(double[] x, int[] at)
     {
-        double sum = x[_arma];
-        for (int k = 0; k < _form.D; k++) sum += x[k];
-        for (int j = 1; j <= _form.SeasonalD; j++) sum += x[_form.D + j * _form.Period - 1];
+        double sum = x[at[_arma]];
+        for (int k = 0; k < _form.D; k++) sum += x[at[k]];
+        for (int j = 1; j <= _form.SeasonalD; j++) sum += x[at[_form.D + j * _form.Period - 1]];
         return sum;
     }
 
     private void MoveState(double[] gain, double step)
     {
-        for (int i = 0; i < _size; i++) _state[i] += gain[i] * step;
+        for (int i = 0; i < _size; i++) _state[_stateAt[i]] += gain[_at[i]] * step;
     }
 
     // What is already known has no gain, which with a long season is most of the state.
@@ -195,84 +204,104 @@ internal sealed class SarimaxFilter
         }
     }
 
-    private bool CovarianceEquals(double[,] other)
+    private bool CovarianceEquals(double[,] other, int[] otherAt)
     {
         double tolerance = 1e-13 * Unit;
         for (int i = 0; i < _size; i++)
         {
             for (int j = 0; j < _size; j++)
             {
-                if (Math.Abs(_covariance[i, j] - other[i, j]) > tolerance) return false;
+                if (Math.Abs(_covariance[_at[i], _at[j]] - other[otherAt[i], otherAt[j]]) > tolerance) return false;
             }
         }
 
         return true;
     }
 
+    // x becomes T x. Innermost first: the seasonal differences build up from the ARMA value, the regular ones from them. The
+    // order matters only while the prior does, in the first d + sD predictions.
     private void AdvanceState()
     {
-        AdvanceVector(_state);
-        _state[_arma] += InterceptAt(_time);
+        double[] x = _state;
+        int[] at = _stateAt;
+        double head = x[at[_arma]], value = head;
+        for (int j = _form.SeasonalD; j >= 1; j--)
+        {
+            int last = at[_form.D + j * _form.Period - 1];
+            value = x[last] += value;
+        }
+
+        for (int k = _form.D - 1; k >= 0; k--) value = x[at[k]] += value;
+        x[at[_arma]] = 0.0;
+        Shift(at);
+        foreach (int lag in _lags) x[at[_arma + lag]] += _ar[lag] * head;
+        x[at[_arma]] += InterceptAt(_time);
         _time++;
     }
 
-    // P becomes T P T' + R R': T on every column at once, which works on whole rows, then on every row.
+    // The ARMA elements move up one place and the lagged levels of each seasonal difference down one; the element that drops
+    // out of a block makes room for the one that comes in.
+    private void Shift(int[] at)
+    {
+        int first = at[_arma];
+        Array.Copy(at, _arma + 1, at, _arma, _size - _arma - 1);
+        at[_size - 1] = first;
+        for (int j = 0; j < _form.SeasonalD; j++)
+        {
+            int offset = _form.D + j * _form.Period, last = at[offset + _form.Period - 1];
+            Array.Copy(at, offset, at, offset + 1, _form.Period - 1);
+            at[offset] = last;
+        }
+    }
+
+    // P becomes T P T' + R R': the steps of AdvanceState on every column at once, then on every row.
     private void AdvanceCovariance()
     {
+        double[,] p = _covariance;
+        int arma = _at[_arma];
         var head = new double[_size];
-        int bytes = _size * sizeof(double);
-        Buffer.BlockCopy(_covariance, _arma * bytes, head, 0, bytes);
-        var value = (double[])head.Clone();
-        for (int j = _form.SeasonalD - 1; j >= 0; j--)
+        for (int i = 0; i < _size; i++)
         {
-            int offset = _form.D + j * _form.Period, last = offset + _form.Period - 1;
-            for (int i = 0; i < _size; i++) value[i] += _covariance[last, i];
-            Buffer.BlockCopy(_covariance, offset * bytes, _covariance, (offset + 1) * bytes, (_form.Period - 1) * bytes);
-            Buffer.BlockCopy(value, 0, _covariance, offset * bytes, bytes);
+            head[i] = p[arma, i];
+            p[arma, i] = 0.0;
+        }
+
+        var value = (double[])head.Clone();
+        for (int j = _form.SeasonalD; j >= 1; j--)
+        {
+            int last = _at[_form.D + j * _form.Period - 1];
+            for (int i = 0; i < _size; i++) value[i] = p[last, i] += value[i];
         }
 
         for (int k = _form.D - 1; k >= 0; k--)
         {
-            for (int i = 0; i < _size; i++) value[i] = _covariance[k, i] += value[i];
+            int level = _at[k];
+            for (int i = 0; i < _size; i++) value[i] = p[level, i] += value[i];
         }
 
-        Buffer.BlockCopy(_covariance, (_arma + 1) * bytes, _covariance, _arma * bytes, (_ar.Length - 1) * bytes);
-        Array.Clear(_covariance, (_size - 1) * _size, _size);
+        var before = (int[])_at.Clone();
+        Shift(_at);
         foreach (int lag in _lags)
         {
-            for (int i = 0; i < _size; i++) _covariance[_arma + lag, i] += _ar[lag] * head[i];
+            int row = _at[_arma + lag];
+            double weight = _ar[lag];
+            for (int i = 0; i < _size; i++) p[row, i] += weight * head[i];
         }
 
         for (int i = 0; i < _size; i++)
         {
-            Buffer.BlockCopy(_covariance, i * bytes, value, 0, bytes);
-            AdvanceVector(value);
-            Buffer.BlockCopy(value, 0, _covariance, i * bytes, bytes);
+            double first = p[i, arma], sum = first;
+            for (int j = _form.SeasonalD; j >= 1; j--) sum = p[i, before[_form.D + j * _form.Period - 1]] += sum;
+            for (int k = _form.D - 1; k >= 0; k--) sum = p[i, _at[k]] += sum;
+            p[i, arma] = 0.0;
+            if (first == 0.0) continue;
+            foreach (int lag in _lags) p[i, _at[_arma + lag]] += _ar[lag] * first;
         }
 
         for (int i = 0; i < _impulse.Length; i++)
         {
             if (_impulse[i] == 0.0) continue;
-            for (int j = 0; j < _impulse.Length; j++) _covariance[_arma + i, _arma + j] += Unit * _impulse[i] * _impulse[j];
+            for (int j = 0; j < _impulse.Length; j++) p[_at[_arma + i], _at[_arma + j]] += Unit * _impulse[i] * _impulse[j];
         }
-    }
-
-    // x becomes T x. Innermost first: the seasonal differences build up from the ARMA value, the regular ones from them. The
-    // order matters only while the prior does, in the first d + sD predictions.
-    private void AdvanceVector(double[] x)
-    {
-        double head = x[_arma], value = head;
-        for (int j = _form.SeasonalD - 1; j >= 0; j--)
-        {
-            int offset = _form.D + j * _form.Period, last = offset + _form.Period - 1;
-            value += x[last];
-            Array.Copy(x, offset, x, offset + 1, _form.Period - 1);
-            x[offset] = value;
-        }
-
-        for (int k = _form.D - 1; k >= 0; k--) value = x[k] += value;
-        Array.Copy(x, _arma + 1, x, _arma, _ar.Length - 1);
-        x[_size - 1] = 0.0;
-        foreach (int lag in _lags) x[_arma + lag] += _ar[lag] * head;
     }
 }
