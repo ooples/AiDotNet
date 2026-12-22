@@ -6,6 +6,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -83,22 +84,22 @@ Console.WriteLine($"PHASE full train         : {full / 1024.0:F1} KB/step");
 Console.WriteLine($"PHASE backward share     : {(grad - fwd) / 1024.0:F1} KB/step");
 Console.WriteLine($"PHASE optimizer share    : {(full - grad) / 1024.0:F1} KB/step   (UNRELIABLE: Train and ComputeGradients are separate paths, not nested)");
 
-// OPTIMIZER IN ISOLATION. UpdateParameters(Vector, Vector) is the real per-step surface, and it
-// RETURNS a Vector -- so the signature alone guarantees at least one parameter-sized allocation
-// every step. PyTorch's Adam writes in place and allocates nothing at steady state. Measuring it
+// OPTIMIZER IN ISOLATION. Step(TapeStepContext) is the real per-step surface and writes the
+// parameters in place, as PyTorch's Adam does, which allocates nothing at steady state. Measuring it
 // away from forward/backward gives a number that is actually attributable.
 {
     int n = model.GetParameters().Length;
     var adam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(model);
-    var pvec = model.GetParameters();
-    var gvec = new Vector<float>(n);
-    for (int i = 0; i < n; i++) gvec[i] = 0.001f;
+    var parameter = new Tensor<float>(model.GetParameters().ToArray(), new[] { n });
+    var gradient = new Tensor<float>(Enumerable.Repeat(0.001f, n).ToArray(), new[] { n });
+    var step = new TapeStepContext<float>(new[] { parameter },
+        new Dictionary<Tensor<float>, Tensor<float>> { [parameter] = gradient }, 0f);
 
-    adam.UpdateParameters(pvec, gvec);   // warm up lazy moment buffers
+    adam.Step(step);   // warm up lazy moment buffers
 
     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
     long ob = GC.GetTotalAllocatedBytes(precise: true);
-    for (int i = 0; i < Steps; i++) pvec = adam.UpdateParameters(pvec, gvec);
+    for (int i = 0; i < Steps; i++) adam.Step(step);
     long oa = GC.GetTotalAllocatedBytes(precise: true);
 
     double perStep = (oa - ob) / (double)Steps;
