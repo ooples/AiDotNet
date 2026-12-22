@@ -319,7 +319,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
 
         double sum = totals.Sum();
         if (sum > 0.0) totals = totals.Select(total => total / sum).ToArray();
-        FeatureImportances = new Vector<T>(totals.Select(NumOps.FromDouble).ToArray());
+        FeatureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(totals));
         return Task.CompletedTask;
     }
 

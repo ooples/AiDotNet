@@ -417,7 +417,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// This is primarily used by advanced algorithms and not typically needed for regular use.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.ScalarKernel("Writes one node count per tree, between the trees' nodes; there is no array to convert at once.")]
     public virtual Vector<T> GetParameters()
     {
         // One block per tree: the node count, then four values per node (split feature, split value, prediction, and
@@ -430,10 +429,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
             parameters[0] = NumOps.Zero;
         }
 
-        foreach (var root in roots)
+        var nodeCounts = ConversionsHelper.FromDoubles<T>(roots.Select(root => (double)CountNodes(root)).ToArray());
+        for (int t = 0; t < roots.Count; t++)
         {
-            parameters[currentIndex++] = NumOps.FromDouble(CountNodes(root));
-            SerializeNodeToVector(root, parameters, ref currentIndex);
+            nodeCounts.AsSpan(t, 1).CopyTo(parameters.AsWritableSpan().Slice(currentIndex, 1));
+            currentIndex++;
+            SerializeNodeToVector(roots[t], parameters, ref currentIndex);
         }
 
         return parameters;
@@ -536,7 +537,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     }
 
     /// <inheritdoc />
-    [AiDotNet.Attributes.ScalarKernel("Reads one node count per tree, and each says where the next one is; there is no array to convert at once.")]
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
@@ -545,10 +545,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         // tree weights) is kept, with the trees replaced by the vector's.
         var copy = (AsyncDecisionTreeRegressionBase<T>)Clone();
         var roots = new List<DecisionTreeNode<T>>();
+        // Each tree's node count says where the next tree's is, so all values are converted once and the counts read from there.
+        double[] values = ConversionsHelper.ToDoubles<T>(parameters.ToArray());
         int currentIndex = 0;
-        while (currentIndex < parameters.Length)
+        while (currentIndex < values.Length)
         {
-            int nodeCount = NumOps.ToInt32(parameters[currentIndex++]);
+            int nodeCount = (int)values[currentIndex++];
             if (nodeCount < 0 || nodeCount > (parameters.Length - currentIndex) / 4)
             {
                 throw new ArgumentException("Invalid parameter vector length", nameof(parameters));
@@ -639,16 +641,16 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// Gets the feature importance scores as a dictionary.
     /// </summary>
     /// <returns>A dictionary mapping feature names to their importance scores.</returns>
-    [AiDotNet.Attributes.ScalarKernel("Fills a dictionary with one entry per feature; no arithmetic.")]
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
         if (Root == null)
         {
             // An ensemble has no root of its own: its importances are the ones it aggregated over its trees.
             var ensemble = new Dictionary<string, T>();
-            for (int f = 0; f < FeatureImportances.Length; f++)
+            var importances = FeatureImportances.AsSpan();
+            for (int f = 0; f < importances.Length; f++)
             {
-                ensemble[FeatureNames != null && f < FeatureNames.Length ? FeatureNames[f] : $"Feature_{f}"] = FeatureImportances[f];
+                ensemble[FeatureNames != null && f < FeatureNames.Length ? FeatureNames[f] : $"Feature_{f}"] = importances[f];
             }
 
             return ensemble;

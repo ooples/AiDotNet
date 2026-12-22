@@ -591,10 +591,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// Every feature's total impurity decrease per training row of an unweighted fit, not normalized. Gradient boosting
     /// averages these over its trees, so a late tree that explains little counts for little.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("A tree walk that adds one number per node to that node's feature; there is no array operation to vectorize.")]
     internal double[] ImpurityDecreases(int featureCount)
     {
         var decreases = new double[featureCount];
+        var splitFeatures = new List<int>();
+        var splitDecreases = new List<T>();
         double rows = 0.0;
         var pending = new Stack<DecisionTreeNode<T>>();
         if (Root is not null) pending.Push(Root);
@@ -603,11 +604,14 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             var node = pending.Pop();
             if (node.IsLeaf || node.Left is null || node.Right is null) continue;
             if (ReferenceEquals(node, Root)) rows = node.LeftSampleCount + node.RightSampleCount;
-            decreases[node.FeatureIndex] += NumOps.ToDouble(node.NodeImportance);
+            splitFeatures.Add(node.FeatureIndex);
+            splitDecreases.Add(node.NodeImportance);
             pending.Push(node.Right);
             pending.Push(node.Left);
         }
 
+        double[] values = ConversionsHelper.ToDoubles<T>(splitDecreases.ToArray());
+        for (int i = 0; i < values.Length; i++) decreases[splitFeatures[i]] += values[i];
         for (int f = 0; rows > 0.0 && f < featureCount; f++) decreases[f] /= rows;
         return decreases;
     }
