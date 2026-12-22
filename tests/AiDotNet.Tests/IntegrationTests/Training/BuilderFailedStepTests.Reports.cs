@@ -17,6 +17,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Interpretability;
 using AiDotNet.LoRA;
 using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
@@ -90,10 +91,10 @@ public partial class BuilderFailedStepTests
 
         internal override bool TryDeclareShape() => false;
 
-        public override Tensor<double> Forward(Tensor<double> input)
+        protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
             ThrowInsideTheChosenMethod();
-            return base.Forward(input);
+            return base.ForwardTraced(input);
         }
     }
 
@@ -204,7 +205,7 @@ public partial class BuilderFailedStepTests
     [Fact(Timeout = 120000)]
     public async Task FailedDriftReport_IsReported()
     {
-        var detector = new Mock<IDriftDetector<double>>();
+        var detector = new Mock<AiDotNet.DriftDetection.IDriftDetector<double>>();
         detector.Setup(d => d.AddObservation(It.IsAny<double>())).Throws(new InvalidOperationException(Reason));
 
         AssertNamed(await Builder().ConfigureDriftDetection(detector.Object).BuildAsync(), "The drift report");
