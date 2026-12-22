@@ -31,8 +31,9 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        MaxIterations = other.MaxIterations;
+        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
+        RestoreBestModel = other.RestoreBestModel;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;
@@ -78,7 +79,14 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// Each complete pass is called an "epoch". More iterations give the algorithm more chances to learn,
     /// but too many can lead to overfitting (memorizing the data instead of learning patterns).</para>
     /// </remarks>
-    public int MaxIterations { get; set; } = 100;
+    public int MaxIterations
+    {
+        get => ConfiguredMaxIterations ?? 100;
+        set => ConfiguredMaxIterations = value;
+    }
+
+    /// <summary><see cref="MaxIterations"/> when the user or the model set it, else null.</summary>
+    internal int? ConfiguredMaxIterations { get; set; }
 
     /// <summary>
     /// Gets or sets whether to use early stopping to prevent overfitting.
@@ -90,6 +98,24 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// (overfitting) instead of learning general patterns.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether training returns the model of the epoch with the best validation score, rather than that of
+    /// the last epoch.
+    /// </summary>
+    /// <value>Defaults to <c>true</c>.</value>
+    /// <remarks>
+    /// <para>
+    /// The model's whole state is kept, including running statistics and averaged weights, which holds one more copy of
+    /// it in memory. Without a validation score to compare epochs on, the last epoch is returned: streaming training
+    /// without a validation loader, a GAN or a diffusion model.
+    /// <see cref="AiDotNet.Models.Results.AiModelResult{T, TInput, TOutput}.ReturnedEpoch"/> tells which epoch it was.
+    /// </para>
+    /// <para><b>For Beginners:</b> A model often gets worse on new data when it trains for too long. Leave this on to get
+    /// back the version that did best on data it was not trained on. Turn it off to keep the final version, for example
+    /// to continue training it.</para>
+    /// </remarks>
+    public bool RestoreBestModel { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the number of iterations to wait before stopping if no improvement is observed.

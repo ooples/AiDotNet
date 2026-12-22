@@ -47,6 +47,22 @@ public partial class AiModelResult<T, TInput, TOutput>
     public LossAttributionReport? LossAttributionReport { get; internal set; }
 
     /// <summary>
+    /// The training epoch, counted from 1, whose model this result holds, or null when the build ran no epochs.
+    /// </summary>
+    /// <remarks>
+    /// The epoch with the best validation score, or the last one when there was no score or
+    /// <see cref="AiDotNet.Models.Options.OptimizationAlgorithmOptions{T, TInput, TOutput}.RestoreBestModel"/> is off;
+    /// <see cref="TrainingNotices"/> then says why.
+    /// </remarks>
+    public int? ReturnedEpoch { get; internal set; }
+
+    /// <summary>
+    /// What the build decided about training that the caller may want to change, such as training for a general default
+    /// number of epochs. Empty when there is nothing to report.
+    /// </summary>
+    public IReadOnlyList<string> TrainingNotices { get; internal set; } = Array.Empty<string>();
+
+    /// <summary>
     /// Post-quantization retention attribution and residual spectral diagnostic report captured
     /// when quantization runs with
     /// <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics"/>

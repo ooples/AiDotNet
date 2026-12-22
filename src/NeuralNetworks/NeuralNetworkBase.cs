@@ -22374,7 +22374,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
         => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null;
 
-    bool IOwnTrainingSetup<T>.HasValidationScore => true;
+    // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
+    bool IOwnTrainingSetup<T>.HasValidationScore
+        => !GetType().GetCustomAttributes(typeof(AiDotNet.Attributes.ModelCategoryAttribute), inherit: true)
+            .Cast<AiDotNet.Attributes.ModelCategoryAttribute>()
+            .Any(attribute => attribute.Category == AiDotNet.Enums.ModelCategory.GAN);
 
     IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
         => ResolveTrainingOptimizer();

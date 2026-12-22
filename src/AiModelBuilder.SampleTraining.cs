@@ -254,6 +254,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 double trainLoss = sum / training.Length;
                 trainLosses.Add(trainLoss);
 
+                if (validation.Length == 0 || !options.RestoreBestModel) _returnedEpoch = epoch + 1;
                 double monitored = trainLoss;
                 if (validation.Length > 0)
                 {
@@ -272,7 +273,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         lastEpochIsBest = true;
                         // The whole serialized state, not GetParameters: running statistics and other buffers
                         // change in training too, and the input/target path keeps a DeepCopy of its best model.
-                        if (options.RestoreBestModel) bestState = SnapshotModelState(model);
+                        if (options.RestoreBestModel)
+                        {
+                            bestState = SnapshotModelState(model);
+                            _returnedEpoch = epoch + 1;
+                        }
                     }
                     else
                     {
