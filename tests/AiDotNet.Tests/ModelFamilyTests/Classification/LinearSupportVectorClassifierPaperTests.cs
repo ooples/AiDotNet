@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using AiDotNet.Classification.Calibration;
+using AiDotNet.Classification.NaiveBayes;
 using AiDotNet.Classification.SVM;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -229,6 +231,65 @@ public class LinearSupportVectorClassifierPaperTests
     public void ItDoesNotClaimProbabilities()
         => Assert.False(typeof(IProbabilisticClassifier<double>).IsAssignableFrom(typeof(LinearSupportVectorClassifier<double>)));
 
+    public static IEnumerable<object[]> CalibratedCases()
+        => Enumerable.Range(0, File.Value.GetProperty("calibrated").GetArrayLength()).Select(index => new object[] { index });
+
+    [Theory]
+    [MemberData(nameof(CalibratedCases))]
+    public void Calibrated_ItGivesTheProbabilitiesOfTheReference(int index)
+    {
+        var entry = File.Value.GetProperty("calibrated")[index];
+        var (x, y, query, _) = Data(entry.GetProperty("data").GetString() ?? string.Empty);
+        IClassifier<double> inner = entry.GetProperty("base").GetString() == "linear"
+            ? new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { Tolerance = 1e-6 })
+            : new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-9 });
+        var model = new CalibratedClassifier<double>(inner, new CalibratedClassifierOptions<double>
+        {
+            CalibrationMethod = entry.GetProperty("method").GetString() == "sigmoid"
+                ? ProbabilityCalibrationMethod.PlattScaling : ProbabilityCalibrationMethod.IsotonicRegression,
+            CrossValidationFolds = 5,
+            Seed = 7,
+        });
+        model.Train(x, y);
+
+        var probabilities = model.PredictProbabilities(query);
+        SvmReference.Close(SvmReference.Rows(entry.GetProperty("probabilities")), probabilities, 1e-5);
+        var loaded = new CalibratedClassifier<double>(entry.GetProperty("base").GetString() == "linear"
+            ? new LinearSupportVectorClassifier<double>() : new SupportVectorClassifier<double>());
+        loaded.Deserialize(model.Serialize());
+        SvmReference.Close(probabilities, loaded.PredictProbabilities(query), 0.0);
+        SvmReference.Close(probabilities, ((CalibratedClassifier<double>)model.Clone()).PredictProbabilities(query), 0.0);
+    }
+
+    [Theory]
+    [InlineData("Gaussian", "PlattScaling")]
+    [InlineData("Gaussian", "IsotonicRegression")]
+    [InlineData("Svc", "PlattScaling")]
+    [InlineData("Svc", "IsotonicRegression")]
+    [InlineData("Linear", "PlattScaling")]
+    [InlineData("Linear", "IsotonicRegression")]
+    public void ACalibratedFileOf0236_StillGivesTheSameProbabilities(string inner, string method)
+    {
+        using var document = JsonDocument.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            Path.Combine("ModelFamilyTests", "Classification", "ReferenceData", "svm-0.236.1.json"))));
+        var entry = document.RootElement.GetProperty($"Calibrated{inner}2{method}");
+        IClassifier<double> classifier = inner switch
+        {
+            "Svc" => new SupportVectorClassifier<double>(),
+            "Linear" => new LinearSupportVectorClassifier<double>(),
+            _ => new GaussianNaiveBayes<double>(),
+        };
+        var model = new CalibratedClassifier<double>(classifier);
+
+        // Trained before, so that nothing of that training may be left after loading.
+        var (x, y, _, _) = Data("two");
+        model.Train(x, y);
+        model.Deserialize(Convert.FromBase64String(entry.GetProperty("file").GetString() ?? string.Empty));
+        SvmReference.Close(
+            SvmReference.Rows(entry.GetProperty("probabilities")),
+            model.PredictProbabilities(SvmReference.Rows(document.RootElement.GetProperty("query"))), 1e-9);
+    }
+
     public static IEnumerable<object[]> BadOptions() => new Action<LinearSupportVectorClassifierOptions<double>>[]
     {
         o => o.C = 0.0, o => o.C = double.NaN, o => o.Loss = (LinearSvmLoss)9, o => o.L1Ratio = 1.1, o => o.L1Ratio = -0.1,
@@ -264,5 +325,22 @@ public class LinearSupportVectorClassifierPaperTests
         var bad = x.Clone();
         bad[0, 0] = double.NaN;
         Assert.Throws<ArgumentException>(() => model.Train(bad, y));
+    }
+
+    [Theory]
+    [InlineData(3, double.NaN)]
+    [InlineData(3, double.PositiveInfinity)]
+    [InlineData(5000, double.NaN)]
+    [InlineData(5000, double.NegativeInfinity)]
+    public void ABadValue_IsRefusedInPrediction_EvenWhereTheWeightIsZero(int rows, double value)
+    {
+        var (x, y, _, _) = Data("two");
+        var model = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { L1Ratio = 1.0, C = 0.001 });
+        model.Train(x, y);
+        int unused = Array.IndexOf(model.GetParameters().ToArray(), 0.0, 0, x.Columns);
+        Assert.True(unused >= 0);
+        var input = new Matrix<double>(rows, x.Columns);
+        input[rows - 1, unused] = value;
+        Assert.Throws<ArgumentException>(() => model.Predict(input));
     }
 }

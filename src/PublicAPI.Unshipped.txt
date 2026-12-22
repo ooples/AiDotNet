@@ -30498,6 +30498,11 @@ AiDotNet.Regression.LogisticRegression<T>.StopMessage.get -> string?
 AiDotNet.Regression.LogisticRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
 AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Classification.Calibration.CalibratedClassifier<T>.BaseClassifier.get -> AiDotNet.Interfaces.IProbabilisticClassifier<T>!
+AiDotNet.Classification.Calibration.CalibratedClassifier<T>.BaseClassifier.get -> AiDotNet.Interfaces.IClassifier<T>!
+*REMOVED*AiDotNet.Classification.Calibration.CalibratedClassifier<T>.CalibratedClassifier(AiDotNet.Interfaces.IProbabilisticClassifier<T>! baseClassifier, AiDotNet.Models.Options.CalibratedClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Classification.Calibration.CalibratedClassifier<T>.CalibratedClassifier(AiDotNet.Interfaces.IClassifier<T>! baseClassifier, AiDotNet.Models.Options.CalibratedClassifierOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+override AiDotNet.Classification.Calibration.CalibratedClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>? options = null) -> void
 *REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
