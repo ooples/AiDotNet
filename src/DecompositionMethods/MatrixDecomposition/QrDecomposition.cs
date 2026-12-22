@@ -5,25 +5,21 @@ using AiDotNet.Exceptions;
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
 /// <summary>
-/// Performs QR decomposition on a matrix, factoring it into an orthogonal matrix Q and an upper triangular matrix R.
+/// QR decomposition: a matrix is written as the product of a matrix Q with orthonormal columns and an upper
+/// triangular matrix R.
 /// </summary>
 /// <typeparam name="T">The numeric type used in the matrix (e.g., double, float).</typeparam>
 /// <remarks>
 /// <para>
-/// QR decomposition factors a matrix A into the product of an orthogonal matrix Q and an upper triangular
-/// matrix R. This decomposition is widely used in solving linear systems, computing eigenvalues, and least
-/// squares problems. Multiple algorithms are available, each with different performance characteristics.
+/// Householder reflections, as in LAPACK's geqrf and geqp3. The factors have the same signs as those of
+/// NumPy's <c>numpy.linalg.qr</c> and SciPy's <c>scipy.linalg.qr</c>. The work is done in double precision
+/// for every element type and rounded once at the end.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> QR decomposition breaks down a matrix into two parts - Q (which has perpendicular columns with length 1)
-/// and R (which is triangular with zeros below the diagonal). This is useful for solving equations and other matrix operations.
-/// Think of it like factoring a number into its prime components, but for matrices.
-/// </para>
-/// <para>
-/// Real-world applications:
-/// - Solving systems of linear equations
-/// - Computing eigenvalues and eigenvectors
-/// - Least squares regression in statistics
+/// <b>For Beginners:</b> QR decomposition breaks down a matrix into two parts: Q, whose columns are
+/// perpendicular to each other and have length 1, and R, which has zeros below its diagonal. Solving
+/// equations with these two parts is easy and accurate, which is why QR is the usual choice for fitting a
+/// line or a plane to data (least squares).
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -34,46 +30,104 @@ namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 [ResearchPaper("Matrix Computations", "https://doi.org/10.56021/9781421407944")]
 public class QrDecomposition<T> : MatrixDecompositionBase<T>
 {
+    private readonly bool _fullMatrices;
+    private readonly bool _pivoting;
+    private readonly double? _relativeTolerance;
+    private DenseQr? _factors;
+    private DenseQr? _pivotedR;
+    private Matrix<T>? _q;
+    private Matrix<T>? _r;
+
     /// <summary>
-    /// Gets the orthogonal matrix Q from the decomposition.
+    /// Gets the matrix Q, whose columns are orthonormal.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The Q matrix has special properties - its columns are perpendicular to each other
-    /// (orthogonal) and each column has a length of 1. This makes it useful for many calculations.
+    /// For an m x n matrix it has min(m, n) columns, or m columns when the full matrices were asked for.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> The columns of Q are perpendicular to each other and each has length 1.
     /// </para>
     /// </remarks>
-    public Matrix<T> Q { get; private set; } = new Matrix<T>(0, 0);
+    public Matrix<T> Q => _q ??= ToMatrix(Factors.OrthogonalFactor(FactorRows), A.Rows, FactorRows);
 
     /// <summary>
-    /// Gets the upper triangular matrix R from the decomposition.
+    /// Gets the upper triangular matrix R.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The R matrix is upper triangular, which means it has numbers on and above the diagonal,
-    /// and zeros below the diagonal. This structure makes solving equations much easier.
+    /// For an m x n matrix it has min(m, n) rows, or m rows when the full matrices were asked for.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> R has numbers on and above the diagonal, and zeros below it.
     /// </para>
     /// </remarks>
-    public Matrix<T> R { get; private set; } = new Matrix<T>(0, 0);
-
-    private readonly QrAlgorithmType _algorithm;
+    public Matrix<T> R => _r ??= ToMatrix(Factors.UpperFactor(FactorRows), FactorRows, A.Columns);
 
     /// <summary>
-    /// Creates a new QR decomposition of the specified matrix.
+    /// Gets the order in which the columns of the matrix were taken: column j of Q R is column
+    /// <c>Permutation[j]</c> of the matrix.
     /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <param name="qrAlgorithm">The algorithm to use for QR decomposition (default is Householder).</param>
+    /// <remarks>
+    /// Without pivoting this is 0, 1, 2, ... With pivoting it equals the <c>P</c> of
+    /// <c>scipy.linalg.qr(a, pivoting=True)</c>.
+    /// </remarks>
+    public Vector<int> Permutation => new(Factors.Permutation);
+
+    /// <summary>
+    /// Gets the numerical rank: the number of columns that are independent of each other.
+    /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Different algorithms can be used to perform QR decomposition. Each has advantages in terms of
-    /// speed, accuracy, or memory usage. Householder is generally a good default choice for most applications.
+    /// It counts the diagonal entries of the pivoted R that are larger than the relative tolerance times the
+    /// first one. The default tolerance is max(m, n) times the spacing of the numbers of type T.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> If one column can be computed from the others, it adds no information, and the
+    /// rank is smaller than the number of columns.
     /// </para>
     /// </remarks>
-    public QrDecomposition(Matrix<T> matrix, QrAlgorithmType qrAlgorithm = QrAlgorithmType.Householder)
+    public int Rank => RankFor(TypeEpsilon);
+
+    private DenseQr Factors
+        => _factors ?? throw new InvalidOperationException("The matrix has not been decomposed.");
+
+    private int FactorRows => _fullMatrices ? A.Rows : Math.Min(A.Rows, A.Columns);
+
+    /// <summary>
+    /// Decomposes a matrix.
+    /// </summary>
+    /// <param name="matrix">The matrix to decompose. It is not changed.</param>
+    /// <param name="fullMatrices">
+    /// False (the default, as in NumPy) for an m x min(m, n) matrix Q; true for a square Q.
+    /// </param>
+    /// <param name="pivoting">
+    /// True to take the largest remaining column at every step, as <c>scipy.linalg.qr(a, pivoting=True)</c>
+    /// does. <see cref="Solve"/> then also accepts matrices whose columns depend on each other, and
+    /// matrices with more columns than rows.
+    /// </param>
+    /// <param name="relativeTolerance">
+    /// Diagonal entries of the pivoted R up to this multiple of the largest one count as zero in
+    /// <see cref="Rank"/> and <see cref="Solve"/>. By default it follows from the size of the matrix and the
+    /// precision.
+    /// </param>
+    /// <exception cref="ArgumentException">Thrown when the matrix holds NaN or infinity.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when the tolerance is negative or not a finite number.
+    /// </exception>
+    public QrDecomposition(
+        Matrix<T> matrix, bool fullMatrices = false, bool pivoting = false, double? relativeTolerance = null)
         : base(matrix)
     {
-        _algorithm = qrAlgorithm;
+        if (relativeTolerance is double tolerance && !(tolerance >= 0.0 && tolerance <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(relativeTolerance), tolerance, "The relative tolerance must be zero or a positive finite number.");
+        }
 
+        _fullMatrices = fullMatrices;
+        _pivoting = pivoting;
+        _relativeTolerance = relativeTolerance;
         Decompose();
     }
 
@@ -82,183 +136,115 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
-        (Q, R) = ComputeDecomposition(A, _algorithm);
+        RefuseIntegralElements("QR decomposition");
+        double[] columns = A.Rows == 0 || A.Columns == 0
+            ? Array.Empty<double>()
+            : ToColumnMajor(Tensor<T>.FromMatrix(A));
+        _factors = new DenseQr(columns, A.Rows, A.Columns, _pivoting);
+        _pivotedR = null;
+        _q = null;
+        _r = null;
     }
 
     /// <summary>
-    /// Solves the linear system Ax = b using the QR decomposition.
+    /// Solves A x = b, in the least-squares sense when A has more rows than columns.
     /// </summary>
-    /// <param name="b">The right-hand side vector.</param>
-    /// <returns>The solution vector x such that Ax * b.</returns>
+    /// <param name="b">The right-hand side, with one entry per row of A.</param>
+    /// <returns>The solution, with one entry per column of A.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This method solves equations of the form Ax = b, where A is a matrix, and x and b are vectors.
-    /// It finds the values of x that make the equation true. Using QR decomposition often gives more accurate results
-    /// than other methods, especially for complex matrices.
+    /// With pivoting, a matrix whose columns depend on each other (or that has more columns than rows) has
+    /// many solutions, and the one with the smallest norm is returned, as <c>numpy.linalg.lstsq</c> does.
+    /// Without pivoting such a matrix is refused.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> This finds the values x that make A x equal to b. When there are more equations
+    /// than unknowns, no x fits all of them, and the x with the smallest total squared error is returned.
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when b has the wrong length.</exception>
+    /// <exception cref="MatrixFactorizationException">
+    /// Thrown without pivoting when the solution is not unique.
+    /// </exception>
     public override Vector<T> Solve(Vector<T> b)
     {
-        var y = Q.Transpose().Multiply(b);
-        return BackSubstitution(R, y);
-    }
-
-    /// <summary>
-    /// Selects and applies the appropriate QR decomposition algorithm.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <param name="algorithm">The algorithm to use.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    private (Matrix<T> Q, Matrix<T> R) ComputeDecomposition(Matrix<T> matrix, QrAlgorithmType algorithm)
-    {
-        return algorithm switch
+        Guard.NotNull(b);
+        if (b.Length != A.Rows)
         {
-            QrAlgorithmType.GramSchmidt => ComputeQrGramSchmidt(matrix),
-            QrAlgorithmType.Householder => ComputeQrHouseholder(matrix),
-            QrAlgorithmType.Givens => ComputeQrGivens(matrix),
-            QrAlgorithmType.ModifiedGramSchmidt => ComputeQrModifiedGramSchmidt(matrix),
-            QrAlgorithmType.IterativeGramSchmidt => ComputeQrIterativeGramSchmidt(matrix),
-            _ => throw new ArgumentException("Unsupported QR decomposition algorithm.")
-        };
-    }
-
-    /// <summary>
-    /// Computes QR decomposition using the classical Gram-Schmidt process.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Gram-Schmidt process transforms a set of vectors into a set of perpendicular vectors.
-    /// It works by taking each column of the matrix and removing any components that point in the same direction
-    /// as previous columns. This is like ensuring that each new direction is completely different from all previous ones.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> Q, Matrix<T> R) ComputeQrGramSchmidt(Matrix<T> matrix)
-    {
-        // Classical Gram-Schmidt: the thin QR with R[j,j] = ‖v_j‖ >= 0.
-        return ComputeSignNormalizedQr(matrix, complete: false, nonNegativeDiagonal: true);
-    }
-
-    /// <summary>
-    /// Computes QR decomposition using Householder reflections.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Householder reflections use special matrices that act like mirrors, reflecting vectors
-    /// across a plane. This method is more numerically stable than Gram-Schmidt, meaning it gives more accurate
-    /// results, especially for large or complex matrices. It works by systematically creating zeros below the diagonal
-    /// of the matrix.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> Q, Matrix<T> R) ComputeQrHouseholder(Matrix<T> matrix)
-    {
-        // Complete Householder QR. Each column is reflected with u = x + ‖x‖ e1, which maps it to
-        // -‖x‖ e1, so R[k,k] <= 0.
-        return ComputeSignNormalizedQr(matrix, complete: true, nonNegativeDiagonal: false);
-    }
-
-    /// <summary>
-    /// Computes QR decomposition using Givens rotations.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Givens rotations work by rotating the matrix in a plane to create zeros in specific positions.
-    /// Think of it like carefully turning a dial to make certain values become zero. This method is particularly useful
-    /// for sparse matrices (matrices with many zeros) because it can target specific elements without changing others.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> Q, Matrix<T> R) ComputeQrGivens(Matrix<T> matrix)
-    {
-        // Complete QR by bottom-up Givens rotations; each rotation leaves r = sqrt(a^2 + b^2) >= 0
-        // on the diagonal.
-        return ComputeSignNormalizedQr(matrix, complete: true, nonNegativeDiagonal: true);
-    }
-
-    /// <summary>
-    /// Computes QR decomposition using the Modified Gram-Schmidt process, which is more numerically stable.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Modified Gram-Schmidt process is an improved version of the classical Gram-Schmidt method.
-    /// It performs the same task (creating perpendicular vectors) but does it in a way that reduces rounding errors
-    /// in calculations. This makes it more reliable for complex problems or when high precision is needed.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> Q, Matrix<T> R) ComputeQrModifiedGramSchmidt(Matrix<T> matrix)
-    {
-        // Modified Gram-Schmidt computes the same thin factors as the classical variant.
-        return ComputeSignNormalizedQr(matrix, complete: false, nonNegativeDiagonal: true);
-    }
-
-    /// <summary>
-    /// Computes QR decomposition using the Iterative Gram-Schmidt process for enhanced numerical stability.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <returns>A tuple containing the Q and R matrices.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Iterative Gram-Schmidt method repeats the orthogonalization process multiple times
-    /// to achieve better accuracy. Think of it like double-checking your work to make sure the vectors are truly
-    /// perpendicular to each other. This method is useful when working with matrices that might cause precision problems.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> Q, Matrix<T> R) ComputeQrIterativeGramSchmidt(Matrix<T> matrix)
-    {
-        // Re-orthogonalized Gram-Schmidt computes the same thin factors with less loss of
-        // orthogonality; the engine's Householder QR is orthogonal to working precision.
-        return ComputeSignNormalizedQr(matrix, complete: false, nonNegativeDiagonal: true);
-    }
-
-    /// <summary>
-    /// Solves a system of linear equations using back substitution on an upper triangular matrix.
-    /// </summary>
-    /// <param name="R">The upper triangular matrix.</param>
-    /// <param name="y">The right-hand side vector.</param>
-    /// <returns>The solution vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Back substitution is a simple way to solve equations when your matrix is triangular.
-    /// It works by starting at the bottom row (which has only one unknown) and solving for that value.
-    /// Then it moves up row by row, using the values already found to solve for each new unknown.
-    /// This is like solving a puzzle where each piece you place helps you figure out where the next one goes.
-    /// </para>
-    /// </remarks>
-    private Vector<T> BackSubstitution(Matrix<T> R, Vector<T> y)
-    {
-        int n = R.Columns;
-        if (n == 0)
-        {
-            return new Vector<T>(0);
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} entries; the matrix has {A.Rows} rows.", nameof(b));
         }
 
-        if (R.Rows < n || y.Length < n)
+        int n = A.Columns;
+        if (!_pivoting && A.Rows < n)
         {
             throw new MatrixFactorizationException(
-                $"QR Solve needs at least as many rows as columns (R is {R.Rows}x{n}); " +
-                "use LqDecomposition for underdetermined systems.");
+                $"A {A.Rows}x{n} system has more unknowns than equations and no unique solution; " +
+                "decompose it with pivoting: true for the solution with the smallest norm.");
         }
 
-        // Only the leading n x n upper-triangular block and the first n entries of y take part.
-        var square = R.Rows == n ? R : R.GetSubMatrix(0, 0, n, n);
-
-        // A zero (or NaN) diagonal entry of R means A is rank deficient; the triangular solve would
-        // divide by it and return Inf/NaN.
-        var diagonal = Engine.TensorDiagonal(Tensor<T>.FromMatrix(square));
-        int usablePivots = Engine.TensorCountNonzero(Engine.TensorGreaterThan(Engine.TensorAbs(diagonal), NumOps.Zero));
-        if (usablePivots < n)
+        // The factors are in double precision for every T, so only that precision limits the solution.
+        int rank = RankFor(2.220446049250313e-16);
+        if (!_pivoting && rank < n)
         {
             throw new MatrixFactorizationException(
-                "R has a zero diagonal entry: the matrix is rank deficient and Solve has no unique solution.");
+                $"The matrix is rank deficient (rank {rank} of {n} columns) and Solve has no unique solution; " +
+                "decompose it with pivoting: true for the solution with the smallest norm.");
         }
 
-        var rhs = y.Length == n ? y : y.GetSubVector(0, n);
-        return SolveTriangularSystem(square, rhs, upper: true);
+        var right = new double[A.Rows];
+        Tensor<T>.FromVector(b).Cast<double>().AsSpan().CopyTo(right);
+        Factors.ApplyTransposed(right);
+        var solution = new double[n];
+        if (rank == n)
+        {
+            Factors.SolveUpper(right, n);
+            Array.Copy(right, solution, n);
+        }
+        else if (rank > 0)
+        {
+            // R[:rank] = L Z^T with L lower triangular; the solution of smallest norm is Z L^-1 (Q^T b).
+            double[] rows = Factors.UpperFactor(Factors.Count);
+            var transposed = new double[n * rank];
+            for (int i = 0; i < rank; i++)
+            {
+                for (int j = i; j < n; j++)
+                {
+                    transposed[i * n + j] = rows[j * Factors.Count + i];
+                }
+            }
+
+            var lower = new DenseQr(transposed, n, rank, pivoting: false);
+            Array.Copy(right, solution, rank);
+            lower.SolveUpperTransposed(solution, rank);
+            lower.Apply(solution);
+        }
+
+        var x = new double[n];
+        for (int j = 0; j < n; j++)
+        {
+            x[Factors.Permutation[j]] = solution[j];
+        }
+
+        return n == 0 ? new Vector<T>(0) : new Tensor<double>(x, new[] { n }).Cast<T>().ToVector();
+    }
+
+    private Matrix<T> ToMatrix(double[] values, int rows, int columns)
+        => values.Length == 0
+            ? new Matrix<T>(rows, columns)
+            : FromColumnMajor(values, rows, columns).Cast<T>().ToMatrix();
+
+    private int RankFor(double epsilon)
+    {
+        double tolerance = _relativeTolerance ?? Math.Max(A.Rows, A.Columns) * epsilon;
+        if (_pivoting)
+        {
+            return Factors.CountPivots(tolerance);
+        }
+
+        // R has the same rank as A, and pivoting it reveals the rank.
+        int rows = Factors.Count;
+        _pivotedR ??= new DenseQr(Factors.UpperFactor(rows), rows, A.Columns, pivoting: true);
+        return _pivotedR.CountPivots(tolerance);
     }
 }

@@ -105,7 +105,7 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(rows, cols);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert - Verify A = Q*R
         var QR = qr.Q.Multiply(qr.R);
@@ -125,7 +125,7 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(size, size);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert - Q^T * Q should be identity
         Assert.True(IsOrthogonal(qr.Q, LooseTolerance),
@@ -142,59 +142,11 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(rows, cols);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert
         Assert.True(IsUpperTriangular(qr.R),
             "R should be upper triangular");
-    }
-
-    [Theory]
-    [InlineData(QrAlgorithmType.GramSchmidt)]
-    [InlineData(QrAlgorithmType.Householder)]
-    [InlineData(QrAlgorithmType.Givens)]
-    [InlineData(QrAlgorithmType.ModifiedGramSchmidt)]
-    [InlineData(QrAlgorithmType.IterativeGramSchmidt)]
-    public void QrDecomposition_AllAlgorithms_ProduceValidDecomposition(QrAlgorithmType algorithm)
-    {
-        // Arrange
-        var A = CreateTestMatrix(4, 4, seed: 123);
-
-        // Act
-        var qr = new QrDecomposition<double>(A, algorithm);
-
-        // Assert - A should equal Q*R
-        var QR = qr.Q.Multiply(qr.R);
-        double maxDiff = MaxAbsDiff(A, QR);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"Algorithm {algorithm}: Max difference = {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(QrAlgorithmType.GramSchmidt)]
-    [InlineData(QrAlgorithmType.ModifiedGramSchmidt)]
-    [InlineData(QrAlgorithmType.IterativeGramSchmidt)]
-    public void QrDecomposition_GramSchmidtVariants_Q_HasOrthonormalColumns(QrAlgorithmType algorithm)
-    {
-        // Arrange
-        var A = CreateTestMatrix(5, 3);
-
-        // Act
-        var qr = new QrDecomposition<double>(A, algorithm);
-
-        // Assert - Check that columns of Q are orthonormal
-        // For tall matrices, Q^T * Q should be identity (for thin Q)
-        var QtQ = qr.Q.Transpose().Multiply(qr.Q);
-        for (int i = 0; i < QtQ.Rows; i++)
-        {
-            for (int j = 0; j < QtQ.Columns; j++)
-            {
-                double expected = (i == j) ? 1.0 : 0.0;
-                Assert.True(Math.Abs(QtQ[i, j] - expected) < LooseTolerance,
-                    $"Algorithm {algorithm}: Q^T*Q[{i},{j}] = {QtQ[i, j]}, expected {expected}");
-            }
-        }
     }
 
     #endregion
@@ -204,8 +156,7 @@ public class QrDecompositionIntegrationTests
     [Fact]
     public void QrDecomposition_Solve_WideMatrix_ThrowsMatrixFactorizationException()
     {
-        // Complete Householder QR of a 2x3 matrix gives a 2x3 R; QR cannot solve the
-        // underdetermined system and must say so instead of indexing out of range.
+        // Without pivoting an underdetermined system has no unique solution, and Solve must say so.
         var A = new Matrix<double>(2, 3);
         A[0, 0] = 1; A[0, 1] = 2; A[0, 2] = 3;
         A[1, 0] = 4; A[1, 1] = 5; A[1, 2] = 6;
@@ -310,7 +261,7 @@ public class QrDecompositionIntegrationTests
         }
 
         // Act
-        var qrHouseholder = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qrHouseholder = new QrDecomposition<double>(A);
 
         // Assert - Householder should produce accurate decomposition
         var QR = qrHouseholder.Q.Multiply(qrHouseholder.R);
@@ -331,7 +282,7 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(30, 30, seed: 999);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert
         var QR = qr.Q.Multiply(qr.R);
@@ -352,7 +303,7 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(5, 5);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert - Each column of Q should have unit norm
         for (int j = 0; j < qr.Q.Columns; j++)
@@ -376,7 +327,7 @@ public class QrDecompositionIntegrationTests
         var A = CreateTestMatrix(5, 5);
 
         // Act
-        var qr = new QrDecomposition<double>(A, QrAlgorithmType.Householder);
+        var qr = new QrDecomposition<double>(A);
 
         // Assert - Different columns should be orthogonal (dot product ≈ 0)
         for (int i = 0; i < qr.Q.Columns; i++)

@@ -574,6 +574,39 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
         return (paddedQ.ToMatrix(), paddedR.ToMatrix());
     }
 
+    /// <summary>Relative spacing of the numbers of type T; double for types computed in double.</summary>
+    private protected static readonly double TypeEpsilon =
+        typeof(T) == typeof(float) ? 1.1920928955078125e-07
+        : typeof(T) == typeof(Half) ? 9.765625e-04
+        : 2.220446049250313e-16;
+
+    /// <summary>Copies a matrix into a double array that holds it column by column.</summary>
+    private protected double[] ToColumnMajor<TValue>(Tensor<TValue> matrix)
+    {
+        // A tensor is stored by row, so the rows of the transpose are the columns of the matrix.
+        var transposed = Engine.TensorTranspose(matrix).Cast<double>();
+        var columns = new double[transposed.Length];
+        transposed.AsSpan().CopyTo(columns);
+        return columns;
+    }
+
+    /// <summary>The rows x columns matrix that <paramref name="values"/> holds column by column.</summary>
+    private protected Tensor<double> FromColumnMajor(double[] values, int rows, int columns)
+        => Engine.TensorTranspose(new Tensor<double>(values, new[] { columns, rows }));
+
+    /// <summary>
+    /// Refuses element types without fractions: the factors of an integer matrix are fractional.
+    /// </summary>
+    private protected void RefuseIntegralElements(string operation)
+    {
+        if (NumOps.Equals(NumOps.FromDouble(0.5), NumOps.Zero))
+        {
+            throw new NotSupportedException(
+                $"The {operation} of a {typeof(T).Name} matrix has fractional factors, which "
+                + $"{typeof(T).Name} cannot hold; use a floating-point or decimal element type.");
+        }
+    }
+
     /// <summary>
     /// Checks if two values are approximately equal within a tolerance.
     /// </summary>

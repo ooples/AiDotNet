@@ -70,12 +70,6 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     // scikit-learn's randomized_svd draws ten columns more than the number of values it returns.
     private const int RandomizedOversamples = 10;
 
-    // The gap between 1 and the next value of T. Other types are computed in double.
-    private static readonly double MachineEpsilon =
-        typeof(T) == typeof(float) ? 1.1920928955078125e-07
-        : typeof(T) == typeof(Half) ? 9.765625e-04
-        : 2.220446049250313e-16;
-
     private readonly SvdAlgorithmType _algorithm = SvdAlgorithmType.GolubReinsch;
     private readonly double? _relativeTolerance;
 
@@ -158,7 +152,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         // The LAPACK and SciPy default: relative to the largest singular value, and scaled by the
         // size of the matrix because each dimension contributes rounding to the smallest one.
         RelativeTolerance = _relativeTolerance
-            ?? Math.Max(A.Rows, A.Columns) * MachineEpsilon;
+            ?? Math.Max(A.Rows, A.Columns) * TypeEpsilon;
 
         var cutoff = SingularValueCutoff();
 
@@ -261,7 +255,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdGolubReinsch(Matrix<T> matrix)
     {
-        RefuseIntegralElements();
+        RefuseIntegralElements("singular value decomposition");
 
         int m = matrix.Rows;
         int n = matrix.Columns;
@@ -277,33 +271,6 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
             FromColumnMajor(u, m, m).Cast<T>().ToMatrix(),
             new Tensor<double>(s, new[] { s.Length }).Cast<T>().ToVector(),
             new Tensor<double>(v, new[] { n, n }).Cast<T>().ToMatrix());
-    }
-
-    /// <summary>Copies a matrix into a double array that holds it column by column.</summary>
-    private double[] ToColumnMajor<TValue>(Tensor<TValue> matrix)
-    {
-        // A tensor is stored by row, so the rows of the transpose are the columns of the matrix.
-        var transposed = Engine.TensorTranspose(matrix).Cast<double>();
-        var columns = new double[transposed.Length];
-        transposed.AsSpan().CopyTo(columns);
-        return columns;
-    }
-
-    /// <summary>The rows x columns matrix that <paramref name="values"/> holds column by column.</summary>
-    private Tensor<double> FromColumnMajor(double[] values, int rows, int columns)
-        => Engine.TensorTranspose(new Tensor<double>(values, new[] { columns, rows }));
-
-    /// <summary>
-    /// Refuses element types without fractions: the factors of an integer matrix are fractional.
-    /// </summary>
-    private void RefuseIntegralElements()
-    {
-        if (NumOps.Equals(NumOps.FromDouble(0.5), NumOps.Zero))
-        {
-            throw new NotSupportedException(
-                $"The singular value decomposition of a {typeof(T).Name} matrix has fractional factors, which "
-                + $"{typeof(T).Name} cannot hold; use a floating-point or decimal element type.");
-        }
     }
 
     /// <summary>
@@ -374,7 +341,7 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     private (Matrix<T> U, Vector<T> S, Matrix<T> VT) ComputeSvdRandomized(Matrix<T> matrix)
     {
-        RefuseIntegralElements();
+        RefuseIntegralElements("singular value decomposition");
         if (matrix.Rows == 0 || matrix.Columns == 0)
         {
             return (new Matrix<T>(matrix.Rows, 0), new Vector<T>(0), new Matrix<T>(0, matrix.Columns));

@@ -1,11 +1,11 @@
-"""Generate the matrix-decomposition reference fixture (NumPy).
+"""Generate the matrix-decomposition reference fixture (NumPy and SciPy).
 
     python -I scripts/reference-fixtures/decompositions.py
 
 Writes tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json:
 for each hard matrix the entries, the singular values, the numerical rank in double and in float,
-and the minimum-norm least-squares solution for one right-hand side. The script refuses to run
-against another NumPy version.
+the minimum-norm least-squares solution for one right-hand side, and the QR factors without and with
+column pivoting. The script refuses to run against another NumPy or SciPy version.
 """
 
 import json
@@ -13,8 +13,11 @@ import os
 import sys
 
 import numpy as np
+import scipy
+import scipy.linalg
 
 PINNED = "2.5.5"
+PINNED_SCIPY = "1.18.1"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "tests", "AiDotNet.Tests", "IntegrationTests", "DecompositionMethods", "ReferenceData",
                    "decompositions.json")
@@ -57,7 +60,33 @@ def matrices():
     }
 
 
+def qr(a):
+    """Reduced factors of NumPy, and R, the permutation and the rank of SciPy's pivoted factorization."""
+    q, upper = np.linalg.qr(a)
+    count = min(a.shape)
+
+    def pivoted(x):
+        factor, order = scipy.linalg.qr(x, mode="r", pivoting=True)
+        return factor[:count], order
+
+    def rank(x, epsilon):
+        d = np.abs(np.diag(pivoted(x.astype(np.float64))[0]))
+        return int(np.sum(d > max(a.shape) * epsilon * d[0]))
+
+    factor, order = pivoted(a)
+    return {
+        "q": q.ravel().tolist(),
+        "r": upper.ravel().tolist(),
+        "pivotedR": factor.ravel().tolist(),
+        "permutation": order.tolist(),
+        "rank": rank(a, np.finfo(np.float64).eps),
+        "rankSingle": rank(a.astype(np.float32), float(np.finfo(np.float32).eps)),
+    }
+
+
 def main():
+    if scipy.__version__ != PINNED_SCIPY:
+        sys.exit(f"SciPy {PINNED_SCIPY} required; found {scipy.__version__}")
     if np.__version__ != PINNED:
         sys.exit(f"NumPy {PINNED} required; found {np.__version__}")
     r = np.random.default_rng(7)
@@ -78,10 +107,11 @@ def main():
             "rankSingle": int(np.linalg.matrix_rank(single)),
             "rightHandSide": b.tolist(),
             "leastSquares": np.linalg.lstsq(a, b, rcond=None)[0].tolist() if comparable else None,
+            "qr": qr(a),
         }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"numpy": np.__version__, "matrices": cases}, f, indent=1)
+        json.dump({"numpy": np.__version__, "scipy": scipy.__version__, "matrices": cases}, f, indent=1)
         f.write("\n")
     for name, c in cases.items():
         print(name, c["rank"], c["rankSingle"], c["singularValues"][:3], c["singularValues"][-1])

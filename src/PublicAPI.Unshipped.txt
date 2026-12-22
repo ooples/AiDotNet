@@ -30059,3 +30059,13 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.QrDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType qrAlgorithm = AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.Householder) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.Givens = 2 -> AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.GramSchmidt = 0 -> AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.Householder = 1 -> AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.IterativeGramSchmidt = 4 -> AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType.ModifiedGramSchmidt = 3 -> AiDotNet.Enums.AlgorithmTypes.QrAlgorithmType
+AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.QrDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, bool fullMatrices = false, bool pivoting = false, double? relativeTolerance = null) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.Permutation.get -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.Rank.get -> int

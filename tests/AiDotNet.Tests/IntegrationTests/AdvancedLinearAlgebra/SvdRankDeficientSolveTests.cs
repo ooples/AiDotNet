@@ -137,17 +137,18 @@ public class SvdRankDeficientSolveTests
     [Fact]
     public void RelativeTolerance_OfZero_RestoresTheExactArithmeticPseudoinverse()
     {
-        var svd = new SvdDecomposition<double>(
-            RankDeficient(), SvdAlgorithmType.GolubReinsch, relativeTolerance: 0.0);
+        // The singular values are 1 and 1e-17, and the exact solution of A x = (1, 1) is (1, 1e17).
+        var matrix = M(new[,] { { 1.0, 0.0 }, { 0.0, 1e-17 } });
 
-        Assert.Equal(3, svd.Rank);
+        var dropped = new SvdDecomposition<double>(matrix);
+        Assert.Equal(1, dropped.Rank);
+        Assert.Equal(0.0, dropped.Solve(V(1.0, 1.0))[1]);
 
-        var solution = svd.Solve(Targets());
-
-        double length = 0.0;
-        for (int i = 0; i < solution.Length; i++) length += solution[i] * solution[i];
-
-        Assert.True(Math.Sqrt(length) > 1e10, $"expected the blow-up, got {Math.Sqrt(length)}");
+        var kept = new SvdDecomposition<double>(matrix, SvdAlgorithmType.GolubReinsch, relativeTolerance: 0.0);
+        Assert.Equal(2, kept.Rank);
+        var solution = kept.Solve(V(1.0, 1.0));
+        Assert.Equal(1.0, solution[0], 12);
+        Assert.Equal(1.0, solution[1] / 1e17, 12);
     }
 
     [Fact]
