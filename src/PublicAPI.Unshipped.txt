@@ -21926,6 +21926,10 @@ AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiD
 *REMOVED*AiDotNet.Clustering.Options.GMeansOptions<T>.DistanceMetric.set -> void
 *REMOVED*AiDotNet.Clustering.Options.HDBSCANOptions<T>.DistanceMetric.get -> AiDotNet.Clustering.Interfaces.IDistanceMetric<T>?
 *REMOVED*AiDotNet.Clustering.Options.HDBSCANOptions<T>.DistanceMetric.set -> void
+*REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.ComputeDistances.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.ComputeDistances.set -> void
+*REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.ComputeFullTree.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.ComputeFullTree.set -> void
 *REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.DistanceMetric.get -> AiDotNet.Clustering.Interfaces.IDistanceMetric<T>?
 *REMOVED*AiDotNet.Clustering.Options.HierarchicalOptions<T>.DistanceMetric.set -> void
 *REMOVED*AiDotNet.Clustering.Options.KMedoidsOptions<T>.DistanceMetric.get -> AiDotNet.Clustering.Interfaces.IDistanceMetric<T>?
@@ -30494,10 +30498,18 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
 override AiDotNet.Clustering.Density.DBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Density.HDBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Density.OPTICS<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Hierarchical.AgglomerativeClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.KMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Spectral.SpectralClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Clustering.Density.HDBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.get -> System.Collections.Generic.IReadOnlyList<(int Row1, int Row2)>?
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityPairs.set -> void
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityNeighbors.get -> int?
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityNeighbors.set -> void
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.BuildFullTree.get -> bool
+AiDotNet.Clustering.Options.HierarchicalOptions<T>.BuildFullTree.set -> void
+AiDotNet.Clustering.Hierarchical.AgglomerativeClustering<T>.ConnectedComponents.get -> int?

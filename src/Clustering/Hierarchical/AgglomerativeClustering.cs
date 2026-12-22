@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Hierarchical;
@@ -19,8 +20,9 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// until the desired number of clusters is reached.
 /// </para>
 /// <para>
-/// Time complexity: O(n³) for naive implementation, O(n² log n) with efficient data structures.
-/// Space complexity: O(n²) for distance matrix.
+/// Gives the clusters of scikit-learn's AgglomerativeClustering, and those of SciPy for weighted, centroid and median
+/// linkage. Fitting takes time proportional to the square of the number of rows, and memory for every pair of rows:
+/// 400 MB for 10,000 rows. Single linkage needs far less.
 /// </para>
 /// <para><b>For Beginners:</b> Hierarchical clustering builds a "family tree" of your data.
 ///
@@ -88,17 +90,23 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the dendrogram (merge history).
+    /// Gets the dendrogram: every merge up to one cluster, or up to the number of clusters if
+    /// <see cref="HierarchicalOptions{T}.BuildFullTree"/> is off, with its distance and the size of the new cluster.
+    /// Rows are numbered from 0, and merge i creates cluster n + i, where n is the number of rows.
     /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public List<(int Cluster1, int Cluster2, T Distance, int Size)>? Dendrogram => _dendrogram;
 
     /// <summary>
+    /// Gets the number of separate parts of the neighbor graph before their closest rows were linked. Null without
+    /// neighbor constraints.
+    /// </summary>
+    public int? ConnectedComponents { get; private set; }
+
+    /// <summary>
     /// Gets the linkage method used.
     /// </summary>
     public LinkageMethod Linkage => _options.Linkage;
-
-    /// <inheritdoc />
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -114,281 +122,177 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         base.RegisterState(state);
         state.DeclareObject<List<(int Cluster1, int Cluster2, T Distance, int Size)>>(
             "AgglomerativeClustering._dendrogram", () => WritesTrainingRows ? _dendrogram : null, value => _dendrogram = value);
+        DistanceMetricState.Declare(state, () => _options);
+        FitSeed.Declare(state, nameof(ConnectedComponents), () => ConnectedComponents, count => ConnectedComponents = count);
     }
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        RetainLabelledTrainingRows(x);
         int n = x.Rows;
+        ValidateFit(x);
+        RetainLabelledTrainingRows(x);
 
-        if (n < 2)
+        var tree = BuildTree(x);
+        int clusters = _options.DistanceThreshold is { } threshold ? tree.ClustersBelow(threshold) : _options.NumClusters;
+        _dendrogram = new List<(int, int, T, int)>(tree.Distances.Length);
+        var heights = HostDoubles.ToVector<T>(tree.Distances).ToArray();
+        for (int i = 0; i < heights.Length; i++)
         {
-            Labels = new Vector<T>(n);
-            if (n == 1)
-            {
-                Labels[0] = NumOps.Zero;
-            }
-            NumClusters = Math.Min(n, _options.NumClusters);
-            IsTrained = true;
-            return;
+            _dendrogram.Add((tree.Left[i], tree.Right[i], heights[i], tree.Sizes[i]));
         }
 
-        // Compute initial pairwise distance matrix
-        var distMatrix = ComputeDistanceMatrix(x);
-
-        // Track cluster sizes
-        var clusterSizes = new int[2 * n - 1];
-        for (int i = 0; i < n; i++)
-        {
-            clusterSizes[i] = 1;
-        }
-
-        // Dendrogram storage
-        _dendrogram = new List<(int, int, T, int)>();
-
-        // Active clusters (using UnionFind-like structure)
-        var active = new HashSet<int>();
-        for (int i = 0; i < n; i++)
-        {
-            active.Add(i);
-        }
-
-        int nextClusterId = n;
-
-        // Main loop: merge until desired number of clusters
-        int targetClusters = _options.DistanceThreshold.HasValue ? 1 : _options.NumClusters;
-
-        while (active.Count > targetClusters)
-        {
-            // Find closest pair
-            var (minI, minJ, minDist) = FindClosestPair(distMatrix, active);
-
-            if (minI < 0 || minJ < 0)
-            {
-                break; // No more pairs to merge
-            }
-
-            // Check distance threshold
-            if (ExceedsDistanceThreshold(minDist))
-            {
-                break;
-            }
-
-            // Record merge
-            int newSize = clusterSizes[minI] + clusterSizes[minJ];
-            _dendrogram.Add((minI, minJ, minDist, newSize));
-            clusterSizes[nextClusterId] = newSize;
-
-            // Update distance matrix with Lance-Williams formula
-            UpdateDistanceMatrix(distMatrix, active, minI, minJ, nextClusterId, clusterSizes);
-
-            // Update active clusters
-            active.Remove(minI);
-            active.Remove(minJ);
-            active.Add(nextClusterId);
-
-            nextClusterId++;
-        }
-
-        // Assign final cluster labels
-        Labels = AssignLabels(n, active);
-        NumClusters = active.Count;
-
-        // Compute cluster centers
+        Labels = ClusteringTensorOps.FromIntArray<T>(CutTree(tree.Left, tree.Right, n, clusters));
+        NumClusters = clusters;
         ComputeClusterCenters(x);
-
-        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
-
         IsTrained = true;
     }
 
-    /// <summary>True when a distance threshold is configured and the merge distance exceeds it.</summary>
-    private bool ExceedsDistanceThreshold(T distance)
-        => _options.DistanceThreshold.HasValue &&
-           NumOps.GreaterThan(distance, NumOps.FromDouble(_options.DistanceThreshold.Value));
+    // A tree that stopped early has no top to open from, so its clusters are numbered by their last merges.
+    private static int[] CutTree(IReadOnlyList<int> left, IReadOnlyList<int> right, int n, int clusters)
+        => left.Count == n - 1 ? LinkageTree.Cut(left, right, n, clusters) : LinkageTree.CutForest(left, right, n, clusters);
 
-    private Matrix<T> ComputeDistanceMatrix(Matrix<T> x)
+    private void ValidateFit(Matrix<T> x)
+    {
+        if (x.Rows == 0) throw new ArgumentException("Hierarchical clustering needs at least one row.", nameof(x));
+        if (_options.DistanceThreshold is { } threshold)
+        {
+            if (!(threshold >= 0)) throw new ArgumentException($"DistanceThreshold must be zero or more, not {threshold}.");
+            if (!_options.BuildFullTree)
+            {
+                throw new ArgumentException("DistanceThreshold needs the complete tree. Set BuildFullTree to true.");
+            }
+        }
+        else if (_options.NumClusters < 1 || _options.NumClusters > x.Rows)
+        {
+            throw new ArgumentException(
+                $"NumClusters must be between 1 and the number of rows ({x.Rows}), not {_options.NumClusters}.");
+        }
+
+        if (_options.Linkage is LinkageMethod.Ward or LinkageMethod.Centroid or LinkageMethod.Median && !UsesEuclideanDistance)
+        {
+            throw new ArgumentException(
+                $"{_options.Linkage} linkage is only defined for the Euclidean distance. Use another linkage with this metric.");
+        }
+
+        ValidateNeighbors(x.Rows);
+    }
+
+    private void ValidateNeighbors(int n)
+    {
+        int constraints = (_options.Connectivity is null ? 0 : 1) + (_options.ConnectivityPairs is null ? 0 : 1)
+            + (_options.ConnectivityNeighbors is null ? 0 : 1);
+        if (constraints == 0) return;
+        if (constraints > 1)
+        {
+            throw new ArgumentException("Set only one of Connectivity, ConnectivityPairs and ConnectivityNeighbors.");
+        }
+
+        if (_options.Linkage is LinkageMethod.Weighted or LinkageMethod.Centroid or LinkageMethod.Median)
+        {
+            throw new ArgumentException($"{_options.Linkage} linkage does not work with neighbor constraints.");
+        }
+
+        if (_options.ConnectivityNeighbors is { } count && (count < 1 || count >= n))
+        {
+            throw new ArgumentException(
+                $"ConnectivityNeighbors must be between 1 and the number of other rows ({n - 1}), not {count}.");
+        }
+
+        if (_options.ConnectivityPairs is { } pairs && pairs.Any(pair => Math.Min(pair.Row1, pair.Row2) < 0 || Math.Max(pair.Row1, pair.Row2) >= n))
+        {
+            throw new ArgumentException($"ConnectivityPairs has a row number outside 0 to {n - 1}.");
+        }
+
+        if (_options.Connectivity is { } graph)
+        {
+            if (graph.Rows != n || graph.Columns != n)
+            {
+                throw new ArgumentException(
+                    $"Connectivity must have a row and a column for each of the {n} rows, not {graph.Rows} x {graph.Columns}.");
+            }
+        }
+    }
+
+    private bool UsesEuclideanDistance => _options.DistanceMetric is null or EuclideanDistance<T>;
+
+    private LinkageTree BuildTree(Matrix<T> x)
+    {
+        int n = x.Rows, columns = x.Columns;
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
+
+        ConnectedComponents = null;
+        if (Neighbors(x, rows) is { } neighbors)
+        {
+            var constrained = HierarchicalLinkage.BuildConnected(
+                rows, n, columns, neighbors, _options.Linkage, RowDistance(x, rows),
+                _options.BuildFullTree ? 1 : _options.NumClusters, out int components);
+            ConnectedComponents = components;
+            return constrained;
+        }
+
+        if (_options.Linkage == LinkageMethod.Single)
+        {
+            return HierarchicalLinkage.SpanningTree(
+                n, RowDistances.Of(x, rows, _options.DistanceMetric), smallerFirst: !RowDistances.IsTreeMetric(_options.DistanceMetric));
+        }
+
+        return HierarchicalLinkage.Build(
+            UsesEuclideanDistance ? HierarchicalLinkage.CondensedEuclidean(rows, n, columns) : MetricDistances(x), n, _options.Linkage);
+    }
+
+    private Func<int, int, double> RowDistance(Matrix<T> x, double[] rows)
+    {
+        int columns = x.Columns;
+        if (UsesEuclideanDistance) return (i, j) => HierarchicalLinkage.Euclidean(rows, columns, i, j);
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var vectors = Enumerable.Range(0, x.Rows).Select(x.GetRow).ToArray();
+        return (i, j) => NumOps.ToDouble(metric.Compute(vectors[i], vectors[j]));
+    }
+
+    private double[] MetricDistances(Matrix<T> x)
     {
         int n = x.Rows;
-        int size = 2 * n - 1;
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Pairwise distances (squared for Ward) between the points; entries for merged clusters start at infinity
-        var pairwise = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        if (_options.Linkage == LinkageMethod.Ward)
+        var result = new double[HierarchicalLinkage.CondensedLength(n)];
+        var square = HostDoubles.Of((_options.DistanceMetric ?? new EuclideanDistance<T>()).ComputePairwise(x));
+        for (int i = 0, at = 0; i < n - 1; at += n - i - 1, i++)
         {
-            pairwise = Engine.TensorMultiply(pairwise, pairwise);
+            Array.Copy(square, i * n + i + 1, result, at, n - i - 1);
         }
 
-        var distMatrix = Engine.TensorFullLike(Tensor<T>.CreateZeros(new[] { size, size }), NumOps.MaxValue).ToMatrix();
-        distMatrix.SetSubMatrix(0, 0, pairwise.ToMatrix());
-        return distMatrix;
+        HostDoubles.RequireFinite(result, "The distance metric gives NaN or infinite distances for these rows.");
+        return result;
     }
 
-    private (int I, int J, T Dist) FindClosestPair(Matrix<T> distMatrix, HashSet<int> active)
+    // The neighbors of each row in both directions, or null without constraints.
+    private SortedSet<int>[]? Neighbors(Matrix<T> x, double[] rows)
     {
-        // Scan pairs (ai < aj) in active-set order; the first strictly smallest distance wins
-        var activeList = active.ToArray();
-        int a = activeList.Length;
-        if (a < 2)
+        int n = x.Rows;
+        IEnumerable<(int Row1, int Row2)> pairs;
+        if (_options.ConnectivityPairs is { } listed) pairs = listed;
+        else if (_options.Connectivity is { } graph) pairs = NonzeroEntries(HostDoubles.Of(graph), n);
+        else if (_options.ConnectivityNeighbors is { } count)
         {
-            return (-1, -1, NumOps.MaxValue);
+            pairs = RowDistances.Nearest(RowDistances.Of(x, rows, _options.DistanceMetric), n, count)
+                .SelectMany((others, row) => others.Select(other => (row, other)));
+        }
+        else return null;
+
+        var neighbors = Enumerable.Range(0, n).Select(_ => new SortedSet<int>()).ToArray();
+        foreach (var (row, other) in pairs)
+        {
+            if (row == other) continue;
+            neighbors[row].Add(other);
+            neighbors[other].Add(row);
         }
 
-        var sub = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(distMatrix, activeList)), activeList);
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(sub), 1);
-        var candidates = Engine.Reshape(Engine.TensorWhere(upper, sub, Engine.TensorFullLike(sub, NumOps.MaxValue)), new[] { a * a }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(candidates);
-        T minDist = candidates[best];
-        if (!NumOps.LessThan(minDist, NumOps.MaxValue))
-        {
-            return (-1, -1, NumOps.MaxValue);
-        }
-
-        return (activeList[best / a], activeList[best % a], minDist);
+        return neighbors;
     }
 
-    private void UpdateDistanceMatrix(
-        Matrix<T> distMatrix,
-        HashSet<int> active,
-        int mergedI,
-        int mergedJ,
-        int newCluster,
-        int[] sizes)
-    {
-        int size = distMatrix.Rows;
-
-        // Lance-Williams update against every other active cluster k
-        var others = new int[size];
-        foreach (int k in active)
-        {
-            if (k != mergedI && k != mergedJ)
-            {
-                others[k] = 1;
-            }
-        }
-
-        var newRow = ComputeLinkageDistances(
-            distMatrix.GetRow(mergedI).AsTensor(),
-            distMatrix.GetRow(mergedJ).AsTensor(),
-            distMatrix[mergedI, mergedJ],
-            NumOps.FromDouble(sizes[mergedI]),
-            NumOps.FromDouble(sizes[mergedJ]),
-            ClusteringTensorOps.FromIntArray<T>(sizes).AsTensor());
-
-        var mask = ClusteringTensorOps.FromIntArray<T>(others).AsTensor();
-        var updated = Engine.TensorWhere(mask, newRow, distMatrix.GetRow(newCluster).AsTensor()).ToVector();
-        Engine.SetRow(distMatrix, newCluster, updated);
-
-        var column = Engine.TensorWhere(mask, newRow, distMatrix.GetColumn(newCluster).AsTensor()).ToVector();
-        Engine.SetColumn(distMatrix, newCluster, column);
-    }
-
-    private Tensor<T> ComputeLinkageDistances(
-        Tensor<T> dIK, Tensor<T> dJK, T dIJ,
-        T sizeI, T sizeJ, Tensor<T> sizeK)
-    {
-        T sizeIJ = NumOps.Add(sizeI, sizeJ);
-        Tensor<T> SizeWeighted() => Engine.TensorDivideScalar(
-            Engine.TensorAdd(Engine.TensorMultiplyScalar(dIK, sizeI), Engine.TensorMultiplyScalar(dJK, sizeJ)), sizeIJ);
-        Tensor<T> HalfSum() => Engine.TensorMultiplyScalar(Engine.TensorAdd(dIK, dJK), NumOps.FromDouble(0.5));
-
-        switch (_options.Linkage)
-        {
-            case LinkageMethod.Complete:
-                return Engine.TensorMax(dIK, dJK);
-
-            case LinkageMethod.Average:
-                return SizeWeighted();
-
-            case LinkageMethod.Weighted:
-                return HalfSum();
-
-            case LinkageMethod.Ward:
-            {
-                // ((sI + sK) dIK + (sJ + sK) dJK - sK dIJ) / (sI + sJ + sK)
-                var numerator = Engine.TensorSubtract(
-                    Engine.TensorAdd(
-                        Engine.TensorMultiply(Engine.TensorAddScalar(sizeK, sizeI), dIK),
-                        Engine.TensorMultiply(Engine.TensorAddScalar(sizeK, sizeJ), dJK)),
-                    Engine.TensorMultiplyScalar(sizeK, dIJ));
-                return Engine.TensorDivide(numerator, Engine.TensorAddScalar(sizeK, sizeIJ));
-            }
-
-            case LinkageMethod.Centroid:
-                return Engine.TensorSubtractScalar(
-                    SizeWeighted(),
-                    NumOps.Divide(NumOps.Multiply(NumOps.Multiply(sizeI, sizeJ), dIJ), NumOps.Multiply(sizeIJ, sizeIJ)));
-
-            case LinkageMethod.Median:
-                return Engine.TensorSubtractScalar(HalfSum(), NumOps.Divide(dIJ, NumOps.FromDouble(4.0)));
-
-            default:
-                // Single linkage
-                return Engine.TensorMin(dIK, dJK);
-        }
-    }
-
-    private Vector<T> AssignLabels(int n, HashSet<int> finalClusters)
-    {
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            labels[i] = -1;
-        }
-
-        // Build a mapping from original points to their final cluster
-        var clusterMap = new int[2 * n - 1];
-        for (int i = 0; i < clusterMap.Length; i++)
-        {
-            clusterMap[i] = -1;
-        }
-
-        int clusterIdx = 0;
-        foreach (int cluster in finalClusters)
-        {
-            clusterMap[cluster] = clusterIdx++;
-        }
-
-        // Trace each merge to find which final cluster each point belongs to
-        var parent = new int[2 * n - 1];
-        for (int i = 0; i < parent.Length; i++)
-        {
-            parent[i] = i;
-        }
-
-        int nextId = n;
-        foreach (var (c1, c2, dist, size) in (_dendrogram ?? throw new InvalidOperationException("_dendrogram is null where it is required.")))
-        {
-            parent[c1] = nextId;
-            parent[c2] = nextId;
-            nextId++;
-        }
-
-        // Find root for each original point
-        for (int i = 0; i < n; i++)
-        {
-            int current = i;
-            while (parent[current] != current && clusterMap[current] < 0)
-            {
-                current = parent[current];
-            }
-
-            if (clusterMap[current] >= 0)
-            {
-                labels[i] = clusterMap[current];
-            }
-            else
-            {
-                // Point is in its own cluster (no merges)
-                labels[i] = clusterMap[i] >= 0 ? clusterMap[i] : 0;
-            }
-        }
-
-        return ClusteringTensorOps.FromIntArray<T>(labels);
-    }
+    private static IEnumerable<(int Row1, int Row2)> NonzeroEntries(double[] graph, int n)
+        => Enumerable.Range(0, graph.Length).Where(at => graph[at] != 0).Select(at => (at / n, at % n));
 
     private void ComputeClusterCenters(Matrix<T> x)
     {
@@ -448,48 +352,16 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
             throw new ArgumentException($"Number of clusters must be between 1 and {n}.");
         }
 
-        // Cut the dendrogram at the appropriate level
-        int numMerges = n - numClusters;
-
-        var parent = new int[2 * n - 1];
-        for (int i = 0; i < parent.Length; i++)
+        // Trees stop early with BuildFullTree off, and in files from earlier releases.
+        int built = n - _dendrogram.Count;
+        if (numClusters < built)
         {
-            parent[i] = i;
+            throw new InvalidOperationException(
+                $"The tree stopped at {built} clusters, so it cannot give {numClusters}. Train again with BuildFullTree set to true.");
         }
 
-        int nextId = n;
-        for (int m = 0; m < numMerges && m < _dendrogram.Count; m++)
-        {
-            var (c1, c2, dist, size) = _dendrogram[m];
-            parent[c1] = nextId;
-            parent[c2] = nextId;
-            nextId++;
-        }
-
-        // Find unique clusters
-        var rootToCluster = new Dictionary<int, int>();
-        var labels = new int[n];
-
-        for (int i = 0; i < n; i++)
-        {
-            int root = FindRoot(parent, i);
-            if (!rootToCluster.ContainsKey(root))
-            {
-                rootToCluster[root] = rootToCluster.Count;
-            }
-            labels[i] = rootToCluster[root];
-        }
-
-        return ClusteringTensorOps.FromIntArray<T>(labels);
-    }
-
-    private int FindRoot(int[] parent, int i)
-    {
-        while (parent[i] != i)
-        {
-            parent[i] = parent[parent[i]]; // Path compression
-            i = parent[i];
-        }
-        return i;
+        return ClusteringTensorOps.FromIntArray<T>(CutTree(
+            _dendrogram.Select(merge => merge.Cluster1).ToArray(), _dendrogram.Select(merge => merge.Cluster2).ToArray(),
+            n, numClusters));
     }
 }
