@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -10,6 +11,8 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> The defaults suit most data. Raise <see cref="L2Penalty"/> if there are many features and few events.
 /// </para>
 /// </remarks>
+[NoPaperDefaults(
+    "Cox 1972, full text searched, Sec. 5 and 6 read. Estimates come from 'iterative use of (14) and (16) in the usual way', without an iteration count or tolerance; no penalty appears; for ties Sec. 6 names no method that Ties offers.")]
 public class CoxProportionalHazardsOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>

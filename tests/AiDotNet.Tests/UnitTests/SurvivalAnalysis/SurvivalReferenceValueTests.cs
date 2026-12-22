@@ -137,7 +137,7 @@ public class SurvivalReferenceValueTests
 
         var median = km.PredictMedianSurvivalTime();
 
-        Assert.Equal(double.MaxValue, median[0]);
+        Assert.Equal(double.PositiveInfinity, median[0]);
     }
 
     [Fact]

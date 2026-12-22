@@ -63,7 +63,7 @@ namespace AiDotNet.SurvivalAnalysis;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Theory of Counting Processes", "https://doi.org/10.1007/978-1-4612-4532-4")]
+[ResearchPaper("Nonparametric Inference for a Family of Counting Processes", "https://doi.org/10.1214/aos/1176344247", Year = 1978, Authors = "Odd Aalen")]
 public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
 {
     private readonly NelsonAalenEstimatorOptions _options;
@@ -182,6 +182,9 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
         return EvaluateStepFunction(queryTimes, TrainedEventTimes, _cumulativeHazard, NumOps.Zero);
     }
 
+    /// <inheritdoc/>
+    private protected override bool UsesCovariates => false;
+
     /// <summary>
     /// Returns hazard ratios (all 1s for non-parametric estimator).
     /// </summary>
@@ -208,9 +211,6 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         EnsureFitted();
-
-        if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
-            return new Vector<T>(input.Rows);
 
         // Use median survival as prediction
         return PredictMedianSurvivalTime(input);

@@ -64,7 +64,7 @@ namespace AiDotNet.SurvivalAnalysis;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/978-1-4757-3294-8")]
+[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/b97377", Year = 2003, Authors = "John P. Klein, Melvin L. Moeschberger")]
 public partial class LogNormalAFT<T> : SurvivalModelBase<T>
 {
 
@@ -278,9 +278,35 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Predicts acceleration factors (hazard ratios at baseline hazard).
+    /// Not available: the hazard ratio of a log-normal model changes with time.
     /// </summary>
+    /// <param name="x">The subjects.</param>
+    /// <returns>Nothing; the method always throws.</returns>
+    /// <exception cref="NotSupportedException">
+    /// Always. Use <see cref="PredictAccelerationFactor"/>, which doesn't depend on time, or
+    /// <see cref="SurvivalModelBase{T}.PredictHazardRatioAtTime"/>.
+    /// </exception>
     public override Vector<T> PredictHazardRatio(Matrix<T> x)
+        => throw new NotSupportedException(
+            "The hazard ratio of a log-normal model changes with time, so there is no single value. Use " +
+            "PredictAccelerationFactor(x), which doesn't depend on time, or PredictHazardRatioAtTime(x, time).");
+
+    /// <summary>
+    /// Gets each subject's acceleration factor: how many times faster time runs than for a subject whose covariates are all 0.
+    /// </summary>
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <returns>exp(-x * coefficients) for each subject. Above 1, the event comes sooner.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>lifelines uses the inverse:</b> its exp(coef) is exp(x * coefficients), the factor by which survival times get
+    /// longer. Take 1 divided by this result to compare.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With a factor of 2, a subject reaches every point of the survival curve, such as the median, in
+    /// half the time.
+    /// </para>
+    /// </remarks>
+    public Vector<T> PredictAccelerationFactor(Matrix<T> x)
     {
         EnsureFitted();
 
@@ -288,11 +314,33 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         x = ExtractCovariates(x);
 
         var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
-        var engine = AiDotNetEngine.Current;
-
-        // For log-normal, the acceleration factor is exp(-eta)
         var eta = LinearPredictor(Tensor<T>.FromMatrix(x), coefficients, NumOps.Zero);
-        return ExpAsFiniteNumeric(engine.TensorNegate(eta)).ToVector();
+        return ExpAsFiniteNumeric(AiDotNetEngine.Current.TensorNegate(eta)).ToVector();
+    }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> RiskScores(Matrix<T> x) => PredictAccelerationFactor(x);
+
+    /// <inheritdoc/>
+    private protected override Vector<T> HazardRatioAtTime(Matrix<T> differences, Vector<T>? reference, double time)
+    {
+        var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
+
+        // h(t) = phi(z) / (1 - Phi(z)) / (sigma t) with z = (ln t - mu) / sigma: sigma t cancels in the ratio.
+        double sigma = NumOps.ToDouble(Scale);
+        T mu = reference is null ? Intercept : NumOps.Add(Intercept, coefficients.DotProduct(reference));
+        double z0 = (Math.Log(time) - NumOps.ToDouble(mu)) / sigma;
+        double compared = LogNormalHazard(z0);
+        double[] eta = LinearPredictor(Tensor<T>.FromMatrix(differences), coefficients, NumOps.Zero).Cast<double>().ToArray();
+        var ratios = Array.ConvertAll(eta, shift => Math.Exp(LogNormalHazard(z0 - (shift / sigma)) - compared));
+        return new Tensor<double>(ratios, new[] { ratios.Length }).Cast<T>().ToVector();
+    }
+
+    /// <summary>ln(phi(z) / (1 - Phi(z))), in a form that doesn't underflow on either side.</summary>
+    private static double LogNormalHazard(double z)
+    {
+        SurvivalMaximumLikelihood.NormalUpperTail(z, out double logSurvival, out double millsRatio);
+        return z > 0.0 ? Math.Log(millsRatio) : (-0.5 * z * z) - (0.5 * Math.Log(2.0 * Math.PI)) - logSurvival;
     }
 
     /// <summary>
@@ -308,6 +356,12 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
 
         return NormalUpperTail(z).Survival.ToVector();
     }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> MedianFromFormula(Matrix<T> features) => Predict(features);
+
+    /// <inheritdoc/>
+    private protected override Vector<T>? LinearCoefficients => Coefficients;
 
     /// <summary>
     /// Predicts median survival time.

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -59,6 +61,7 @@ public class RandomSurvivalForestOptions : SurvivalModelOptions
     /// Gets or sets whether each tree is grown on rows drawn with replacement instead of on all rows.
     /// </summary>
     /// <value>True by default, as in Ishwaran et al. (2008).</value>
+    [PaperDefault(true, Source = "Ishwaran et al. 2008, Sec. 2, step 1 of the algorithm: draw B bootstrap samples")]
     public bool Bootstrap { get; set; } = true;
 
     /// <inheritdoc/>

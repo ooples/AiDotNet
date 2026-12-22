@@ -64,7 +64,7 @@ namespace AiDotNet.SurvivalAnalysis;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/978-1-4757-3294-8")]
+[ResearchPaper("Survival Analysis: Techniques for Censored and Truncated Data", "https://doi.org/10.1007/b97377", Year = 2003, Authors = "John P. Klein, Melvin L. Moeschberger")]
 public partial class WeibullAFT<T> : SurvivalModelBase<T>
 {
 
@@ -248,6 +248,43 @@ public partial class WeibullAFT<T> : SurvivalModelBase<T>
 
         return WeibullSurvival(times.AsTensor(), NumOps.Exp(Intercept)).ToVector();
     }
+
+    /// <summary>
+    /// Gets each subject's acceleration factor: how many times faster time runs than for a subject whose covariates are all 0.
+    /// </summary>
+    /// <param name="x">The subjects, in either layout that a prediction accepts.</param>
+    /// <returns>exp(-x * coefficients) for each subject. Above 1, the event comes sooner.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>lifelines uses the inverse:</b> its exp(coef) is exp(x * coefficients), the factor by which survival times get
+    /// longer. Take 1 divided by this result to compare.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> With a factor of 2, a subject reaches every point of the survival curve, such as the median, in
+    /// half the time.
+    /// </para>
+    /// </remarks>
+    public Vector<T> PredictAccelerationFactor(Matrix<T> x)
+    {
+        EnsureFitted();
+
+        // Accepts either the covariates alone or the [event | covariates] design matrix Train takes.
+        x = ExtractCovariates(x);
+
+        var coefficients = Coefficients ?? throw new InvalidOperationException("Model has not been fitted: Coefficients is null.");
+        var eta = LinearPredictor(Tensor<T>.FromMatrix(x), coefficients, NumOps.Zero);
+        return AiDotNetEngine.Current.TensorExp(AiDotNetEngine.Current.TensorNegate(eta)).ToVector();
+    }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> HazardRatioAtTime(Matrix<T> differences, Vector<T>? reference, double time)
+        => PredictHazardRatio(differences);
+
+    /// <inheritdoc/>
+    private protected override Vector<T> MedianFromFormula(Matrix<T> features) => Predict(features);
+
+    /// <inheritdoc/>
+    private protected override Vector<T>? LinearCoefficients => Coefficients;
 
     /// <summary>
     /// Predicts median survival time.

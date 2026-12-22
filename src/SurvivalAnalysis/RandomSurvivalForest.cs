@@ -681,55 +681,10 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// Predicts median survival time.
     /// </summary>
     /// <remarks>
-    /// <para>The median is where the ensemble survival curve crosses 0.5, linearly interpolated between the
-    /// two event times around the crossing. A curve that never falls below 0.5 gets the last event time;
-    /// one that is already below 0.5 at the first event time gets that first event time.</para>
+    /// <para>The same as <see cref="SurvivalModelBase{T}.PredictMedianSurvivalTime"/>: the first event time at which the
+    /// ensemble survival curve is at or below 0.5, or infinity if the curve never gets there.</para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input)
-    {
-        EnsureFitted();
-
-        if (TrainedEventTimes is null || TrainedEventTimes.Length == 0)
-            return new Vector<T>(input.Rows);
-
-        var engine = AiDotNetEngine.Current;
-        var eventTimes = TrainedEventTimes.AsTensor();
-        int n = input.Rows;
-        int k = TrainedEventTimes.Length;
-        T half = NumOps.FromDouble(0.5);
-        T lastTime = TrainedEventTimes[k - 1];
-        if (k == 1)
-            return Tensor<T>.CreateDefault(new[] { n }, lastTime).ToVector();
-
-        var survival = Tensor<T>.FromMatrix(PredictSurvivalProbability(input, TrainedEventTimes));
-
-        // The averaged survival curve is non-increasing, so the number of event times with S >= 0.5
-        // locates the crossing: S(t_c) >= 0.5 > S(t_c+1) with c = count - 1.
-        var aboveHalf = engine.ReduceSum(engine.TensorGreaterEqual(survival, Tensor<T>.CreateDefault(new[] { n, k }, half)), new[] { 1 }, keepDims: false);
-        var crossing = engine.TensorClamp(engine.TensorSubtractScalar(aboveHalf, NumOps.One), NumOps.Zero, NumOps.FromDouble(k - 2));
-        var crossingIndex = crossing.Cast<int>();
-        var rowOffsets = engine.TensorMultiplyScalar(engine.TensorArange<T>(0, n, 1), NumOps.FromDouble(k));
-        var flatSurvival = engine.Reshape(survival, new[] { n * k });
-        var flatIndex = engine.TensorAdd(rowOffsets, crossing).Cast<int>();
-        var nextIndex = engine.TensorAddScalar(engine.TensorAdd(rowOffsets, crossing), NumOps.One).Cast<int>();
-
-        var probability = engine.TensorIndexSelect(flatSurvival, flatIndex, 0);
-        var nextProbability = engine.TensorIndexSelect(flatSurvival, nextIndex, 0);
-        var time = engine.TensorIndexSelect(eventTimes, crossingIndex, 0);
-        var nextTime = engine.TensorIndexSelect(eventTimes, engine.TensorAddScalar(crossing, NumOps.One).Cast<int>(), 0);
-
-        // Linear interpolation
-        var drop = engine.TensorSubtract(probability, nextProbability);
-        var safeDrop = engine.TensorAdd(drop, engine.TensorEquals(drop, NumOps.Zero));
-        var fraction = engine.TensorDivide(engine.TensorSubtractScalar(probability, half), safeDrop);
-        var interpolated = engine.TensorAdd(time, engine.TensorMultiply(fraction, engine.TensorSubtract(nextTime, time)));
-
-        var neverBelow = engine.TensorEquals(aboveHalf, NumOps.FromDouble(k));
-        var belowAtFirst = engine.TensorEquals(aboveHalf, NumOps.Zero);
-        var median = engine.TensorWhere(neverBelow, Tensor<T>.CreateDefault(new[] { n }, lastTime), interpolated);
-        median = engine.TensorWhere(belowAtFirst, Tensor<T>.CreateDefault(new[] { n }, TrainedEventTimes[0]), median);
-        return median.ToVector();
-    }
+    public override Vector<T> Predict(Matrix<T> input) => PredictMedianSurvivalTime(input);
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)

@@ -376,6 +376,13 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         return newModel;
     }
 
+    /// <inheritdoc/>
+    private protected override Vector<T> HazardRatioAtTime(Matrix<T> differences, Vector<T>? reference, double time)
+        => PredictHazardRatio(differences);
+
+    /// <inheritdoc/>
+    private protected override Vector<T>? LinearCoefficients => _coefficients;
+
     /// <summary>
     /// Gets the feature importance scores based on coefficient magnitudes.
     /// </summary>

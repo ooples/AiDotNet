@@ -156,14 +156,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 
         if (TrainedEventTimes.Length == 0)
         {
-            // No events - survival is 1.0 everywhere
-            TrainedEventTimes = new Vector<T>(1);
-            TrainedEventTimes[0] = NumOps.FromDouble(1.0);
-            _survivalProbabilities = new Vector<T>(1);
-            _survivalProbabilities[0] = NumOps.One;
+            // No events: the curve has no steps and stays at 1.
+            _survivalProbabilities = new Vector<T>(0);
             BaselineSurvivalFunction = _survivalProbabilities;
-            _numberAtRisk = new Vector<int>(1) { [0] = times.Length };
-            _numberEvents = new Vector<int>(1) { [0] = 0 };
+            _numberAtRisk = new Vector<int>(0);
+            _numberEvents = new Vector<int>(0);
             return;
         }
 
@@ -204,6 +201,9 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
             new[] { x.Rows, times.Length }).ToMatrix();
     }
 
+    /// <inheritdoc/>
+    private protected override bool UsesCovariates => false;
+
     /// <summary>
     /// Predicts hazard ratios (all 1.0 for Kaplan-Meier since it doesn't use covariates).
     /// </summary>
@@ -236,13 +236,13 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     {
         EnsureFitted();
 
-        if (TrainedEventTimes is null || _survivalProbabilities is null)
+        if (TrainedEventTimes is null || GetSurvivalProbabilities() is not Vector<T> probabilities)
         {
             throw new InvalidOperationException("Model has no survival function stored.");
         }
 
         // Find survival at this time (step function - use last event time <= t)
-        return EvaluateStepFunction(times, TrainedEventTimes, _survivalProbabilities, NumOps.One).ToVector();
+        return EvaluateStepFunction(times, TrainedEventTimes, probabilities, NumOps.One).ToVector();
     }
 
     /// <summary>
@@ -294,7 +294,8 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// Gets the survival probability at each event time.
     /// </summary>
     /// <returns>Vector of survival probabilities.</returns>
-    public Vector<T>? GetSurvivalProbabilities() => _survivalProbabilities;
+    public Vector<T>? GetSurvivalProbabilities()
+        => _survivalProbabilities ?? (TrainedEventTimes is { Length: 0 } ? new Vector<T>(0) : null); // no events, no steps
 
     #region IFullModel Implementation
 

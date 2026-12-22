@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -8,6 +10,8 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> This estimate is computed directly from the data, so only the shared settings that say where the events are apply.
 /// </para>
 /// </remarks>
+[NoPaperDefaults(
+    "Aalen 1978: the full text was not accessible, so it was not checked. The only settings here say where the events are in the data.")]
 public class NelsonAalenEstimatorOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>

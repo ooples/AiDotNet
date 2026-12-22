@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -8,6 +10,8 @@ namespace AiDotNet.Models.Options;
 /// <b>For Beginners:</b> The defaults suit most data; the fit reports an error if the data give no usable result.
 /// </para>
 /// </remarks>
+[NoPaperDefaults(
+    "Klein and Moeschberger 2003: the full text was not accessible, so it was not checked whether the book states an iteration count or a tolerance.")]
 public class WeibullAFTOptions : SurvivalModelOptions
 {
     /// <summary>Creates the default settings.</summary>

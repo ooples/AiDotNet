@@ -22034,6 +22034,9 @@ AiDotNet.ReinforcementLearning.Policies.MultiModalPolicy<T>.MultiModalPolicy(AiD
 *REMOVED*AiDotNet.ReinforcementLearning.Policies.MultiModalPolicyOptions<T>.Seed.set -> void
 *REMOVED*AiDotNet.ReinforcementLearning.ReplayBuffers.PrioritizedReplayBuffer<T>.PrioritizedReplayBuffer(int capacity) -> void
 *REMOVED*static AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.Random.get -> System.Random!
+AiDotNet.Attributes.NoPaperDefaultsAttribute
+AiDotNet.Attributes.NoPaperDefaultsAttribute.NoPaperDefaultsAttribute(string! reason) -> void
+AiDotNet.Attributes.NoPaperDefaultsAttribute.Reason.get -> string!
 AiDotNet.Attributes.OptionBehaviourExemptAttribute
 AiDotNet.Attributes.OptionBehaviourExemptAttribute.OptionBehaviourExemptAttribute(string! reason) -> void
 AiDotNet.Attributes.OptionBehaviourExemptAttribute.Reason.get -> string!
@@ -30274,6 +30277,9 @@ AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions() -> void
 AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions(AiDotNet.Models.Options.SurvivalModelOptions! other) -> void
 *REMOVED*AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase() -> void
 AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.SurvivalModelBase(AiDotNet.Models.Options.SurvivalModelOptions? options = null) -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.PredictHazardRatioAtTime(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, T time, AiDotNet.Tensors.LinearAlgebra.Vector<T>? reference = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.SurvivalAnalysis.WeibullAFT<T>.PredictAccelerationFactor(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 virtual AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 virtual AiDotNet.Models.Options.SurvivalModelOptions.Validate() -> void
 AiDotNet.Models.Options.CoxProportionalHazardsOptions
