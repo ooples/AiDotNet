@@ -63,7 +63,8 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
     {
         detector.SetTrainingMode(false);
         Assert.Equal(2, detector.NumClasses);
-        Assert.True(detector.MaxDetections >= 300); // No candidate is hidden by the cap in these profiles.
+        // Only Faster R-CNN's published cap, 100, hides candidates in these profiles.
+        Assert.True(detector.MaxDetections >= (profile == HeadProfile.FasterRcnn ? 100 : 300));
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
         var normalized = new Tensor<T>(new[] { 1, 3, 64, 64 });
         for (int channel = 0; channel < 3; channel++)
@@ -73,6 +74,15 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
                     image[0, channel, y, x] = ToT(255);
                     normalized[0, channel, y, x] = ToT(1);
                 }
+        if (profile == HeadProfile.FasterRcnn)
+        {
+            // torchvision's detectors subtract ImageNet's mean and divide by its standard deviation.
+            double[] mean = { 0.485, 0.456, 0.406 }, std = { 0.229, 0.224, 0.225 };
+            for (int channel = 0; channel < 3; channel++)
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x++)
+                        normalized[0, channel, y, x] = ToT((ToD(normalized[0, channel, y, x]) - mean[channel]) / std[channel]);
+        }
         // Predict expects network input, whereas Detect normalizes [0,255] pixels. The two
         // tensors above represent exactly the same image at those respective public boundaries.
         detector.Predict(normalized);
@@ -86,18 +96,21 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         var raw = detector.Predict(normalized);
         var expected = ExpectedCandidates(raw, profile);
         AssertCandidatePreconditions(expected);
-        AssertMatches(detector.Detect(image, 0.05, 1.0), expected);
+        AssertMatches(detector.Detect(image, 0.05, 1.0), Capped(expected, detector));
 
         var suppressed = SuppressIndependently(expected, 0.45);
-        Assert.Equal(profile is HeadProfile.FasterRcnn or HeadProfile.CascadeRcnn ? 39 : 1, suppressed.Count);
+        Assert.Equal(profile switch { HeadProfile.FasterRcnn => 36, HeadProfile.CascadeRcnn => 39, _ => 1 }, suppressed.Count);
         Assert.True(suppressed.Count < expected.Count, "The controlled candidates must actually exercise NMS.");
-        AssertMatches(detector.Detect(image, 0.05, 0.45), suppressionDisabled ? expected : suppressed);
+        AssertMatches(detector.Detect(image, 0.05, 0.45), suppressionDisabled ? Capped(expected, detector) : suppressed);
 
         // Same live model and image: the threshold must reject these known scores, not merely
         // happen to produce fewer detections on another random initialization.
         Assert.All(expected, candidate => Assert.True(candidate.Score < 0.99));
         Assert.Empty(detector.Detect(image, 0.99, 0.45).Detections);
     }
+
+    private static List<ExpectedDetection> Capped(List<ExpectedDetection> ordered, ObjectDetectorBase<T> detector)
+        => ordered.Take(detector.MaxDetections).ToList();
 
     private static void ConfigureHead(ObjectDetectorBase<T> detector, ParameterChunk<T>[] trainable, HeadProfile profile)
     {
@@ -204,7 +217,10 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         // every Cascade R-CNN stage); both fc matrices take the [0, 0] route and the unit biases below.
         int headInput = FasterRCNN<T>.BoxHeadWidth;
         Assert.Equal(stageCount, trainable.Count(chunk => HasMatrixShape(chunk.Tensor, headInput, 3)));
-        Assert.Equal(stageCount, trainable.Count(chunk => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 3));
+        // Faster R-CNN's proposal head has three biases of its own, one logit per anchor; they stay zero.
+        bool IsClassBias(ParameterChunk<T> chunk)
+            => chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 3 && !chunk.StableId.Contains("::_rpn");
+        Assert.Equal(stageCount, trainable.Count(IsClassBias));
         foreach (var chunk in trainable)
         {
             var tensor = chunk.Tensor;
@@ -226,7 +242,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
                 tensor[1, 1] = ToT(3.5);
                 tensor[0, 1] = ToT(2e-6);
             }
-            else if (tensor.Rank == 1 && tensor.Length == 3)
+            else if (IsClassBias(chunk))
                 tensor[2] = ToT(-20); // R-CNN background is the first class, unlike DETR.
         }
     }
@@ -475,12 +491,16 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
         // [N,4] for Cascade R-CNN's stages), [N,4] proposals, optional earlier cascade heads, then
         // 1023*2 objectness and 1023*4 RPN regression values. N is the fixed proposal cap: the 275 real
         // rows come first and the rest are all-zero padding, so the layout never depends on the scores.
-        const int proposals = 275;
+        // Faster R-CNN follows torchvision: one objectness logit per anchor, and anchors rounded to whole pixels around
+        // the cells' corners, of which 252 stay (counted with torchvision's own anchors, clipping and IoU).
+        bool torchvision = profile == HeadProfile.FasterRcnn;
+        int proposals = torchvision ? 252 : 275;
+        int rpnValues = 1023 * (torchvision ? 5 : 6);
         int rows = FasterRCNN<T>.PostNmsTopK;
         int stageCount = profile == HeadProfile.CascadeRcnn ? 3 : 1;
         int deltaWidth = profile == HeadProfile.CascadeRcnn ? 4 : 12;
         int stageWidth = 3 + deltaWidth;
-        Assert.Equal(new[] { 1, rows * (4 + stageCount * stageWidth) + 1023 * 6 }, raw.Shape.ToArray());
+        Assert.Equal(new[] { 1, rows * (4 + stageCount * stageWidth) + rpnValues }, raw.Shape.ToArray());
         var expected = new List<ExpectedDetection>();
         var foregroundLogits = Enumerable.Range(0, proposals).Select(proposal => ToD(raw[0, proposal * 3 + 1])).ToArray();
         Assert.True(foregroundLogits.Min() >= 3 && foregroundLogits.Max() <= 5,
@@ -511,8 +531,17 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
             for (int index = offset + proposals * 3; index < offset + rows * stageWidth; index++)
                 AssertClose(0, ToD(raw[0, index]));
         }
-        for (int index = raw.Length - 1023 * 6; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
+        for (int index = raw.Length - rpnValues; index < raw.Length; index++) AssertClose(0, ToD(raw[0, index]));
         var sorted = expected.OrderByDescending(candidate => candidate.Score).ToList();
+        if (torchvision)
+        {
+            // The first of the best-scored anchors: the stride-4, ratio-1/2 one at (56, 44), 46 by 22 pixels, clipped.
+            AssertClose(33, sorted[0].Left);
+            AssertClose(33, sorted[0].Top);
+            AssertClose(64, sorted[0].Right);
+            AssertClose(55, sorted[0].Bottom);
+            return sorted;
+        }
         // Highest-score actual proposal is the stride-4, ratio-1/2 anchor centered at (62,46),
         // with width 32*sqrt(2), height 32/sqrt(2), and right edge clipped to the image.
         AssertClose(62 - 16 * Math.Sqrt(2), sorted[0].Left);

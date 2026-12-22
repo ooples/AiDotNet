@@ -48,7 +48,7 @@ public class YoloCheckpointReferenceTests
     public async Task PublishedCheckpoint_DetectsWhatUltralyticsDetects(string name)
     {
         var expected = Data.Value.GetProperty("models").GetProperty(name);
-        string checkpoint = await CheckpointAsync(expected.GetProperty("file").GetString() ?? string.Empty,
+        string checkpoint = await CheckpointAsync(Release, "YOLO_CHECKPOINTS", expected.GetProperty("file").GetString() ?? string.Empty,
             expected.GetProperty("sha256").GetString() ?? string.Empty);
         // Everything but the size stays at its default.
         var options = new ObjectDetectionOptions<double> { Size = ModelSize.Nano };
@@ -68,7 +68,7 @@ public class YoloCheckpointReferenceTests
             model.Detect(image, Data.Value.GetProperty("low_confidence").GetDouble(), model.NmsThreshold).Detections, name + " at low confidence");
     }
 
-    private static void AssertDetections(JsonElement expected, List<Detection<double>> actual, string what)
+    internal static void AssertDetections(JsonElement expected, List<Detection<double>> actual, string what)
     {
         var rows = expected.EnumerateArray().Select(r => r.EnumerateArray().Select(v => v.GetDouble()).ToArray()).ToArray();
         Assert.Equal(rows.Length, actual.Count);
@@ -79,11 +79,11 @@ public class YoloCheckpointReferenceTests
             Assert.Equal((int)rows[i][5], actual[i].ClassId);
             for (int k = 0; k < values.Length; k++)
                 Assert.True(Math.Abs(rows[i][k] - values[k]) <= Tolerance * Math.Max(1.0, Math.Abs(rows[i][k])),
-                    $"{what} detection {i} value {k}: ultralytics {rows[i][k]:R}, AiDotNet {values[k]:R}.");
+                    $"{what} detection {i} value {k}: reference {rows[i][k]:R}, AiDotNet {values[k]:R}.");
         }
     }
 
-    private static Tensor<double> Photograph()
+    internal static Tensor<double> Photograph()
     {
         var stored = Data.Value.GetProperty("image");
         int height = stored.GetProperty("height").GetInt32(), width = stored.GetProperty("width").GetInt32();
@@ -93,11 +93,12 @@ public class YoloCheckpointReferenceTests
         return new Tensor<double>(values, new[] { 1, 3, height, width });
     }
 
-    private static async Task<string> CheckpointAsync(string file, string sha256)
+    /// <summary>The verified file from the directory the environment variable names, or downloaded once.</summary>
+    internal static async Task<string> CheckpointAsync(string release, string variable, string file, string sha256)
     {
-        string directory = Environment.GetEnvironmentVariable("YOLO_CHECKPOINTS") is { Length: > 0 } supplied
+        string directory = Environment.GetEnvironmentVariable(variable) is { Length: > 0 } supplied
             ? supplied
-            : Path.Combine(Path.GetTempPath(), "aidotnet-published-yolo");
+            : Path.Combine(Path.GetTempPath(), "aidotnet-published-checkpoints");
         string path = Path.Combine(directory, file);
         if (!File.Exists(path))
         {
@@ -105,8 +106,8 @@ public class YoloCheckpointReferenceTests
             string partial = path + "." + Guid.NewGuid().ToString("N");
             try
             {
-                using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(2) })
-                    File.WriteAllBytes(partial, await client.GetByteArrayAsync(Release + file));
+                using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+                    File.WriteAllBytes(partial, await client.GetByteArrayAsync(release + file));
                 Verify(partial, sha256);
                 // Several test hosts can fill the folder at once; the first verified file stays.
                 try { File.Move(partial, path); }

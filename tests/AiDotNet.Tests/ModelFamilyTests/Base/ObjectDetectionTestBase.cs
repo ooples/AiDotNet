@@ -173,7 +173,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         {
             string stageField = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.CascadeRCNN<T>
                 ? "::_stages"
-                : "::_fcClassifier";
+                : "::_boxHead";
             Assert.Contains(moved, id => id.Contains(stageField));
         }
     }
