@@ -47,6 +47,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `styletts_reference.py` | `TextToSpeech/ReferenceData/styletts_reference.json` | yl4579/StyleTTS's `models.py`, `Utils/ASR` and `Utils/JDC`, and resemble-ai/monotonic_align (needs `--styletts`, a checkout of yl4579/StyleTTS, and the Parler-TTS environment with torchaudio, munch, pyyaml and monotonic_align built from its repository) |
 | `sundial_reference.py` | `UnitTests/Finance/ReferenceData/sundial_reference.json` | thuml/sundial-base-128m's `modeling_sundial.py`, `flow_loss.py` and generation mixin (pass their directory with `--sundial`; needs transformers 4.40.1) |
 | `kronos_reference.py` | `UnitTests/Finance/ReferenceData/kronos_reference.json` | shiyu-coder/Kronos's `KronosTokenizer`, `Kronos` and `auto_regressive_inference` at 67b630e (pass a checkout with `--kronos`; needs einops and huggingface_hub) |
+| `published_forecasters_reference.py` | `UnitTests/Finance/ReferenceData/published_forecasters.json` | the two above with the released Hugging Face weights (pass `--sundial`, `--kronos` and `--weights`); check it with `dotnet run --project testconsole -- published-forecasters <weights> <json>` |
 
 ## Set up
 

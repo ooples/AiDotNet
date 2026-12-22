@@ -18,7 +18,6 @@ Needs torch, einops, huggingface_hub, pandas and tqdm. Pass a Kronos checkout wi
 regenerate tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/kronos_reference.json.
 """
 import argparse
-import math
 import os
 import sys
 
@@ -26,6 +25,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _attention import attention  # noqa: E402
 from _fixture import fixture_path, load, write_json  # noqa: E402
 
 CHECKPOINT = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/kronos_{}_reference.safetensors"
@@ -94,16 +94,6 @@ def step(model, loss, rate):
                 p -= rate * p.grad
         after = loss()
     return float(before), float(after)
-
-
-def attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False):
-    """scaled_dot_product_attention as its documentation defines it, for the calls that Kronos makes without dropout."""
-    if attn_mask is not None or dropout_p:
-        raise ValueError("a mask or dropout is not expected here")
-    scores = query @ key.transpose(-1, -2) / math.sqrt(query.shape[-1])
-    if is_causal:
-        scores = scores.masked_fill(torch.ones(scores.shape[-2:], dtype=torch.bool).triu(1), -math.inf)
-    return torch.softmax(scores, dim=-1) @ value
 
 
 def compute(directory, write=False):

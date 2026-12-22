@@ -14,6 +14,7 @@ class Program
     private static readonly Dictionary<string, Action> ProfileModes = new()
     {
         ["chronosbolt-profile"] = ChronosBoltProfile.Run,
+        ["published-forecasters"] = PublishedForecasterCheck.Run,
         ["controlnetflux-profile"] = ControlNetFluxProfile.Run,
         ["audioldm-determinism"] = AudioLDMDeterminismProbe.Run,
         ["controlnetflux-nostream"] = ControlNetFluxProfile.RunNoStream,

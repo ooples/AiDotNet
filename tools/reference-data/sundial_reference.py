@@ -25,6 +25,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _attention import attention  # noqa: E402
 from _fixture import fixture_path, load, write_json  # noqa: E402
 
 CHECKPOINT = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/sundial_reference.safetensors"
@@ -87,7 +88,9 @@ def compute(directory, write=False):
     torch.set_default_dtype(torch.float64)
     configuration, modeling = official(directory)
     float32, to_float = torch.float32, torch.Tensor.float
+    kernel = torch.nn.functional.scaled_dot_product_attention
     torch.float32, torch.Tensor.float = torch.float64, torch.Tensor.double
+    torch.nn.functional.scaled_dot_product_attention = attention
     randn, randn_like, rand = torch.randn, torch.randn_like, torch.rand
     try:
         torch.manual_seed(7)
@@ -161,6 +164,7 @@ def compute(directory, write=False):
     finally:
         torch.randn, torch.randn_like, torch.rand = randn, randn_like, rand
         torch.float32, torch.Tensor.float = float32, to_float
+        torch.nn.functional.scaled_dot_product_attention = kernel
 
 
 def main():
