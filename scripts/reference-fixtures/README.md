@@ -41,12 +41,21 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
 `TrainingWeightsTests` reads it.
 
-## KMeans, DBSCAN and PCA
+## KMeans, DBSCAN, Gaussian mixtures and PCA
 
 `classical_unsupervised.py` writes
 `tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
 exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
-PCA), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and numpy at the versions above.
+PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
+numpy at the versions above.
+
+## Agglomerative clustering, HDBSCAN, spectral clustering and BIRCH
+
+`clustering_options.py` writes `clustering_options_reference.json` to the same folder: the merge trees and labels of
+scikit-learn and SciPy, with and without neighbor graphs, HDBSCAN's labels, probabilities and outlier scores, spectral
+embeddings with their labels, and BIRCH's subclusters. The rows scaled to length 1 (Ng, Jordan and Weiss) are computed with
+numpy, because scikit-learn does not have them. It needs
+scikit-learn 1.10.0, scipy 1.18.1, pyamg 5.4.1 and numpy 2.3.5: `cluster_selection_epsilon` fails there with newer numpy versions.
 
 ## Classification
 

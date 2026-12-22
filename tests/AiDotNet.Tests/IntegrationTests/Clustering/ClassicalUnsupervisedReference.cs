@@ -7,14 +7,20 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.Clustering;
 
 /// <summary>
-/// scikit-learn 1.10.0's results for KMeans, MiniBatchKMeans, DBSCAN and PCA, written by
-/// scripts/reference-fixtures/classical_unsupervised.py.
+/// The results of scikit-learn 1.10.0 and SciPy 1.18.1, written by classical_unsupervised.py and clustering_options.py in
+/// scripts/reference-fixtures.
 /// </summary>
 internal static class ClassicalUnsupervisedReference
 {
-    private static readonly Lazy<JObject> Document = new(() => JObject.Parse(File.ReadAllText(Path.Combine(
-        AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData",
-        "classical_unsupervised_reference.json"))));
+    private static readonly Lazy<JObject> Document = new(() =>
+    {
+        var document = Read("classical_unsupervised_reference.json");
+        document.Merge(Read("clustering_options_reference.json"));
+        return document;
+    });
+
+    private static JObject Read(string file) => JObject.Parse(File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData", file)));
 
     public static JToken At(string path)
         => Document.Value.SelectToken(path) ?? throw new InvalidOperationException($"The reference has no {path}.");

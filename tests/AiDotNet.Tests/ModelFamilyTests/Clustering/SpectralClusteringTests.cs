@@ -34,30 +34,24 @@ public class SpectralClusteringTests : ClusteringModelTestBase
         });
 
     [Fact]
-    public void DeterministicSignFlip_GivesTheSameColumnForEitherSolverSign_WhenMagnitudesTie()
+    public void FlipSigns_GivesTheSameColumnForEitherSolverSign_WhenMagnitudesTie()
     {
-        // [-1, 1] and its negation have opposite-signed largest magnitudes that tie; both must map to the
-        // same canonical column (the first largest-magnitude entry made positive).
-        var model = new SpectralClustering<double>(new AiDotNet.Clustering.Options.SpectralOptions<double> { NumClusters = 1 });
-        var flipped = model.DeterministicSignFlip(new Matrix<double>(new double[,] { { -1.0 }, { 1.0 } }));
-        var negatedFlipped = model.DeterministicSignFlip(new Matrix<double>(new double[,] { { 1.0 }, { -1.0 } }));
+        // The largest magnitudes of [-1, 1] tie, so the first of them must become positive.
+        var column = new[] { -1.0, 1.0 };
+        var negated = new[] { 1.0, -1.0 };
+        SpectralClustering<double>.FlipSigns(column, 2, 1);
+        SpectralClustering<double>.FlipSigns(negated, 2, 1);
 
-        Assert.Equal(1.0, flipped[0, 0]);
-        Assert.Equal(-1.0, flipped[1, 0]);
-        Assert.Equal(flipped[0, 0], negatedFlipped[0, 0]);
-        Assert.Equal(flipped[1, 0], negatedFlipped[1, 0]);
+        Assert.Equal(new[] { 1.0, -1.0 }, column);
+        Assert.Equal(column, negated);
     }
 
     [Fact]
-    public void DeterministicSignFlip_MakesAUniqueLargestMagnitudePositive()
+    public void FlipSigns_MakesAUniqueLargestMagnitudePositive()
     {
-        var model = new SpectralClustering<double>(new AiDotNet.Clustering.Options.SpectralOptions<double> { NumClusters = 1 });
-        var flipped = model.DeterministicSignFlip(new Matrix<double>(new double[,] { { 0.5, 2.0 }, { -3.0, -1.0 } }));
-
-        Assert.Equal(-0.5, flipped[0, 0]);
-        Assert.Equal(3.0, flipped[1, 0]);
-        Assert.Equal(2.0, flipped[0, 1]);
-        Assert.Equal(-1.0, flipped[1, 1]);
+        var embedding = new[] { 0.5, 2.0, -3.0, -1.0 };
+        SpectralClustering<double>.FlipSigns(embedding, 2, 2);
+        Assert.Equal(new[] { -0.5, 2.0, 3.0, -1.0 }, embedding);
     }
 
     protected override string Reference => "sklearn.cluster.SpectralClustering(n_clusters=3, affinity='rbf', gamma=0.2)";
