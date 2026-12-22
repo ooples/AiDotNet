@@ -601,6 +601,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </code>
     /// </para>
     /// </remarks>
+    [JsonProperty] // the setter is internal, so a load would skip it
     public CrossValidationResult<T, TInput, TOutput>? CrossValidationResult { get; internal set; }
 
     /// <summary>
