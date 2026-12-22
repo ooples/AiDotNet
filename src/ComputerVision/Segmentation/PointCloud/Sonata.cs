@@ -139,7 +139,30 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     internal PointTransformerV3Encoder<T>? Teacher => _teacher;
 
     /// <inheritdoc />
-    protected override bool SupportsFusedCompiledTraining => false;
+    /// <remarks>
+    /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's
+    /// shuffles, never from a weight. The encoder computes them before the step (<see
+    /// cref="PointTransformerV3Encoder{T}.StageTrainingStep"/>) and the compiled plan reads them as inputs.
+    /// </remarks>
+    private protected override bool StagesCompiledTrainingStep => true;
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
+        => Encoder?.StageForward(input);
+
+    /// <inheritdoc />
+    /// <remarks>Without the mask token: no point is masked in supervised training, and a plan would decay it.</remarks>
+    private protected override IReadOnlyList<Tensor<T>> StagedStepParameters()
+    {
+        var parameters = CollectModelTrainableTensors();
+        return Encoder?.MaskToken is { } token
+            ? parameters.Where(parameter => !ReferenceEquals(parameter, token)).ToArray()
+            : parameters;
+    }
 
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;
@@ -206,6 +229,7 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
             distillationLoss ?? new SonataClusterCrossEntropyLoss<T>(),
             targetCentering ?? new SinkhornKnoppCentering<T>(_options.SinkhornIterations),
             featureRegularizer ?? new KoLeoRegularizer<T>());
+        bool compiles = CompilesPretraining(objectives);
         var opt = optimizer ?? CreateAdamWOptimizer(_options.LearningRate, _options.WeightDecay);
         var random = _viewRandom ?? throw new InvalidOperationException("Pretraining state was not created.");
 
@@ -231,12 +255,26 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
                     var scene = scenes[sceneIndex];
                     var settings = new StepSettings(maskSize.Get(step), maskRatio.Get(step), teacherTemperature.Get(step));
                     var batch = PrepareStep(scene, settings, random);
-                    T loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                        StudentParameters,
-                        () => StudentObjective(batch, settings, objectives, training: true),
-                        opt,
-                        modelGradientClip: _options.GradientClip,
-                        beforeUpdate: MarkTrainMutationStarted);
+                    T loss;
+                    if (compiles)
+                    {
+                        // The same objective with everything the host decides computed up front, on a compiled plan.
+                        var staged = StageStudentObjective(batch, settings, objectives, out string? unmatched);
+                        MarkTrainMutationStarted();
+                        loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                            ReachedStudentParameters, staged, opt, modelGradientClip: _options.GradientClip,
+                            graphBreakReason: unmatched);
+                    }
+                    else
+                    {
+                        loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                            StudentParameters,
+                            () => StudentObjective(batch, settings, objectives, training: true),
+                            opt,
+                            modelGradientClip: _options.GradientClip,
+                            beforeUpdate: MarkTrainMutationStarted);
+                    }
+
                     InvalidateWeightCachesAfterSuccessfulWeightUpdate();
                     UpdateTeacher(momentum.Get(step));
                     epochLosses[sceneIndex] = loss;
@@ -411,6 +449,179 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
         terms.Add(Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(weight)));
     }
 
+    /// <summary>
+    /// Whether the student step can run on a compiled plan. The built-in loss is a weighted sum over the matches, which
+    /// fits a fixed number of rows; a caller's own loss and the KoLeo regulariser take the matched points themselves,
+    /// whose number changes every step, so they train on the eager tape. Target centering runs before the step and may be
+    /// anything.
+    /// </summary>
+    private bool CompilesPretraining(Objectives objectives)
+        => AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            && objectives.Loss is SonataClusterCrossEntropyLoss<T>
+            && !(_options.KoLeoWeight > 0);
+
+    private bool TrainsMaskedViews => _options.MaskLossWeight > 0 || _options.RollMaskLossWeight > 0;
+
+    /// <summary>The buckets of the compiled pretraining step, with their hit and miss counts.</summary>
+    internal PointCloudBuckets PretrainingBuckets { get; } = new();
+
+    /// <summary>
+    /// <see cref="StudentParameters"/> without what the configured losses never reach. The eager step skips those tensors;
+    /// a plan would apply weight decay to them.
+    /// </summary>
+    internal IReadOnlyList<Tensor<T>> ReachedStudentParameters()
+    {
+        var encoder = RequireEncoder();
+        var token = TrainsMaskedViews ? null : encoder.MaskToken;
+        var list = encoder.GetTrainableParameters().Where(parameter => !ReferenceEquals(parameter, token)).ToList();
+        if (_studentHeadContext is not { } heads) return list;
+        // The mask head's tensors were created first, then as many of the unmask head's.
+        int half = heads.Created.Count / 2;
+        for (int i = 0; i < heads.Created.Count; i++)
+            if (i < half ? TrainsMaskedViews : _options.UnmaskLossWeight > 0) list.Add(heads.Created[i]);
+        return list;
+    }
+
+    /// <summary>
+    /// <see cref="StudentObjective"/> as a function of the weights alone. The views' geometry and draws (masked global views
+    /// first, then local ones, as the eager objective runs them), the matches and their centred targets are computed here and
+    /// padded to a bucket's capacities, so every scene of a bucket is the same graph over other tensors.
+    /// </summary>
+    /// <param name="unmatched">Set when all masked or all local views have no match, so that their loss is absent. Its head
+    /// is then not trained this step: neither its weights nor its optimizer state change, as in the eager step.</param>
+    private Func<Tensor<T>> StageStudentObjective(StepBatch batch, StepSettings settings, Objectives objectives,
+        out string? unmatched)
+    {
+        var student = RequireEncoder();
+        int width = _options.InputChannels;
+        StagedPointCloud<T>? masked = null, local = null;
+        if (TrainsMaskedViews)
+        {
+            var g = batch.Global;
+            masked = student.Stage(student.BuildLevel(ToTensor(g.Features, g.Count, width), batch.MaskedCoordinates, g.Origin,
+                g.View, g.ViewCount, batch.Mask, true), null, g.Count);
+        }
+
+        if (_options.UnmaskLossWeight > 0 && batch.Local.Count > 0)
+        {
+            var l = batch.Local;
+            local = student.Stage(student.BuildLevel(ToTensor(l.Features, l.Count, width), l.Coordinates, l.Origin, l.View,
+                l.ViewCount, null, true), null, l.Count);
+        }
+
+        var sizes = new List<int>();
+        var limits = new List<int>();
+        foreach (var staged in new[] { masked, local })
+        {
+            if (staged is null) continue;
+            sizes.AddRange(staged.Sizes());
+            limits.AddRange(staged.SizeLimits(_options.MaxViewSize));
+        }
+
+        var key = new[] { masked?.BatchCount ?? 0, local?.BatchCount ?? 0 };
+        var capacities = sizes.Count == 0 ? Array.Empty<int>() : PretrainingBuckets.Select(key, sizes.ToArray(), limits.ToArray());
+        var branches = new List<StagedBranch>();
+        if (masked is not null)
+        {
+            var identity = new int[masked.BatchCount];
+            for (int v = 0; v < identity.Length; v++) identity[v] = v;
+            var pairings = new List<(int[], double)> { (identity, _options.MaskLossWeight) };
+            if (masked.BatchCount == 2) pairings.Add((new[] { 1, 0 }, _options.RollMaskLossWeight));
+            AddBranch(branches, masked, new PaddedPointCloud<T>(masked, capacities), _studentMaskHead, batch.TeacherMask,
+                batch, pairings, settings, objectives);
+        }
+
+        if (local is not null)
+        {
+            // Every local view is matched against the principal (first) global view.
+            AddBranch(branches, local, new PaddedPointCloud<T>(local, capacities, masked is null ? 0 : masked.Levels.Count * 2),
+                _studentUnmaskHead, batch.TeacherUnmask, batch,
+                new List<(int[], double)> { (new int[local.BatchCount], _options.UnmaskLossWeight) }, settings, objectives);
+        }
+
+        if (branches.Count == 0)
+            throw new InvalidOperationException(
+                "No points of the views matched within MatchMaxRadius; use larger scenes or a larger radius.");
+        unmatched = branches.Count < (masked is null ? 0 : 1) + (local is null ? 0 : 1)
+            ? "all masked or all local views of this scene are without a match" : null;
+        return () =>
+        {
+            var sum = BranchLoss(student, branches[0]);
+            for (int i = 1; i < branches.Count; i++) sum = Engine.TensorAdd(sum, BranchLoss(student, branches[i]));
+            return sum;
+        };
+    }
+
+    // One student forward and its loss terms. A pairing without matches keeps its place with zero weights while the other
+    // one has some; a branch without any is left out, as the eager objective leaves it out.
+    private void AddBranch(List<StagedBranch> branches, StagedPointCloud<T> staged, PaddedPointCloud<T> cloud,
+        SonataPrototypeHead<T>? head, Tensor<T> teacherScores, StepBatch batch, List<(int[] PairedView, double Weight)> pairings,
+        StepSettings settings, Objectives objectives)
+    {
+        if (head is null) throw new InvalidOperationException("Student heads were not created.");
+        int upCast = staged.Levels.Count - 1 - _options.UpCastLevel;
+        if (upCast < 0) throw new InvalidOperationException("Cannot up-cast past full resolution.");
+        var level = staged.Levels[upCast];
+        int rows = cloud.Levels[upCast].Rows;
+        var terms = new List<StagedTerm>();
+        bool matched = false;
+        foreach (var (pairedView, weight) in pairings)
+        {
+            if (!(weight > 0)) continue;
+            var (query, reference) = SonataPretraining.MatchNeighbour(level.OriginCoordinates, level.Batch,
+                batch.TeacherOrigin, batch.TeacherView, pairedView, _options.MatchMaxRadius);
+            var weights = new double[query.Length];
+            Tensor<T> targets;
+            if (query.Length == 0)
+            {
+                targets = PointCloudLeaves.Values<T>(new double[rows * head.PrototypeCount], new[] { rows, head.PrototypeCount });
+            }
+            else
+            {
+                matched = true;
+                using (new NoGradScope<T>())
+                {
+                    targets = PointCloudLeaves.PadRows(objectives.Centering.Center(
+                        Engine.TensorIndexSelect(teacherScores, PtOps.Indices(reference), 0), settings.TeacherTemperature), rows);
+                }
+
+                // The mean over each view's matches, then over the views that have any.
+                var matchesOfView = new int[level.BatchCount];
+                foreach (int row in query) matchesOfView[level.Batch[row]]++;
+                int views = matchesOfView.Count(matches => matches > 0);
+                for (int i = 0; i < query.Length; i++)
+                    weights[i] = weight / ((double)views * matchesOfView[level.Batch[query[i]]]);
+            }
+
+            var padded = new int[rows];
+            query.CopyTo(padded, 0);
+            terms.Add(new StagedTerm(PointCloudLeaves.Rows(padded), targets, PointCloudLeaves.Column<T>(weights, rows)));
+        }
+
+        if (matched) branches.Add(new StagedBranch(cloud, head, upCast, terms));
+    }
+
+    private Tensor<T> BranchLoss(PointTransformerV3Encoder<T> student, StagedBranch branch)
+    {
+        var up = student.UpCastPadded(branch.Cloud, student.ForwardPadded(branch.Cloud), _options.UpCastLevel);
+        // Padded rows become copies of a real one: the head divides by a norm, whose gradient at a zero row is not finite.
+        var real = Engine.TensorIndexSelect(up, branch.Cloud.Levels[branch.Level].RealRows, 0);
+        var scores = branch.Head.Score(branch.Head.Embed(real));
+        Tensor<T>? sum = null;
+        foreach (var term in branch.Terms)
+        {
+            var logProbabilities = Engine.TensorLogSoftmax(Engine.TensorMultiplyScalar(
+                Engine.TensorIndexSelect(scores, term.Query, 0), NumOps.FromDouble(1.0 / _options.StudentTemperature)), -1);
+            var perMatch = Engine.ReduceSum(Engine.TensorMultiply(term.Targets, logProbabilities), new[] { 1 }, true);
+            var loss = Engine.Reshape(Engine.TensorNegate(
+                Engine.ReduceSum(Engine.TensorMultiply(perMatch, term.Weights), new[] { 0, 1 }, false)), new[] { 1 });
+            sum = sum is null ? loss : Engine.TensorAdd(sum, loss);
+        }
+
+        return sum ?? throw new InvalidOperationException("A staged branch has no loss term.");
+    }
+
     private void UpdateTeacher(double momentum)
     {
         var teacher = _teacher ?? throw new InvalidOperationException("The teacher was not created.");
@@ -495,6 +706,11 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
         },
         ModelDataProvider = () => SerializeForMetadata()
     };
+
+    private sealed record StagedBranch(PaddedPointCloud<T> Cloud, SonataPrototypeHead<T> Head, int Level,
+        IReadOnlyList<StagedTerm> Terms);
+
+    private sealed record StagedTerm(Tensor<int> Query, Tensor<T> Targets, Tensor<T> Weights);
 
     private readonly record struct StepSettings(double MaskSize, double MaskRatio, double TeacherTemperature);
 

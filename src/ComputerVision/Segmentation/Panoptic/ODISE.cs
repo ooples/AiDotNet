@@ -72,7 +72,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.9, 0.9556],
                 Source = "Xu et al. 2023, Training Details: AdamW at a learning rate of 0.0001 with weight decay 0.05 and batch size 64, the rate reduced by a factor of 10 at 81k and 86k of a 90k-iteration run, which is the 0.9 and 0.9556 declared here.")]
-public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
+public partial class ODISE<T> : Common.PanopticSegmentationBase<T>, ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -118,6 +118,9 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
     private readonly IVisualEncoder<T> _clipImageEncoder;
     // Native layers end with the learnable diffusion-classifier logit scale; the decoder ends before it.
     private int _headLayerEnd;
+    // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
+    // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
+    private readonly ILossFunction<T>? _lossFunction;
     // True when no loss function was given: training uses Mask2Former's Hungarian set-prediction loss.
     private readonly bool _usesSetPredictionLoss;
     private readonly int _numQueries;
@@ -172,6 +175,7 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
         _options = options; Options = _options;
         _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
         _hasUserSuppliedOptimizer = optimizer is not null;
+        _lossFunction = lossFunction;
         _usesSetPredictionLoss = lossFunction is null;
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         _clipImageEncoder = clipImageEncoder ?? throw new ArgumentNullException(nameof(clipImageEncoder));
@@ -298,6 +302,22 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>
         }
 
         return total ?? throw new InvalidOperationException("ODISE's decoder produced no prediction.");
+    }
+
+    /// <inheritdoc />
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc />
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc />
+    /// <remarks>The objective a training step minimizes: Mask2Former's set-prediction loss when no explicit loss was supplied,
+    /// otherwise the configured loss on Predict's output.</remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!(_useNativeMode && _usesSetPredictionLoss)) return EvaluateTrainingObjective(input, target);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return SetPredictionLoss(input, target)[0];
     }
 
     /// <summary>The Mask2Former decoder's layers (query embeddings, prediction heads and every decoder layer).</summary>

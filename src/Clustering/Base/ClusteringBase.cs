@@ -79,15 +79,12 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             rows => _importance.Rows = rows ?? Array.Empty<double>());
     }
 
-    // Set while a model is copied in memory, which passes nothing on, so the copy gets everything.
-    [ThreadStatic]
-    private static bool s_copying;
-
     /// <summary>
-    /// Whether state from which training rows can be read is written now: for a copy in memory, or because
-    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it.
+    /// Whether state from which training rows can be read is written now: because
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it, or because the caller that serializes this
+    /// model does (a copy in memory, or a result saved with its training data).
     /// </summary>
-    private protected bool WritesTrainingRows => s_copying || Options.SaveTrainingRows;
+    private protected bool WritesTrainingRows => SavedTrainingRows.Included || Options.SaveTrainingRows;
 
     /// <summary>Whether the rule for new rows compares them with training rows, so that a saved model needs those.</summary>
     private protected virtual bool PredictsFromTrainingRows => false;
@@ -935,16 +932,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         // so the persistence guard does not treat this as a billable op.
         using (ModelPersistenceGuard.InternalOperation())
         {
-            bool outer = s_copying;
-            s_copying = true;
             byte[] data;
-            try
+            using (SavedTrainingRows.Include())
             {
                 data = Serialize();
-            }
-            finally
-            {
-                s_copying = outer;
             }
 
             var copy = CreateNewInstance();

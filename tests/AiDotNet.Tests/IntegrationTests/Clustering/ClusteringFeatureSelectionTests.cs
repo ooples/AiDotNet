@@ -8,6 +8,7 @@ using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Clustering.Spectral;
 using AiDotNet.Clustering.Streaming;
 using AiDotNet.Clustering.Subspace;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using static AiDotNet.Tests.IntegrationTests.Clustering.ClassicalUnsupervisedReference;
@@ -298,6 +299,29 @@ public class ClusteringFeatureSelectionTests
         var keeping = Create(name, saveTrainingRows: true);
         keeping.Train(data);
         Assert.Equal(data.Rows, RowsIn(keeping.Serialize(), data));
+    }
+
+    /// <summary>One setting on the result covers the rows that the result holds and those that its model holds.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("KMeans")]
+    [InlineData("SpectralClustering")]
+    [InlineData("AgglomerativeClustering")]
+    public async Task SavedResult_IncludesTheRowsOfItsModel_OnlyWithIncludeTrainingData(string name)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(Create(name)).Build(data);
+
+        byte[] file = result.Serialize();
+        int inFile = RowsIn(file, data), inModel = RowsIn(result.SerializedModelData, data);
+        result.Serialize(new ModelSaveOptions { IncludeTrainingData = true });
+        int inModelWithData = RowsIn(result.SerializedModelData, data);
+        result.Serialize();
+
+        Assert.Equal(0, inFile);
+        Assert.Equal(0, inModel);
+        Assert.Equal(data.Rows, inModelWithData);
+        Assert.Equal(0, RowsIn(result.SerializedModelData, data)); // the choice does not outlast the save
     }
 
     // In versions before this test, Train(x), Fit(x) and FitPredict(x) saved the rows and Train(x, y) did not.

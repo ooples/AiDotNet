@@ -66,6 +66,13 @@ public abstract class CausalDiscoveryTestBase<T>
     protected virtual double EdgeThreshold => 1e-10;
 
     /// <summary>
+    /// Half-width of the uniform noise added to every effect in the i.i.d. known-structure data (the root is U(-1, 1)).
+    /// An algorithm whose identifiability needs a stronger non-Gaussian disturbance raises it; the edges, their
+    /// coefficients and every assertion stay the same.
+    /// </summary>
+    protected virtual double KnownStructureNoiseHalfWidth => 0.1;
+
+    /// <summary>
     /// Creates synthetic data with KNOWN causal structure for verification:
     /// X0 → X1 (coeff 0.8), X1 → X2 (coeff 0.6), X0 → X3 (coeff -0.7).
     /// True adjacency: nonzero at [0,1], [1,2], [0,3]. All others zero.
@@ -109,12 +116,13 @@ public abstract class CausalDiscoveryTestBase<T>
             return data;
         }
 
+        double noise = KnownStructureNoiseHalfWidth;
         for (int i = 0; i < NumSamples; i++)
         {
             double x0 = rng.NextDouble() * 2.0 - 1.0;
-            double x1 = 0.8 * x0 + (rng.NextDouble() * 0.2 - 0.1);
-            double x2 = 0.6 * x1 + (rng.NextDouble() * 0.2 - 0.1);
-            double x3 = -0.7 * x0 + (rng.NextDouble() * 0.2 - 0.1);
+            double x1 = 0.8 * x0 + (rng.NextDouble() * (2.0 * noise) - noise);
+            double x2 = 0.6 * x1 + (rng.NextDouble() * (2.0 * noise) - noise);
+            double x3 = -0.7 * x0 + (rng.NextDouble() * (2.0 * noise) - noise);
 
             data[i, 0] = x0;
             data[i, 1] = x1;
@@ -630,12 +638,13 @@ public abstract class CausalDiscoveryTestBase<T>
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
         var data = new Matrix<double>(samples, NumVariables);
 
+        double noise = KnownStructureNoiseHalfWidth;
         for (int i = 0; i < samples; i++)
         {
             double x0 = rng.NextDouble() * 2.0 - 1.0;
-            double x1 = 0.8 * x0 + (rng.NextDouble() * 0.2 - 0.1);
-            double x2 = 0.6 * x1 + (rng.NextDouble() * 0.2 - 0.1);
-            double x3 = -0.7 * x0 + (rng.NextDouble() * 0.2 - 0.1);
+            double x1 = 0.8 * x0 + (rng.NextDouble() * (2.0 * noise) - noise);
+            double x2 = 0.6 * x1 + (rng.NextDouble() * (2.0 * noise) - noise);
+            double x3 = -0.7 * x0 + (rng.NextDouble() * (2.0 * noise) - noise);
 
             data[i, 0] = x0;
             data[i, 1] = x1;

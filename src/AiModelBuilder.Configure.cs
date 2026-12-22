@@ -2331,6 +2331,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
 
         QuantizationInfo? quantizationInfo = null;
+        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
         if (_quantizer != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -2338,7 +2339,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
                 var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
-                var (quantizedModel, quantizationInfoResult) = ApplyQuantizationIfConfigured(
+                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
                     optimizationResult.BestSolution,
                     _quantizer,
                     calibrationData);
@@ -2347,6 +2348,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     optimizationResult.BestSolution = quantizedModel;
                     quantizationInfo = quantizationInfoResult;
+                    quantizationRetentionReport = retentionReportResult;
                 }
             }
             catch (Exception ex)
@@ -2370,7 +2372,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             postprocessingTrainingInput,
             nameof(BuildSelfSupervisedInternalAsync));
 
-        return CreateOwnObjectiveResult(optimizationResult, preprocessingInfo, quantizationInfo, profilerSession);
+        return CreateOwnObjectiveResult(
+            optimizationResult,
+            preprocessingInfo,
+            quantizationInfo,
+            profilerSession,
+            quantizationRetentionReport: quantizationRetentionReport);
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
@@ -2383,7 +2390,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ProfilerSession? profilerSession,
         Dictionary<string, List<double>>? trainingMetricsHistory = null,
         bool earlyStopTriggered = false,
-        string? stopReason = null)
+        string? stopReason = null,
+        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null)
     {
         var deploymentConfig = DeploymentConfiguration.Create(
             _quantizer?.Configuration,
@@ -2445,6 +2453,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         };
 
         var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
+        result.QuantizationRetentionReport = quantizationRetentionReport;
         result.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         ProcessKnowledgeGraphOptions(result);
         AttachSafetyPipeline(result);

@@ -18,47 +18,71 @@ public class FoldResult<T, TInput, TOutput>
     /// <summary>
     /// Gets the index of this fold in the cross-validation process.
     /// </summary>
-    public int FoldIndex { get; }
+    public int FoldIndex { get; private set; }
 
     /// <summary>
     /// Gets the error statistics for the training data.
     /// </summary>
-    public ErrorStats<T> TrainingErrors { get; }
+    public ErrorStats<T> TrainingErrors { get; private set; }
 
     /// <summary>
     /// Gets the error statistics for the validation data.
     /// </summary>
-    public ErrorStats<T> ValidationErrors { get; }
+    public ErrorStats<T> ValidationErrors { get; private set; }
 
     /// <summary>
     /// Gets the prediction statistics for the validation data.
     /// </summary>
-    public PredictionStats<T> ValidationPredictionStats { get; }
+    public PredictionStats<T> ValidationPredictionStats { get; private set; }
 
     /// <summary>
     /// Gets the actual values from the validation dataset.
     /// </summary>
-    public Vector<T> ActualValues { get; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public Vector<T> ActualValues
+    {
+        get => _actualValues.Read("The ActualValues of this fold");
+        private set => _actualValues = SavedRows<Vector<T>>.Of(value);
+    }
+    private SavedRows<Vector<T>> _actualValues;
+
+    [JsonProperty(nameof(ActualValues))]
+    private Vector<T> StoredActualValues { get => _actualValues.Stored; set => _actualValues = SavedRows<Vector<T>>.Of(value); }
 
     /// <summary>
     /// Gets the predicted values for the validation dataset.
     /// </summary>
-    public Vector<T> PredictedValues { get; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public Vector<T> PredictedValues
+    {
+        get => _predictedValues.Read("The PredictedValues of this fold");
+        private set => _predictedValues = SavedRows<Vector<T>>.Of(value);
+    }
+    private SavedRows<Vector<T>> _predictedValues;
+
+    [JsonProperty(nameof(PredictedValues))]
+    private Vector<T> StoredPredictedValues { get => _predictedValues.Stored; set => _predictedValues = SavedRows<Vector<T>>.Of(value); }
 
     /// <summary>
     /// Gets the feature importance scores for this fold.
     /// </summary>
-    public Dictionary<string, T> FeatureImportance { get; }
+    public Dictionary<string, T> FeatureImportance { get; private set; }
 
     /// <summary>
     /// Gets the time taken to train the model for this fold.
     /// </summary>
-    public TimeSpan TrainingTime { get; }
+    public TimeSpan TrainingTime { get; private set; }
 
     /// <summary>
     /// Gets the time taken to evaluate the model for this fold.
     /// </summary>
-    public TimeSpan EvaluationTime { get; }
+    public TimeSpan EvaluationTime { get; private set; }
 
     /// <summary>
     /// Gets the trained model instance for this fold.
@@ -72,7 +96,60 @@ public class FoldResult<T, TInput, TOutput>
     /// - Investigate which features are important in different data subsets
     /// </para>
     /// </remarks>
+    /// <remarks>
+    /// Available until the result is saved: a saved file holds the final model, not the model of each fold, so this is
+    /// <c>null</c> in a loaded result.
+    /// </remarks>
+    [JsonIgnore]
     public IFullModel<T, TInput, TOutput>? Model { get; }
+
+    // Written last, so that reading it follows reading the values it is about.
+    [JsonProperty(Order = 100, DefaultValueHandling = DefaultValueHandling.Ignore)]
+    private bool RowsLeftOut
+    {
+        get => _actualValues.IsLeftOut;
+        set { if (value) LeaveRowsOut(); }
+    }
+
+    /// <summary>Creates an empty fold for reading one from a file.</summary>
+    [JsonConstructor]
+    private FoldResult()
+    {
+        TrainingErrors = ErrorStats<T>.Empty();
+        ValidationErrors = ErrorStats<T>.Empty();
+        ValidationPredictionStats = PredictionStats<T>.Empty();
+        FeatureImportance = new Dictionary<string, T>();
+        ActualValues = Vector<T>.Empty();
+        PredictedValues = Vector<T>.Empty();
+    }
+
+    /// <summary>
+    /// A copy with the statistics but without the values and row numbers of the fold's data, and without its model.
+    /// </summary>
+    internal FoldResult<T, TInput, TOutput> WithoutRows()
+    {
+        var copy = new FoldResult<T, TInput, TOutput>
+        {
+            FoldIndex = FoldIndex,
+            TrainingErrors = TrainingErrors.WithoutRows(),
+            ValidationErrors = ValidationErrors.WithoutRows(),
+            ValidationPredictionStats = ValidationPredictionStats,
+            FeatureImportance = FeatureImportance,
+            TrainingTime = TrainingTime,
+            EvaluationTime = EvaluationTime,
+            ClusteringMetrics = ClusteringMetrics
+        };
+        copy.LeaveRowsOut();
+        return copy;
+    }
+
+    private void LeaveRowsOut()
+    {
+        _actualValues = SavedRows<Vector<T>>.LeftOut(Vector<T>.Empty());
+        _predictedValues = SavedRows<Vector<T>>.LeftOut(Vector<T>.Empty());
+        _trainingIndices = SavedRows<int[]?>.LeftOut(null);
+        _validationIndices = SavedRows<int[]?>.LeftOut(null);
+    }
 
     /// <summary>
     /// Gets the clustering quality metrics for this fold, if applicable.
@@ -96,7 +173,7 @@ public class FoldResult<T, TInput, TOutput>
     /// for each fold, allowing you to see how consistent your clustering is across different data splits.
     /// </para>
     /// </remarks>
-    public ClusteringMetrics<T>? ClusteringMetrics { get; }
+    public ClusteringMetrics<T>? ClusteringMetrics { get; private set; }
 
     /// <summary>
     /// Gets the indices of the training samples in this fold.
@@ -114,7 +191,19 @@ public class FoldResult<T, TInput, TOutput>
     /// - Advanced techniques like stratified sampling verification
     /// </para>
     /// </remarks>
-    public int[]? TrainingIndices { get; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public int[]? TrainingIndices
+    {
+        get => _trainingIndices.Read("The TrainingIndices of this fold");
+        private set => _trainingIndices = SavedRows<int[]?>.Of(value);
+    }
+    private SavedRows<int[]?> _trainingIndices;
+
+    [JsonProperty(nameof(TrainingIndices))]
+    private int[]? StoredTrainingIndices { get => _trainingIndices.Stored; set => _trainingIndices = SavedRows<int[]?>.Of(value); }
 
     /// <summary>
     /// Gets the indices of the validation samples in this fold.
@@ -131,7 +220,19 @@ public class FoldResult<T, TInput, TOutput>
     /// cross-validation.
     /// </para>
     /// </remarks>
-    public int[]? ValidationIndices { get; }
+    /// <exception cref="InvalidOperationException">
+    /// The result was loaded from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public int[]? ValidationIndices
+    {
+        get => _validationIndices.Read("The ValidationIndices of this fold");
+        private set => _validationIndices = SavedRows<int[]?>.Of(value);
+    }
+    private SavedRows<int[]?> _validationIndices;
+
+    [JsonProperty(nameof(ValidationIndices))]
+    private int[]? StoredValidationIndices { get => _validationIndices.Stored; set => _validationIndices = SavedRows<int[]?>.Of(value); }
 
     /// <summary>
     /// Creates a new instance of the FoldResult class.

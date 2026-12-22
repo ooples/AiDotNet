@@ -65,6 +65,10 @@ public class ClusteringOptions<T> : ModelOptions
     /// fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
     /// rows with training rows, such as DBSCAN, save those in both cases; their documentation says so.
     /// </para>
+    /// <para>
+    /// This option is for saving the model itself. To save a result from <c>AiModelBuilder</c> with its training data,
+    /// set <see cref="AiDotNet.Models.Options.ModelSaveOptions.IncludeTrainingData"/>; it covers the model as well.
+    /// </para>
     /// <para><b>For Beginners:</b> Leave this off if anyone else gets the file and your data is private.</para>
     /// </remarks>
     public bool SaveTrainingRows { get; set; }

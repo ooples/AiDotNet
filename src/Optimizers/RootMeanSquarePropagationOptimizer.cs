@@ -61,54 +61,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         return true;
     }
 
-    /// <summary>
-    /// Moving average of squared gradients for each parameter.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This field stores a running average of the squared gradients for each parameter in the model.
-    /// It is used to adapt the learning rate individually for each parameter, with larger accumulated
-    /// squared gradients resulting in smaller effective learning rates.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like the hiker's memory of how steep each direction has been.
-    /// 
-    /// This moving average:
-    /// - Keeps track of the squared gradient (steepness) for each direction
-    /// - Gives more weight to recent observations and gradually forgets older ones
-    /// - Helps determine how cautious to be when stepping in each direction
-    /// - A consistently steep direction will have a large value, signaling the need for smaller steps
-    /// 
-    /// This adaptive memory allows the algorithm to respond differently to different parameters based on their history.
-    /// </para>
-    /// </remarks>
-    private Vector<T> _squaredGradient;
-
-    /// <summary>Moving average of gradients used by centered RMSProp.</summary>
-    private Vector<T> _meanGradient;
-
-    /// <summary>The most recent RMSProp velocity/update for each flat parameter.</summary>
-    private Vector<T> _velocity;
-
-
-    /// <summary>
-    /// The current iteration count of the optimization process.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This field keeps track of the number of completed iterations in the optimization process.
-    /// It is used for gradient caching and can be useful for monitoring the progress of the optimization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like counting how many steps the hiker has taken.
-    /// 
-    /// The iteration counter:
-    /// - Keeps track of how many rounds of optimization have been completed
-    /// - Helps with creating unique cache keys for gradient calculations
-    /// - Can be used to monitor how the algorithm is progressing
-    /// 
-    /// This simple counter plays an important role in the optimization process.
-    /// </para>
-    /// </remarks>
-    private int _t;
 
     /// <summary>
     /// Configuration options specific to the RMSProp algorithm.
@@ -163,10 +115,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         IEngine? engine = null)
         : base(model, options ?? new())
     {
-        _t = 0;
-        _squaredGradient = Vector<T>.Empty();
-        _meanGradient = Vector<T>.Empty();
-        _velocity = Vector<T>.Empty();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 
@@ -197,10 +145,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private RootMeanSquarePropagationOptimizer(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>? options)
         : base(null, options ?? new())
     {
-        _t = 0;
-        _squaredGradient = Vector<T>.Empty();
-        _meanGradient = Vector<T>.Empty();
-        _velocity = Vector<T>.Empty();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 
@@ -255,8 +199,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _squaredGradient = NewMeanSquare(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
-        _t = 0;
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
@@ -267,7 +209,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
-                _t++;
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 if (!_options.Centered)
                     gradient = ApplyMomentum(gradient);
@@ -299,76 +240,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         }
 
         return CreateOptimizationResult(bestStepData, inputData);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the RMSProp algorithm.
-    /// </summary>
-    /// <param name="parameters">The parameters to update.</param>
-    /// <param name="gradient">The gradient vector for the parameters.</param>
-    /// <returns>The updated parameters.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the core RMSProp update rule. For each parameter, it:
-    /// 1. Updates the running average of squared gradients
-    /// 2. Calculates an adaptive learning rate by dividing the base learning rate by the square root
-    ///    of the running average (plus epsilon for numerical stability)
-    /// 3. Updates the parameter by subtracting the product of the adaptive learning rate and the gradient
-    /// </para>
-    /// <para><b>For Beginners:</b> This method adjusts each parameter based on its gradient history.
-    /// 
-    /// For each parameter:
-    /// - It updates the memory of how steep this direction has been (squared gradient)
-    /// - It calculates a custom step size based on the steepness history
-    /// - Parameters with consistently large gradients get smaller steps
-    /// - Parameters with consistently small gradients get larger steps
-    /// - It then updates the parameter value using this custom step size
-    /// 
-    /// This adaptive approach helps the algorithm converge faster by giving each parameter
-    /// exactly the step size it needs.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_squaredGradient.Length != parameters.Length
-            || (_options.Centered && _meanGradient.Length != parameters.Length)
-            || (RequiresExtendedState && _velocity.Length != parameters.Length))
-        {
-            _squaredGradient = NewMeanSquare(parameters.Length);
-            _meanGradient = _options.Centered ? new Vector<T>(parameters.Length) : Vector<T>.Empty();
-            _velocity = RequiresExtendedState ? new Vector<T>(parameters.Length) : Vector<T>.Empty();
-        }
-
-        T decay = NumOps.FromDouble(_options.Decay);
-        T oneMinusDecay = NumOps.FromDouble(1 - _options.Decay);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T momentum = ActiveMomentum;
-        T learningRate = CurrentLearningRate;
-
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var denominator = UpdateSecondMomentsAndDenominator(
-            g, _squaredGradient.AsTensor(), _options.Centered ? _meanGradient.AsTensor() : null,
-            decay, oneMinusDecay, epsilon);
-        var normalizedStep = engine.TensorDivide(engine.TensorMultiplyScalar(g, learningRate), denominator);
-
-        if (RequiresExtendedState)
-        {
-            var velocityState = _velocity.AsTensor();
-            var velocity = engine.TensorAdd(engine.TensorMultiplyScalar(velocityState, momentum), normalizedStep);
-            engine.TensorCopy(velocity, velocityState);
-            return engine.TensorSubtract(p, velocity).AsVector();
-        }
-
-        return engine.TensorSubtract(p, normalizedStep).AsVector();
     }
 
     /// <summary>
@@ -551,16 +422,14 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var updatedParams = UpdateParameters(parameters, gradient);
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
+
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -591,7 +460,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}_{_t}";
+        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}";
     }
 
     /// <summary>
@@ -617,15 +486,10 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     public override void Reset()
     {
         base.Reset();
-        _t = 0;
-        _squaredGradient = Vector<T>.Empty();
-        _meanGradient = Vector<T>.Empty();
-        _velocity = Vector<T>.Empty();
         _tapeSqGrad.Clear();
         _tapeMeanGrad.Clear();
         _tapeVelocity.Clear();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
-        DisposeGpuState();
     }
 
     /// <summary>
@@ -652,76 +516,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         return _options;
     }
 
-    /// <summary>
-    /// Reverses an RMSprop gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For RMSprop, the forward update is:
-    /// 1. _squaredGradient[i] = decay * _squaredGradient[i] + (1 - decay) * gradient[i]^2
-    /// 2. update = learning_rate * gradient[i] / (sqrt(_squaredGradient[i]) + epsilon)
-    /// 3. params_new = params_old - update
-    ///
-    /// To reverse: params_old = params_new + update
-    ///
-    /// This requires access to the current squared gradient state and the applied gradients
-    /// to recalculate the adaptive update that was applied.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like retracing the hiker's steps. Given where the hiker ended up (updated parameters)
-    /// and the terrain steepness history (squared gradients), we can calculate the exact step size
-    /// that was used and determine where the hiker started from.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the gradient update</returns>
-    /// <exception cref="ArgumentNullException">If parameters or gradients are null</exception>
-    /// <exception cref="ArgumentException">If parameter and gradient sizes do not match</exception>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_options.Centered)
-        {
-            // The velocity stores the exact centered update subtracted by the latest call.
-            return _velocity.Length == updatedParameters.Length
-                ? (Vector<T>)Engine.Add(updatedParameters, _velocity)
-                : base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        if (_squaredGradient.Length != updatedParameters.Length)
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-
-        var numerator = (Vector<T>)Engine.Multiply(
-            Vector<T>.CreateDefault(appliedGradients.Length, CurrentLearningRate),
-            appliedGradients);
-        var denominator = (Vector<T>)Engine.Add(
-            Engine.Sqrt(_squaredGradient),
-            Vector<T>.CreateDefault(appliedGradients.Length, NumOps.FromDouble(_options.Epsilon)));
-        var update = (Vector<T>)Engine.Divide(numerator, denominator);
-        return (Vector<T>)Engine.Add(updatedParameters, update);
-    }
-
-    // A fresh running mean of squared gradients, at InitialMeanSquare.
-    private Vector<T> NewMeanSquare(int length)
-    {
-        ValidateInitialMeanSquare();
-        return _options.InitialMeanSquare > 0.0
-            ? Vector<T>.CreateDefault(length, NumOps.FromDouble(_options.InitialMeanSquare))
-            : new Vector<T>(length);
-    }
-
     private Tensor<T> NewTapeMeanSquare(int[] shape, bool onDevice)
     {
         ValidateInitialMeanSquare();
@@ -743,68 +537,10 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for squared gradient moving average.
-    /// </summary>
-    private IGpuBuffer? _gpuSquaredAvg;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// The available kernel is uncentered and has no velocity state.
     /// </summary>
     public override bool SupportsGpuUpdate => !_options.Centered;
-
-    /// <summary>
-    /// Initializes RMSprop optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuSquaredAvg != null)
-            return;
-
-        ValidateInitialMeanSquare();
-        var initial = new float[parameterCount];
-        if (_options.InitialMeanSquare > 0.0)
-            for (int i = 0; i < initial.Length; i++) initial[i] = (float)_options.InitialMeanSquare;
-        _gpuSquaredAvg = backend.AllocateBuffer(initial);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the RMSprop kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!SupportsGpuUpdate)
-            throw new NotSupportedException("The GPU RMSProp kernel does not support centered RMSProp.");
-
-
-        if (!_gpuStateInitialized || _gpuSquaredAvg == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.RmspropUpdate(
-            parameters,
-            gradients,
-            (_gpuSquaredAvg ?? throw new InvalidOperationException("_gpuSquaredAvg is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Decay,
-            (float)_options.Epsilon,
-            0.0f, // RMSprop doesn't have weight decay in these options
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuSquaredAvg?.Dispose();
-        _gpuSquaredAvg = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }

@@ -107,135 +107,17 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
         }
     }
 
-    /// <summary>
-    /// Performs AllReduce within a subgroup of ranks.
-    /// </summary>
-    /// <remarks>
-    /// This implements subgroup AllReduce using one of two strategies:
-    /// 1. Point-to-point (Send/Receive): Efficient but requires P2P support (MPI, Gloo TCP)
-    /// 2. Global collective fallback: Works with any backend (NCCL, Gloo) but less efficient
-    ///
-    /// The fallback uses global AllReduce with masking: ranks outside the subgroup contribute zeros,
-    /// then all ranks receive the result but only subgroup members use it.
-    /// </remarks>
-    private void SubgroupAllReduce(Vector<T> data, List<int> groupRanks, ReductionOperation operation)
-    {
-        if (groupRanks.Count == 1)
-        {
-            // Single rank in group - no communication needed
-            return;
-        }
+    // Ranks with the same pipeline and data position form one tensor group.
+    private void ReduceAcrossTensorRanks(Vector<T> data, ReductionOperation operation)
+        => SubgroupCollectives.AllReduce(Config.CommunicationBackend, data, _tensorParallelGroup,
+            groupIndex: _pipelineRank * _dataParallelSize + _dataRank,
+            groupCount: _pipelineParallelSize * _dataParallelSize, operation);
 
-        // Check if this rank is in the subgroup
-        bool inGroup = groupRanks.Contains(Rank);
-
-        // Try point-to-point approach first (efficient)
-        try
-        {
-            SubgroupAllReduceP2P(data, groupRanks, operation, inGroup);
-        }
-        catch (NotSupportedException)
-        {
-            // Fallback to global collective approach (works with any backend)
-            SubgroupAllReduceGlobal(data, groupRanks, operation, inGroup);
-        }
-    }
-
-    /// <summary>
-    /// Implements subgroup AllReduce using point-to-point Send/Receive (efficient).
-    /// </summary>
-    private void SubgroupAllReduceP2P(Vector<T> data, List<int> groupRanks, ReductionOperation operation, bool inGroup)
-    {
-        if (!inGroup)
-        {
-            // This rank is not in the subgroup - no participation needed
-            return;
-        }
-
-        int groupRoot = groupRanks[0];
-        bool isGroupRoot = (Rank == groupRoot);
-
-        if (isGroupRoot)
-        {
-            // Root collects from all other ranks in group
-            var allData = new List<Vector<T>> { data.Clone() };
-
-            for (int i = 1; i < groupRanks.Count; i++)
-            {
-                int sourceRank = groupRanks[i];
-                var receivedData = Config.CommunicationBackend.Receive(sourceRank, data.Length, tag: 0);
-                allData.Add(receivedData);
-            }
-
-            // Perform reduction on collected data
-            var result = PerformReduction(allData, operation);
-
-            // Copy result back to data
-            DistributedVectorMath.CopyInto(data, result);
-
-            // Send result back to all other ranks in group
-            for (int i = 1; i < groupRanks.Count; i++)
-            {
-                int destRank = groupRanks[i];
-                Config.CommunicationBackend.Send(data, destRank, tag: 0);
-            }
-        }
-        else
-        {
-            // Non-root sends data to root
-            Config.CommunicationBackend.Send(data, groupRoot, tag: 0);
-
-            // Receive result from root
-            var result = Config.CommunicationBackend.Receive(groupRoot, data.Length, tag: 0);
-
-            // Copy result back to data
-            DistributedVectorMath.CopyInto(data, result);
-        }
-    }
-
-    /// <summary>
-    /// Implements subgroup AllReduce using global collective operations (fallback for NCCL, Gloo).
-    /// </summary>
-    /// <remarks>
-    /// This fallback works by:
-    /// 1. Ranks outside subgroup zero their data
-    /// 2. Global AllReduce across all ranks (Sum operation)
-    /// 3. For Average operation, divide by subgroup size (not world size)
-    /// 4. All ranks receive result, but only subgroup members use it
-    ///
-    /// This is less efficient than P2P (communicates across all ranks) but works with any backend.
-    /// </remarks>
-    private void SubgroupAllReduceGlobal(Vector<T> data, List<int> groupRanks, ReductionOperation operation, bool inGroup)
-    {
-        var workingData = data.Clone();
-
-        // Ranks outside the subgroup contribute zeros
-        if (!inGroup)
-        {
-            workingData.AsWritableSpan().Fill(NumOps.FromDouble(0));
-        }
-
-        // Perform global AllReduce with Sum operation
-        // (we'll handle Average separately by dividing by subgroup size, not world size)
-        var globalOp = (operation == ReductionOperation.Average) ? ReductionOperation.Sum : operation;
-        Config.CommunicationBackend.AllReduce(workingData, globalOp);
-
-        // For Average, divide by subgroup size (not world size)
-        if (operation == ReductionOperation.Average)
-        {
-            var groupSize = NumOps.FromDouble(groupRanks.Count);
-            workingData = AiDotNetEngine.Current.Divide(workingData, groupSize);
-        }
-
-        // Copy result back to data (all ranks get the result, but only subgroup members will use it)
-        DistributedVectorMath.CopyInto(data, workingData);
-    }
-
-    /// <summary>
-    /// Performs the actual reduction operation on a list of vectors.
-    /// </summary>
-    private Vector<T> PerformReduction(List<Vector<T>> vectors, ReductionOperation operation)
-        => DistributedVectorMath.Reduce(vectors, operation);
+    // Ranks with the same pipeline and tensor position form one data group.
+    private void ReduceAcrossDataRanks(Vector<T> data, ReductionOperation operation)
+        => SubgroupCollectives.AllReduce(Config.CommunicationBackend, data, _dataParallelGroup,
+            groupIndex: _pipelineRank * _tensorParallelSize + _tensorRank,
+            groupCount: _pipelineParallelSize * _tensorParallelSize, operation);
 
     /// <inheritdoc/>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
@@ -265,63 +147,30 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
                 inputData.InitialSolution = baseOptimizer.Model.Clone();
             }
 
-            // CRITICAL: Save parameters BEFORE local optimization
-            // This allows us to discard the local update and apply only the synchronized gradients
-            Vector<T>? savedParameters = null;
-            if (Config.AutoSyncGradients && inputData.InitialSolution != null)
+            if (!Config.AutoSyncGradients)
             {
-                savedParameters = InterfaceGuard.Parameterizable(inputData.InitialSolution).GetParameters();
+                var localResult = RunWrappedOptimizerStep(inputData);
+                OffloadParamsToCpu(localResult.BestSolution);
+                return localResult;
             }
 
-            // Step 1: Optimize locally. Routes through RunWrappedOptimizerStep
-            // so IShardingConfiguration.CpuOffloadOptimizer engages the CpuEngine
-            // swap for the Adam m/v update.
-            var localResult = RunWrappedOptimizerStep(inputData);
-
-            // Step 2: Synchronize gradients across 3D parallelism dimensions
-            if (Config.AutoSyncGradients && localResult.BestSolution != null && savedParameters != null && gradientOptimizer != null)
-            {
-                var localGradients = gradientOptimizer.LastComputedGradients;
-
-                if (localGradients != null && localGradients.Length > 0)
+            // One backward pass at the parameters of this step, the reductions below, and one update from the same
+            // parameters. Running the wrapped optimizer first and re-applying its last gradient stepped with a gradient
+            // of parameters the local loop had already moved, and advanced the optimizer's state twice.
+            return RunGradientStep(
+                inputData,
+                gradients =>
                 {
-                    // ZeRO Stage-2 offload: bring gradients to CPU + drop GPU
-                    // cache entry before either subgroup reduction runs.
-                    OffloadGradientsToCpu(localGradients);
-
-                    // 3D parallelism gradient synchronization:
-                    // 1. First reduce within tensor-parallel group (sum partial tensor results)
-                    // 2. Then reduce across data-parallel replicas (average gradients)
-                    // 3. Pipeline stages handle their own gradient accumulation separately
-
-                    // Step 2a: Tensor-parallel reduction (SUM operation)
-                    // Tensor-parallel ranks have partial results that need to be summed
-                    if (_tensorParallelSize > 1)
-                    {
-                        SubgroupAllReduce(localGradients, _tensorParallelGroup, ReductionOperation.Sum);
-                    }
-
-                    // Step 2b: Data-parallel reduction (AVERAGE operation)
-                    // Data-parallel ranks have independent gradients that need to be averaged
-                    if (_dataParallelSize > 1)
-                    {
-                        SubgroupAllReduce(localGradients, _dataParallelGroup, ReductionOperation.Average);
-                    }
-
-                    // Apply the synchronized gradients using the safe 3-parameter overload
-                    // This explicitly passes savedParameters (pre-update state) to prevent double-stepping
-                    // Works for ANY optimizer (SGD, Adam, RMSprop, etc.) because ApplyGradients
-                    // handles optimizer-specific state (momentum, variance, etc.)
-                    // The local step's training forward advanced persistent buffers (e.g. an MoE routing bias); keep
-                    // them instead of rolling them back with the trainable weights.
-                    var restartParameters = CarryForwardNonTrainableState(savedParameters, localResult.BestSolution);
-                    var finalModel = gradientOptimizer.ApplyGradients(restartParameters, localGradients, localResult.BestSolution);
-                    localResult.BestSolution = finalModel;
-                }
-            }
-
-            OffloadParamsToCpu(localResult.BestSolution);
-            return localResult;
+                    // Tensor-parallel ranks hold partial results, data-parallel ranks independent ones. Pipeline
+                    // stages accumulate their own gradients.
+                    ReduceAcrossTensorRanks(gradients, ReductionOperation.Sum);
+                    ReduceAcrossDataRanks(gradients, ReductionOperation.Average);
+                },
+                agreeOnPresence: flags =>
+                {
+                    ReduceAcrossTensorRanks(flags, ReductionOperation.Max);
+                    ReduceAcrossDataRanks(flags, ReductionOperation.Max);
+                });
         }
         finally
         {
@@ -334,9 +183,9 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
     /// <inheritdoc/>
     /// <remarks>
     /// Not supported as a standalone call. All required synchronization is performed INLINE in Optimize via
-    /// the two subgroup reductions — SubgroupAllReduce(SUM) within the tensor-parallel group and
-    /// SubgroupAllReduce(AVERAGE) within the data-parallel group — followed by the wrapped optimizer's
-    /// ApplyGradients (which owns its per-rank Adam m/v state). Pipeline stages own independent state, and
+    /// the two subgroup reductions — a SUM within the tensor-parallel group and an
+    /// AVERAGE within the data-parallel group — followed by the wrapped optimizer's
+    /// step (which owns its per-rank Adam m/v state). Pipeline stages own independent state, and
     /// tensor/data neighbours' optimizer state is either partitioned with their parameter shard or updated
     /// identically from the reduced gradient, so there is no additional per-step state exchange to perform.
     /// This method therefore throws rather than silently reporting success for a no-op.
@@ -344,7 +193,7 @@ public class HybridShardedOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T
     public override void SynchronizeOptimizerState()
         => throw new NotSupportedException(
             "HybridShardedOptimizer performs all required state synchronization inline in Optimize (subgroup " +
-            "tensor/data reductions + per-rank ApplyGradients); there is no standalone optimizer-state " +
+            "tensor/data reductions + one per-rank optimizer step); there is no standalone optimizer-state " +
             "synchronization to perform.");
 
     /// <inheritdoc/>
