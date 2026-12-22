@@ -2293,7 +2293,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // iteration-override properties (CS0102) — these two sets must stay disjoint.
         "RegionCLIP", "SigLIP",
         // SegGPT's ViT-Large in-context segmentation stack timed out in MoreData.
-        // Its generated fixture uses the same four-stage public topology at CI scale.
+        // Its generated fixture narrows the same in-context ViT through public options at CI scale.
         "SEEM", "SegGPT", "ShowO", "SlimSAM",
         // RIFE's full FP32 interpolation fixture completes ordinary invariants, but its
         // generic 50+200-step MoreData probe exceeded 120 seconds. Bound repeated generated
@@ -7595,6 +7595,32 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { EncoderDim = 48, EncoderDepth = 2, EncoderHeads = 3 })";
             }
+            else if (model.ClassName == "DiffCut" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Semantic.", System.StringComparison.Ordinal))
+            {
+                // DiffCut builds the SDXL VAE and the SSD-1B U-Net encoder; the fixture keeps the VAE, both U-Net
+                // level kinds and the tapped attention at CI width through the public options.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions { " +
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 })";
+            }
+            else if (model.ClassName == "DiffSeg" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Semantic.", System.StringComparison.Ordinal))
+            {
+                // DiffSeg builds the SD v1.4 VAE and U-Net; the fixture keeps the VAE, the full down/middle/up U-Net
+                // with its tapped self-attention at two resolutions, and the merging at CI width through the public options.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions { " +
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4 })";
+            }
             else if (model.ClassName == "DiffCutSegmentation" && model.TypeParameterCount == 1)
             {
                 // DiffCut builds the SDXL VAE and the SSD-1B U-Net encoder; the fixture keeps the
@@ -7669,18 +7695,56 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "SegGPT" && model.TypeParameterCount == 1)
             {
-                // SegGPT retains the paper's ViT-Large [64,128,320,1024] / [2,2,4,24]
-                // encoder and 256-wide decoder defaults. The generated FP32 MoreData
-                // invariant exceeded 120 seconds, so exercise the identical four-stage
-                // encoder/decoder topology through public options at bounded CI scale.
+                // SegGPT builds the paper's in-context ViT (production: ViT-L, 1024 wide, 24 layers, 16 heads over an
+                // 896x448 canvas of 16-pixel patches, streams merged after layer 2, layers 5/11/17/23 decoded). The fixture
+                // narrows it through its public options to a 32x32 canvas of 8-pixel patches, 16 wide over 4 layers,
+                // keeping the mask token, the stream merge, relative positions and the multi-layer decoder.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 3), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Interactive.SegGPTOptions { " +
-                    "NumClasses = 1, ModelSize = AiDotNet.Enums.SegGPTModelSize.ViTLarge, DropRate = 0.0, " +
-                    "ChannelDimensions = new[] { 8, 16, 24, 32 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16 })";
+                    "NumClasses = 3, ModelSize = AiDotNet.Enums.SegGPTModelSize.ViTLarge, DropRate = 0.0, " +
+                    "PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, " +
+                    "MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 })";
+            }
+            else if (model.ClassName == "RepViTSAM" && model.TypeParameterCount == 1)
+            {
+                // RepViT-SAM is SAM with RepViT-M2.3 (widths 80-640 over 7, 8, 36, 3 blocks); the fixture keeps every
+                // module (the stem, RepViT blocks with squeeze-and-excitation, the stride-1 last downsample, the neck,
+                // SAM's prompt encoder and two-way decoder) and narrows only the encoder's stages.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Efficient.RepViTSAMOptions { " +
+                    "StageWidths = new[] { 16, 24, 32, 40 }, StageDepths = new[] { 2, 2, 2, 2 } })";
+            }
+            else if (model.ClassName == "SAMHQ" && model.TypeParameterCount == 1)
+            {
+                // HQ-SAM is SAM's ViT, prompt encoder and decoder plus the HQ token and global-local fusion; the
+                // fixture keeps every module (windowed and global attention, the early-feature tap, the fusion) and
+                // narrows only the ViT (production: ViT-L, 1024 wide over 24 blocks).
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions { " +
+                    "EncoderDim = 24, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } })";
+            }
+            else if (model.ClassName == "EoMT" && model.TypeParameterCount == 1)
+            {
+                // EoMT is a DINOv2 ViT whose last blocks also process the queries; the fixture keeps every module
+                // (registers, LayerScale, the query blocks' masked attention, the mask MLP and both ScaleBlocks) and
+                // narrows the query set (production: ViT-L, 24 blocks, 200 queries, 133 classes) and, through the
+                // internal ArchitectureScale, the selected size's ViT (16x narrower, 3x shallower, heads kept), so
+                // ViT-S, ViT-B and ViT-L stay distinct.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.EoMTOptions { " +
+                    "NumClasses = 4, NumQueries = 6, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "SlimSAM" && model.TypeParameterCount == 1)
             {
@@ -8348,6 +8412,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
                     "NumClasses = 4, NumQueries = 6, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
+            else if (model.ClassName == "U2Seg" && model.TypeParameterCount == 1)
+            {
+                // U2Seg's default is the paper's R50 Panoptic FPN with an 800-class Cascade Mask R-CNN branch.
+                // Exercise the same FPN -> semantic head on the smallest library ResNet (R18) at test widths, without
+                // the instance branch, through the internal ArchitectureOverride (#3064).
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions { " +
+                    "NumClasses = 4, ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Foundation.U2SegConfiguration { " +
+                    "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), " +
+                    "FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = 4, InstanceClasses = 0 } })";
+            }
             else if (model.ClassName == "KMaXDeepLab" && model.TypeParameterCount == 1)
             {
                 // Same family and the same rung as Mask2Former above. Its own fallback geometry is
@@ -8369,6 +8448,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions { NumClasses = 4 })";
+            }
+            else if ((model.ClassName == "MaskDINO" || model.ClassName == "MixedQueryTransformer" || model.ClassName == "UNINEXT")
+                     && model.TypeParameterCount == 1)
+            {
+                // The Mask DINO family (Mask DINO, MQ-Former, UNINEXT) on the shared query-based mask transformer:
+                // backbone, 6-layer deformable pixel decoder and deformable query decoder, unchanged. The fixture
+                // keeps the R50 backbone (MQ-Former's paper default is Swin-B), 128x128 inputs, four classes and
+                // eight selected queries (four learnable for MQ-Former) instead of 300 / 900, the same rung as
+                // Mask2Former above. Paper defaults remain the options' defaults.
+                string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
+                string extra = model.ClassName == "MixedQueryTransformer"
+                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50"
+                    : "";
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    $"options: new {ns}.{model.ClassName}Options {{ NumClasses = 4, NumQueries = 8{extra} }})";
             }
             else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
             {

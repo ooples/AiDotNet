@@ -214,6 +214,7 @@ public class Mask2FormerFamilyReferenceTests
             switch (options)
             {
                 case CustomBackboneSegmentationOptions shared: shared.CustomLayerRole = value; break;
+                case U2SegOptions u2seg: u2seg.CustomLayerRole = value; break;
                 case UniVSOptions univs: univs.CustomLayerRole = value; break;
                 case DEVAOptions video: video.CustomLayerRole = value; break;
                 default: throw new ArgumentException($"{typeof(TOptions).Name} has no CustomLayerRole.", nameof(options));
@@ -260,6 +261,28 @@ public class Mask2FormerFamilyReferenceTests
             case "UniVS":
                 return new UniVS<double>(Architecture(layers), options: With(new UniVSOptions
                 { NumClasses = Classes, ArchitectureOverride = Tiny(TinyResNet()), Seed = seed }));
+            case "U2Seg":
+                return new U2Seg<double>(Architecture(layers), options: With(new U2SegOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = new U2SegConfiguration
+                    { Backbone = TinyResNet(), FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = Classes, InstanceClasses = 0 },
+                }));
+            case "MaskDINO":
+                return new MaskDINO<double>(Architecture(layers), options: With(new MaskDINOOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyMaskDino(TinyResNet(), 4, 0, false),
+                }));
+            case "MixedQueryTransformer":
+                return new MixedQueryTransformer<double>(Architecture(layers), options: With(new MixedQueryTransformerOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyMaskDino(TinyResNet(), 4, 2, false) with { TextDim = 12 },
+                }));
+            case "UNINEXT":
+                return new UNINEXT<double>(Architecture(layers), options: With(new UNINEXTOptions
+                { NumClasses = Classes, Seed = seed, ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyUninext() }));
             default:
                 throw new ArgumentOutOfRangeException(nameof(name));
         }
@@ -316,6 +339,9 @@ public class Mask2FormerFamilyReferenceTests
     [InlineData("XDecoder")]
     [InlineData("DEVA")]
     [InlineData("UniVS")]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
     public void SetPredictionModels_ALossSetAfterConstruction_ReplacesTheObjective(string name)
     {
         var model = TinyModel(name, 31);
@@ -353,6 +379,29 @@ public class Mask2FormerFamilyReferenceTests
         Assert.True(Math.Abs(Loss(true) - Loss(false)) > 1e-3, "The thin class changed nothing in the set-prediction loss.");
     }
 
+    [Fact]
+    public void MaskDinoSetLoss_WithDenseMasks_SupervisesAClassThinnerThanTheMaskGrid()
+    {
+        var weights = MaskDinoLossWeights.Uninext with { SimOta = false, IouWeight = 0 };
+        var prediction = new MaskDinoPrediction<double>(
+            new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new[] { 1.0, -0.5, 0.2, 0.7 })),
+            new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.3, -1.2, 2.0, 0.1, -0.4, 0.8, 0.2, -0.9 })),
+            new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.5, 0.5, 0.9, 0.9, 0.2, 0.5, 0.2, 0.8 })), 2, 2);
+        double Loss(bool thin) => MaskDinoSetLoss.Loss(new[] { prediction }, ThinClassTarget(thin), 2, null, weights).ToArray()[0];
+        Assert.True(Math.Abs(Loss(true) - Loss(false)) > 1e-3, "The thin class changed nothing in the set-prediction loss.");
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_SuppliedLayers_TrainAtTheConfiguredRate()
+    {
+        var model = new MixedQueryTransformer<double>(Architecture(Conv(Classes, 1)),
+            options: new MixedQueryTransformerOptions { NumClasses = Classes, LearningRate = 2e-5, Seed = 3 });
+        var optimizer = model.TrainingOptimizer ?? throw new InvalidOperationException("The model built no optimizer.");
+        var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        Assert.Equal(2e-5, options.InitialLearningRate);
+        Assert.Equal(0.05, options.WeightDecay);
+    }
+
     // ---- CustomLayerRole: what the architecture's layers stand for ----
 
     private static ConvolutionalLayer<double> Conv(int channels, int stride)
@@ -370,7 +419,11 @@ public class Mask2FormerFamilyReferenceTests
     [InlineData("Mask2Former")]
     [InlineData("OneFormer")]
     [InlineData("OMGSeg")]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
     [InlineData("XDecoder")]
+    [InlineData("U2Seg")]
     [InlineData("UniVS")]
     [InlineData("DEVA")]
     public void CustomBackbone_PredictsTrainsClonesAndReloads(string name)
@@ -426,6 +479,7 @@ public class Mask2FormerFamilyReferenceTests
     /// </summary>
     [Theory]
     [InlineData("Mask2Former")]
+    [InlineData("U2Seg")]
     public void CustomLayers_ByDefault_AreTheWholeNetwork(string name)
     {
         NeuralNetworkBase<double> Build(CustomLayerRole? role) => TinyModel(name, 31, role, Conv(6, 1), Conv(Classes, 1));
@@ -452,7 +506,11 @@ public class Mask2FormerFamilyReferenceTests
     [InlineData(typeof(Mask2FormerOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(OneFormerOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(OMGSegOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(MaskDINOOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(MixedQueryTransformerOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(UNINEXTOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(XDecoderOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(U2SegOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(UniVSOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(DEVAOptions), CustomLayerRole.WholeNetwork)]
     [InlineData(typeof(ODISEOptions), CustomLayerRole.Backbone)]
@@ -477,6 +535,18 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(2, network.PixelDecoderLayerStart); // the backbone's learning rate applies to the supplied layers
         model.GetParameterCount();                       // resolves every shape through a forward on a blank image
         Assert.All(norm.GetRunningVariance().ToArray(), v => Assert.Equal(1.0, v));
+
+        using var mq = (MixedQueryTransformer<double>)OnCustomBackbone("MixedQueryTransformer");
+        var backbone = (mq.Network ?? throw new InvalidOperationException("native network expected")).BackboneLayers;
+        Assert.Equal(mq.Layers.Take(3), backbone);
+    }
+
+    [Fact]
+    public void UNINEXT_ViTHuge_NamesTheOptionThatSuppliesItsBackbone()
+    {
+        var error = Assert.Throws<NotSupportedException>(() => new UNINEXT<double>(Architecture(),
+            options: new UNINEXTOptions { NumClasses = Classes, ModelSize = UNINEXTModelSize.ViTHuge }));
+        Assert.Contains("CustomLayerRole.Backbone", error.Message, StringComparison.Ordinal);
     }
 
     // The sampled loss draws its points from the model's generator, so a clone of a trained model continues that stream.
@@ -654,6 +724,235 @@ public class Mask2FormerFamilyReferenceTests
         var output = model.Predict(Image(5));
         Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
         AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    [Fact]
+    public void U2Seg_PaperConfiguration_ParameterCount()
+    {
+        // U2Seg publishes no parameter count. Its u2seg_R50_800.yaml network, counted module by module from detectron2's
+        // definitions (torchvision R50 trunk 23,508,032; FPN with bias-free convs + BN; SemSegFPNHead 128 wide with GN;
+        // 28 semantic classes), is 28,481,884; the Cascade Mask R-CNN branch for 800 classes (StandardRPNHead with one
+        // objectness logit per anchor, CascadeROIHeads, MaskRCNNConvUpsampleHead) is 47,584,670.
+        var c = U2Seg<double>.PaperConfiguration(28);
+        Assert.Equal(28_481_884, c.DenseParameterCount());
+        Assert.Equal(47_584_670, c.InstanceParameterCount());
+    }
+
+    [Fact]
+    public void U2Seg_CascadeBranch_CountMatchesTheBuiltHead()
+    {
+        var head = new AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>(3);
+        Assert.Equal(new U2SegConfiguration { InstanceClasses = 3 }.InstanceParameterCount(), head.ParameterCount);
+    }
+
+    [Fact]
+    public void U2Seg_TinyConfiguration_CountShapeAndTrainingStep()
+    {
+        var configuration = new U2SegConfiguration
+        {
+            Backbone = TinyResNet(),
+            FpnDim = 16,
+            SemanticDim = 8,
+            Groups = 4,
+            SemanticClasses = Classes,
+            InstanceClasses = 0,
+        };
+        var model = new U2Seg<double>(Architecture(), options: new U2SegOptions
+        {
+            NumClasses = Classes,
+            ArchitectureOverride = configuration,
+            Seed = 13,
+        });
+        Assert.Equal(configuration.DenseParameterCount() + configuration.BatchNormStatistics(), model.GetParameterCount());
+
+        var output = model.Predict(Image(6));
+        Assert.Equal(new[] { 1, Classes, Size, Size }, output.Shape.ToArray());
+        AssertTrainingStepMoves(model.Predict, (x, y) => model.Train(x, y));
+    }
+
+    // A U2Seg with the cascade branch: the library's cascade head reads 256-channel FPN levels, the rest is reduced.
+    private static U2Seg<float> TinyPanopticU2Seg() => new(new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
+            inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes),
+        options: new U2SegOptions
+        {
+            NumClasses = Classes,
+            Seed = 13,
+            ArchitectureOverride = new U2SegConfiguration
+            {
+                Backbone = TinyResNet(),
+                FpnDim = 256,
+                SemanticDim = 8,
+                Groups = 4,
+                SemanticClasses = Classes,
+                InstanceClasses = 2,
+            },
+        });
+
+    private static Tensor<float> FloatImage(int seed)
+    {
+        var random = new Random(seed);
+        var x = new Tensor<float>(new[] { 1, 3, Size, Size });
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(random.NextDouble() * 2 - 1);
+        return x;
+    }
+
+    /// <summary>
+    /// A panoptic target <c>[1, Classes + 2, H, W]</c>: two touching objects (instance ids 1 and 2, cluster classes 0
+    /// and 1) on semantic class 0 ("things"), stuff classes 1 (top) and 2 (bottom) elsewhere.
+    /// </summary>
+    private static Tensor<float> PanopticTarget()
+    {
+        var y = new Tensor<float>(new[] { 1, Classes + 2, Size, Size });
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                int id = r >= 8 && r < 24 && c >= 4 && c < 28 ? (c < 16 ? 1 : 2) : 0;
+                y[0, id > 0 ? 0 : r < Size / 2 ? 1 : 2, r, c] = 1;
+                y[0, Classes, r, c] = id;
+                y[0, Classes + 1, r, c] = id == 2 ? 1 : 0;
+            }
+        }
+
+        return y;
+    }
+
+    [Fact]
+    public void U2Seg_ReportsOneThingClassAndTheStuffClusters()
+    {
+        using var model = TinyPanopticU2Seg();
+        Assert.Equal(1, model.NumThingClasses);
+        Assert.Equal(Classes - 1, model.NumStuffClasses);
+    }
+
+    [Fact]
+    public void TargetsFromInstanceIds_SparseIds_GiveOneRowPerInstanceInIdOrder()
+    {
+        // Sized by the largest id, these would need billions of entries.
+        var ids = new Tensor<float>(new float[] { 0, 2000000000, 2000000000, 5, -1, 5 }, new[] { 2, 3 });
+        var classes = new Tensor<float>(new float[] { 0, 1, 1, 0, 1, 0 }, new[] { 2, 3 });
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new[] { 2, 1, 2, 3 }, targets.Masks.Shape.ToArray());
+        Assert.Equal(new float[] { 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0 }, targets.Masks.ToArray());
+
+        classes[0, 0] = 1000000000;
+        Assert.Throws<ArgumentException>(() =>
+            AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2));
+    }
+
+    [Fact]
+    public void U2Seg_CascadeParameters_ChangeThePanopticPrediction()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var image = FloatImage(5);
+        var before = model.SegmentPanoptic(image);
+        // Sharpen every cascade weight: the stage classifiers become confident, so detections pass the 0.5 combine score.
+        var parameters = head.GetParameters();
+        var scaled = new float[parameters.Length];
+        for (int i = 0; i < scaled.Length; i++) scaled[i] = parameters[i] * 40f;
+        head.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<float>(scaled));
+        var after = model.SegmentPanoptic(image);
+        Assert.NotEqual(before.PanopticMap.ToArray(), after.PanopticMap.ToArray());
+        Assert.Contains(after.Segments, segment => segment.IsThing);
+    }
+
+    [Fact]
+    public void U2Seg_PanopticTrainingStep_UpdatesTheCascadeHead()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(
+            new Tensor<float>(PanopticTarget().ToArray().Skip(Classes * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            new Tensor<float>(PanopticTarget().ToArray().Skip((Classes + 1) * Size * Size).Take(Size * Size).ToArray(), new[] { Size, Size }),
+            2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new double[] { 4, 8, 16, 24 }, targets.Boxes[0]);
+        Assert.Equal(new double[] { 16, 8, 28, 24 }, targets.Boxes[1]);
+
+        var before = head.GetParameters().ToArray();
+        var semanticBefore = model.Predict(FloatImage(3)).ToArray();
+        model.Train(FloatImage(3), PanopticTarget());
+        var after = head.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        int moved = before.Zip(after, (a, b) => a != b ? 1 : 0).Sum();
+        Assert.True(moved > before.Length / 10, $"The panoptic step moved {moved} of {before.Length} cascade parameters.");
+        Assert.NotEqual(semanticBefore, model.Predict(FloatImage(3)).ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_PanopticStepWithACallersOptimizer_UpdatesTheCascadeHead()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var optimizer = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(model,
+            new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 });
+        var before = head.GetParameters().ToArray();
+        Assert.True(model.TryTrainStepWithOptimizer(FloatImage(3), PanopticTarget(), optimizer, out var declined), declined);
+        var after = head.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        Assert.NotEqual(before, after);
+    }
+
+    [Fact]
+    public void U2Seg_SegmentPanoptic_RunsInEvaluationModeAndRestoresTheMode()
+    {
+        using var model = TinyPanopticU2Seg();
+        var image = FloatImage(5);
+        model.Predict(image);
+        model.SetTrainingMode(true);
+        // The parameter vector includes BatchNorm's running statistics, which a training-mode forward updates.
+        var before = model.GetParameters().ToArray();
+        var first = model.SegmentPanoptic(image);
+        Assert.Equal(before, model.GetParameters().ToArray());
+        Assert.True(model.IsTrainingMode);
+        model.SetTrainingMode(false);
+        Assert.Equal(first.PanopticMap.ToArray(), model.SegmentPanoptic(image).PanopticMap.ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_SemanticOnlyTarget_LeavesTheCascadeHeadAlone()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var before = head.GetParameters().ToArray();
+        var semantic = new Tensor<float>(PanopticTarget().ToArray().Take(Classes * Size * Size).ToArray(), new[] { 1, Classes, Size, Size });
+        model.Train(FloatImage(3), semantic);
+        Assert.Equal(before, head.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_Combine_SeparatesTouchingSameClassObjectsThroughTheInstanceBranch()
+    {
+        using var model = TinyPanopticU2Seg();
+        int hw = Size * Size;
+        // The semantic head calls the whole 16x24 block "things" (class 0): connected components see one blob.
+        var logits = new Tensor<float>(new[] { 1, Classes, Size, Size });
+        var masks = new int[2 * hw];
+        for (int r = 0; r < Size; r++)
+        {
+            for (int c = 0; c < Size; c++)
+            {
+                bool inBlock = r >= 8 && r < 24 && c >= 4 && c < 28;
+                logits[0, inBlock ? 0 : 1, r, c] = 5f;
+                if (inBlock) masks[(c < 16 ? 0 : 1) * hw + r * Size + c] = 1;
+            }
+        }
+
+        var result = model.CombinePanoptic(logits, new Tensor<int>(masks, new[] { 2, hw }), new[] { 7, 7 },
+            new Tensor<float>(new[] { 0.9f, 0.8f }, new[] { 2 }));
+        var things = result.Segments.Where(segment => segment.IsThing).ToList();
+        Assert.Equal(2, things.Count);
+        Assert.All(things, segment => Assert.Equal(7, segment.ClassId));
+        var instance = result.InstanceMap.ToArray();
+        float left = instance[10 * Size + 15], right = instance[10 * Size + 16];
+        Assert.NotEqual(0f, left);
+        Assert.NotEqual(0f, right);
+        Assert.NotEqual(left, right);
+        // A 32x32 image has no stuff region of 4096 pixels: detectron2 leaves it void.
+        Assert.DoesNotContain(result.Segments, segment => !segment.IsThing);
     }
 
     [Fact]

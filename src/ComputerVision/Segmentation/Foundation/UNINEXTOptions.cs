@@ -12,13 +12,13 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// and retrieval. It achieves SOTA on 20+ benchmarks. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class UNINEXTOptions : PanopticSegmentationOptions
+public class UNINEXTOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public UNINEXTOptions()
     {
         NumClasses = 80;   // COCO
-        NumQueries = 300;
+        NumQueries = 900;   // Yan et al. 2023, Sec. 4.1
         DropRate = 0.1;
         ModelSize = UNINEXTModelSize.R50;
     }
@@ -36,8 +36,11 @@ public class UNINEXTOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ClassNames = other.ClassNames?.ToArray();
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -50,10 +53,32 @@ public class UNINEXTOptions : PanopticSegmentationOptions
     public UNINEXTModelSize ModelSize { get; set; }
 
     /// <summary>
+    /// Gets or sets the names of the classes, one per class (null: "class 0", "class 1", ...). UNINEXT retrieves objects
+    /// by prompts: with a text encoder (the <c>textEncoder</c> constructor) each name is encoded as one prompt embedding,
+    /// fused with the image and scored against every query.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The words the model looks for, such as "person" or "car". Each becomes a prompt the
+    /// model matches against the objects it finds.</para>
+    /// </remarks>
+    public string[]? ClassNames { get; set; }
+
+    /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        if (ClassNames is { } names && names.Length != NumClasses)
+            throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {NumClasses}.", nameof(ClassNames));
+    }
+
+    /// <summary>
+    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
+    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 }
