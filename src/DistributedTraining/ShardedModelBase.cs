@@ -329,10 +329,19 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
         CachedFullParameters = null;
     }
 
+    /// <summary>
+    /// Whether every rank's <see cref="LocalShard"/> is the whole parameter vector. ZeRO-1 and ZeRO-2 shard only the
+    /// optimizer's state and the gradients, so gathering their local vectors would return one copy per rank.
+    /// </summary>
+    private bool ReplicatesParameters
+        => this is ZeRO1Model<T, TInput, TOutput> or ZeRO2Model<T, TInput, TOutput>;
+
     /// <inheritdoc/>
     public virtual Vector<T> GatherFullParameters()
     {
         EnsureShardingInitialized();
+
+        if (ReplicatesParameters) return LocalShard.Clone();
 
         // Use cached version if available
         if (CachedFullParameters != null)
