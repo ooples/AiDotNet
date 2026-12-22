@@ -5,7 +5,7 @@ namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
 /// <summary>
 /// Performs LDL decomposition on a symmetric matrix, factoring it into a lower triangular matrix L
-/// and a diagonal matrix D such that A = LDL^T.
+/// and a diagonal matrix D such that A = LDL^T, with the row exchanges of Bunch and Kaufman.
 /// </summary>
 /// <typeparam name="T">The numeric type used in the matrix (e.g., double, float).</typeparam>
 /// <remarks>
@@ -14,6 +14,11 @@ namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 /// triangular matrix with ones on the diagonal, and D is a diagonal matrix. This decomposition is
 /// particularly useful for symmetric matrices and avoids computing square roots, making it more
 /// numerically stable than Cholesky decomposition in some cases.
+/// </para>
+/// <para>
+/// The factors are those of SciPy's <c>ldl</c>: A = L * BlockDiagonal * L^T, where the rows of L taken in the order of
+/// <see cref="Permutation"/> form a unit lower triangular matrix. An indefinite matrix such as [[0, 1], [1, 0]] needs
+/// 2x2 blocks on the diagonal; a positive definite matrix never does.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> LDL decomposition breaks down a symmetric matrix into simpler parts:
@@ -37,42 +42,48 @@ namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 public class LdlDecomposition<T> : MatrixDecompositionBase<T>
 {
     /// <summary>
-    /// The lower triangular matrix L from the decomposition.
+    /// Gets the factor L of A = L * BlockDiagonal * L^T.
     /// </summary>
     /// <remarks>
-    /// <b>For Beginners:</b> This is a matrix where all elements above the diagonal are zero.
-    /// The diagonal elements are all set to 1.
+    /// Its rows in the order of <see cref="Permutation"/> form a lower triangular matrix with ones on the diagonal. When
+    /// no rows were exchanged, L itself is that triangular matrix.
     /// </remarks>
     public Matrix<T> L { get; private set; }
 
     /// <summary>
-    /// The diagonal matrix D from the decomposition, stored as a vector of the diagonal elements.
+    /// Gets the diagonal of <see cref="BlockDiagonal"/>. It is all of D unless D has 2x2 blocks.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> Instead of storing a full matrix with zeros everywhere except the diagonal,
-    /// we just store the diagonal values in a vector for efficiency.
-    /// </remarks>
     public Vector<T> D { get; private set; }
 
-    private readonly LdlAlgorithmType _algorithm;
+    /// <summary>
+    /// Gets the matrix D of A = L * D * L^T: diagonal, except for 2x2 blocks where an indefinite matrix needs them.
+    /// </summary>
+    public Matrix<T> BlockDiagonal { get; private set; } = new Matrix<T>(0, 0);
+
+    /// <summary>
+    /// Gets the row order that makes L triangular: row i of the triangular matrix is row <c>Permutation[i]</c> of L.
+    /// </summary>
+    public Vector<int> Permutation { get; private set; } = new Vector<int>(0);
+
+    private double[] _lower = Array.Empty<double>();
+    private double[] _diagonal = Array.Empty<double>();
+    private double[] _below = Array.Empty<double>();
 
     /// <summary>
     /// Initializes a new instance of the LDL decomposition for the specified matrix.
     /// </summary>
     /// <param name="matrix">The matrix to decompose.</param>
-    /// <param name="algorithm">The algorithm to use for decomposition (default is Cholesky).</param>
     /// <exception cref="ArgumentException">Thrown when the matrix is not square.</exception>
     /// <remarks>
     /// <b>For Beginners:</b> This constructor takes your original matrix and immediately performs
     /// the decomposition using the specified algorithm.
     /// </remarks>
-    public LdlDecomposition(Matrix<T> matrix, LdlAlgorithmType algorithm = LdlAlgorithmType.Cholesky)
+    public LdlDecomposition(Matrix<T> matrix)
         : base(matrix)
     {
         if (!matrix.IsSquareMatrix())
             throw new ArgumentException("Matrix must be square for LDL decomposition.");
 
-        _algorithm = algorithm;
         int n = A.Rows;
         L = new Matrix<T>(n, n);
         D = new Vector<T>(n);
@@ -84,61 +95,34 @@ public class LdlDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
-        ComputeDecomposition(_algorithm);
-    }
+        RefuseIntegralElements("LDL decomposition");
+        var a = Tensor<T>.FromMatrix(A);
+        ValidateSymmetric(a, "LDL decomposition", "matrix");
+        int n = A.Rows;
+        _lower = n == 0 ? Array.Empty<double>() : ToColumnMajor(a);
+        int[] order;
+        (_diagonal, _below, order) = DenseLdl.FactorPivoted(_lower, n);
 
-
-    /// <summary>
-    /// Performs the actual decomposition computation using the specified algorithm.
-    /// </summary>
-    /// <param name="algorithm">The algorithm to use for decomposition.</param>
-    /// <exception cref="ArgumentException">Thrown when an unsupported algorithm is specified.</exception>
-    private void ComputeDecomposition(LdlAlgorithmType algorithm)
-    {
-        switch (algorithm)
+        var permuted = new double[_lower.Length];
+        var blocks = new double[_lower.Length];
+        for (int j = 0; j < n; j++)
         {
-            case LdlAlgorithmType.Cholesky:
-                DecomposeCholesky();
-                break;
-            case LdlAlgorithmType.Crout:
-                DecomposeCrout();
-                break;
-            default:
-                throw new ArgumentException("Unsupported LDL decomposition algorithm.");
+            for (int i = j; i < n; i++)
+            {
+                permuted[j * n + order[i]] = _lower[j * n + i];
+            }
+
+            blocks[j * n + j] = _diagonal[j];
+            if (j < n - 1)
+            {
+                blocks[j * n + j + 1] = blocks[(j + 1) * n + j] = _below[j];
+            }
         }
-    }
 
-    /// <summary>
-    /// Performs LDL decomposition using the Cholesky-based algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> This method implements a variant of the Cholesky decomposition algorithm
-    /// that produces the LDL factorization. It works by:
-    /// 1. Computing each diagonal element of D
-    /// 2. Setting the diagonal of L to 1
-    /// 3. Computing each below-diagonal element of L
-    /// 
-    /// The algorithm is particularly efficient for symmetric, positive-definite matrices.
-    /// </remarks>
-    private void DecomposeCholesky()
-    {
-        (L, D) = ComputeUnpivotedLdl(A);
-    }
-
-    /// <summary>
-    /// Performs LDL decomposition using the Crout algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> The Crout algorithm is another method for computing the LDL decomposition.
-    /// It follows a similar approach to the Cholesky-based algorithm but may be more numerically
-    /// stable for certain types of matrices.
-    /// 
-    /// This implementation computes the L and D matrices column by column, working from left to right.
-    /// </remarks>
-    private void DecomposeCrout()
-    {
-        // Crout ordering computes the same unpivoted L and D as the Cholesky-style ordering.
-        (L, D) = ComputeUnpivotedLdl(A);
+        L = MatrixFromColumnMajor(permuted, n, n);
+        BlockDiagonal = MatrixFromColumnMajor(blocks, n, n);
+        D = VectorFromDoubles(_diagonal);
+        Permutation = new Vector<int>(order);
     }
 
     /// <summary>
@@ -159,44 +143,29 @@ public class LdlDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        Guard.NotNull(b);
         if (b.Length != A.Rows)
-            throw new ArgumentException("Vector b must have the same length as the number of rows in matrix A.");
-
-        if (b.Length == 0)
         {
-            return new Vector<T>(0);
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} entries; the matrix has {A.Rows} rows.", nameof(b));
         }
 
-        // Forward substitution (L y = b), diagonal scaling (y / D), backward substitution (L^T x = y).
-        return SolveLdlSystem(L, D, Tensor<T>.FromVector(b, new[] { b.Length, 1 }).ToMatrix()).GetColumn(0);
-    }
-
-    /// <summary>
-    /// Calculates the inverse of the original matrix using the LDL decomposition.
-    /// </summary>
-    /// <returns>The inverse of the original matrix A.</returns>
-    /// <remarks>
-    /// <b>For Beginners:</b> The inverse of a matrix A is another matrix A⁻¹ such that when multiplied
-    /// together, they give the identity matrix (A * A⁻¹ = I).
-    ///
-    /// This method computes the inverse by:
-    /// 1. Creating a set of unit vectors (vectors with a single 1 and the rest 0s)
-    /// 2. Solving the system Ax = e_i for each unit vector e_i
-    /// 3. Combining these solutions as columns to form the inverse matrix
-    ///
-    /// Using LDL decomposition for this process is more efficient and numerically stable
-    /// than directly computing the inverse through other methods.
-    /// </remarks>
-    public override Matrix<T> Invert()
-    {
-        int n = A.Rows;
-        if (n == 0)
+        double[] right = ToDoubles(b);
+        var x = new double[right.Length];
+        for (int i = 0; i < x.Length; i++)
         {
-            return new Matrix<T>(0, 0);
+            x[i] = right[Permutation[i]];
         }
 
-        // Solve for every column of the identity at once.
-        return SolveLdlSystem(L, D, Matrix<T>.CreateIdentity(n));
+        DenseLdl.SolveLower(_lower, x.Length, x);
+        DenseLdl.SolveDiagonal(_diagonal, _below, x);
+        DenseLdl.SolveLowerTransposed(_lower, x.Length, x);
+        for (int i = 0; i < x.Length; i++)
+        {
+            right[Permutation[i]] = x[i];
+        }
+
+        return VectorFromDoubles(right);
     }
 
     /// <summary>

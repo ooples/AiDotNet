@@ -102,13 +102,13 @@ public class SchurDecompositionIntegrationTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
-    public void SchurDecomposition_QR_Reconstruction(int size)
+    public void SchurDecomposition_Reconstruction(int size)
     {
         // Arrange
         var A = CreateTestMatrix(size);
 
         // Act
-        var schur = new SchurDecomposition<double>(A, SchurAlgorithmType.QR);
+        var schur = new SchurDecomposition<double>(A);
 
         // Assert - Verify A = U*S*U^T
         var reconstructed = schur.UnitaryMatrix
@@ -118,27 +118,6 @@ public class SchurDecompositionIntegrationTests
 
         Assert.True(maxDiff < LooseTolerance,
             $"A should equal U*S*U^T. Max difference: {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void SchurDecomposition_Francis_Reconstruction(int size)
-    {
-        // Arrange
-        var A = CreateTestMatrix(size, seed: 123);
-
-        // Act
-        var schur = new SchurDecomposition<double>(A, SchurAlgorithmType.Francis);
-
-        // Assert
-        var reconstructed = schur.UnitaryMatrix
-            .Multiply(schur.SchurMatrix)
-            .Multiply(schur.UnitaryMatrix.Transpose());
-        double maxDiff = MaxAbsDiff(A, reconstructed);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"Francis: A should equal U*S*U^T. Max difference: {maxDiff}");
     }
 
     #endregion
@@ -258,17 +237,14 @@ public class SchurDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(SchurAlgorithmType.QR)]
-    [InlineData(SchurAlgorithmType.Francis)]
-    [InlineData(SchurAlgorithmType.Implicit)]
-    public void SchurDecomposition_AllAlgorithms_ProduceValidDecomposition(SchurAlgorithmType algorithm)
+    [Fact]
+    public void SchurDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateTestMatrix(4, seed: 42);
 
         // Act
-        var schur = new SchurDecomposition<double>(A, algorithm);
+        var schur = new SchurDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, schur.SchurMatrix.Rows);
@@ -282,9 +258,9 @@ public class SchurDecompositionIntegrationTests
             for (int j = 0; j < 4; j++)
             {
                 Assert.False(double.IsNaN(schur.SchurMatrix[i, j]),
-                    $"Algorithm {algorithm}: SchurMatrix has NaN at [{i},{j}]");
+                    $"SchurMatrix has NaN at [{i},{j}]");
                 Assert.False(double.IsNaN(schur.UnitaryMatrix[i, j]),
-                    $"Algorithm {algorithm}: UnitaryMatrix has NaN at [{i},{j}]");
+                    $"UnitaryMatrix has NaN at [{i},{j}]");
             }
         }
     }

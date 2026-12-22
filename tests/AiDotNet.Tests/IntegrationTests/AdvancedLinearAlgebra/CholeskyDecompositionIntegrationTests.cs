@@ -159,33 +159,26 @@ public class CholeskyDecompositionIntegrationTests
         }
     }
 
-    [Theory]
-    [InlineData(CholeskyAlgorithmType.Crout)]
-    [InlineData(CholeskyAlgorithmType.Banachiewicz)]
-    [InlineData(CholeskyAlgorithmType.LDL)]
-    [InlineData(CholeskyAlgorithmType.BlockCholesky)]
-    public void CholeskyDecomposition_AllAlgorithms_ProduceValidDecomposition(CholeskyAlgorithmType algorithm)
+    [Fact]
+    public void CholeskyDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateSpdMatrix(5, seed: 123);
 
         // Act
-        var chol = new CholeskyDecomposition<double>(A, algorithm);
+        var chol = new CholeskyDecomposition<double>(A);
 
         // Assert
         var LLt = chol.L.Multiply(chol.L.Transpose());
         double maxDiff = MaxAbsDiff(A, LLt);
 
         Assert.True(maxDiff < LooseTolerance,
-            $"Algorithm {algorithm}: Max difference = {maxDiff}");
+            $"Max difference = {maxDiff}");
     }
 
     #endregion
 
     #region Linear System Solving Tests
-
-
-
 
     #endregion
 

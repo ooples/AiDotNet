@@ -195,7 +195,7 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task LQ_Transpose_Equals_QR_Of_Transpose()
+    public async Task LQ_Transpose_Equals_Of_Transpose()
     {
         // LQ(A) is related to QR(A^T): if A = LQ, then A^T = Q^T * L^T = QR
         var A = CreateSPD3x3();
@@ -217,10 +217,6 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     #endregion
 
     #region Cramer Decomposition (Solve via determinants)
-
-
-
-
 
     [Fact(Timeout = 120000)]
     public async Task Cramer_Invert_TimesA_Equals_Identity()
@@ -256,7 +252,6 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     #endregion
 
     #region Cross-Decomposition Solve Consistency
-
 
     [Fact(Timeout = 120000)]
     public async Task AllInverters_ConsistentResults_3x3()
@@ -305,16 +300,15 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
             }
     }
 
-
     #endregion
 
     #region Hessenberg Algorithm Variants
 
     [Fact(Timeout = 120000)]
-    public async Task Hessenberg_Givens_Factorization()
+    public async Task Hessenberg_Factorization()
     {
         var A = Create3x3();
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.Givens);
+        var hess = new HessenbergDecomposition<double>(A);
 
         var QHQt = hess.OrthogonalMatrix.Multiply(hess.HessenbergMatrix).Multiply(hess.OrthogonalMatrix.Transpose());
         for (int i = 0; i < 3; i++)
@@ -323,10 +317,10 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Hessenberg_Givens_H_IsUpperHessenberg()
+    public async Task Hessenberg_H_IsUpperHessenberg()
     {
         var A = CreateSPD3x3();
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.Givens);
+        var hess = new HessenbergDecomposition<double>(A);
 
         for (int i = 2; i < hess.HessenbergMatrix.Rows; i++)
             for (int j = 0; j < i - 1; j++)
@@ -334,41 +328,19 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Hessenberg_Lanczos_Factorization()
-    {
-        var A = Create3x3();
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.Lanczos);
-
-        var QHQt = hess.OrthogonalMatrix.Multiply(hess.HessenbergMatrix).Multiply(hess.OrthogonalMatrix.Transpose());
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                Assert.Equal(A[i, j], QHQt[i, j], LooseTolerance);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Hessenberg_AllAlgorithms_PreserveTrace()
+    public async Task Hessenberg_PreserveTrace()
     {
         // Hessenberg reduction preserves trace (similar matrices have same trace)
         var A = CreateSPD3x3();
         double traceA = 0;
         for (int i = 0; i < A.Rows; i++) traceA += A[i, i];
 
-        var algorithms = new[]
-        {
-            HessenbergAlgorithmType.Householder,
-            HessenbergAlgorithmType.Givens,
-            HessenbergAlgorithmType.Lanczos,
-        };
+        var hess = new HessenbergDecomposition<double>(A);
+        double traceH = 0;
+        for (int i = 0; i < hess.HessenbergMatrix.Rows; i++)
+            traceH += hess.HessenbergMatrix[i, i];
 
-        foreach (var algo in algorithms)
-        {
-            var hess = new HessenbergDecomposition<double>(A, algo);
-            double traceH = 0;
-            for (int i = 0; i < hess.HessenbergMatrix.Rows; i++)
-                traceH += hess.HessenbergMatrix[i, i];
-
-            Assert.Equal(traceA, traceH, LooseTolerance);
-        }
+        Assert.Equal(traceA, traceH, LooseTolerance);
     }
 
     #endregion
@@ -376,10 +348,10 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     #region Schur Algorithm Variants
 
     [Fact(Timeout = 120000)]
-    public async Task Schur_QR_Algorithm_Factorization()
+    public async Task Schur_Factorization()
     {
         var A = Create3x3();
-        var schur = new SchurDecomposition<double>(A, SchurAlgorithmType.QR);
+        var schur = new SchurDecomposition<double>(A);
 
         var QSQt = schur.UnitaryMatrix.Multiply(schur.SchurMatrix).Multiply(schur.UnitaryMatrix.Transpose());
         for (int i = 0; i < 3; i++)
@@ -388,10 +360,10 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Schur_QR_DiagonalContainsEigenvalues()
+    public async Task Schur_DiagonalContainsEigenvalues()
     {
         var A = Create3x3();
-        var schur = new SchurDecomposition<double>(A, SchurAlgorithmType.QR);
+        var schur = new SchurDecomposition<double>(A);
         var eigen = new EigenDecomposition<double>(A);
 
         var schurDiag = new double[3];
@@ -407,27 +379,18 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Schur_AllAlgorithms_PreserveTrace()
+    public async Task Schur_PreserveTrace()
     {
         var A = Create3x3();
         double traceA = 0;
         for (int i = 0; i < A.Rows; i++) traceA += A[i, i];
 
-        var algorithms = new[]
-        {
-            SchurAlgorithmType.Francis,
-            SchurAlgorithmType.QR,
-        };
+        var schur = new SchurDecomposition<double>(A);
+        double traceS = 0;
+        for (int i = 0; i < schur.SchurMatrix.Rows; i++)
+            traceS += schur.SchurMatrix[i, i];
 
-        foreach (var algo in algorithms)
-        {
-            var schur = new SchurDecomposition<double>(A, algo);
-            double traceS = 0;
-            for (int i = 0; i < schur.SchurMatrix.Rows; i++)
-                traceS += schur.SchurMatrix[i, i];
-
-            Assert.Equal(traceA, traceS, LooseTolerance);
-        }
+        Assert.Equal(traceA, traceS, LooseTolerance);
     }
 
     #endregion
@@ -435,10 +398,10 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     #region Tridiagonal Algorithm Variants
 
     [Fact(Timeout = 120000)]
-    public async Task Tridiagonal_Givens_Factorization()
+    public async Task Tridiagonal_Factorization()
     {
         var A = CreateSPD3x3();
-        var tri = new TridiagonalDecomposition<double>(A, TridiagonalAlgorithmType.Givens);
+        var tri = new TridiagonalDecomposition<double>(A);
 
         var QTQt = tri.QMatrix.Multiply(tri.TMatrix).Multiply(tri.QMatrix.Transpose());
         for (int i = 0; i < 3; i++)
@@ -447,40 +410,18 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Tridiagonal_Lanczos_Factorization()
-    {
-        var A = CreateSPD3x3();
-        var tri = new TridiagonalDecomposition<double>(A, TridiagonalAlgorithmType.Lanczos);
-
-        var QTQt = tri.QMatrix.Multiply(tri.TMatrix).Multiply(tri.QMatrix.Transpose());
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                Assert.Equal(A[i, j], QTQt[i, j], LooseTolerance);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Tridiagonal_AllAlgorithms_PreserveTrace()
+    public async Task Tridiagonal_PreserveTrace()
     {
         var A = CreateSPD3x3();
         double traceA = 0;
         for (int i = 0; i < A.Rows; i++) traceA += A[i, i];
 
-        var algorithms = new[]
-        {
-            TridiagonalAlgorithmType.Householder,
-            TridiagonalAlgorithmType.Givens,
-            TridiagonalAlgorithmType.Lanczos,
-        };
+        var tri = new TridiagonalDecomposition<double>(A);
+        double traceT = 0;
+        for (int i = 0; i < tri.TMatrix.Rows; i++)
+            traceT += tri.TMatrix[i, i];
 
-        foreach (var algo in algorithms)
-        {
-            var tri = new TridiagonalDecomposition<double>(A, algo);
-            double traceT = 0;
-            for (int i = 0; i < tri.TMatrix.Rows; i++)
-                traceT += tri.TMatrix[i, i];
-
-            Assert.Equal(traceA, traceT, LooseTolerance);
-        }
+        Assert.Equal(traceA, traceT, LooseTolerance);
     }
 
     [Fact(Timeout = 120000)]
@@ -501,7 +442,7 @@ public class MatrixDecompositionExtendedDeepMathIntegrationTests
     #region GramSchmidt Algorithm Variants
 
     [Fact(Timeout = 120000)]
-    public async Task GramSchmidt_Modified_A_Equals_QR()
+    public async Task GramSchmidt_Modified_A_Equals()
     {
         var A = Create3x3();
         var gs = new GramSchmidtDecomposition<double>(A, GramSchmidtAlgorithmType.Modified);

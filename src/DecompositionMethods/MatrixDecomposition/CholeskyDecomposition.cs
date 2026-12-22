@@ -45,13 +45,10 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public Matrix<T> L { get; private set; } = new Matrix<T>(0, 0);
 
-    private readonly CholeskyAlgorithmType _algorithm;
-
     /// <summary>
     /// Initializes a new instance of the Cholesky decomposition for the specified matrix.
     /// </summary>
     /// <param name="matrix">The symmetric positive definite matrix to decompose.</param>
-    /// <param name="algorithm">The specific Cholesky algorithm to use (default is Crout).</param>
     /// <exception cref="ArgumentException">
     /// Thrown when the matrix is not square, not symmetric, or not positive definite.
     /// </exception>
@@ -63,14 +60,12 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This constructor checks that your matrix meets the requirements
-    /// (symmetric and positive definite) and then breaks it down using the selected algorithm.
-    /// Different algorithms may have different performance characteristics depending on your matrix.
+    /// (symmetric and positive definite) and then breaks it down.
     /// </para>
     /// </remarks>
-    public CholeskyDecomposition(Matrix<T> matrix, CholeskyAlgorithmType algorithm = CholeskyAlgorithmType.Crout)
+    public CholeskyDecomposition(Matrix<T> matrix)
         : base(matrix)
     {
-        _algorithm = algorithm;
 
         Decompose();
     }
@@ -80,7 +75,7 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
-        L = ComputeDecomposition(A, _algorithm);
+        L = ComputeCholeskyFactor(Symmetrize(A));
     }
 
     /// <summary>
@@ -107,31 +102,6 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     /// <summary>
-    /// Selects and applies the appropriate Cholesky decomposition algorithm.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose.</param>
-    /// <param name="algorithm">The algorithm type to use.</param>
-    /// <returns>The lower triangular matrix L from the decomposition.</returns>
-    /// <exception cref="ArgumentException">Thrown when an unsupported algorithm is specified.</exception>
-    private Matrix<T> ComputeDecomposition(Matrix<T> matrix, CholeskyAlgorithmType algorithm)
-    {
-        // Validate matrix is symmetric (required for all Cholesky algorithms)
-        matrix = Symmetrize(matrix);
-
-        // Crout (column order), Banachiewicz (row order), LDL' (square roots last) and the blocked
-        // variant all produce the same unique lower factor of an SPD matrix; the engine's Cholesky
-        // kernel computes it in one whole-matrix call on every backend.
-        return algorithm switch
-        {
-            CholeskyAlgorithmType.Crout
-                or CholeskyAlgorithmType.Banachiewicz
-                or CholeskyAlgorithmType.LDL
-                or CholeskyAlgorithmType.BlockCholesky => ComputeCholeskyFactor(matrix),
-            _ => throw new ArgumentException("Unsupported Cholesky decomposition algorithm.")
-        };
-    }
-
-    /// <summary>
     /// Checks that the matrix is symmetric and returns the average of it and its transpose.
     /// </summary>
     /// <param name="matrix">The matrix to check; it is not changed.</param>
@@ -151,10 +121,7 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
         var values = Tensor<T>.FromMatrix(matrix);
         var transposed = Engine.TensorTranspose(values);
         T diagScale = Engine.TensorMaxValue(Engine.TensorAbs(Engine.TensorDiagonal(values)));
-        T relativeTolerance = MathHelper.Max(
-            NumOps.Multiply(diagScale, NumOps.FromDouble(1e-6)),
-            NumOps.FromDouble(1e-10));
-        T threshold = NumOps.Multiply(relativeTolerance, NumOps.FromDouble(1000));
+        T threshold = NumOps.Multiply(diagScale, NumOps.FromDouble(1e-3));
 
         var asymmetry = Engine.TensorAbs(Engine.TensorSubtract(values, transposed));
         if (NumOps.GreaterThan(Engine.TensorMaxValue(asymmetry), threshold))

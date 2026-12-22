@@ -40,21 +40,16 @@ public class TakagiDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public Matrix<Complex<T>> UnitaryMatrix { get; private set; } = new Matrix<Complex<T>>(0, 0);
 
-    private readonly TakagiAlgorithmType _algorithm;
-
     /// <summary>
     /// Initializes a new instance of the TakagiDecomposition class.
     /// </summary>
     /// <param name="matrix">The matrix to decompose</param>
-    /// <param name="algorithm">The algorithm to use for decomposition</param>
     /// <remarks>
-    /// <b>For Beginners:</b> This constructor takes your input matrix and breaks it down using the specified algorithm.
-    /// Different algorithms have different trade-offs in terms of speed and accuracy.
+    /// <b>For Beginners:</b> This constructor takes your input matrix and breaks it down.
     /// </remarks>
-    public TakagiDecomposition(Matrix<T> matrix, TakagiAlgorithmType algorithm = TakagiAlgorithmType.Jacobi)
+    public TakagiDecomposition(Matrix<T> matrix)
         : base(matrix)
     {
-        _algorithm = algorithm;
 
         Decompose();
     }
@@ -64,57 +59,23 @@ public class TakagiDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
-        (SigmaMatrix, UnitaryMatrix) = ComputeDecomposition(A, _algorithm);
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using the specified algorithm.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <param name="algorithm">The algorithm to use</param>
-    /// <returns>A tuple containing the singular values matrix and unitary matrix</returns>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeDecomposition(Matrix<T> matrix, TakagiAlgorithmType algorithm)
-    {
-        return algorithm switch
+        // For a real symmetric A = V diag(w) V^T, the Takagi factorization A = U S U^T has S = |w| and
+        // u_j = v_j for w_j >= 0, u_j = i v_j for w_j < 0, because (i v)(i v)^T = -v v^T.
+        RefuseIntegralElements("Takagi decomposition");
+        ValidateMatrix(A, requireSquare: true);
+        if (A.Rows == 0)
         {
-            TakagiAlgorithmType.Jacobi => ComputeTakagiJacobi(matrix),
-            TakagiAlgorithmType.QR => ComputeTakagiQR(matrix),
-            TakagiAlgorithmType.EigenDecomposition => ComputeTakagiEigenDecomposition(matrix),
-            TakagiAlgorithmType.PowerIteration => ComputeTakagiPowerIteration(matrix),
-            TakagiAlgorithmType.LanczosIteration => ComputeTakagiLanczosIteration(matrix),
-            _ => throw new ArgumentException("Unsupported Takagi decomposition algorithm.")
-        };
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using the Jacobi algorithm.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <returns>A tuple containing the singular values matrix and unitary matrix</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Jacobi algorithm works by gradually eliminating off-diagonal elements
-    /// through a series of rotations. It's like solving a Rubik's cube by focusing on one piece at a time
-    /// until the entire puzzle is solved.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeTakagiJacobi(Matrix<T> matrix)
-    {
-        // For a real symmetric A = V diag(λ) V^T, the Takagi factorization A = U Σ U^T has
-        // Σ = |λ| and u_j = v_j for λ_j >= 0, u_j = i·v_j for λ_j < 0 (since (i v)(i v)^T = -v v^T).
-        // Jacobi rotations require symmetric input; the tolerance is scaled by the max-abs entry
-        // (floored at 1) and is type-aware (float 1e-4, double 1e-10).
-        int n = matrix.Rows;
-        if (n == 0)
-        {
-            return (new Matrix<T>(0, 0), new Matrix<Complex<T>>(0, 0));
+            SigmaMatrix = new Matrix<T>(0, 0);
+            UnitaryMatrix = new Matrix<Complex<T>>(0, 0);
+            return;
         }
 
-        var a = Tensor<T>.FromMatrix(matrix);
-        ValidateSymmetric(a, "Takagi Jacobi decomposition", nameof(matrix));
-
+        var a = Tensor<T>.FromMatrix(A);
+        ValidateSymmetric(a, "Takagi decomposition", "matrix");
         var (values, vectors) = LinalgDispatch<T>.Eigh(a);
-        return TakagiFromEigen(values, vectors);
+        var (_, order) = Engine.TensorSort(Engine.TensorAbs(values), 0, descending: true);
+        (SigmaMatrix, UnitaryMatrix) = TakagiFromEigen(
+            Engine.TensorIndexSelect(values, order, 0), Engine.TensorIndexSelect(vectors, order, 1));
     }
 
     /// <summary>
@@ -135,22 +96,6 @@ public class TakagiDecomposition<T> : MatrixDecompositionBase<T>
         return (sigma, ComplexFromParts(realPart.ToMatrix(), imaginaryPart.ToMatrix()));
     }
 
-    /// <summary>
-    /// Validates that <paramref name="matrix"/> is symmetric, runs the selected eigensolver and builds
-    /// the Takagi factors from its eigenpairs (dominant first for the QR and power options).
-    /// </summary>
-    private (Matrix<T> S, Matrix<Complex<T>> U) TakagiFromEigenSolver(Matrix<T> matrix, EigenAlgorithmType eigenAlgorithm, string algorithmName)
-    {
-        if (matrix.Rows == 0)
-        {
-            return (new Matrix<T>(0, 0), new Matrix<Complex<T>>(0, 0));
-        }
-
-        ValidateSymmetric(Tensor<T>.FromMatrix(matrix), algorithmName, nameof(matrix));
-        var eigen = new EigenDecomposition<T>(matrix, eigenAlgorithm);
-        return TakagiFromEigen(Tensor<T>.FromVector(eigen.EigenValues), Tensor<T>.FromMatrix(eigen.EigenVectors));
-    }
-
     /// <summary>Builds re + i·im as a complex matrix with whole-matrix operations.</summary>
     private static Matrix<Complex<T>> ComplexFromParts(Matrix<T> real, Matrix<T> imaginary)
     {
@@ -166,82 +111,6 @@ public class TakagiDecomposition<T> : MatrixDecompositionBase<T>
         // Re(-i·(x + iy)) = y
         var negativeImaginaryUnit = new Complex<T>(numOps.Zero, numOps.Negate(numOps.One));
         return (matrix.ToRealMatrix(), matrix.Multiply(negativeImaginaryUnit).ToRealMatrix());
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using the QR algorithm.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <returns>A tuple containing the diagonal matrix S and unitary matrix U</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The QR algorithm is an iterative method that gradually transforms the matrix
-    /// into a simpler form. Each iteration brings the matrix closer to a diagonal form,
-    /// making it easier to extract the important values.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeTakagiQR(Matrix<T> matrix)
-    {
-        // The QR iteration delivers the eigenpairs of the symmetric A dominant first; the Takagi
-        // factors are Σ = |λ| and U = V with i·v_j for negative λ_j.
-        return TakagiFromEigenSolver(matrix, EigenAlgorithmType.QR, "Takagi QR decomposition");
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using eigendecomposition.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <returns>A tuple containing the diagonal matrix S and unitary matrix U</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Eigendecomposition breaks down a matrix using its eigenvalues and eigenvectors.
-    /// Eigenvalues represent how much the matrix stretches or shrinks in certain directions,
-    /// while eigenvectors represent those directions.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeTakagiEigenDecomposition(Matrix<T> matrix)
-    {
-        // Σ = |λ|; eigenvectors of negative eigenvalues are multiplied by i so that U Σ U^T = A.
-        return TakagiFromEigenSolver(matrix, EigenAlgorithmType.QR, "Takagi eigendecomposition");
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using the power iteration method.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <returns>A tuple containing the diagonal matrix S and unitary matrix U</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Power iteration is a simple algorithm that finds the most important direction
-    /// (eigenvector) in your data. It works by repeatedly multiplying a vector by the matrix,
-    /// which gradually aligns the vector with the dominant eigenvector.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeTakagiPowerIteration(Matrix<T> matrix)
-    {
-        // Power iteration with deflation yields the eigenpairs dominant first; Σ = |λ|.
-        return TakagiFromEigenSolver(matrix, EigenAlgorithmType.PowerIteration, "Takagi power iteration");
-    }
-
-    /// <summary>
-    /// Computes the Takagi decomposition using the Lanczos iteration method.
-    /// </summary>
-    /// <param name="matrix">The matrix to decompose</param>
-    /// <returns>A tuple containing the diagonal matrix S and unitary matrix U</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Lanczos algorithm is a technique that transforms a large matrix into a smaller,
-    /// simpler form (called tridiagonal) that's easier to work with. Think of it like summarizing a long
-    /// book into key points while preserving the most important information. This makes calculations much
-    /// faster while still giving accurate results.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> S, Matrix<Complex<T>> U) ComputeTakagiLanczosIteration(Matrix<T> matrix)
-    {
-        // A full n-step Lanczos tridiagonalization followed by the eigen-decomposition of the
-        // tridiagonal matrix gives the eigenpairs of A (Ritz pairs of the full Krylov space),
-        // dominant first; Σ = |λ|.
-        return TakagiFromEigenSolver(matrix, EigenAlgorithmType.QR, "Takagi Lanczos iteration");
     }
 
     /// <summary>
@@ -285,22 +154,29 @@ public class TakagiDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> bVector)
     {
+        Guard.NotNull(bVector);
         int n = bVector.Length;
+        if (n != A.Rows)
+        {
+            throw new ArgumentException(
+                $"The right-hand side has {n} entries; the matrix has {A.Rows} rows.", nameof(bVector));
+        }
+
         if (n == 0)
         {
             return new Vector<T>(0);
         }
 
         // x = Re( conj(U) Σ^+ U^H b ) with U = R + iI and real b:
-        // U^H b = R^T b - i I^T b; Σ^+ zeroes |σ| < 1e-10; Re(conj(U) z) = R z_re + I z_im.
+        // U^H b = R^T b - i I^T b; Σ^+ zeroes the σ at or below n * epsilon * σ_max; Re(conj(U) z) = R z_re + I z_im.
         var (real, imaginary) = SplitComplex(UnitaryMatrix);
         var r = Tensor<T>.FromMatrix(real);
         var im = Tensor<T>.FromMatrix(imaginary);
         var b = Tensor<T>.FromVector(bVector, new[] { n, 1 });
 
         var sigma = Engine.TensorDiagonal(Tensor<T>.FromMatrix(SigmaMatrix));
-        var kept = Engine.TensorSubtract(Engine.TensorOnesLike(sigma),
-            Engine.TensorLessThan(Engine.TensorAbs(sigma), NumOps.FromDouble(1e-10)));
+        var kept = Engine.TensorGreaterThan(
+            sigma, NumOps.Multiply(NumOps.FromDouble(n * TypeEpsilon), Engine.TensorMaxValue(sigma)));
         var safeSigma = Engine.TensorWhere(kept, sigma, Engine.TensorOnesLike(sigma));
         var weights = Engine.TensorMultiply(kept, Engine.TensorReciprocal(safeSigma)).Reshape(new[] { n, 1 });
 

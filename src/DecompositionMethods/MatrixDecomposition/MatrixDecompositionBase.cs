@@ -243,159 +243,6 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
     }
 
     /// <summary>
-    /// Unpivoted symmetric factorization A = L D L^T (L unit lower triangular, D diagonal) computed
-    /// with right-looking whole-block engine updates: for each pivot j, the column below the pivot
-    /// is scaled by 1 / D[j] and the trailing block receives the rank-1 update l c^T.
-    /// </summary>
-    /// <param name="matrix">The symmetric matrix to factor (only read, never modified).</param>
-    /// <returns>The unit lower triangular factor L and the diagonal D.</returns>
-    /// <remarks>
-    /// This is the same elimination as the left-looking dot-product form
-    /// (L[i,j] = (A[i,j] - sum_k L[i,k] L[j,k] D[k]) / D[j]); it works for indefinite matrices with
-    /// non-zero leading minors and, like that form, divides by a zero pivot rather than throwing.
-    /// </remarks>
-    private protected (Matrix<T> L, Vector<T> D) ComputeUnpivotedLdl(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        if (n == 0)
-        {
-            return (new Matrix<T>(0, 0), new Vector<T>(0));
-        }
-
-        var work = Tensor<T>.FromMatrix(matrix.Clone());
-        var lower = Engine.TensorEye<T>(n);
-        var diagonal = new Tensor<T>(new[] { n });
-
-        for (int j = 0; j < n; j++)
-        {
-            var pivot = Engine.TensorSlice(work, new[] { j, j }, new[] { 1, 1 });
-            diagonal = Engine.TensorSetSlice(diagonal, pivot.Reshape(new[] { 1 }), new[] { j });
-
-            int rest = n - j - 1;
-            if (rest == 0)
-            {
-                break;
-            }
-
-            T inversePivot = Engine.TensorSum(Engine.TensorReciprocal(pivot));
-            var column = Engine.TensorSlice(work, new[] { j + 1, j }, new[] { rest, 1 });
-            var multipliers = Engine.TensorMultiplyScalar(column, inversePivot);
-            lower = Engine.TensorSetSlice(lower, multipliers, new[] { j + 1, j });
-
-            var trailing = Engine.TensorSlice(work, new[] { j + 1, j + 1 }, new[] { rest, rest });
-            trailing = Engine.TensorSubtract(trailing, Engine.TensorMatMul(multipliers, Engine.TensorTranspose(column)));
-            work = Engine.TensorSetSlice(work, trailing, new[] { j + 1, j + 1 });
-        }
-
-        return (lower.ToMatrix(), diagonal.ToVector());
-    }
-
-    /// <summary>
-    /// Solves (L D L^T) x = b with two unit-triangular engine solves and one diagonal scaling.
-    /// </summary>
-    private protected static Matrix<T> SolveLdlSystem(Matrix<T> unitLower, Vector<T> diagonal, Matrix<T> rhs)
-    {
-        var engine = AiDotNetEngine.Current;
-        var l = Tensor<T>.FromMatrix(unitLower);
-        var y = LinalgDispatch<T>.SolveTriangular(l, Tensor<T>.FromMatrix(rhs), upper: false, unitDiagonal: true);
-        var d = engine.TensorBroadcastTo(
-            Tensor<T>.FromVector(diagonal, new[] { diagonal.Length, 1 }),
-            new[] { rhs.Rows, rhs.Columns });
-        y = engine.TensorMultiply(y, engine.TensorReciprocal(d));
-        return LinalgDispatch<T>.SolveTriangular(engine.TensorTranspose(l), y, upper: true, unitDiagonal: true).ToMatrix();
-    }
-
-    /// <summary>
-    /// Orthogonal similarity reduction H = Q^T A Q by Householder reflectors applied to the columns
-    /// below the subdiagonal (upper Hessenberg form; tridiagonal for symmetric A), with Q e1 = e1.
-    /// </summary>
-    /// <param name="matrix">The square matrix to reduce (not modified).</param>
-    /// <returns>H (entries below the subdiagonal are rounding residue) and the orthogonal Q.</returns>
-    /// <remarks>
-    /// Step k reflects x = H[k+1:, k] onto alpha e1 with alpha = -sign(x0) ‖x‖ (sign(0) = +1),
-    /// using u = (x - alpha e1) / ‖x - alpha e1‖; steps whose ‖x‖ or ‖u‖ is below 1e-14 are
-    /// skipped. Each reflection is applied as two rank-1 whole-matrix engine updates.
-    /// </remarks>
-    private protected (Matrix<T> H, Matrix<T> Q) ReduceByHouseholderSimilarity(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        var h = Tensor<T>.FromMatrix(matrix.Clone());
-        var q = Engine.TensorEye<T>(n);
-        T tiny = NumOps.FromDouble(1e-14);
-        T two = NumOps.FromDouble(2);
-        T zero = NumOps.Zero;
-
-        for (int k = 0; k < n - 2; k++)
-        {
-            int length = n - k - 1;
-            var x = Engine.TensorSlice(h, new[] { k + 1, k }, new[] { length, 1 });
-            var xNorm = Engine.TensorNorm(x).Reshape(new[] { 1, 1 });
-            if (AnyBelow(xNorm, tiny))
-            {
-                continue;
-            }
-
-            // u0 = x0 - alpha = x0 + sign(x0) ‖x‖, sign(x0) = -1 for x0 < 0 and +1 otherwise.
-            var x0 = Engine.TensorSlice(x, new[] { 0, 0 }, new[] { 1, 1 });
-            var negative = Engine.TensorLessThan(x0, zero);
-            var sign = Engine.TensorSubtract(Engine.TensorOnesLike(negative), Engine.TensorMultiplyScalar(negative, two));
-            var u = Engine.TensorSetSlice(x, Engine.TensorAdd(x0, Engine.TensorMultiply(sign, xNorm)), new[] { 0, 0 });
-
-            var uNorm = Engine.TensorNorm(u).Reshape(new[] { 1, 1 });
-            if (AnyBelow(uNorm, tiny))
-            {
-                continue;
-            }
-
-            u = Engine.TensorMultiplyScalar(u, Engine.TensorSum(Engine.TensorReciprocal(uNorm)));
-            var v = Engine.TensorSetSlice(new Tensor<T>(new[] { n, 1 }), u, new[] { k + 1, 0 });
-            var vT = Engine.TensorTranspose(v);
-
-            // H <- P H P and Q <- Q P with P = I - 2 v v^T.
-            h = Engine.TensorSubtract(h, Engine.TensorMultiplyScalar(Engine.TensorMatMul(v, Engine.TensorMatMul(vT, h)), two));
-            h = Engine.TensorSubtract(h, Engine.TensorMultiplyScalar(Engine.TensorMatMul(Engine.TensorMatMul(h, v), vT), two));
-            q = Engine.TensorSubtract(q, Engine.TensorMultiplyScalar(Engine.TensorMatMul(Engine.TensorMatMul(q, v), vT), two));
-        }
-
-        return (h.ToMatrix(), q.ToMatrix());
-    }
-
-    /// <summary>
-    /// Rescales a reduction H = Q^T A Q by D = diag(±1) so that every subdiagonal entry
-    /// H[k+1,k] is non-negative (H' = D H D, Q' = Q D).
-    /// </summary>
-    /// <remarks>
-    /// Rotation-based (Givens) and Lanczos reductions produce non-negative subdiagonals
-    /// (r = sqrt(a^2 + b^2), beta = ‖w‖); by the implicit-Q theorem an unreduced reduction with
-    /// Q e1 = e1 is unique up to exactly this sign scaling. d_0 = 1 and d_(k+1) = d_k sign(H[k+1,k])
-    /// (sign(0) = +1), computed with an engine cumulative product.
-    /// </remarks>
-    private protected (Matrix<T> H, Matrix<T> Q) NormalizeSubdiagonalSigns(Matrix<T> hMatrix, Matrix<T> qMatrix)
-    {
-        int n = hMatrix.Rows;
-        if (n < 2)
-        {
-            return (hMatrix, qMatrix);
-        }
-
-        var h = Tensor<T>.FromMatrix(hMatrix);
-        var subdiagonal = Engine.TensorDiagonal(Engine.TensorSlice(h, new[] { 1, 0 }, new[] { n - 1, n - 1 }));
-        var signs = Engine.TensorSign(subdiagonal);
-        signs = Engine.TensorAdd(signs, Engine.TensorSubtract(Engine.TensorOnesLike(signs), Engine.TensorAbs(signs)));
-        var d = Engine.Concat(
-            new[] { Engine.TensorOnesLike(new Tensor<T>(new[] { 1 })), Engine.TensorCumProd(signs, 0) },
-            0);
-        // D H D and Q D are row/column sign scalings: O(n^2) broadcast products, not dense matmuls.
-        var shape = new[] { n, n };
-        var rowScale = Engine.TensorBroadcastTo(d.Reshape(new[] { n, 1 }), shape);
-        var columnScale = Engine.TensorBroadcastTo(d.Reshape(new[] { 1, n }), shape);
-
-        var scaledH = Engine.TensorMultiply(Engine.TensorMultiply(h, rowScale), columnScale);
-        var scaledQ = Engine.TensorMultiply(Tensor<T>.FromMatrix(qMatrix), columnScale);
-        return (scaledH.ToMatrix(), scaledQ.ToMatrix());
-    }
-
-    /// <summary>
     /// Solves a triangular system <c>T x = rhs</c> with one whole-matrix engine triangular solve.
     /// </summary>
     /// <param name="triangular">The square triangular coefficient matrix.</param>
@@ -450,14 +297,13 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
     }
 
     /// <summary>
-    /// Type-aware symmetry tolerance scaled by max(1, largest |A[i,j]|): float 1e-4, otherwise 1e-10.
+    /// Type-aware symmetry tolerance scaled by the largest |A[i,j]|: float 1e-4, otherwise 1e-10.
     /// </summary>
     private protected T SymmetryTolerance(Tensor<T> a)
     {
         T maxAbs = Engine.TensorMaxValue(Engine.TensorAbs(a));
-        T relScale = NumOps.GreaterThan(maxAbs, NumOps.One) ? maxAbs : NumOps.One;
         double symmetryTolBase = typeof(T) == typeof(float) ? 1e-4 : 1e-10;
-        return NumOps.Multiply(NumOps.FromDouble(symmetryTolBase), relScale);
+        return NumOps.Multiply(NumOps.FromDouble(symmetryTolBase), maxAbs);
     }
 
     /// <summary>
@@ -593,6 +439,30 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
     /// <summary>The rows x columns matrix that <paramref name="values"/> holds column by column.</summary>
     private protected Tensor<double> FromColumnMajor(double[] values, int rows, int columns)
         => Engine.TensorTranspose(new Tensor<double>(values, new[] { columns, rows }));
+
+    /// <summary>Turns values stored by column into a matrix of T.</summary>
+    private protected Matrix<T> MatrixFromColumnMajor(double[] values, int rows, int columns)
+        => values.Length == 0
+            ? new Matrix<T>(rows, columns)
+            : FromColumnMajor(values, rows, columns).Cast<T>().ToMatrix();
+
+    /// <summary>Copies the entries of a vector to double.</summary>
+    private protected static double[] ToDoubles(Vector<T> values)
+    {
+        var copy = new double[values.Length];
+        if (copy.Length > 0)
+        {
+            Tensor<T>.FromVector(values).Cast<double>().AsSpan().CopyTo(copy);
+        }
+
+        return copy;
+    }
+
+    /// <summary>Converts double values to a vector of T.</summary>
+    private protected static Vector<T> VectorFromDoubles(double[] values)
+        => values.Length == 0
+            ? new Vector<T>(0)
+            : new Tensor<double>((double[])values.Clone(), new[] { values.Length }).Cast<T>().ToVector();
 
     /// <summary>
     /// Refuses element types without fractions: the factors of an integer matrix are fractional.

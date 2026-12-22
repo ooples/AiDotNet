@@ -70,49 +70,17 @@ public class HessenbergDecompositionIntegrationTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
-    public void HessenbergDecomposition_Householder_ProducesUpperHessenberg(int size)
+    public void HessenbergDecomposition_ProducesUpperHessenberg(int size)
     {
         // Arrange
         var A = CreateTestMatrix(size);
 
         // Act
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.Householder);
+        var hess = new HessenbergDecomposition<double>(A);
 
         // Assert - H should be upper Hessenberg
         Assert.True(IsUpperHessenberg(hess.HessenbergMatrix, LooseTolerance),
             "Householder: HessenbergMatrix should be upper Hessenberg (zeros below first subdiagonal)");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void HessenbergDecomposition_Givens_ProducesUpperHessenberg(int size)
-    {
-        // Arrange
-        var A = CreateTestMatrix(size, seed: 123);
-
-        // Act
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.Givens);
-
-        // Assert
-        Assert.True(IsUpperHessenberg(hess.HessenbergMatrix, LooseTolerance),
-            "Givens: HessenbergMatrix should be upper Hessenberg");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void HessenbergDecomposition_ElementaryTransformations_ProducesUpperHessenberg(int size)
-    {
-        // Arrange
-        var A = CreateTestMatrix(size, seed: 456);
-
-        // Act
-        var hess = new HessenbergDecomposition<double>(A, HessenbergAlgorithmType.ElementaryTransformations);
-
-        // Assert
-        Assert.True(IsUpperHessenberg(hess.HessenbergMatrix, LooseTolerance),
-            "ElementaryTransformations: HessenbergMatrix should be upper Hessenberg");
     }
 
     #endregion
@@ -195,19 +163,14 @@ public class HessenbergDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(HessenbergAlgorithmType.Householder)]
-    [InlineData(HessenbergAlgorithmType.Givens)]
-    [InlineData(HessenbergAlgorithmType.ElementaryTransformations)]
-    [InlineData(HessenbergAlgorithmType.ImplicitQR)]
-    [InlineData(HessenbergAlgorithmType.Lanczos)]
-    public void HessenbergDecomposition_AllAlgorithms_ProduceValidDecomposition(HessenbergAlgorithmType algorithm)
+    [Fact]
+    public void HessenbergDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateTestMatrix(4, seed: 42);
 
         // Act
-        var hess = new HessenbergDecomposition<double>(A, algorithm);
+        var hess = new HessenbergDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, hess.HessenbergMatrix.Rows);
@@ -219,28 +182,25 @@ public class HessenbergDecompositionIntegrationTests
             for (int j = 0; j < 4; j++)
             {
                 Assert.False(double.IsNaN(hess.HessenbergMatrix[i, j]),
-                    $"Algorithm {algorithm}: HessenbergMatrix has NaN at [{i},{j}]");
+                    $"HessenbergMatrix has NaN at [{i},{j}]");
                 Assert.False(double.IsInfinity(hess.HessenbergMatrix[i, j]),
-                    $"Algorithm {algorithm}: HessenbergMatrix has Infinity at [{i},{j}]");
+                    $"HessenbergMatrix has Infinity at [{i},{j}]");
             }
         }
     }
 
-    [Theory]
-    [InlineData(HessenbergAlgorithmType.Householder)]
-    [InlineData(HessenbergAlgorithmType.Givens)]
-    [InlineData(HessenbergAlgorithmType.ElementaryTransformations)]
-    public void HessenbergDecomposition_DeterministicAlgorithms_ProduceHessenbergForm(HessenbergAlgorithmType algorithm)
+    [Fact]
+    public void HessenbergDecomposition_ProduceHessenbergForm()
     {
         // Arrange
         var A = CreateTestMatrix(4, seed: 42);
 
         // Act
-        var hess = new HessenbergDecomposition<double>(A, algorithm);
+        var hess = new HessenbergDecomposition<double>(A);
 
         // Assert - All deterministic algorithms should produce upper Hessenberg
         Assert.True(IsUpperHessenberg(hess.HessenbergMatrix, LooseTolerance),
-            $"Algorithm {algorithm}: Should produce upper Hessenberg form");
+            $"Should produce upper Hessenberg form");
     }
 
     #endregion

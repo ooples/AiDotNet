@@ -202,7 +202,7 @@ internal static class DenseSvd
     /// <summary>
     /// Replaces x by the vector v of H = I - tau v v^T, v[0] = 1, with H x = (beta, 0, ..., 0).
     /// </summary>
-    private static (double Beta, double Tau) MakeReflector(double[] x, int offset, int length)
+    internal static (double Beta, double Tau) MakeReflector(double[] x, int offset, int length)
     {
         double alpha = x[offset];
         double largest = 0.0;

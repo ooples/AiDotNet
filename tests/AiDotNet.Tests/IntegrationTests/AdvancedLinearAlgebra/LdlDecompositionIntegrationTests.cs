@@ -101,7 +101,7 @@ public class LdlDecompositionIntegrationTests
         var A = CreateSpdMatrix(size);
 
         // Act
-        var ldl = new LdlDecomposition<double>(A, LdlAlgorithmType.Cholesky);
+        var ldl = new LdlDecomposition<double>(A);
 
         // Assert - Verify A = L*D*L^T
         var reconstructed = ReconstructFromLdl(ldl.L, ldl.D);
@@ -114,20 +114,20 @@ public class LdlDecompositionIntegrationTests
     [Theory]
     [InlineData(3)]
     [InlineData(4)]
-    public void LdlDecomposition_Crout_Reconstruction(int size)
+    public void LdlDecomposition_Reconstruction(int size)
     {
-        // Arrange - Crout handles symmetric matrices that may not be positive-definite
+        // An indefinite matrix can need 2x2 blocks in D, which the vector D does not hold.
         var A = CreateSymmetricMatrix(size, seed: 123);
 
         // Act
-        var ldl = new LdlDecomposition<double>(A, LdlAlgorithmType.Crout);
+        var ldl = new LdlDecomposition<double>(A);
 
         // Assert
-        var reconstructed = ReconstructFromLdl(ldl.L, ldl.D);
+        var reconstructed = ldl.L.Multiply(ldl.BlockDiagonal).Multiply(ldl.L.Transpose());
         double maxDiff = MaxAbsDiff(A, reconstructed);
 
         Assert.True(maxDiff < LooseTolerance,
-            $"Crout: A should equal L*D*L^T. Max difference: {maxDiff}");
+            $"A should equal L*D*L^T. Max difference: {maxDiff}");
     }
 
     #endregion
@@ -235,16 +235,14 @@ public class LdlDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(LdlAlgorithmType.Cholesky)]
-    [InlineData(LdlAlgorithmType.Crout)]
-    public void LdlDecomposition_AllAlgorithms_ProduceValidDecomposition(LdlAlgorithmType algorithm)
+    [Fact]
+    public void LdlDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateSpdMatrix(4, seed: 42);
 
         // Act
-        var ldl = new LdlDecomposition<double>(A, algorithm);
+        var ldl = new LdlDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, ldl.L.Rows);
@@ -255,11 +253,11 @@ public class LdlDecompositionIntegrationTests
         for (int i = 0; i < 4; i++)
         {
             Assert.False(double.IsNaN(ldl.D[i]),
-                $"Algorithm {algorithm}: D has NaN at [{i}]");
+                $"D has NaN at [{i}]");
             for (int j = 0; j < 4; j++)
             {
                 Assert.False(double.IsNaN(ldl.L[i, j]),
-                    $"Algorithm {algorithm}: L has NaN at [{i},{j}]");
+                    $"L has NaN at [{i},{j}]");
             }
         }
     }

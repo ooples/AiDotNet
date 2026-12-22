@@ -30069,3 +30069,69 @@ override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDom
 AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.QrDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, bool fullMatrices = false, bool pivoting = false, double? relativeTolerance = null) -> void
 AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.Permutation.get -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
 AiDotNet.DecompositionMethods.MatrixDecomposition.QrDecomposition<T>.Rank.get -> int
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.CholeskyDecomposition<T>.CholeskyDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType.Crout) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.CholeskyDecomposition<T>.CholeskyDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType.Banachiewicz = 1 -> AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType.BlockCholesky = 3 -> AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType.Crout = 0 -> AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType.LDL = 2 -> AiDotNet.Enums.AlgorithmTypes.CholeskyAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.LdlDecomposition<T>.LdlDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType.Cholesky) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.LdlDecomposition<T>.LdlDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType.Cholesky = 0 -> AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType.Crout = 1 -> AiDotNet.Enums.AlgorithmTypes.LdlAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.UduDecomposition<T>.UduDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType.Crout) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.UduDecomposition<T>.UduDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType.Crout = 0 -> AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType.Doolittle = 1 -> AiDotNet.Enums.AlgorithmTypes.UduAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.LqDecomposition<T>.LqDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType.Householder) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.LqDecomposition<T>.LqDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType.Givens = 2 -> AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType.GramSchmidt = 1 -> AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType.Householder = 0 -> AiDotNet.Enums.AlgorithmTypes.LqAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.TakagiDecomposition<T>.TakagiDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.Jacobi) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.TakagiDecomposition<T>.TakagiDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.EigenDecomposition = 2 -> AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.Jacobi = 0 -> AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.LanczosIteration = 4 -> AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.PowerIteration = 3 -> AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType.QR = 1 -> AiDotNet.Enums.AlgorithmTypes.TakagiAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.TridiagonalDecomposition<T>.TridiagonalDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType.Householder) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.TridiagonalDecomposition<T>.TridiagonalDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType.Givens = 1 -> AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType.Householder = 0 -> AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType.Lanczos = 2 -> AiDotNet.Enums.AlgorithmTypes.TridiagonalAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.SchurDecomposition<T>.SchurDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType.Francis) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.SchurDecomposition<T>.SchurDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType.Francis = 0 -> AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType.Implicit = 1 -> AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType.QR = 2 -> AiDotNet.Enums.AlgorithmTypes.SchurAlgorithmType
+*REMOVED*AiDotNet.DecompositionMethods.MatrixDecomposition.HessenbergDecomposition<T>.HessenbergDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix, AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.Householder) -> void
+AiDotNet.DecompositionMethods.MatrixDecomposition.HessenbergDecomposition<T>.HessenbergDecomposition(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! matrix) -> void
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.ElementaryTransformations = 2 -> AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.Givens = 1 -> AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.Householder = 0 -> AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.ImplicitQR = 3 -> AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType.Lanczos = 4 -> AiDotNet.Enums.AlgorithmTypes.HessenbergAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.Cholesky = 4 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.CompletePivoting = 3 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.Crout = 1 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.Doolittle = 0 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+*REMOVED*AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.PartialPivoting = 2 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.PartialPivoting = 0 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType.CompletePivoting = 1 -> AiDotNet.Enums.AlgorithmTypes.LuAlgorithmType
+AiDotNet.DecompositionMethods.MatrixDecomposition.LdlDecomposition<T>.BlockDiagonal.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.DecompositionMethods.MatrixDecomposition.LdlDecomposition<T>.Permutation.get -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+AiDotNet.DecompositionMethods.MatrixDecomposition.SchurDecomposition<T>.EigenValuesReal.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.DecompositionMethods.MatrixDecomposition.SchurDecomposition<T>.EigenValuesImaginary.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.DecompositionMethods.MatrixDecomposition.LdlDecomposition<T>.Invert() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.DecompositionMethods.MatrixDecomposition.UduDecomposition<T>.Invert() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.DecompositionMethods.MatrixDecomposition.TridiagonalDecomposition<T>.Invert() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.DecompositionMethods.MatrixDecomposition.SchurDecomposition<T>.Invert() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!

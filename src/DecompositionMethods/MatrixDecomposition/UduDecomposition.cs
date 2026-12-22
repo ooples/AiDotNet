@@ -46,28 +46,25 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public Vector<T> D { get; private set; } = new Vector<T>(0);
 
-    private readonly UduAlgorithmType _algorithm;
+    private double[] _reversed = Array.Empty<double>();
+    private double[] _diagonal = Array.Empty<double>();
 
     /// <summary>
     /// Initializes a new instance of the UduDecomposition class and performs the decomposition.
     /// </summary>
     /// <param name="matrix">The matrix to decompose</param>
-    /// <param name="algorithm">The algorithm to use for decomposition (default is Crout)</param>
     /// <exception cref="ArgumentException">Thrown when the matrix is not square</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor takes your original matrix and immediately breaks it down
-    /// into the U and D components. You can choose between two different methods (algorithms)
-    /// for doing this decomposition.
+    /// into the U and D components.
     /// </para>
     /// </remarks>
-    public UduDecomposition(Matrix<T> matrix, UduAlgorithmType algorithm = UduAlgorithmType.Crout)
+    public UduDecomposition(Matrix<T> matrix)
         : base(matrix)
     {
         if (!matrix.IsSquareMatrix())
             throw new ArgumentException("Matrix must be square for UDU decomposition.");
-
-        _algorithm = algorithm;
 
         Decompose();
     }
@@ -77,81 +74,25 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     protected override void Decompose()
     {
+        RefuseIntegralElements("UDU decomposition");
+        var a = Tensor<T>.FromMatrix(A);
+        ValidateSymmetric(a, "UDU decomposition", "matrix");
+
+        // Reversing the order of rows and columns turns A = U D U^T into an LDL^T factorization.
         int n = A.Rows;
-        U = new Matrix<T>(n, n);
-        D = new Vector<T>(n);
+        _reversed = n == 0 ? Array.Empty<double>() : ToColumnMajor(a);
+        Array.Reverse(_reversed);
+        _diagonal = DenseLdl.Factor(_reversed, n);
 
-        ComputeDecomposition(_algorithm);
+        U = MatrixFromColumnMajor(Reversed(_reversed), n, n);
+        D = VectorFromDoubles(Reversed(_diagonal));
     }
 
-    /// <summary>
-    /// Computes the UDU' decomposition using the specified algorithm.
-    /// </summary>
-    /// <param name="algorithm">The algorithm to use for decomposition</param>
-    /// <exception cref="ArgumentException">Thrown when an unsupported algorithm is specified</exception>
-    private void ComputeDecomposition(UduAlgorithmType algorithm)
+    private static double[] Reversed(double[] values)
     {
-        switch (algorithm)
-        {
-            case UduAlgorithmType.Crout:
-                DecomposeCrout();
-                break;
-            case UduAlgorithmType.Doolittle:
-                DecomposeDoolittle();
-                break;
-            default:
-                throw new ArgumentException("Unsupported UDU decomposition algorithm.");
-        }
-    }
-
-    /// <summary>
-    /// Performs the UDU' decomposition using the Crout algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Crout algorithm is one method for breaking down a matrix into simpler parts.
-    /// It works by calculating the elements of U and D in a specific order, starting from the top-left
-    /// and working across rows and down columns.
-    /// </para>
-    /// </remarks>
-    private void DecomposeCrout()
-    {
-        (U, D) = ComputeUnpivotedUdu(A);
-    }
-
-    /// <summary>
-    /// A = U D U^T (U unit upper triangular) from the unpivoted L D L^T of the index-reversed
-    /// matrix: with J the exchange matrix, J A J = L' D' L'^T gives U = J L' J and D = J D'.
-    /// </summary>
-    private (Matrix<T> U, Vector<T> D) ComputeUnpivotedUdu(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        if (n == 0)
-        {
-            return (new Matrix<T>(0, 0), new Vector<T>(0));
-        }
-
-        var reversed = Engine.TensorFlip(Tensor<T>.FromMatrix(matrix), new[] { 0, 1 }).ToMatrix();
-        var (lower, diagonal) = ComputeUnpivotedLdl(reversed);
-        var upper = Engine.TensorFlip(Tensor<T>.FromMatrix(lower), new[] { 0, 1 }).ToMatrix();
-        var d = Engine.TensorFlip(Tensor<T>.FromVector(diagonal), new[] { 0 }).ToVector();
-        return (upper, d);
-    }
-
-    /// <summary>
-    /// Performs the UDU' decomposition using the Doolittle algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Doolittle algorithm is another method for matrix decomposition.
-    /// It's similar to Crout but processes the matrix in a slightly different order.
-    /// Different algorithms may be more efficient or stable depending on the specific matrix.
-    /// </para>
-    /// </remarks>
-    private void DecomposeDoolittle()
-    {
-        // Same factors as the Crout ordering (rows within a column are computed bottom-up).
-        (U, D) = ComputeUnpivotedUdu(A);
+        var copy = (double[])values.Clone();
+        Array.Reverse(copy);
+        return copy;
     }
 
     /// <summary>
@@ -171,53 +112,18 @@ public class UduDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        Guard.NotNull(b);
         if (b.Length != A.Rows)
-            throw new ArgumentException("Vector b must have the same length as the number of rows in matrix A.");
-
-        if (b.Length == 0)
         {
-            return new Vector<T>(0);
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} entries; the matrix has {A.Rows} rows.", nameof(b));
         }
 
-        return SolveFactored(Tensor<T>.FromVector(b, new[] { b.Length, 1 }).ToMatrix()).GetColumn(0);
-    }
-
-    /// <summary>
-    /// Solves A X = rhs with the stored factorization A = U D U^T: back substitution with U (unit
-    /// upper), division by D, then forward substitution with U^T (unit lower), for every column of
-    /// <paramref name="rhs"/> at once.
-    /// </summary>
-    private Matrix<T> SolveFactored(Matrix<T> rhs)
-    {
-        var u = Tensor<T>.FromMatrix(U);
-        var y = LinalgDispatch<T>.SolveTriangular(u, Tensor<T>.FromMatrix(rhs), upper: true, unitDiagonal: true);
-        var d = Engine.TensorBroadcastTo(Tensor<T>.FromVector(D, new[] { D.Length, 1 }), new[] { rhs.Rows, rhs.Columns });
-        y = Engine.TensorMultiply(y, Engine.TensorReciprocal(d));
-        return LinalgDispatch<T>.SolveTriangular(Engine.TensorTranspose(u), y, upper: false, unitDiagonal: true).ToMatrix();
-    }
-
-    /// <summary>
-    /// Calculates the inverse of the original matrix A using the UDU' decomposition.
-    /// </summary>
-    /// <returns>The inverse of matrix A</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The inverse of a matrix is like the reciprocal of a number. Just as 1/3 is the
-    /// reciprocal of 3 (because 3 * 1/3 = 1), the inverse of a matrix A is another matrix that,
-    /// when multiplied by A, gives the identity matrix (the matrix equivalent of the number 1).
-    /// This method finds the inverse by solving multiple equation systems, one for each column.
-    /// </para>
-    /// </remarks>
-    public override Matrix<T> Invert()
-    {
-        int n = A.Rows;
-        if (n == 0)
-        {
-            return new Matrix<T>(0, 0);
-        }
-
-        // Solve for every column of the identity at once.
-        return SolveFactored(Matrix<T>.CreateIdentity(n));
+        double[] x = Reversed(ToDoubles(b));
+        DenseLdl.SolveLower(_reversed, x.Length, x);
+        DenseLdl.SolveDiagonal(_diagonal, Array.Empty<double>(), x);
+        DenseLdl.SolveLowerTransposed(_reversed, x.Length, x);
+        return VectorFromDoubles(Reversed(x));
     }
 
     /// <summary>

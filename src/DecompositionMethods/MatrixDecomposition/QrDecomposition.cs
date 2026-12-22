@@ -49,7 +49,7 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
     /// <b>For Beginners:</b> The columns of Q are perpendicular to each other and each has length 1.
     /// </para>
     /// </remarks>
-    public Matrix<T> Q => _q ??= ToMatrix(Factors.OrthogonalFactor(FactorRows), A.Rows, FactorRows);
+    public Matrix<T> Q => _q ??= MatrixFromColumnMajor(Factors.OrthogonalFactor(FactorRows), A.Rows, FactorRows);
 
     /// <summary>
     /// Gets the upper triangular matrix R.
@@ -62,7 +62,7 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
     /// <b>For Beginners:</b> R has numbers on and above the diagonal, and zeros below it.
     /// </para>
     /// </remarks>
-    public Matrix<T> R => _r ??= ToMatrix(Factors.UpperFactor(FactorRows), FactorRows, A.Columns);
+    public Matrix<T> R => _r ??= MatrixFromColumnMajor(Factors.UpperFactor(FactorRows), FactorRows, A.Columns);
 
     /// <summary>
     /// Gets the order in which the columns of the matrix were taken: column j of Q R is column
@@ -228,11 +228,6 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
 
         return n == 0 ? new Vector<T>(0) : new Tensor<double>(x, new[] { n }).Cast<T>().ToVector();
     }
-
-    private Matrix<T> ToMatrix(double[] values, int rows, int columns)
-        => values.Length == 0
-            ? new Matrix<T>(rows, columns)
-            : FromColumnMajor(values, rows, columns).Cast<T>().ToMatrix();
 
     private int RankFor(double epsilon)
     {

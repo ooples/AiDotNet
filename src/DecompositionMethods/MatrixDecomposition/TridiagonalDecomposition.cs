@@ -42,22 +42,17 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </summary>
     public Matrix<T> TMatrix { get; private set; } = new Matrix<T>(0, 0);
 
-    private readonly TridiagonalAlgorithmType _algorithm;
-
     /// <summary>
     /// Initializes a new instance of the TridiagonalDecomposition class.
     /// </summary>
     /// <param name="matrix">The matrix to decompose</param>
-    /// <param name="algorithm">The algorithm to use for decomposition (default is Householder)</param>
-    public TridiagonalDecomposition(Matrix<T> matrix, TridiagonalAlgorithmType algorithm = TridiagonalAlgorithmType.Householder)
+    public TridiagonalDecomposition(Matrix<T> matrix)
         : base(matrix)
     {
         if (matrix.Rows != matrix.Columns)
         {
             throw new ArgumentException("Tridiagonal decomposition requires a square matrix.", nameof(matrix));
         }
-
-        _algorithm = algorithm;
 
         Decompose();
     }
@@ -72,105 +67,25 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     protected override void Decompose()
     {
-        ValidateSymmetric(Tensor<T>.FromMatrix(A), "Tridiagonal decomposition", "matrix");
-        ComputeDecomposition(_algorithm);
-    }
+        RefuseIntegralElements("tridiagonal decomposition");
+        var a = Tensor<T>.FromMatrix(A);
+        ValidateSymmetric(a, "Tridiagonal decomposition", "matrix");
+        int n = A.Rows;
+        double[] h = n == 0 ? Array.Empty<double>() : ToColumnMajor(a);
+        double[] q = DenseSchur.Hessenberg(h, n);
 
-    /// <summary>
-    /// Computes the tridiagonal decomposition using the specified algorithm.
-    /// </summary>
-    /// <param name="algorithm">The algorithm to use for decomposition</param>
-    /// <exception cref="ArgumentException">Thrown when an unsupported algorithm is specified</exception>
-    private void ComputeDecomposition(TridiagonalAlgorithmType algorithm)
-    {
-        switch (algorithm)
+        // The Hessenberg form of a symmetric matrix is tridiagonal up to rounding.
+        for (int j = 0; j < n; j++)
         {
-            case TridiagonalAlgorithmType.Householder:
-                DecomposeHouseholder();
-                break;
-            case TridiagonalAlgorithmType.Givens:
-                DecomposeGivens();
-                break;
-            case TridiagonalAlgorithmType.Lanczos:
-                DecomposeLanczos();
-                break;
-            default:
-                throw new ArgumentException("Unsupported Tridiagonal decomposition algorithm.");
+            if (j > 0)
+            {
+                Array.Clear(h, j * n, j - 1);
+                h[j * n + j - 1] = h[(j - 1) * n + j];
+            }
         }
-    }
 
-    /// <summary>
-    /// Performs tridiagonal decomposition using the Householder algorithm.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Householder algorithm uses special reflections (like mirrors) to
-    /// transform the matrix step by step into a tridiagonal form. It's one of the most stable
-    /// and widely used methods for this type of decomposition.
-    /// </para>
-    /// </remarks>
-    private void DecomposeHouseholder()
-    {
-        var (t, q) = ReduceByHouseholderSimilarity(A);
-        QMatrix = q;
-        TMatrix = KeepTridiagonalBand(t);
-    }
-
-    /// <summary>Zeroes every entry with |i - j| &gt; 1 (rounding residue of the reduction).</summary>
-    private Matrix<T> KeepTridiagonalBand(Matrix<T> matrix)
-    {
-        return Engine.TensorTriu(Engine.TensorTril(Tensor<T>.FromMatrix(matrix), 1), -1).ToMatrix();
-    }
-
-    /// <summary>
-    /// Performs tridiagonal decomposition with a non-negative subdiagonal (the Givens option).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Rotation-based reduction with Q e1 = e1 leaves r = sqrt(a^2 + b^2) &gt;= 0 on the subdiagonal. By the
-    /// implicit-Q theorem that result equals the Householder reduction rescaled to non-negative
-    /// subdiagonal signs, which is how it is computed: a dense O(n^3) Householder reduction, not one
-    /// rotation per element. <see cref="TridiagonalAlgorithmType.Givens"/> and
-    /// <see cref="TridiagonalAlgorithmType.Lanczos"/> are aliases and return the same factors.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Givens rotations turn the matrix into tridiagonal form; this option gives
-    /// the same Q and T those rotations would produce.
-    /// </para>
-    /// </remarks>
-    private void DecomposeGivens()
-    {
-        // Givens rotations in the (i+1, j) planes perform the same orthogonal reduction with
-        // Q e1 = e1 and leave r = sqrt(a^2 + b^2) >= 0 on the subdiagonal.
-        var (t, q) = ReduceByHouseholderSimilarity(A);
-        (t, q) = NormalizeSubdiagonalSigns(t, q);
-        QMatrix = q;
-        TMatrix = KeepTridiagonalBand(t);
-    }
-
-    /// <summary>
-    /// Performs tridiagonal decomposition with a non-negative subdiagonal (the Lanczos option).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Lanczos from q1 = e1 with full re-orthogonalization yields the same Q and T as the Givens
-    /// option (beta = ||w|| &gt;= 0 on the off-diagonals), so this option is an alias of
-    /// <see cref="TridiagonalAlgorithmType.Givens"/>. It runs the same dense O(n^3) Householder
-    /// reduction and gives no speed advantage for sparse matrices.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Lanczos builds the tridiagonal matrix step by step; this option returns
-    /// the result that process produces, computed with a dense reduction.
-    /// </para>
-    /// </remarks>
-    private void DecomposeLanczos()
-    {
-        // Lanczos from q1 = e1 with full re-orthogonalization builds the same Q (Q e1 = e1) and a
-        // tridiagonal T with beta = ‖w‖ >= 0 on the off-diagonals.
-        var (t, q) = ReduceByHouseholderSimilarity(A);
-        (t, q) = NormalizeSubdiagonalSigns(t, q);
-        QMatrix = q;
-        TMatrix = KeepTridiagonalBand(t);
+        QMatrix = MatrixFromColumnMajor(q, n, n);
+        TMatrix = MatrixFromColumnMajor(h, n, n);
     }
 
     /// <summary>
@@ -213,7 +128,7 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     private Vector<T> SolveTridiagonal(Vector<T> b)
     {
         int n = TMatrix.Rows;
-        double[] y = ToDoubles(Tensor<T>.FromVector(b));
+        double[] y = ToDoubles(b);
         double[] diagonal = Band(0);
         double[] lower = n > 1 ? Band(-1) : Array.Empty<double>();
         double[] upper = n > 1 ? Band(1) : Array.Empty<double>();
@@ -275,32 +190,7 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     private double[] Band(int offset)
-        => ToDoubles(LinalgDispatch<T>.Diagonal(Tensor<T>.FromMatrix(TMatrix), offset));
-
-    private static double[] ToDoubles(Tensor<T> values)
-    {
-        var doubles = values.Cast<double>();
-        var copy = new double[doubles.Length];
-        doubles.AsSpan().CopyTo(copy);
-        return copy;
-    }
-
-    /// <summary>
-    /// Calculates the inverse of the original matrix A using the tridiagonal decomposition.
-    /// </summary>
-    /// <returns>The inverse of matrix A</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The inverse of a matrix is like the reciprocal of a number. Just as 1/3 is the
-    /// reciprocal of 3 (because 3 * 1/3 = 1), the inverse of a matrix A is another matrix that,
-    /// when multiplied by A, gives the identity matrix (the matrix equivalent of the number 1).
-    /// Finding the inverse is useful for solving multiple systems of equations with the same coefficient matrix.
-    /// </para>
-    /// </remarks>
-    public override Matrix<T> Invert()
-    {
-        return base.Invert();
-    }
+        => ToDoubles(LinalgDispatch<T>.Diagonal(Tensor<T>.FromMatrix(TMatrix), offset).ToVector());
 
     /// <summary>
     /// Returns the matrices Q and T from the decomposition A = Q*T*Q^T.

@@ -117,13 +117,13 @@ public class UduDecompositionIntegrationTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
-    public void UduDecomposition_Crout_Reconstruction(int size)
+    public void UduDecomposition_Reconstruction(int size)
     {
         // Arrange - UDU works on symmetric matrices
         var A = CreateSpdMatrix(size);
 
         // Act
-        var udu = new UduDecomposition<double>(A, UduAlgorithmType.Crout);
+        var udu = new UduDecomposition<double>(A);
 
         // Assert - Verify A = U*D*U^T
         var reconstructed = ReconstructFromUdu(udu.U, udu.D);
@@ -131,25 +131,6 @@ public class UduDecompositionIntegrationTests
 
         Assert.True(maxDiff < LooseTolerance,
             $"A should equal U*D*U^T. Max difference: {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void UduDecomposition_Doolittle_Reconstruction(int size)
-    {
-        // Arrange
-        var A = CreateSpdMatrix(size, seed: 123);
-
-        // Act
-        var udu = new UduDecomposition<double>(A, UduAlgorithmType.Doolittle);
-
-        // Assert
-        var reconstructed = ReconstructFromUdu(udu.U, udu.D);
-        double maxDiff = MaxAbsDiff(A, reconstructed);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"Doolittle: A should equal U*D*U^T. Max difference: {maxDiff}");
     }
 
     #endregion
@@ -247,16 +228,14 @@ public class UduDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(UduAlgorithmType.Crout)]
-    [InlineData(UduAlgorithmType.Doolittle)]
-    public void UduDecomposition_AllAlgorithms_ProduceValidDecomposition(UduAlgorithmType algorithm)
+    [Fact]
+    public void UduDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateSpdMatrix(4, seed: 42);
 
         // Act
-        var udu = new UduDecomposition<double>(A, algorithm);
+        var udu = new UduDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, udu.U.Rows);
@@ -267,11 +246,11 @@ public class UduDecompositionIntegrationTests
         for (int i = 0; i < 4; i++)
         {
             Assert.False(double.IsNaN(udu.D[i]),
-                $"Algorithm {algorithm}: D has NaN at [{i}]");
+                $"D has NaN at [{i}]");
             for (int j = 0; j < 4; j++)
             {
                 Assert.False(double.IsNaN(udu.U[i, j]),
-                    $"Algorithm {algorithm}: U has NaN at [{i},{j}]");
+                    $"U has NaN at [{i},{j}]");
             }
         }
     }
@@ -334,10 +313,8 @@ public class UduDecompositionIntegrationTests
         return a;
     }
 
-    [Theory]
-    [InlineData(UduAlgorithmType.Crout)]
-    [InlineData(UduAlgorithmType.Doolittle)]
-    public void UduDecomposition_Solve_KnownSpdSystem_ReturnsExactSolution(UduAlgorithmType algorithm)
+    [Fact]
+    public void UduDecomposition_Solve_KnownSpdSystem_ReturnsExactSolution()
     {
         // Arrange
         var A = KnownSpdMatrix();
@@ -345,7 +322,7 @@ public class UduDecompositionIntegrationTests
         double[] expected = { 1, -2, 3 };
 
         // Act
-        var udu = new UduDecomposition<double>(A, algorithm);
+        var udu = new UduDecomposition<double>(A);
         var x = udu.Solve(b);
 
         // Assert - x matches the hand-computed solution and A x = b

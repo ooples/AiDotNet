@@ -169,8 +169,6 @@ public class LuDecompositionIntegrationTests
     }
 
     [Theory]
-    [InlineData(LuAlgorithmType.Doolittle)]
-    [InlineData(LuAlgorithmType.Crout)]
     [InlineData(LuAlgorithmType.PartialPivoting)]
     [InlineData(LuAlgorithmType.CompletePivoting)]
     public void LuDecomposition_AllAlgorithms_ProduceValidDecomposition(LuAlgorithmType algorithm)
@@ -184,12 +182,7 @@ public class LuDecompositionIntegrationTests
         // Assert - L*U should reconstruct original (or permuted) matrix
         var LU = lu.L.Multiply(lu.U);
 
-        // For algorithms with pivoting, compare P*A to L*U
-        // For algorithms without pivoting, compare A to L*U directly
-        Matrix<double> expected = algorithm == LuAlgorithmType.PartialPivoting ||
-                                   algorithm == LuAlgorithmType.CompletePivoting
-            ? ApplyPermutation(A, lu.P)
-            : A;
+        Matrix<double> expected = ApplyPermutation(A, lu.P);
 
         double maxDiff = MaxAbsDiff(expected, LU);
         Assert.True(maxDiff < 1e-6,
@@ -253,9 +246,6 @@ public class LuDecompositionIntegrationTests
         Assert.Equal(2.0, x[1], 1e-12);
         Assert.Equal(3.0, x[2], 1e-12);
     }
-
-
-
 
     #endregion
 

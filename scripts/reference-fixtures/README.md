@@ -136,5 +136,7 @@ reference or exemption, and when a stored case is checked by no test.
 `decompositions.py` writes
 `tests/AiDotNet.Tests/IntegrationTests/DecompositionMethods/ReferenceData/decompositions.json`: hard
 matrices (zero columns, low rank, repeated singular values, bad scaling, 1x1, wide, tall) with NumPy's
-singular values, ranks in double and float, and least-squares solutions. It needs numpy 2.5.5.
-A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`.
+singular values, ranks in double and float, least-squares solutions and QR factors, SciPy's pivoted QR and
+LDL^T factors, Hessenberg forms and eigenvalues. It needs numpy 2.5.5 and scipy 1.18.1.
+A solution is stored as null when the condition number is 1e11 or more. Read by `SvdReferenceTests`,
+`QrReferenceTests` and `SquareMatrixReferenceTests`.

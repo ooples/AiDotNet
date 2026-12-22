@@ -148,11 +148,8 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
     {
         return algorithm switch
         {
-            LuAlgorithmType.Doolittle => ComputeLuDoolittle(matrix),
-            LuAlgorithmType.Crout => ComputeLuCrout(matrix),
             LuAlgorithmType.PartialPivoting => ComputeLuPartialPivoting(matrix),
             LuAlgorithmType.CompletePivoting => ComputeLuCompletePivoting(matrix),
-            LuAlgorithmType.Cholesky => ComputeCholesky(matrix),
             _ => throw new ArgumentException("Unsupported LU decomposition algorithm."),
         };
     }
@@ -218,7 +215,7 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
         if (n != matrix.Columns)
             throw new ArgumentException("Matrix must be square for LU decomposition.");
 
-        var (L, U, rowOrder, columnOrder) = EliminateRightLooking(matrix, completePivoting: true, zeroPivotGivesZeroMultipliers: false);
+        var (L, U, rowOrder, columnOrder) = EliminateRightLooking(matrix);
         if (n == 0)
         {
             return (L, U, rowOrder);
@@ -240,19 +237,14 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     /// <summary>
-    /// Gaussian elimination with right-looking whole-block engine updates: for each pivot k the
+    /// Gaussian elimination with complete pivoting, which brings the largest |A[i,j]| of the remaining block to the
+    /// pivot position by a row and a column swap and rejects a zero or non-finite pivot. For each pivot k the
     /// multipliers A[k+1:, k] / A[k, k] form column k of L and the trailing block receives the
     /// rank-1 update l * A[k, k+1:].
     /// </summary>
     /// <param name="matrix">The square matrix (not modified).</param>
-    /// <param name="completePivoting">
-    /// True to bring the largest |A[i,j]| of the remaining block to the pivot position by a row and
-    /// a column swap (first maximum in row-major order) and reject zero or non-finite pivots.
-    /// </param>
-    /// <param name="zeroPivotGivesZeroMultipliers">True to use zero multipliers below a zero pivot.</param>
     /// <returns>Unit lower L, upper U, the row order P and the column order Q (PAQ = LU).</returns>
-    private (Matrix<T> L, Matrix<T> U, Vector<int> rowOrder, Vector<int> columnOrder) EliminateRightLooking(
-        Matrix<T> matrix, bool completePivoting, bool zeroPivotGivesZeroMultipliers)
+    private (Matrix<T> L, Matrix<T> U, Vector<int> rowOrder, Vector<int> columnOrder) EliminateRightLooking(Matrix<T> matrix)
     {
         int n = matrix.Rows;
         if (n == 0)
@@ -266,43 +258,34 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
         Matrix<T> multipliers = new(n, n);
         Matrix<int> rowOrder = identityOrder.ToMatrix();
         Matrix<int> columnOrder = identityOrder.ToMatrix();
-        T zero = NumOps.Zero;
 
         for (int k = 0; k < n - 1; k++)
         {
             int rest = n - k - 1;
-            if (completePivoting)
+            int size = n - k;
+            var block = Engine.TensorAbs(Engine.TensorSlice(Tensor<T>.FromMatrix(work), new[] { k, k }, new[] { size, size }));
+            int flat = Engine.TensorArgMax(block.Reshape(new[] { size * size }), 0).GetFlat(0);
+            int pivotRow = k + flat / size;
+            int pivotCol = k + flat % size;
+            EnsureUsablePivot(Engine.TensorSlice(block, new[] { flat / size, flat % size }, new[] { 1, 1 }), k);
+
+            if (pivotRow != k)
             {
-                int size = n - k;
-                var block = Engine.TensorAbs(Engine.TensorSlice(Tensor<T>.FromMatrix(work), new[] { k, k }, new[] { size, size }));
-                int flat = Engine.TensorArgMax(block.Reshape(new[] { size * size }), 0).GetFlat(0);
-                int pivotRow = k + flat / size;
-                int pivotCol = k + flat % size;
-                EnsureUsablePivot(Engine.TensorSlice(block, new[] { flat / size, flat % size }, new[] { 1, 1 }), k);
+                Engine.SwapRows(work, k, pivotRow);
+                // Columns k.. of the multiplier rows are still zero, so a full-row swap only
+                // exchanges the multipliers computed so far.
+                Engine.SwapRows(multipliers, k, pivotRow);
+                Engine.SwapRows(rowOrder, k, pivotRow);
+            }
 
-                if (pivotRow != k)
-                {
-                    Engine.SwapRows(work, k, pivotRow);
-                    // Columns k.. of the multiplier rows are still zero, so a full-row swap only
-                    // exchanges the multipliers computed so far.
-                    Engine.SwapRows(multipliers, k, pivotRow);
-                    Engine.SwapRows(rowOrder, k, pivotRow);
-                }
-
-                if (pivotCol != k)
-                {
-                    Engine.SwapColumns(work, k, pivotCol);
-                    Engine.SwapRows(columnOrder, k, pivotCol);
-                }
+            if (pivotCol != k)
+            {
+                Engine.SwapColumns(work, k, pivotCol);
+                Engine.SwapRows(columnOrder, k, pivotCol);
             }
 
             var current = Tensor<T>.FromMatrix(work);
             var inversePivot = Engine.TensorReciprocal(Engine.TensorSlice(current, new[] { k, k }, new[] { 1, 1 }));
-            if (zeroPivotGivesZeroMultipliers)
-            {
-                inversePivot = Engine.TensorWhere(Engine.TensorIsFinite(inversePivot), inversePivot, Engine.TensorFullLike(inversePivot, zero));
-            }
-
             var column = Engine.TensorSlice(current, new[] { k + 1, k }, new[] { rest, 1 });
             var factors = Engine.TensorMultiplyScalar(column, Engine.TensorSum(inversePivot));
             var pivotRowTail = Engine.TensorSlice(current, new[] { k, k + 1 }, new[] { 1, rest });
@@ -314,110 +297,11 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         var final = Tensor<T>.FromMatrix(work);
-        if (completePivoting)
-        {
-            EnsureUsablePivot(Engine.TensorSlice(final, new[] { n - 1, n - 1 }, new[] { 1, 1 }), n - 1);
-        }
+        EnsureUsablePivot(Engine.TensorSlice(final, new[] { n - 1, n - 1 }, new[] { 1, 1 }), n - 1);
 
         var lower = Engine.TensorAdd(Tensor<T>.FromMatrix(multipliers), Engine.TensorEye<T>(n));
         var upper = Engine.TensorTriu(final, 0);
         return (lower.ToMatrix(), upper.ToMatrix(), rowOrder.GetColumn(0), columnOrder.GetColumn(0));
-    }
-
-    /// <summary>
-    /// Computes the Cholesky decomposition of a symmetric positive-definite matrix.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose (must be symmetric positive-definite).</param>
-    /// <returns>
-    /// A tuple containing:
-    /// - L: Lower triangular matrix where L * L^T = matrix
-    /// - U: Upper triangular matrix (transpose of L)
-    /// - P: Identity permutation vector
-    /// </returns>
-    /// <remarks>
-    /// Cholesky decomposition is a special form of LU decomposition for symmetric positive-definite matrices.
-    /// It is more efficient than standard LU decomposition for these types of matrices.
-    /// A symmetric positive-definite matrix is a matrix that is symmetric (equal to its transpose)
-    /// and has all positive eigenvalues (a mathematical property that ensures stability).
-    /// </remarks>
-    private (Matrix<T> L, Matrix<T> U, Vector<int> P) ComputeCholesky(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        if (n != matrix.Columns)
-            throw new ArgumentException("Matrix must be square for Cholesky decomposition.");
-
-        if (n == 0)
-        {
-            return (new Matrix<T>(0, 0), new Matrix<T>(0, 0), new Vector<int>(0));
-        }
-
-        var identityOrder = Engine.TensorArange<int>(0, n, 1).ToVector();
-
-        // A = L L^T in one engine factorization; like the scalar recurrence, a matrix that is not
-        // positive definite yields a non-finite factor rather than an exception.
-        var (factor, _) = LinalgDispatch<T>.CholeskyEx(Tensor<T>.FromMatrix(matrix), upper: false);
-        Matrix<T> L = factor.ToMatrix();
-        return (L, L.Transpose(), identityOrder);
-    }
-
-    /// <summary>
-    /// Computes the LU decomposition using Doolittle's method.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose.</param>
-    /// <returns>
-    /// A tuple containing:
-    /// - L: Lower triangular matrix with 1's on the diagonal
-    /// - U: Upper triangular matrix
-    /// - P: Identity permutation vector
-    /// </returns>
-    /// <remarks>
-    /// Doolittle's method is a form of LU decomposition where the diagonal elements of L are all 1's.
-    /// This method does not use pivoting, so it may be less numerically stable for some matrices.
-    /// It's best used when the matrix is known to be well-conditioned (not close to singular).
-    /// </remarks>
-    private (Matrix<T> L, Matrix<T> U, Vector<int> P) ComputeLuDoolittle(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        if (n != matrix.Columns)
-            throw new ArgumentException("Matrix must be square for LU decomposition.");
-
-        // Doolittle: unit lower L, no pivoting.
-        var (L, U, rowOrder, _) = EliminateRightLooking(matrix, completePivoting: false, zeroPivotGivesZeroMultipliers: false);
-        return (L, U, rowOrder);
-    }
-
-    /// <summary>
-    /// Computes the LU decomposition using Crout's method.
-    /// </summary>
-    /// <param name="matrix">The input matrix to decompose.</param>
-    /// <returns>
-    /// A tuple containing:
-    /// - L: Lower triangular matrix
-    /// - U: Upper triangular matrix with 1's on the diagonal
-    /// - P: Identity permutation vector
-    /// </returns>
-    /// <remarks>
-    /// <para>
-    /// Crout's method is a form of LU decomposition where the diagonal elements of U are all 1's.
-    /// This method does not use pivoting, so it may be less numerically stable for some matrices.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Crout's method is a way to break down a complex matrix into simpler parts.
-    /// Think of it like factoring a number (e.g., 12 = 3 * 4). Here, we're factoring a matrix into 
-    /// two triangular matrices - one with values only below the diagonal (L) and one with values 
-    /// only above the diagonal and 1's on the diagonal itself (U). This makes solving equations much easier.
-    /// </para>
-    /// </remarks>
-    private (Matrix<T> L, Matrix<T> U, Vector<int> P) ComputeLuCrout(Matrix<T> matrix)
-    {
-        int n = matrix.Rows;
-        if (n != matrix.Columns)
-            throw new ArgumentException("Matrix must be square for LU decomposition.");
-
-        // Crout (L general lower, U unit upper) is the transposed Doolittle factorization of A^T:
-        // A^T = L' U'  =>  A = U'^T L'^T. A zero diagonal in L leaves that row of U zero.
-        var (lowerT, upperT, rowOrder, _) = EliminateRightLooking(matrix.Transpose(), completePivoting: false, zeroPivotGivesZeroMultipliers: true);
-        return (upperT.Transpose(), lowerT.Transpose(), rowOrder);
     }
 
     /// <summary>
@@ -536,14 +420,4 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
             Engine.TensorFullLike(pivots, NumOps.Zero));
         return Engine.TensorSubtract(Engine.TensorOnesLike(usable), usable);
     }
-
-    /// <summary>
-    /// Calculates the inverse of the original matrix using the LU decomposition.
-    /// </summary>
-    /// <returns>The inverse of the original matrix.</returns>
-    /// <remarks>
-    /// Matrix inversion is computationally expensive and numerically less stable than directly
-    /// solving a system. When possible, use the Solve method instead of calculating the inverse.
-    /// </remarks>
-    // Uses default implementation from base class (MatrixDecompositionBase.Invert)
 }

@@ -142,7 +142,7 @@ public class TakagiDecompositionIntegrationTests
         var A = CreateSymmetricMatrix(size);
 
         // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.Jacobi);
+        var takagi = new TakagiDecomposition<double>(A);
 
         // Reconstruct: A = U * S * U^T for Takagi decomposition
         // For complex U = Re(U) + i*Im(U), the real part of U*S*U^T is:
@@ -193,17 +193,14 @@ public class TakagiDecompositionIntegrationTests
 
     #region Algorithm Variant Tests
 
-    [Theory]
-    [InlineData(TakagiAlgorithmType.Jacobi)]
-    [InlineData(TakagiAlgorithmType.EigenDecomposition)]
-    [InlineData(TakagiAlgorithmType.QR)]
-    public void TakagiDecomposition_AllAlgorithms_ProduceValidDecomposition(TakagiAlgorithmType algorithm)
+    [Fact]
+    public void TakagiDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateSymmetricMatrix(3, seed: 123);
 
         // Act
-        var takagi = new TakagiDecomposition<double>(A, algorithm);
+        var takagi = new TakagiDecomposition<double>(A);
 
         // Assert - Check that matrices have valid dimensions
         Assert.Equal(3, takagi.SigmaMatrix.Rows);
@@ -213,13 +210,13 @@ public class TakagiDecompositionIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task TakagiDecomposition_JacobiAlgorithm_ConvergesToDiagonal()
+    public async Task TakagiDecomposition_ConvergesToDiagonal()
     {
         // Arrange
         var A = CreateSymmetricMatrix(4);
 
         // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.Jacobi);
+        var takagi = new TakagiDecomposition<double>(A);
 
         // Assert - Off-diagonal elements of SigmaMatrix should be zero
         for (int i = 0; i < 4; i++)
@@ -229,48 +226,15 @@ public class TakagiDecompositionIntegrationTests
                 if (i != j)
                 {
                     Assert.True(Math.Abs(takagi.SigmaMatrix[i, j]) < LooseTolerance,
-                        $"Jacobi: SigmaMatrix[{i},{j}] should be zero");
+                        $"SigmaMatrix[{i},{j}] should be zero");
                 }
             }
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task TakagiDecomposition_PowerIteration_ProducesValidResult()
-    {
-        // Arrange
-        var A = CreatePositiveDefiniteMatrix(3);
-
-        // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.PowerIteration);
-
-        // Assert - Sigma should have non-negative diagonals
-        for (int i = 0; i < 3; i++)
-        {
-            Assert.True(takagi.SigmaMatrix[i, i] >= -LooseTolerance,
-                $"PowerIteration: SigmaMatrix[{i},{i}] should be non-negative");
-        }
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task TakagiDecomposition_LanczosIteration_ProducesValidResult()
-    {
-        // Arrange
-        var A = CreatePositiveDefiniteMatrix(4);
-
-        // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.LanczosIteration);
-
-        // Assert - Should produce valid matrices
-        Assert.Equal(4, takagi.SigmaMatrix.Rows);
-        Assert.Equal(4, takagi.UnitaryMatrix.Rows);
-    }
-
     #endregion
 
     #region Solve Tests
-
-
 
     #endregion
 
@@ -439,7 +403,7 @@ public class TakagiDecompositionIntegrationTests
         var A = CreatePositiveDefiniteMatrix(3);
 
         // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.Jacobi);
+        var takagi = new TakagiDecomposition<double>(A);
 
         // Assert - Each column of unitary matrix should have unit norm
         for (int j = 0; j < takagi.UnitaryMatrix.Columns; j++)
@@ -464,7 +428,7 @@ public class TakagiDecompositionIntegrationTests
         var A = CreatePositiveDefiniteMatrix(3);
 
         // Act
-        var takagi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.Jacobi);
+        var takagi = new TakagiDecomposition<double>(A);
 
         // Assert - Different columns should be orthogonal
         for (int i = 0; i < takagi.UnitaryMatrix.Columns; i++)
@@ -492,19 +456,14 @@ public class TakagiDecompositionIntegrationTests
 
     #region Takagi Factor Reference Tests
 
-    [Theory]
-    [InlineData(TakagiAlgorithmType.Jacobi)]
-    [InlineData(TakagiAlgorithmType.QR)]
-    [InlineData(TakagiAlgorithmType.EigenDecomposition)]
-    [InlineData(TakagiAlgorithmType.PowerIteration)]
-    [InlineData(TakagiAlgorithmType.LanczosIteration)]
-    public void TakagiDecomposition_AllAlgorithms_SigmaIsAbsEigenvalue_InvertIsExact(TakagiAlgorithmType algorithm)
+    [Fact]
+    public void TakagiDecomposition_SigmaIsAbsEigenvalue_InvertIsExact()
     {
         // A = diag(4, 9): Takagi gives Sigma = |lambda| = {4, 9}, so A^-1 = diag(1/4, 1/9).
         var A = new Matrix<double>(2, 2);
         A[0, 0] = 4; A[1, 1] = 9;
 
-        var takagi = new TakagiDecomposition<double>(A, algorithm);
+        var takagi = new TakagiDecomposition<double>(A);
         var inverse = takagi.Invert();
 
         Assert.Equal(0.25, inverse[0, 0], 1e-10);
@@ -513,79 +472,34 @@ public class TakagiDecompositionIntegrationTests
         Assert.Equal(0.0, inverse[1, 0], 1e-10);
     }
 
-    [Theory]
-    [InlineData(TakagiAlgorithmType.Jacobi)]
-    [InlineData(TakagiAlgorithmType.QR)]
-    [InlineData(TakagiAlgorithmType.EigenDecomposition)]
-    [InlineData(TakagiAlgorithmType.PowerIteration)]
-    [InlineData(TakagiAlgorithmType.LanczosIteration)]
-    public void TakagiDecomposition_AllAlgorithms_NegativeEigenvalue_SolveIsExact(TakagiAlgorithmType algorithm)
+    [Fact]
+    public void TakagiDecomposition_NegativeEigenvalue_SolveIsExact()
     {
         // A = diag(2, -3): the column of the negative eigenvalue must be i*v so that U Sigma U^T = A;
         // A x = [2, 3] has x = [1, -1].
         var A = new Matrix<double>(2, 2);
         A[0, 0] = 2; A[1, 1] = -3;
 
-        var takagi = new TakagiDecomposition<double>(A, algorithm);
+        var takagi = new TakagiDecomposition<double>(A);
         var x = takagi.Solve(new Vector<double>(new[] { 2.0, 3.0 }));
 
         Assert.Equal(1.0, x[0], 1e-10);
         Assert.Equal(-1.0, x[1], 1e-10);
     }
 
-    [Theory]
-    [InlineData(TakagiAlgorithmType.QR)]
-    [InlineData(TakagiAlgorithmType.EigenDecomposition)]
-    [InlineData(TakagiAlgorithmType.PowerIteration)]
-    [InlineData(TakagiAlgorithmType.LanczosIteration)]
-    public void TakagiDecomposition_NonSymmetricInput_Throws(TakagiAlgorithmType algorithm)
+    [Fact]
+    public void TakagiDecomposition_NonSymmetricInput_Throws()
     {
         var A = new Matrix<double>(2, 2);
         A[0, 0] = 1; A[0, 1] = 2;
         A[1, 0] = 0; A[1, 1] = 1;
 
-        Assert.Throws<ArgumentException>(() => new TakagiDecomposition<double>(A, algorithm));
+        Assert.Throws<ArgumentException>(() => new TakagiDecomposition<double>(A));
     }
 
     #endregion
 
     #region Consistency Tests
-
-    [Fact(Timeout = 120000)]
-    public async Task TakagiDecomposition_DifferentAlgorithms_ProduceValidResults()
-    {
-        // Note: Different Takagi algorithms may produce different singular values
-        // because they solve the decomposition problem using different approaches.
-        // Instead of comparing values between algorithms, we verify each produces valid results.
-
-        // Arrange
-        var A = CreatePositiveDefiniteMatrix(3, seed: 42);
-
-        // Act
-        var takagiJacobi = new TakagiDecomposition<double>(A, TakagiAlgorithmType.Jacobi);
-        var takagiEigen = new TakagiDecomposition<double>(A, TakagiAlgorithmType.EigenDecomposition);
-
-        // Assert - Both algorithms should produce non-negative singular values
-        for (int i = 0; i < 3; i++)
-        {
-            Assert.True(takagiJacobi.SigmaMatrix[i, i] >= -LooseTolerance,
-                $"Jacobi singular value {i} should be non-negative");
-            Assert.True(takagiEigen.SigmaMatrix[i, i] >= -LooseTolerance,
-                $"EigenDecomposition singular value {i} should be non-negative");
-        }
-
-        // Assert - Both should produce valid (non-NaN) unitary matrices
-        for (int i = 0; i < 3; i++)
-        {
-            for (int j = 0; j < 3; j++)
-            {
-                Assert.False(double.IsNaN(takagiJacobi.UnitaryMatrix[i, j].Real),
-                    $"Jacobi UnitaryMatrix[{i},{j}].Real should not be NaN");
-                Assert.False(double.IsNaN(takagiEigen.UnitaryMatrix[i, j].Real),
-                    $"Eigen UnitaryMatrix[{i},{j}].Real should not be NaN");
-            }
-        }
-    }
 
     #endregion
 }

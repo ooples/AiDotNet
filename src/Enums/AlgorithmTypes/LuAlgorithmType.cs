@@ -38,64 +38,6 @@ namespace AiDotNet.Enums.AlgorithmTypes;
 /// </remarks>
 public enum LuAlgorithmType
 {
-    /// <summary>
-    /// Uses the Doolittle algorithm to compute the LU factorization.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Doolittle method is a specific way to perform LU decomposition where the diagonal 
-    /// elements of L (the lower triangular matrix) are all set to 1.
-    /// 
-    /// Imagine you're building a house - the Doolittle method is like having a standard foundation (the 1's on 
-    /// the diagonal of L) and then building the rest of the structure on top of that foundation.
-    /// 
-    /// The Doolittle method:
-    /// 
-    /// 1. Is one of the most common and straightforward LU decomposition methods
-    /// 
-    /// 2. Works well for general square matrices
-    /// 
-    /// 3. Is relatively easy to implement and understand
-    /// 
-    /// 4. Produces an L matrix with 1's on the diagonal
-    /// 
-    /// This is often the default choice for LU decomposition when no special properties of the matrix are known.
-    /// 
-    /// In machine learning, this is useful for general-purpose matrix operations like solving linear systems 
-    /// in regression problems or when implementing algorithms from scratch.
-    /// </para>
-    /// </remarks>
-    Doolittle,
-
-    /// <summary>
-    /// Uses the Crout algorithm to compute the LU factorization.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Crout method is similar to Doolittle, but it sets the diagonal elements of U 
-    /// (the upper triangular matrix) to 1 instead of L.
-    /// 
-    /// If Doolittle is like building a house with a standard foundation, Crout is like building with a 
-    /// standard roof structure (the 1's on the diagonal of U) and customizing the foundation.
-    /// 
-    /// The Crout method:
-    /// 
-    /// 1. Is mathematically equivalent to Doolittle but organizes calculations differently
-    /// 
-    /// 2. Produces a U matrix with 1's on the diagonal
-    /// 
-    /// 3. May be more convenient for certain types of problems
-    /// 
-    /// 4. Can sometimes be more numerically stable for certain matrix types
-    /// 
-    /// The choice between Doolittle and Crout often comes down to personal preference or specific 
-    /// implementation details, as they produce equivalent results.
-    /// 
-    /// In machine learning applications, both methods can be used interchangeably for solving linear systems, 
-    /// matrix inversion, or other operations requiring LU decomposition.
-    /// </para>
-    /// </remarks>
-    Crout,
 
     /// <summary>
     /// Uses LU decomposition with partial pivoting for improved numerical stability.
@@ -161,42 +103,5 @@ public enum LuAlgorithmType
     /// high precision.
     /// </para>
     /// </remarks>
-    CompletePivoting,
-
-    /// <summary>
-    /// Uses the Cholesky algorithm for LU decomposition of symmetric positive-definite matrices.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Cholesky method is a specialized form of LU decomposition that only works for a 
-    /// specific type of matrix (symmetric positive-definite), but is twice as efficient when applicable.
-    /// 
-    /// Imagine you have a special type of puzzle that has a hidden symmetry. If you recognize this symmetry, 
-    /// you can solve it in half the time using a special technique - that's what Cholesky does.
-    /// 
-    /// A symmetric positive-definite matrix has two special properties:
-    /// 1. It's symmetric (the value at position [i,j] equals the value at [j,i])
-    /// 2. It has a special mathematical property called "positive-definiteness"
-    /// 
-    /// Many matrices in machine learning are symmetric positive-definite, including:
-    /// - Covariance matrices (describing how features vary together)
-    /// - Kernel matrices in kernel methods
-    /// - Hessian matrices in optimization problems
-    /// 
-    /// The Cholesky method:
-    /// 
-    /// 1. Is about twice as fast as regular LU decomposition for applicable matrices
-    /// 
-    /// 2. Produces a special form where U is actually the transpose of L (so you only need to store one matrix)
-    /// 
-    /// 3. Is very numerically stable
-    /// 
-    /// 4. Will fail if the matrix is not symmetric positive-definite
-    /// 
-    /// In machine learning, Cholesky decomposition is commonly used in implementing algorithms like Gaussian 
-    /// processes, certain forms of linear regression, Mahalanobis distance calculations, and Monte Carlo 
-    /// simulations.
-    /// </para>
-    /// </remarks>
-    Cholesky
+    CompletePivoting
 }

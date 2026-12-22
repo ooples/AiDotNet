@@ -88,13 +88,13 @@ public class LqDecompositionIntegrationTests
     [InlineData(4, 4)]
     [InlineData(3, 5)]
     [InlineData(5, 3)]
-    public void LqDecomposition_Householder_Reconstruction(int rows, int cols)
+    public void LqDecomposition_Reconstruction(int rows, int cols)
     {
         // Arrange
         var A = CreateTestMatrix(rows, cols);
 
         // Act
-        var lq = new LqDecomposition<double>(A, LqAlgorithmType.Householder);
+        var lq = new LqDecomposition<double>(A);
 
         // Assert - Verify A = L*Q
         var reconstructed = lq.L.Multiply(lq.Q);
@@ -102,44 +102,6 @@ public class LqDecompositionIntegrationTests
 
         Assert.True(maxDiff < LooseTolerance,
             $"A should equal L*Q. Max difference: {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void LqDecomposition_Givens_Reconstruction(int size)
-    {
-        // Arrange
-        var A = CreateTestMatrix(size, size, seed: 123);
-
-        // Act
-        var lq = new LqDecomposition<double>(A, LqAlgorithmType.Givens);
-
-        // Assert
-        var reconstructed = lq.L.Multiply(lq.Q);
-        double maxDiff = MaxAbsDiff(A, reconstructed);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"Givens: A should equal L*Q. Max difference: {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void LqDecomposition_GramSchmidt_Reconstruction(int size)
-    {
-        // Arrange
-        var A = CreateTestMatrix(size, size, seed: 456);
-
-        // Act
-        var lq = new LqDecomposition<double>(A, LqAlgorithmType.GramSchmidt);
-
-        // Assert
-        var reconstructed = lq.L.Multiply(lq.Q);
-        double maxDiff = MaxAbsDiff(A, reconstructed);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"GramSchmidt: A should equal L*Q. Max difference: {maxDiff}");
     }
 
     #endregion
@@ -259,17 +221,14 @@ public class LqDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(LqAlgorithmType.Householder)]
-    [InlineData(LqAlgorithmType.Givens)]
-    [InlineData(LqAlgorithmType.GramSchmidt)]
-    public void LqDecomposition_AllAlgorithms_ProduceValidDecomposition(LqAlgorithmType algorithm)
+    [Fact]
+    public void LqDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateTestMatrix(4, 4, seed: 42);
 
         // Act
-        var lq = new LqDecomposition<double>(A, algorithm);
+        var lq = new LqDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, lq.L.Rows);
@@ -281,12 +240,12 @@ public class LqDecompositionIntegrationTests
             for (int j = 0; j < lq.L.Columns; j++)
             {
                 Assert.False(double.IsNaN(lq.L[i, j]),
-                    $"Algorithm {algorithm}: L has NaN at [{i},{j}]");
+                    $"L has NaN at [{i},{j}]");
             }
             for (int j = 0; j < lq.Q.Columns; j++)
             {
                 Assert.False(double.IsNaN(lq.Q[i, j]),
-                    $"Algorithm {algorithm}: Q has NaN at [{i},{j}]");
+                    $"Q has NaN at [{i},{j}]");
             }
         }
     }
@@ -331,11 +290,8 @@ public class LqDecompositionIntegrationTests
 
     #region Solve Tests
 
-    [Theory]
-    [InlineData(LqAlgorithmType.Householder)]
-    [InlineData(LqAlgorithmType.GramSchmidt)]
-    [InlineData(LqAlgorithmType.Givens)]
-    public void LqDecomposition_Solve_Wide2x3_ReturnsMinimumNormSolution(LqAlgorithmType algorithm)
+    [Fact]
+    public void LqDecomposition_Solve_Wide2x3_ReturnsMinimumNormSolution()
     {
         // A = [[1,0,1],[0,1,1]], b = [2,3]: the minimum-norm solution is A^T (A A^T)^-1 b
         // = [1/3, 4/3, 5/3].
@@ -344,7 +300,7 @@ public class LqDecompositionIntegrationTests
         A[1, 0] = 0; A[1, 1] = 1; A[1, 2] = 1;
         var b = new Vector<double>(new[] { 2.0, 3.0 });
 
-        var x = new LqDecomposition<double>(A, algorithm).Solve(b);
+        var x = new LqDecomposition<double>(A).Solve(b);
 
         Assert.Equal(3, x.Length);
         Assert.Equal(1.0 / 3.0, x[0], 1e-10);
@@ -352,11 +308,8 @@ public class LqDecompositionIntegrationTests
         Assert.Equal(5.0 / 3.0, x[2], 1e-10);
     }
 
-    [Theory]
-    [InlineData(LqAlgorithmType.Householder)]
-    [InlineData(LqAlgorithmType.GramSchmidt)]
-    [InlineData(LqAlgorithmType.Givens)]
-    public void LqDecomposition_Solve_Tall3x2_ReturnsLeastSquaresSolution(LqAlgorithmType algorithm)
+    [Fact]
+    public void LqDecomposition_Solve_Tall3x2_ReturnsLeastSquaresSolution()
     {
         // A = [[1,0],[0,1],[1,1]], b = [1,2,4]: the normal equations A^T A x = A^T b give
         // [[2,1],[1,2]] x = [5,6], so x = [4/3, 7/3].
@@ -366,13 +319,12 @@ public class LqDecompositionIntegrationTests
         A[2, 0] = 1; A[2, 1] = 1;
         var b = new Vector<double>(new[] { 1.0, 2.0, 4.0 });
 
-        var x = new LqDecomposition<double>(A, algorithm).Solve(b);
+        var x = new LqDecomposition<double>(A).Solve(b);
 
         Assert.Equal(2, x.Length);
         Assert.Equal(4.0 / 3.0, x[0], 1e-10);
         Assert.Equal(7.0 / 3.0, x[1], 1e-10);
     }
-
 
     #endregion
 

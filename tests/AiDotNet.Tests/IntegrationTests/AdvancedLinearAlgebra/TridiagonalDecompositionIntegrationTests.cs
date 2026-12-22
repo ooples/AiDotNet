@@ -95,13 +95,13 @@ public class TridiagonalDecompositionIntegrationTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
-    public void TridiagonalDecomposition_Householder_Reconstruction(int size)
+    public void TridiagonalDecomposition_Reconstruction(int size)
     {
         // Arrange - Tridiagonal decomposition works on symmetric matrices
         var A = CreateSymmetricMatrix(size);
 
         // Act
-        var tridiag = new TridiagonalDecomposition<double>(A, TridiagonalAlgorithmType.Householder);
+        var tridiag = new TridiagonalDecomposition<double>(A);
 
         // Assert - Verify A = Q*T*Q^T
         var reconstructed = tridiag.QMatrix
@@ -111,27 +111,6 @@ public class TridiagonalDecompositionIntegrationTests
 
         Assert.True(maxDiff < LooseTolerance,
             $"A should equal Q*T*Q^T. Max difference: {maxDiff}");
-    }
-
-    [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void TridiagonalDecomposition_Givens_Reconstruction(int size)
-    {
-        // Arrange
-        var A = CreateSymmetricMatrix(size, seed: 123);
-
-        // Act
-        var tridiag = new TridiagonalDecomposition<double>(A, TridiagonalAlgorithmType.Givens);
-
-        // Assert
-        var reconstructed = tridiag.QMatrix
-            .Multiply(tridiag.TMatrix)
-            .Multiply(tridiag.QMatrix.Transpose());
-        double maxDiff = MaxAbsDiff(A, reconstructed);
-
-        Assert.True(maxDiff < LooseTolerance,
-            $"Givens: A should equal Q*T*Q^T. Max difference: {maxDiff}");
     }
 
     #endregion
@@ -242,17 +221,14 @@ public class TridiagonalDecompositionIntegrationTests
 
     #region Algorithm Comparison Tests
 
-    [Theory]
-    [InlineData(TridiagonalAlgorithmType.Householder)]
-    [InlineData(TridiagonalAlgorithmType.Givens)]
-    [InlineData(TridiagonalAlgorithmType.Lanczos)]
-    public void TridiagonalDecomposition_AllAlgorithms_ProduceValidDecomposition(TridiagonalAlgorithmType algorithm)
+    [Fact]
+    public void TridiagonalDecomposition_ProduceValidDecomposition()
     {
         // Arrange
         var A = CreateSymmetricMatrix(4, seed: 42);
 
         // Act
-        var tridiag = new TridiagonalDecomposition<double>(A, algorithm);
+        var tridiag = new TridiagonalDecomposition<double>(A);
 
         // Assert - Basic validity checks
         Assert.Equal(4, tridiag.QMatrix.Rows);
@@ -266,9 +242,9 @@ public class TridiagonalDecompositionIntegrationTests
             for (int j = 0; j < 4; j++)
             {
                 Assert.False(double.IsNaN(tridiag.QMatrix[i, j]),
-                    $"Algorithm {algorithm}: QMatrix has NaN at [{i},{j}]");
+                    $"QMatrix has NaN at [{i},{j}]");
                 Assert.False(double.IsNaN(tridiag.TMatrix[i, j]),
-                    $"Algorithm {algorithm}: TMatrix has NaN at [{i},{j}]");
+                    $"TMatrix has NaN at [{i},{j}]");
             }
         }
     }
@@ -315,11 +291,8 @@ public class TridiagonalDecompositionIntegrationTests
             new TridiagonalDecomposition<double>(A));
     }
 
-    [Theory]
-    [InlineData(TridiagonalAlgorithmType.Householder)]
-    [InlineData(TridiagonalAlgorithmType.Givens)]
-    [InlineData(TridiagonalAlgorithmType.Lanczos)]
-    public void TridiagonalDecomposition_NonSymmetricMatrix_ThrowsArgumentException(TridiagonalAlgorithmType algorithm)
+    [Fact]
+    public void TridiagonalDecomposition_NonSymmetricMatrix_ThrowsArgumentException()
     {
         // The orthogonal reduction of a non-symmetric matrix is upper Hessenberg, not tridiagonal;
         // keeping only the tridiagonal band would make Q*T*Q^T differ from A, so it must be rejected.
@@ -328,7 +301,7 @@ public class TridiagonalDecompositionIntegrationTests
         A[1, 0] = 0; A[1, 1] = 1; A[1, 2] = 4;
         A[2, 0] = 0; A[2, 1] = 0; A[2, 2] = 1;
 
-        Assert.Throws<ArgumentException>(() => new TridiagonalDecomposition<double>(A, algorithm));
+        Assert.Throws<ArgumentException>(() => new TridiagonalDecomposition<double>(A));
     }
 
     #endregion

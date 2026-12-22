@@ -473,7 +473,7 @@ internal sealed class DenseQr
         return largest * Math.Sqrt(sum);
     }
 
-    private static double Dot(double[] x, int xOffset, double[] y, int yOffset, int length)
+    internal static double Dot(double[] x, int xOffset, double[] y, int yOffset, int length)
     {
         int width = VectorD.Count;
         var sum = VectorD.Zero;
@@ -492,7 +492,7 @@ internal sealed class DenseQr
         return dot;
     }
 
-    private static void AddScaled(double factor, double[] x, int xOffset, double[] y, int yOffset, int length)
+    internal static void AddScaled(double factor, double[] x, int xOffset, double[] y, int yOffset, int length)
     {
         int width = VectorD.Count;
         var scale = new VectorD(factor);
