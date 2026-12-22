@@ -18323,6 +18323,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         // The fused path declined (or ran the step outside its plan and returned false): the eager tape below runs
         // it, and records its route once the tape has actually started.
+        if (_pendingFusedMissReason is { } missReason)
+            Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: false, missReason);
 
         // Loud one-time fallback warning. The fused path above is the fast path;
         // when it doesn't engage we drop to the eager tape every step — a large,

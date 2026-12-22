@@ -1,5 +1,12 @@
 using System;
 using AiDotNet.Configuration;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.StateSpace;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -116,5 +123,48 @@ public class FusedOptimizerPathCountersTests : IDisposable
         Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerHits);
         Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerMisses);
         Assert.Null(TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+    }
+
+    /// <summary>
+    /// An S4 model whose optimizer can run compiled still trains on the eager tape, counts every such step and says why.
+    /// A compiled plan kept the discretization solved during its trace, and the loss was NaN from the first step.
+    /// </summary>
+    [Fact]
+    public void AModelThatCannotCompile_TrainsEagerly_AndReportsEveryStep()
+    {
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            TrainingDiagnosticsConfig.Level = TrainingDiagnosticLevel.Silent;
+            using var model = new S4<float>(
+                new NeuralNetworkArchitecture<float>(
+                    inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 4),
+                new S4Options<float>
+                {
+                    ContextLength = 16, ForecastHorizon = 4, ModelDimension = 8, StateDimension = 4, NumLayers = 1,
+                    DropoutRate = 0, HippoMaxLearningRate = null,
+                },
+                new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null));
+            var input = new Tensor<float>(new[] { 1, 16, 1 });
+            for (int i = 0; i < input.Length; i++) input[i] = (float)Math.Sin(i);
+            var target = new Tensor<float>(new[] { 1, 4 });
+            for (int i = 0; i < target.Length; i++) target[i] = 0.1f * i;
+
+            for (int step = 0; step < 3; step++)
+            {
+                model.Train(input, target);
+                float loss = model.GetLastLoss();
+                Assert.False(float.IsNaN(loss) || float.IsInfinity(loss), $"loss {loss} at step {step}");
+            }
+
+            Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerHits);
+            Assert.Equal(3, TrainingDiagnosticsConfig.FusedOptimizerMisses);
+            Assert.Contains("bilinear", TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
     }
 }
