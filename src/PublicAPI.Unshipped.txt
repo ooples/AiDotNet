@@ -30233,6 +30233,7 @@ override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.MaskAdapter<T>.Reso
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.SAN<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 virtual AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.UsesSharedSegProjection.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.UsesSharedSegProjection.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.UsesSharedSegProjection.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.UsesSharedSegProjection.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.UsesSharedSegProjection.get -> bool
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
