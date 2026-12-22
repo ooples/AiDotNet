@@ -8348,7 +8348,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
                     "NumClasses = 4, NumQueries = 6, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
-            }
             else if (model.ClassName == "KMaXDeepLab" && model.TypeParameterCount == 1)
             {
                 // Same family and the same rung as Mask2Former above. Its own fallback geometry is
