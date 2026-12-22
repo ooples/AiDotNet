@@ -33,6 +33,8 @@ namespace AiDotNet.GaussianProcesses;
 /// - A task correlation matrix captures how tasks relate
 /// - The combined kernel is their product (Kronecker structure)
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, and weights that the targets can be worked out from,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]
