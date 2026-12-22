@@ -359,7 +359,12 @@ internal static class TensorModelTrainer<T>
     /// the ones the model holds frozen.
     /// </summary>
     public static Tensor<T>[] LiveTrainableTensors(ModelBase<T, Tensor<T>, Tensor<T>> model)
-        => TrainableTensors(model, model is VisionTaskModelBase<T> vision ? vision.FrozenTensors() : Array.Empty<Tensor<T>>());
+        => TrainableTensors(model, model switch
+        {
+            VisionTaskModelBase<T> vision => vision.FrozenTensors(),
+            Segmentation.InstanceSegmentation.InstanceSegmenterBase<T> segmenter => segmenter.FrozenTensors(),
+            _ => Array.Empty<Tensor<T>>(),
+        });
 
     /// <summary>The distinct live tensors the registry marks trainable, frozen or not.</summary>
     internal static Tensor<T>[] TrainableTensors(AiDotNet.Models.Parameters.IParameterChunkSource<T> model)

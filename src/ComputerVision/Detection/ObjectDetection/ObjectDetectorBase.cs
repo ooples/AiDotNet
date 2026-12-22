@@ -418,18 +418,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         CancellationToken cancellationToken = default);
 
     /// <summary>The local file for a weights path, downloading an http(s) address into the weight cache first.</summary>
-    private protected async Task<string> ResolveWeightsFileAsync(string pathOrUrl, CancellationToken cancellationToken)
-    {
-        if (pathOrUrl is null) throw new ArgumentNullException(nameof(pathOrUrl));
-        cancellationToken.ThrowIfCancellationRequested();
-        if (!pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            && !pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            return pathOrUrl;
-
-        // The whole address names the cached file, so two releases' "yolov8n.pt" do not collide; the extension stays last.
-        var name = new string(pathOrUrl.Select(ch => char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' ? ch : '_').ToArray());
-        return await WeightDownloader.DownloadIfNeededAsync(pathOrUrl, name, cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
+    private protected Task<string> ResolveWeightsFileAsync(string pathOrUrl, CancellationToken cancellationToken)
+        => DetectorCheckpoint.ResolveFileAsync(WeightDownloader, pathOrUrl, cancellationToken);
 
     /// <summary>
     /// Loads default pre-trained weights for this architecture and size.

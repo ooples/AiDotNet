@@ -599,6 +599,9 @@ internal class ConvTranspose2D<T> : IParameterSource<T>, IParameterChunkSource<T
     private readonly DeconvolutionalLayer<T> _layer;
     private readonly int _inChannels;
 
+    /// <summary>The wrapped layer, for loaders that copy a checkpoint into its weights.</summary>
+    internal DeconvolutionalLayer<T> Layer => _layer;
+
     public ConvTranspose2D(int inChannels, int outChannels, int kernelSize, int stride)
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));

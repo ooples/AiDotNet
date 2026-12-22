@@ -106,7 +106,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         _settings = RcnnSettings.Create(options.Rcnn, RcnnSettings.Torchvision);
         _rpn = new ProposalNetwork<T>(PyramidChannels, _settings);
         _boxHead = new RcnnBoxHead<T>(PyramidChannels, options.NumClasses);
-        InitializeHeads(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom());
+        var initial = TorchvisionRcnnCheckpoint.InitialWeights(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom());
+        _rpn.LoadTorchWeights(initial);
+        _boxHead.LoadTorchWeights(initial);
         _lossOptions = (options.TwoStageLoss ?? new TwoStageDetectionLossOptions()).TorchvisionSnapshot();
         if (options.ClassNames is null && options.NumClasses == CocoCategoryIds) ClassNames = CocoNamesByCategoryId();
     }
@@ -115,27 +117,6 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
 
     /// <summary>The width of the two fully connected layers of the box head (Lin et al. 2017, Sec. 4.2).</summary>
     internal const int BoxHeadWidth = RcnnBoxHead<T>.Width;
-
-    /// <summary>
-    /// torchvision's initialization: the proposal network's weights from N(0, 0.01) with zero biases, the box head's layers
-    /// as <c>nn.Linear</c> starts them, uniform within 1 / sqrt(inputs) for weights and biases.
-    /// </summary>
-    private void InitializeHeads(Random random)
-    {
-        int inputs = 1;
-        var source = ModelLoading.TorchTensorSource.Generated((name, shape, _, values) =>
-        {
-            bool bias = name.EndsWith(".bias", StringComparison.Ordinal);
-            if (!bias) inputs = shape[1]; // each layer's bias is written after its weight
-            double bound = 1.0 / Math.Sqrt(inputs);
-            for (int i = 0; i < values.Length; i++)
-                values[i] = !name.StartsWith("rpn.", StringComparison.Ordinal) ? ((2 * random.NextDouble()) - 1) * bound
-                    : bias ? 0.0
-                    : 0.01 * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
-        });
-        _rpn.LoadTorchWeights(source);
-        _boxHead.LoadTorchWeights(source);
-    }
 
     // torchvision's COCO models number the classes by COCO's category id, 1 to 90, ten of which name nothing.
     private const int CocoCategoryIds = 90;
@@ -177,12 +158,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     internal override IEnumerable<Tensor<T>> FrozenTensors()
     {
         if (Options.FreezeBackbone) return base.FrozenTensors();
-        var trunk = ((ResNet<T>)EnsureBackbone).Trunk;
-        int trainable = TrainableBackboneLayers ?? (_publishedBackbone ? 3 : TorchvisionRcnnCheckpoint.BackboneLayers);
-        IEnumerable<LayerBase<T>> frozen = TorchvisionRcnnCheckpoint.FirstLayers(trunk, TorchvisionRcnnCheckpoint.BackboneLayers - trainable);
-        if (_publishedBackbone) frozen = frozen.Concat(trunk.OwnedLayers.OfType<BatchNormalizationLayer<T>>());
-        return frozen
-            .SelectMany(layer => TensorModelTrainer<T>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<T>)layer));
+        int trainable = TrainableBackboneLayers
+            ?? (_publishedBackbone ? TorchvisionRcnnCheckpoint.PublishedTrainableLayers : TorchvisionRcnnCheckpoint.BackboneLayers);
+        return TorchvisionRcnnCheckpoint.FrozenTensors(((ResNet<T>)EnsureBackbone).Trunk, trainable, normsFixed: _publishedBackbone);
     }
 
     /// <inheritdoc/>
@@ -483,9 +461,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     /// <param name="batchNormEpsilon">The epsilon the checkpoint's batch norms run with.</param>
     internal void LoadTorchWeights(ModelLoading.TorchTensorSource source, double batchNormEpsilon = TorchvisionRcnnCheckpoint.LayerEpsilon)
     {
-        if (source.ShapeOf("roi_heads.box_predictor.cls_score.weight") is { Length: 2 } shape && shape[0] != Options.NumClasses + 1)
-            throw new InvalidDataException($"The checkpoint predicts {shape[0] - 1} classes and this model {Options.NumClasses}; "
-                + $"build the model with NumClasses = {shape[0] - 1}.");
+        TorchvisionRcnnCheckpoint.RequireClasses(source, Options.NumClasses);
         TorchvisionRcnnCheckpoint.LoadBackbone(source, (ResNet<T>)EnsureBackbone, (FPN<T>)EnsureNeck, batchNormEpsilon);
         _rpn.LoadTorchWeights(source);
         _boxHead.LoadTorchWeights(source);

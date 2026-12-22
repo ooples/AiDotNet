@@ -23,6 +23,55 @@ internal static class TorchvisionRcnnCheckpoint
     /// <summary>The stem and the four residual stages, the layers torchvision counts in <c>trainable_backbone_layers</c>.</summary>
     internal const int BackboneLayers = 5;
 
+    /// <summary>The backbone layers torchvision trains once it starts from published weights.</summary>
+    internal const int PublishedTrainableLayers = 3;
+
+    /// <summary>
+    /// The backbone tensors that stay as they are when the last <paramref name="trainable"/> layers train: the earlier layers
+    /// and, with <paramref name="normsFixed"/>, every batch norm's scale and shift (<c>FrozenBatchNorm2d</c>).
+    /// </summary>
+    internal static IEnumerable<Tensor<T>> FrozenTensors<T>(ResNetTrunk<T> trunk, int trainable, bool normsFixed)
+    {
+        var frozen = FirstLayers(trunk, BackboneLayers - trainable);
+        if (normsFixed) frozen = frozen.Concat(trunk.OwnedLayers.OfType<BatchNormalizationLayer<T>>());
+        return frozen.SelectMany(layer => TensorModelTrainer<T>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<T>)layer));
+    }
+
+    /// <summary>Refuses a checkpoint whose class count differs from the model's.</summary>
+    internal static void RequireClasses(TorchTensorSource source, int numClasses)
+    {
+        if (source.ShapeOf("roi_heads.box_predictor.cls_score.weight") is { Length: 2 } shape && shape[0] != numClasses + 1)
+            throw new InvalidDataException($"The checkpoint predicts {shape[0] - 1} classes and this model {numClasses}; "
+                + $"build the model with NumClasses = {shape[0] - 1}.");
+    }
+
+    /// <summary>
+    /// torchvision's initial weights of the heads by checkpoint name: the proposal network from N(0, 0.01) with zero biases,
+    /// the mask branch from Kaiming's normal distribution over the fan-out with zero biases in its first four convolutions,
+    /// and everything else as PyTorch starts a layer, uniform within 1 / sqrt(fan-in).
+    /// </summary>
+    internal static TorchTensorSource InitialWeights(Random random)
+    {
+        int fanIn = 1;
+        return TorchTensorSource.Generated((name, shape, _, values) =>
+        {
+            bool bias = name.EndsWith(".bias", StringComparison.Ordinal);
+            if (!bias) fanIn = shape.Skip(1).Aggregate(1, (a, b) => a * b); // a layer's bias is asked for after its weight
+            bool proposal = name.StartsWith("rpn.", StringComparison.Ordinal), mask = name.StartsWith("roi_heads.mask_", StringComparison.Ordinal);
+            if (bias && (proposal || name.StartsWith("roi_heads.mask_head.", StringComparison.Ordinal)))
+            {
+                values.Clear();
+                return;
+            }
+            double deviation = proposal ? 0.01 : mask ? Math.Sqrt(2.0 / (shape[0] * shape.Skip(2).Aggregate(1, (a, b) => a * b))) : 0;
+            double bound = 1.0 / Math.Sqrt(fanIn);
+            for (int i = 0; i < values.Length; i++)
+                values[i] = bias || !(proposal || mask)
+                    ? ((2 * random.NextDouble()) - 1) * bound
+                    : deviation * Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        });
+    }
+
     /// <summary>The convolutions and norms of the first <paramref name="count"/> of <see cref="BackboneLayers"/>.</summary>
     internal static IEnumerable<LayerBase<T>> FirstLayers<T>(ResNetTrunk<T> trunk, int count)
     {

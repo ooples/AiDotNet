@@ -30325,3 +30325,5 @@ AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.get -> double?
 AiDotNet.Models.Options.RcnnOptions.SmoothL1Beta.set -> void
 AiDotNet.Models.Options.RcnnOptions.TrainingProposals.get -> int?
 AiDotNet.Models.Options.RcnnOptions.TrainingProposals.set -> void
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
+AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.InstanceSegmentationOptions<T>.Rcnn.set -> void

@@ -30,6 +30,7 @@ public class MaskHead<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
     private readonly Conv2D<T> _conv4;
     private readonly ConvTranspose2D<T> _deconv;
     private readonly Conv2D<T> _predictor;
+    private readonly int _inChannels;
     private readonly int _numClasses;
     private readonly int _maskResolution;
 
@@ -48,6 +49,7 @@ public class MaskHead<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
         if (maskResolution <= 0 || maskResolution % 2 != 0)
             throw new ArgumentOutOfRangeException(nameof(maskResolution),
                 "The mask side must be a positive even number: the head doubles the pooled RoI side.");
+        _inChannels = inChannels;
         _numClasses = numClasses;
         _maskResolution = maskResolution;
 
@@ -97,6 +99,29 @@ public class MaskHead<T> : IParameterSource<T>, IParameterChunkSource<T>, IParam
         var engine = AiDotNetEngine.Current;
         var classMap = CvTensorOps<T>.Select(logits, new[] { classId }, 1);
         return engine.Reshape(engine.Sigmoid(classMap), new[] { height, width });
+    }
+
+    /// <summary>
+    /// Loads torchvision's <c>roi_heads.mask_head</c> and <c>roi_heads.mask_predictor</c>. Checkpoints written before
+    /// torchvision 0.13 name the convolutions <c>mask_fcn1</c> to <c>mask_fcn4</c> instead of <c>0.0</c> to <c>3.0</c>.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        // The layers size their weights on their first input.
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            Forward(new Tensor<T>(new[] { 1, _inChannels, RoiSize, RoiSize }));
+        const string head = "roi_heads.mask_head.", predictor = "roi_heads.mask_predictor.";
+        bool numbered = source.Contains(head + "0.0.weight");
+        var convolutions = new[] { _conv1, _conv2, _conv3, _conv4 };
+        for (int i = 0; i < convolutions.Length; i++)
+        {
+            string name = head + (numbered ? $"{i}.0" : $"mask_fcn{i + 1}");
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(convolutions[i].Layer, source, name + ".weight",
+                new[] { 256, i == 0 ? _inChannels : 256, 3, 3 }, name + ".bias");
+        }
+        YoloTorchWeights.ConvTranspose2d(source, _deconv.Layer, predictor + "conv5_mask");
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(_predictor.Layer, source, predictor + "mask_fcn_logits.weight",
+            new[] { _numClasses, 256, 1, 1 }, predictor + "mask_fcn_logits.bias");
     }
 
     /// <summary>Gets the total parameter count.</summary>

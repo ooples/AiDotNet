@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using AiDotNet.ComputerVision.Weights;
 using AiDotNet.ModelLoading;
 
 namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
@@ -10,6 +11,20 @@ internal static class DetectorCheckpoint
     // Where a checkpoint keeps the network: ultralytics prefers the averaged copy ("ema") over "model"; others wrap the
     // state dict or save it bare.
     private static readonly string[] Roots = { "ema.", "model.", "state_dict.", "model_state_dict.", "" };
+
+    /// <summary>The local file, or the cached download of an address.</summary>
+    internal static async Task<string> ResolveFileAsync(WeightDownloader downloader, string pathOrUrl, CancellationToken cancellationToken)
+    {
+        if (pathOrUrl is null) throw new ArgumentNullException(nameof(pathOrUrl));
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            && !pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return pathOrUrl;
+
+        // The whole address names the cached file, so two releases' "yolov8n.pt" do not collide; the extension stays last.
+        var name = new string(pathOrUrl.Select(ch => char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' ? ch : '_').ToArray());
+        return await downloader.DownloadIfNeededAsync(pathOrUrl, name, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Whether the file is a PyTorch checkpoint rather than this library's own weight file, judged by its content: a zip
