@@ -89,16 +89,15 @@ public class DAGMALinear<T> : ContinuousOptimizationBase<T>
         int n = data.Rows, d = data.Columns;
         _knowledge.CheckVariables(d);
         bool logistic = LossType == "logistic";
-        var values = new double[n * d];
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
         for (int j = 0; j < d; j++)
         {
             double mean = 0;
             for (int i = 0; i < n; i++)
             {
-                double value = NumOps.ToDouble(data[i, j]);
+                double value = values[(i * d) + j];
                 if (logistic && value != 0 && value != 1)
                     throw new ArgumentException("The logistic loss needs data of zeros and ones.", nameof(data));
-                values[(i * d) + j] = value;
                 mean += value / n;
             }
 

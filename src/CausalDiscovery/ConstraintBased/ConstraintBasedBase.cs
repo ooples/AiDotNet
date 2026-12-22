@@ -81,10 +81,7 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     private protected IIndependenceTest IndependenceTestOf(Matrix<T> data)
     {
         if (_independenceTest == ConditionalIndependenceTest.FisherZ) return StatisticsOf(data);
-        var values = new double[data.Rows * data.Columns];
-        for (int i = 0; i < data.Rows; i++)
-            for (int j = 0; j < data.Columns; j++)
-                values[(i * data.Columns) + j] = NumOps.ToDouble(data[i, j]);
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
         return _independenceTest == ConditionalIndependenceTest.Kernel
             ? new KernelIndependence(values, data.Rows, data.Columns)
             : new CountIndependence(values, data.Rows, data.Columns,
