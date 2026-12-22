@@ -30422,3 +30422,7 @@ AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AggregationDirection.s
 AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.GraphAggregationDirection>?
 AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.set -> void
 override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.ResolveLazyLayerShapes() -> void

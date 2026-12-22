@@ -213,7 +213,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
     }
 
     private static IEnumerable<Tensor<T>> FirstGraphLayerWeights(IReadOnlyList<ILayer<T>> layers)
-        => layers.FirstOrDefault(layer => layer is IGraphConvolutionLayer<T>)?.GetTrainableParameters() ?? [];
+        => layers.Where(layer => layer is IGraphConvolutionLayer<T>).Take(1).SelectMany(AiDotNet.Regularization.SelectedWeightsL2Regularization<T>.WeightsOf);
 
     /// <summary>
     /// Gets or sets the object that scales the graph when
@@ -504,6 +504,10 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
         GraphModelGraph<T>.Install(Layers, GraphFor(nodes));
         return RunLayers(nodes);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>A compiled prediction runs the same steps as an eager one: it installs the graph and hands over the objects of the user.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => PredictCore(input);
 
     // A single feature vector is a graph of one node.
     private static Tensor<T> AsNodes(Tensor<T> input) => input.Rank == 1 ? input.Reshape([1, input.Shape[0]]) : input;

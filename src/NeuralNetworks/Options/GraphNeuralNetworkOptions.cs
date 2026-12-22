@@ -13,7 +13,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// change <see cref="NodeFeatureSize"/> and <see cref="NumClasses"/> first. The program also scales each node's features to
 /// a sum of 1 before training; do that yourself if your features are word counts.</para>
 /// </remarks>
-public class GraphNeuralNetworkOptions : NeuralNetworkOptions, IRemembersSetOptions
+public class GraphNeuralNetworkOptions : NeuralNetworkOptions, IRemembersSetOptions, IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public GraphNeuralNetworkOptions() { }
@@ -167,6 +167,10 @@ public class GraphNeuralNetworkOptions : NeuralNetworkOptions, IRemembersSetOpti
         get => _aggregationDirectionIsSet ? nameof(AggregationDirection) : string.Empty;
         set => _aggregationDirectionIsSet = value.Split(',').Contains(nameof(AggregationDirection));
     }
+
+    // Copying writes every property, which would make the direction look chosen.
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => ((IRemembersSetOptions)this).SetOptionNames = ((IRemembersSetOptions)source).SetOptionNames;
 
     /// <summary>
     /// Gets or sets a direction for each graph layer, the first layer first. Default: null, which uses

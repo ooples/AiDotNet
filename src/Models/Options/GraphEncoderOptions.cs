@@ -22,7 +22,7 @@ namespace AiDotNet.Models.Options;
 /// their own members' published defaults.
 /// </para>
 /// </remarks>
-public abstract class GraphEncoderOptions : ModelHyperparameterOptions, IRemembersSetOptions
+public abstract class GraphEncoderOptions : ModelHyperparameterOptions, IRemembersSetOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the number of message-passing layers. Default: per model.
@@ -61,6 +61,10 @@ public abstract class GraphEncoderOptions : ModelHyperparameterOptions, IRemembe
         get => _aggregationDirectionIsSet ? nameof(AggregationDirection) : string.Empty;
         set => _aggregationDirectionIsSet = value.Split(',').Contains(nameof(AggregationDirection));
     }
+
+    // Copying writes every property, which would make the direction look chosen.
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => ((IRemembersSetOptions)this).SetOptionNames = ((IRemembersSetOptions)source).SetOptionNames;
 
     /// <summary>
     /// Gets or sets a direction for each graph layer, the first layer first. Default: null, which uses

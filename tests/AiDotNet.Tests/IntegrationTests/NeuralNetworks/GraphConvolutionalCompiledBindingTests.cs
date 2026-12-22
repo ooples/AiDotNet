@@ -137,10 +137,14 @@ public class GraphConvolutionalCompiledBindingTests : IDisposable
         Assert.Same(original, predictor.Export(input));
         var before = Eager(network, input);
         using var replacement = Build("gcn");
-        replacement.SetAdjacencyMatrix(Ring(2));
+        // The network gives its own graph to every layer, so the replacement differs in its weights.
+        replacement.SetAdjacencyMatrix(Ring(0));
+        var weights = replacement.GetParameters();
+        for (int i = 0; i < weights.Length; i++) weights[i] *= 0.5;
+        replacement.SetParameters(weights);
         _ = replacement.CompiledBindingVersion;
         var expected = Eager(replacement, input);
-        AssertDiffer(before, expected, "replacement graph must change the output");
+        AssertDiffer(before, expected, "replacement weights must change the output");
         var layers = (IList<ILayer<double>>)network.LayersReadOnly;
         for (int i = 0; i < layers.Count; i++) layers[i] = replacement.LayersReadOnly[i];
         Assert.NotSame(original, predictor.Export(input));
@@ -187,8 +191,7 @@ public class GraphConvolutionalCompiledBindingTests : IDisposable
             inputSize: Features,
             outputSize: 4,
             layers: layers);
-        var network = new GraphNeuralNetwork<double>(architecture, lossFunction: new CrossEntropyWithLogitsLoss<double>(),
-            graphConvolutionalVectorActivation: null);
+        var network = new GraphNeuralNetwork<double>(architecture, lossFunction: new CrossEntropyWithLogitsLoss<double>());
         var parameters = network.GetParameters();
         for (int i = 0; i < parameters.Length; i++) parameters[i] = 0.5 * Math.Sin(0.9 * i + 0.3);
         network.SetParameters(parameters);

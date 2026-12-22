@@ -394,9 +394,12 @@ public class GraphNeuralNetworkReferenceTests
     [InlineData(true)]
     public void AnActivationOfTheUser_TrainsLikeTheSameBuiltInOne(bool compiled)
     {
+        // A function of the user is a layer of its own, so the later layers would start with other random weights.
+        var start = Create().GetParameters();
         double[] Train(IActivationFunction<double>? hidden) => WithCompilation(compiled, () =>
         {
             var network = new GraphNeuralNetwork<double>(Architecture(), options: Small(), hiddenActivation: hidden);
+            network.SetParameters(start);
             network.TrainOnGraph(Features(), Graph(), Labels(), TrainMask(), epochs: 5);
             return network.GetParameters().ToArray();
         });

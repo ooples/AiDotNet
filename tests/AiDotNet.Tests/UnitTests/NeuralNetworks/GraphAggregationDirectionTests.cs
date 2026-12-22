@@ -6,6 +6,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -188,6 +189,17 @@ public class GraphAggregationDirectionTests
                 var options = Options(model);
                 options.LayerAggregationDirections = [GraphAggregationDirection.EdgeTargets, GraphAggregationDirection.Both];
                 var network = Create(options);
+                if (model == "gin")
+                {
+                    // Biases in front of batch normalization have a gradient of zero up to rounding. Adam would enlarge the
+                    // rounding.
+                    network.SetBaseTrainOptimizer(new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(
+                        network, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                        {
+                            InitialLearningRate = 0.05, EnableGradientClipping = false,
+                        }));
+                }
+
                 // Two graphs in turn, so that a step frozen on the first one would show.
                 for (int step = 0; step < 6; step++) Train(network, Graph(reversed: step % 2 == 1), epochs: 1);
                 return network.GetParameters().ToArray();
