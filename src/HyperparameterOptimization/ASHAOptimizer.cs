@@ -55,16 +55,14 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     /// <param name="maxResource">Maximum resource budget per configuration (e.g., max epochs).</param>
-    /// <param name="reductionFactor">Factor between successive rungs (typically 2-4).</param>
+    /// <param name="reductionFactor">Factor between successive rungs (typically 2-4). A rung promotes its best 1/<paramref name="reductionFactor"/>.</param>
     /// <param name="minResource">Minimum resource budget (first rung).</param>
-    /// <param name="promotionThreshold">Has no effect: as in the paper, a rung promotes its best 1/<paramref name="reductionFactor"/>.</param>
     /// <param name="seed">Random seed for reproducibility. If null, uses a random seed.</param>
     public ASHAOptimizer(
         bool maximize = true,
         int maxResource = 81,
         int reductionFactor = 3,
         int minResource = 1,
-        double promotionThreshold = 0.5,
         int? seed = null) : base(maximize)
     {
         if (maxResource < 1)
@@ -75,8 +73,6 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
             throw new ArgumentException("minResource must be at least 1.", nameof(minResource));
         if (minResource > maxResource)
             throw new ArgumentException("minResource cannot exceed maxResource.", nameof(minResource));
-        if (promotionThreshold <= 0 || promotionThreshold > 1)
-            throw new ArgumentException("promotionThreshold must be in (0, 1].", nameof(promotionThreshold));
 
         _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _numOps = MathHelper.GetNumericOperations<T>();

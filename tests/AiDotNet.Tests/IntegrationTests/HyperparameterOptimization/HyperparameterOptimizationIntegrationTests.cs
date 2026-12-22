@@ -1117,7 +1117,6 @@ public class HyperparameterOptimizationIntegrationTests
             maxResource: 81,
             reductionFactor: 3,
             minResource: 1,
-            promotionThreshold: 0.5,
             seed: 42);
 
         Assert.NotEmpty(optimizer.Rungs);
@@ -1149,15 +1148,6 @@ public class HyperparameterOptimizationIntegrationTests
     {
         Assert.Throws<ArgumentException>(() =>
             new ASHAOptimizer<double, double[], double>(maxResource: 10, minResource: 20));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ASHAOptimizer_Constructor_ThrowsOnInvalidPromotionThreshold()
-    {
-        Assert.Throws<ArgumentException>(() =>
-            new ASHAOptimizer<double, double[], double>(promotionThreshold: 0));
-        Assert.Throws<ArgumentException>(() =>
-            new ASHAOptimizer<double, double[], double>(promotionThreshold: 1.5));
     }
 
     [Fact(Timeout = 120000)]
