@@ -13,41 +13,95 @@ public class TripleTextConditionerPaperTests
 {
     private const int ClipLength = 9, T5Length = 10, Width = 28;
 
+    // The fixtures' widths, for encoders that are left out: a missing encoder has none of its own.
+    private static TripleTextConditioner<double>.Widths FixtureWidths(TextEncoderReference clipL, TextEncoderReference clipG)
+    {
+        var l = Clip(clipL);
+        var g = Clip(clipG);
+        return new(l.EmbeddingDimension, l.PooledEmbeddingDimension, g.EmbeddingDimension, g.PooledEmbeddingDimension, Width);
+    }
+
+    private static CLIPTextConditioner<double> Clip(TextEncoderReference reference) =>
+        new(TextEncoderReference.Tokenizer(), options: new CLIPTextConditionerOptions { Pretrained = reference.Checkpoint() });
+
     [Theory(Timeout = 300000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task JointSequenceAndPooledText_MatchTheReference(bool withT5)
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    public async Task JointSequenceAndPooledText_MatchTheReference(bool useClipL, bool useClipG, bool useT5)
     {
         await Task.Yield();
         using var clipL = new TextEncoderReference("clip_quick");
         using var clipG = new TextEncoderReference("clip_gelu");
         using var t5 = new TextEncoderReference("t5_wide");
-        var tokenizer = TextEncoderReference.Tokenizer();
-        CLIPTextConditioner<double> Clip(TextEncoderReference reference) =>
-            new(tokenizer, options: new CLIPTextConditionerOptions { Pretrained = reference.Checkpoint() });
-        var model = withT5
-            ? new TripleTextConditioner<double>(Clip(clipL), Clip(clipG), new T5TextConditioner<double>(tokenizer,
-                options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint(), MaxSequenceLength = T5Length }))
-            : new TripleTextConditioner<double>(Clip(clipL), Clip(clipG), Width, T5Length);
+        var widths = FixtureWidths(clipL, clipG);
+        var all = new TripleTextConditioner<double>(Clip(clipL), Clip(clipG), new T5TextConditioner<double>(
+            TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint() }), widths, T5Length);
+        // The options class switches encoders off this way; null encoders must give the same.
+        var model = all.With(useClipL, useClipG, useT5, T5Length);
 
         var expected = TextEncoderReference.Combination("sd3");
-        var ids = new[] { ("clip_l", ClipLength), ("clip_g", ClipLength), ("t5", T5Length) }.Take(withT5 ? 3 : 2)
+        var ids = new[] { ("clip_l", ClipLength, useClipL), ("clip_g", ClipLength, useClipG), ("t5", T5Length, useT5) }
+            .Where(part => part.Item3)
             .Select(part => (Values: TextEncoderReference.Values(expected, part.Item1), Length: part.Item2)).ToArray();
         var rows = Enumerable.Range(0, 2).SelectMany(b => ids.SelectMany(part => part.Values.Skip(b * part.Length).Take(part.Length))).ToArray();
         var sequence = model.EncodeText(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(
             new[] { 2, rows.Length / 2 }, new AiDotNet.Tensors.LinearAlgebra.Vector<double>(rows)));
 
-        string suffix = withT5 ? string.Empty : "_without_t5";
-        Assert.Equal(new[] { 2, ClipLength + T5Length, Width }, sequence.Shape.ToArray());
-        TextEncoderReference.Same(TextEncoderReference.Values(expected, "sequence" + suffix), sequence, "sequence");
-        TextEncoderReference.Same(TextEncoderReference.Values(expected, "pooled" + suffix), model.GetPooledEmbedding(sequence), "pooled");
+        // diffusers has no pipeline without a CLIP encoder: there the reference is its result with that encoder's columns zero.
+        string suffix = useT5 ? string.Empty : "_without_t5";
+        // CLIP's length is unknown without either encoder, and the published 77 takes its place.
+        int clipLength = useClipL || useClipG ? ClipLength : 77;
+        var states = TextEncoderReference.Values(expected, "sequence" + suffix);
+        var pooled = TextEncoderReference.Values(expected, "pooled" + suffix);
+        var wantedStates = new double[2 * (clipLength + T5Length) * Width];
+        for (int b = 0; b < 2; b++)
+            for (int t = 0; t < ClipLength + T5Length; t++)
+                for (int d = 0; d < Width; d++)
+                {
+                    bool kept = t >= ClipLength ? useT5 : d < widths.ClipL ? useClipL : useClipG;
+                    int row = t >= ClipLength ? t - ClipLength + clipLength : t;
+                    if (kept) wantedStates[(b * (clipLength + T5Length) + row) * Width + d] = states[(b * (ClipLength + T5Length) + t) * Width + d];
+                }
+        int pooledWidth = widths.ClipLPooled + widths.ClipGPooled;
+        var wantedPooled = pooled.Select((value, i) => (i % pooledWidth < widths.ClipLPooled ? useClipL : useClipG) ? value : 0.0).ToArray();
+
+        Assert.Equal(new[] { 2, clipLength + T5Length, Width }, sequence.Shape.ToArray());
+        TextEncoderReference.Same(wantedStates, sequence, "sequence");
+        TextEncoderReference.Same(wantedPooled, model.GetPooledEmbedding(sequence), "pooled");
         Assert.Throws<ArgumentException>(() => model.GetPooledEmbedding(sequence.Clone()));
 
         // The prompt route a diffusion model takes gives the same tensors as encoding with all encoders at once.
-        var (prompt, pooled) = model.EncodeTriple("a cat");
+        var (prompt, promptPooled) = model.EncodeTriple("a cat");
         Assert.Equal(prompt.ToArray(), model.EncodeText(model.Tokenize("a cat")).ToArray());
-        Assert.Equal(pooled.ToArray(), model.GetCombinedPooledEmbedding("a cat").ToArray());
+        Assert.Equal(promptPooled.ToArray(), model.GetCombinedPooledEmbedding("a cat").ToArray());
         Assert.Equal(model.EncodeTriple(string.Empty).SequenceEmbeddings.ToArray(), model.GetUnconditionalEmbedding(1).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Encoders_AtLeastOne_AndT5ReadsThePublishedLength()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentException>(() => new TripleTextConditioner<double>(null, null, null));
+
+        using var t5 = new TextEncoderReference("t5_wide");
+        var encoder = new T5TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint() });
+        var triple = new TripleTextConditioner<double>(null, null, encoder);
+        Assert.Equal(512, encoder.MaxSequenceLength);
+        Assert.Equal(new[] { 1, 256 }, triple.Tokenize("a cat").Shape.ToArray());
+
+        var options = new AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<double> { T5SequenceLength = 40, UseClipL = false };
+        var copy = new AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<double>(options);
+        Assert.False(copy.UseClipL);
+        var applied = copy.Apply(triple);
+        Assert.NotNull(applied);
+        Assert.Equal(new[] { 1, 40 }, applied?.Tokenize("a cat").Shape.ToArray());
+        options.UseT5 = false;
+        Assert.Throws<ArgumentException>(() => options.Apply(triple));
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.T5SequenceLength = 0);
     }
 }
 

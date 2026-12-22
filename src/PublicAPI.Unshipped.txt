@@ -30418,3 +30418,27 @@ AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.DropoutRate.ge
 AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.DropoutRate.set -> void
 AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers.get -> int[]?
 AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers.set -> void
+*REMOVED*AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.SDXLRefiner(AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>! refinerUNet, AiDotNet.Interfaces.IVAEModel<T>! vae, AiDotNet.Interfaces.INoiseScheduler<T>! scheduler, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.SDXLRefiner(AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>! refinerUNet, AiDotNet.Interfaces.IVAEModel<T>! vae, AiDotNet.Interfaces.INoiseScheduler<T>! scheduler, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null, AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipLEncoder, AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipGEncoder, AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>! t5Encoder) -> void
+AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>? clipLEncoder, AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>? clipGEncoder, AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>? t5Encoder) -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions() -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.SDXLRefinerOptions() -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.StableDiffusion3Options() -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.StableDiffusion3Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.ForceZerosForEmptyPrompt.get -> bool
+AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.ForceZerosForEmptyPrompt.set -> void
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.ForceZerosForEmptyPrompt.get -> bool
+AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions.ForceZerosForEmptyPrompt.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipL.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipL.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipG.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseClipG.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.get -> bool
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.set -> void
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.get -> int
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.set -> void

@@ -337,13 +337,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int crossAttentionDim = 2048,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
+            options is null ? new SDXLOptions<T>() : new SDXLOptions<T>(options),
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
@@ -1028,12 +1022,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             () => SdxlTextEncoding<T>.Encode(_conditioner1, tokens1), cancellationToken).ConfigureAwait(false), null);
     }
 
-    /// <summary>
-    /// Whether guidance without a negative prompt reads zeros for the text states and the pooled text, as diffusers does
-    /// under <c>force_zeros_for_empty_prompt</c>. The model_index.json of stabilityai/stable-diffusion-xl-base-1.0 sets it.
-    /// An empty negative prompt is still encoded.
-    /// </summary>
-    internal bool ForceZerosForEmptyPrompt { get; set; } = true;
+    private bool ForceZerosForEmptyPrompt => ((SDXLOptions<T>)DiffusionOptions).ForceZerosForEmptyPrompt;
 
     /// <summary>The states guidance steers away from; <paramref name="promptEmbedding"/> gives the zeros their shape.</summary>
     internal Tensor<T> EncodeNegative(string? negativePrompt, Tensor<T> promptEmbedding)
@@ -1041,15 +1030,11 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         if (negativePrompt is null && ForceZerosForEmptyPrompt)
         {
             var zeros = new Tensor<T>(promptEmbedding._shape);
-            _zeroPooled.Add(zeros, zeros);
+            AiDotNet.Diffusion.Conditioning.PooledText<T>.Attach(zeros, new Tensor<T>(new[] { promptEmbedding.Shape[0], _pooledTextDim }));
             return zeros;
         }
         return string.IsNullOrEmpty(negativePrompt) ? GetUnconditionalEmbeddingDual() : EncodeTextDual(negativePrompt ?? string.Empty);
     }
-
-    // The zero results of EncodeNegative. Their pooled text is zero too; pooling zero states would add the projection's
-    // bias for an encoder that has one.
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, Tensor<T>> _zeroPooled = new();
 
     /// <summary>
     /// Gets unconditional embedding for CFG with dual encoders.
@@ -1147,7 +1132,8 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int width = shape[shape.Length - 1];
         int batch = shape.Length >= 2 ? shape[0] : 1;
         int tokens = textEmbedding.Length / (batch * width);
-        if (_zeroPooled.TryGetValue(textEmbedding, out _)) return new Tensor<T>(new[] { batch, _pooledTextDim });
+        // Zero states carry their own zero pooled text: pooling them would add the projection's bias, if there is one.
+        if (AiDotNet.Diffusion.Conditioning.PooledText<T>.For(textEmbedding) is { } known) return known;
         if (width < _pooledSequenceDim)
             throw new ArgumentException(
                 $"The text embedding is {width} wide but the SDXL add-embedding expects {_pooledSequenceDim}.",
@@ -1254,6 +1240,8 @@ public class SDXLRefiner<T>
     /// </summary>
     protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
+    private readonly bool _forceZerosForEmptyPrompt;
+
     /// <summary>
     /// The refiner U-Net.
     /// </summary>
@@ -1315,7 +1303,7 @@ public class SDXLRefiner<T>
     /// of the trailing columns for an encoder without one) and the Fourier features of [height, width, 0, 0, aestheticScore], or null when the refiner
     /// U-Net has no add-embedding.
     /// </summary>
-    private Tensor<T>? RefinerAddConditions(Tensor<T> textEmbedding, int height, int width, double aestheticScore)
+    internal Tensor<T>? RefinerAddConditions(Tensor<T> textEmbedding, int height, int width, double aestheticScore)
     {
         int addDim = _refinerUNet.AddEmbeddingInputDim;
         if (addDim == 0) return null;
@@ -1331,7 +1319,11 @@ public class SDXLRefiner<T>
         var engine = AiDotNetEngine.Current;
         var sequence = textEmbedding.Reshape(new[] { batch, textEmbedding.Length / (batch * embeddingWidth), embeddingWidth });
         Tensor<T> pooled;
-        if (_conditioner is { ProducesPooledOutput: true })
+        if (PooledText<T>.For(textEmbedding) is { } known)
+        {
+            pooled = known;
+        }
+        else if (_conditioner is { ProducesPooledOutput: true })
         {
             pooled = _conditioner.GetPooledEmbedding(textEmbedding);
             if (pooled.Length != batch * pooledDim)
@@ -1375,8 +1367,10 @@ public class SDXLRefiner<T>
         IVAEModel<T> vae,
         INoiseScheduler<T> scheduler,
         IConditioningModule<T>? conditioner = null,
-        int? seed = null)
+        int? seed = null,
+        SDXLRefinerOptions? options = null)
     {
+        _forceZerosForEmptyPrompt = options?.ForceZerosForEmptyPrompt ?? false;
         _refinerUNet = refinerUNet;
         _vae = vae;
         _scheduler = scheduler;
@@ -1384,6 +1378,24 @@ public class SDXLRefiner<T>
         _random = seed.HasValue
             ? RandomHelper.CreateSeededRandom(seed.Value)
             : RandomHelper.CreateSecureRandom();
+    }
+
+    /// <summary>The states guidance steers away from, and the encoding their pooled text comes from.</summary>
+    internal (Tensor<T> Sequence, Tensor<T> Encoded) EncodeNegative(
+        IConditioningModule<T> conditioner, string? negativePrompt, Tensor<T> promptEmbedding)
+    {
+        if (negativePrompt is null && _forceZerosForEmptyPrompt)
+        {
+            var zeros = new Tensor<T>(promptEmbedding._shape);
+            int pooledDim = _refinerUNet.AddEmbeddingInputDim == 0 ? 0 : _refinerUNet.AddEmbeddingInputDim
+                - (RefinerConditionCount * SDXLModel<T>.AdditionTimeEmbedDim(_refinerUNet.TimeEmbeddingDim));
+            if (pooledDim > 0) PooledText<T>.Attach(zeros, new Tensor<T>(new[] { zeros.Shape[0], pooledDim }));
+            return (zeros, zeros);
+        }
+
+        return string.IsNullOrEmpty(negativePrompt)
+            ? SdxlTextEncoding<T>.Unconditional(conditioner)
+            : SdxlTextEncoding<T>.Encode(conditioner, negativePrompt ?? string.Empty);
     }
 
     /// <summary>
@@ -1415,11 +1427,7 @@ public class SDXLRefiner<T>
         if (_conditioner != null)
         {
             (promptEmbedding, promptEncoded) = SdxlTextEncoding<T>.Encode(_conditioner, prompt);
-            // The refiner's model_index.json (stabilityai/stable-diffusion-xl-refiner-1.0) sets force_zeros_for_empty_prompt
-            // to false: without a negative prompt it encodes the empty one.
-            (negativeEmbedding, negativeEncoded) = string.IsNullOrEmpty(negativePrompt)
-                ? SdxlTextEncoding<T>.Unconditional(_conditioner)
-                : SdxlTextEncoding<T>.Encode(_conditioner, negativePrompt ?? string.Empty);
+            (negativeEmbedding, negativeEncoded) = EncodeNegative(_conditioner, negativePrompt, promptEmbedding);
         }
 
         // diffusers' refiner defaults: aesthetic_score 6.0 for the prompt and 2.5 for the negative prompt, with the
