@@ -15,7 +15,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// ViT-L/16 with 200 queries in its last 4 blocks, for COCO panoptic's 133 classes at 640×640.
 /// </para>
 /// </remarks>
-public class EoMTOptions : PanopticSegmentationOptions
+public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance carrying EoMT's published defaults.
@@ -91,6 +91,7 @@ public class EoMTOptions : PanopticSegmentationOptions
     /// <para><b>For Beginners:</b> Which size of the underlying vision transformer to use. A
     /// larger one is more accurate and slower.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the DINOv2 ViT-S, ViT-B and ViT-L presets; the generated fixture builds the same network at test width through the internal EmbedDim, Depth, Heads and QueryBlocks overrides, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public EoMTModelSize ModelSize { get; set; }
 
     /// <summary>
@@ -115,5 +116,16 @@ public class EoMTOptions : PanopticSegmentationOptions
             throw new ArgumentException("AnnealingPower must be finite and positive.", nameof(AnnealingPower));
         if (!(ObjectMaskThreshold >= 0 && ObjectMaskThreshold <= 1) || !(OverlapThreshold >= 0 && OverlapThreshold <= 1))
             throw new ArgumentException("ObjectMaskThreshold and OverlapThreshold must lie in [0, 1].");
+    }
+
+    /// <summary>Carries the internal width and depth overrides, which the property-based options copy does not see: without
+    /// them a copied configuration silently fell back to the ModelSize preset (ViT-L, 24 blocks).</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var copy = (EoMTOptions)source;
+        EmbedDim = copy.EmbedDim;
+        Depth = copy.Depth;
+        Heads = copy.Heads;
+        QueryBlocks = copy.QueryBlocks;
     }
 }

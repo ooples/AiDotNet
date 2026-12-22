@@ -11,7 +11,9 @@ internal static class StagedEncoder
 {
     /// <summary>
     /// Resolves every lazily sized encoder layer from the running <c>[C, H, W]</c> shape, so the model's parameter
-    /// count and parameter vector are complete before the first forward.
+    /// count and parameter vector are complete before the first forward. Each layer is probed with a batch of one,
+    /// <c>[1, C, H, W]</c>, the input its forward receives (the models add the batch axis first): a layer whose contract
+    /// is batch-leading (InternImage's channels-last TransposeLayer) rejects an unbatched probe.
     /// </summary>
     public static void ResolveShapes<T>(IReadOnlyList<ILayer<T>> layers, int count, int[] chw)
     {
@@ -20,7 +22,7 @@ internal static class StagedEncoder
         {
             if (layers[i] is LayerBase<T> layer)
             {
-                layer.ResolveFromShape(shape);
+                layer.ResolveFromShape(new[] { 1 }.Concat(shape).ToArray());
                 var output = layer.GetOutputShape();
                 if (output.Length == 3 && output.All(d => d > 0)) shape = output.ToArray();
                 else if (output.Length == 4 && output.All(d => d > 0)) shape = output.Skip(1).ToArray();
