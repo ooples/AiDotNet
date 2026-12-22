@@ -30520,3 +30520,19 @@ AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> 
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void
+AiDotNet.Data.Loaders.TransformedDataLoader<T>.TransformNewInputs.get -> bool
+AiDotNet.Data.Loaders.TransformedDataLoader<T>.TransformNewInputs.set -> void
+AiDotNet.Data.Transforms.Compose<T>.Fit(System.Collections.Generic.IReadOnlyList<T>! samples) -> AiDotNet.Data.Transforms.ITransform<T, T>!
+AiDotNet.Data.Transforms.Compose<T>.IsFitted.get -> bool
+AiDotNet.Data.Transforms.IFittableTransform<TInput, TOutput>
+AiDotNet.Data.Transforms.IFittableTransform<TInput, TOutput>.Fit(System.Collections.Generic.IReadOnlyList<TInput>! samples) -> AiDotNet.Data.Transforms.ITransform<TInput, TOutput>!
+AiDotNet.Data.Transforms.IFittableTransform<TInput, TOutput>.IsFitted.get -> bool
+AiDotNet.Data.Transforms.Numeric.MinMaxScaleTransform<T>.Fit(System.Collections.Generic.IReadOnlyList<T[]!>! samples) -> AiDotNet.Data.Transforms.ITransform<T[]!, T[]!>!
+AiDotNet.Data.Transforms.Numeric.MinMaxScaleTransform<T>.IsFitted.get -> bool
+AiDotNet.Data.Transforms.Numeric.MinMaxScaleTransform<T>.MinMaxScaleTransform() -> void
+AiDotNet.Data.Transforms.Numeric.MinMaxScaleTransform<T>.MinMaxScaleTransform(double targetMin, double targetMax) -> void
+AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.Fit(System.Collections.Generic.IReadOnlyList<T[]!>! samples) -> AiDotNet.Data.Transforms.ITransform<T[]!, T[]!>!
+AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.IsFitted.get -> bool
+AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.StandardScaleTransform() -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.get -> bool
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.set -> void

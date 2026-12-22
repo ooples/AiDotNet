@@ -5704,6 +5704,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var autoMLXVal = splitResult.XVal;
             var autoMLYVal = splitResult.yVal;
 
+            // The loader's own transform learns from the search's training rows.
+            autoMLXTrain = FitLoaderTransform(autoMLXTrain);
+            autoMLXVal = ApplyLearnedLoaderTransform(autoMLXVal);
+
             // Step 2: Apply data preparation (SMOTE, outlier removal) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
             if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
@@ -5871,7 +5875,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // probe is the model's input only when there is no pipeline.
         await ApplyConfiguredLoRAAdaptersAsync(
             () => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)),
-            sampleIsModelInput: _preprocessingPipeline is null).ConfigureAwait(false);
+            sampleIsModelInput: _preprocessingPipeline is null && UnfittedLoader is null).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured
@@ -6134,6 +6138,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     preparedX, preparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit,
                     embargo: splitEmbargo);
             }
+
+            // The loader's own transform is fitted on the training rows; from here on every reader sees its output.
+            XTrain = FitLoaderTransform(XTrain);
+            if (XVal is not null) XVal = ApplyLearnedLoaderTransform(XVal);
+            if (XTest is not null) XTest = ApplyLearnedLoaderTransform(XTest);
+            preparedX = ApplyLearnedLoaderTransform(preparedX);
 
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
             // here, before preparation, preprocessing and every later reader: the student only ever sees x.

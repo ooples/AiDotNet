@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using Newtonsoft.Json;
 
 namespace AiDotNet.Preprocessing;
@@ -53,10 +54,46 @@ public class PreprocessingInfo<T, TInput, TOutput>
     [JsonProperty(TypeNameHandling = TypeNameHandling.Auto)]
     public PreprocessingPipeline<T, TOutput, TOutput>? TargetPipeline { get; set; }
 
+    /// <summary>The training loader's own transform. It comes before <see cref="Pipeline"/>.</summary>
+    [JsonIgnore]
+    internal LoaderTransform<T>? LoaderTransform { get; set; }
+
+    /// <summary>Whether new inputs go through <see cref="LoaderTransform"/>; false when they arrive transformed.</summary>
+    [JsonProperty]
+    internal bool TransformNewInputs { get; set; } = true;
+
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    private SavedLoaderTransform<T>? SavedLoaderTransform
+    {
+        get => LoaderTransform is { } transform && transform.UnsavableParts().Count == 0 ? transform.Save() : null;
+        set => LoaderTransform = value is null ? null : LoaderTransform<T>.Load(value);
+    }
+
+    /// <summary>A copy that shares the fitted steps.</summary>
+    internal PreprocessingInfo<T, TInput, TOutput> With(LoaderTransform<T>? transform, bool transformNewInputs) => new()
+    {
+        Pipeline = Pipeline,
+        TargetPipeline = TargetPipeline,
+        LoaderTransform = transform,
+        TransformNewInputs = transformNewInputs,
+    };
+
+    /// <summary>Refuses to save a result that would come back without a transform its inputs need.</summary>
+    internal void RequireSavableTransform()
+    {
+        if (!TransformNewInputs || LoaderTransform is not { } transform) return;
+        var parts = transform.UnsavableParts();
+        if (parts.Count == 0) return;
+        throw new NotSupportedException(
+            $"The model needs the data loader's transform for new inputs, and {string.Join(", ", parts)} cannot be saved. " +
+            "Set TransformNewInputs to false and transform new inputs yourself, or use the transforms of " +
+            "AiDotNet.Data.Transforms.Numeric.");
+    }
+
     /// <summary>
     /// Gets whether the feature pipeline has been fitted to data.
     /// </summary>
-    public bool IsFitted => Pipeline?.IsFitted ?? false;
+    public bool IsFitted => Pipeline?.IsFitted ?? (TransformNewInputs && LoaderTransform is not null);
 
     /// <summary>
     /// Gets whether the target pipeline has been fitted to data.
@@ -100,6 +137,12 @@ public class PreprocessingInfo<T, TInput, TOutput>
     /// <exception cref="InvalidOperationException">Thrown if the pipeline is not fitted.</exception>
     public TInput TransformFeatures(TInput input)
     {
+        if (LoaderTransform is { } loaderTransform)
+        {
+            if (TransformNewInputs && input is Tensor<T> samples) input = (TInput)(object)loaderTransform.Apply(samples);
+            if (Pipeline is null) return input;
+        }
+
         if (Pipeline is null)
         {
             throw new InvalidOperationException("Feature preprocessing pipeline is not configured.");

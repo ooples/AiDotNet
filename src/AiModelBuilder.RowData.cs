@@ -71,10 +71,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     /// <summary>The configured loader's row data, or null when there is none.</summary>
     private TrainingRowData<T, TInput, TOutput>? ConfiguredRowData()
-        => _dataLoader is IInputOutputDataLoader<T, TInput, TOutput> { RowData: { } rowData }
-            && !TrainingRows.IsEmpty(rowData)
-                ? rowData
-                : null;
+    {
+        // While the build still has to fit the loader's transform, the validation features are read untransformed too.
+        var rowData = UnfittedLoader is { } unfitted
+            ? (object?)unfitted.SourceRowData as TrainingRowData<T, TInput, TOutput>
+            : (_dataLoader as IInputOutputDataLoader<T, TInput, TOutput>)?.RowData;
+        return rowData is not null && !TrainingRows.IsEmpty(rowData) ? rowData : null;
+    }
 
     /// <summary>Rejects row data on a build that never reaches the supervised path.</summary>
     private void ThrowIfRowDataNeverReachesTraining()

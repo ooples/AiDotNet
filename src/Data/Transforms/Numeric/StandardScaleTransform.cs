@@ -14,10 +14,15 @@ namespace AiDotNet.Data.Transforms.Numeric;
 /// dataset (typically the training set) and then applied to all data.
 /// </para>
 /// </remarks>
-public class StandardScaleTransform<T> : ITransform<T[], T[]>
+public class StandardScaleTransform<T> : IFittableTransform<T[], T[]>, ISavedByStatistics<T>
 {
-    private readonly Tensor<T> _mean;
-    private readonly Tensor<T> _std;
+    private readonly Tensor<T>? _mean;
+    private readonly Tensor<T>? _std;
+
+    /// <summary>Creates a transform that still has to learn the mean and standard deviation; see <see cref="Fit"/>.</summary>
+    public StandardScaleTransform()
+    {
+    }
 
     /// <summary>
     /// Creates a standard scaler from a reference dataset.
@@ -112,6 +117,34 @@ public class StandardScaleTransform<T> : ITransform<T[], T[]>
     }
 
     /// <inheritdoc/>
+    public bool IsFitted => _mean is not null;
+
+    /// <inheritdoc/>
+    public ITransform<T[], T[]> Fit(IReadOnlyList<T[]> samples)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        return new StandardScaleTransform<T>(samples as T[][] ?? samples.ToArray());
+    }
+
+    SavedTransformStep<T> ISavedByStatistics<T>.Save()
+    {
+        var (mean, std) = Statistics();
+        return new SavedTransformStep<T>
+        {
+            Kind = TransformStepKind.StandardScale,
+            First = mean.ToVector(),
+            Second = std.ToVector(),
+        };
+    }
+
+    private (Tensor<T> Mean, Tensor<T> Std) Statistics()
+        => _mean is { } first && _std is { } second
+            ? (first, second)
+            : throw new InvalidOperationException(
+                "The transform has not learned its statistics yet. Fit it on the training samples, or give it to a data " +
+                "loader and let the build do so.");
+
+    /// <inheritdoc/>
     public T[] Apply(T[] input)
     {
         if (input is null)
@@ -119,7 +152,8 @@ public class StandardScaleTransform<T> : ITransform<T[], T[]>
             throw new ArgumentNullException(nameof(input));
         }
 
-        int len = Math.Min(input.Length, _mean.Length);
+        var (mean, std) = Statistics();
+        int len = Math.Min(input.Length, mean.Length);
         var result = new T[input.Length];
 
         if (len > 0)
@@ -128,8 +162,8 @@ public class StandardScaleTransform<T> : ITransform<T[], T[]>
             var engine = AiDotNetEngine.Current;
             var values = TransformTensors.Prefix(input, len);
             var normalized = engine.TensorDivide(
-                engine.TensorSubtract(values, TransformTensors.Prefix(_mean, len)),
-                TransformTensors.Prefix(_std, len));
+                engine.TensorSubtract(values, TransformTensors.Prefix(mean, len)),
+                TransformTensors.Prefix(std, len));
             normalized.AsSpan().CopyTo(result.AsSpan(0, len));
         }
 

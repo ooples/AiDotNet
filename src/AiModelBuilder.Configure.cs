@@ -1581,13 +1581,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             cancellationToken.ThrowIfCancellationRequested();
 
             // Get features and labels from the typed loader
-            var features = inputOutputLoader.Features;
+            var features = BuildFeatures(inputOutputLoader);
             var labels = inputOutputLoader.Labels;
 
             // Delegate to the internal supervised training method
             try
             {
                 result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                RememberLoaderTransform(result);
             }
             finally
             {
@@ -2370,12 +2371,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             postprocessingTrainingInput,
             nameof(BuildSelfSupervisedInternalAsync));
 
-        return CreateOwnObjectiveResult(
+        var result = CreateOwnObjectiveResult(
             optimizationResult,
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
             quantizationRetentionReport: quantizationRetentionReport);
+        RememberLoaderTransform(result);
+        return result;
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
@@ -2471,6 +2474,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
+            // Every row trains here, so a transform that still has to learn may learn from all of them.
+            _learnedLoaderTransform = null;
             SplitBatchedSamples(loader.Features, samples);
         }
         return samples;

@@ -13,13 +13,33 @@ namespace AiDotNet.Data.Transforms.Numeric;
 /// requires bounded inputs.
 /// </para>
 /// </remarks>
-public class MinMaxScaleTransform<T> : ITransform<T[], T[]>
+public class MinMaxScaleTransform<T> : IFittableTransform<T[], T[]>, ISavedByStatistics<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
-    private readonly Tensor<T> _min;
-    private readonly Tensor<T> _max;
+    private readonly Tensor<T>? _min;
+    private readonly Tensor<T>? _max;
     private readonly double _targetMin;
     private readonly double _targetMax;
+
+    /// <summary>Creates a transform to [0, 1] that still has to learn the range; see <see cref="Fit"/>.</summary>
+    public MinMaxScaleTransform()
+        : this(0.0, 1.0)
+    {
+    }
+
+    /// <summary>Creates a transform that still has to learn the range of each feature; see <see cref="Fit"/>.</summary>
+    /// <param name="targetMin">The smallest value of the output.</param>
+    /// <param name="targetMax">The largest value of the output.</param>
+    public MinMaxScaleTransform(double targetMin, double targetMax)
+    {
+        if (targetMin >= targetMax)
+        {
+            throw new ArgumentException("Target min must be less than target max.");
+        }
+
+        _targetMin = targetMin;
+        _targetMax = targetMax;
+    }
 
     /// <summary>
     /// Creates a min-max scaler from a reference dataset that maps to the range [0, 1].
@@ -136,6 +156,36 @@ public class MinMaxScaleTransform<T> : ITransform<T[], T[]>
     }
 
     /// <inheritdoc/>
+    public bool IsFitted => _min is not null;
+
+    /// <inheritdoc/>
+    public ITransform<T[], T[]> Fit(IReadOnlyList<T[]> samples)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        return new MinMaxScaleTransform<T>(samples as T[][] ?? samples.ToArray(), _targetMin, _targetMax);
+    }
+
+    SavedTransformStep<T> ISavedByStatistics<T>.Save()
+    {
+        var (min, max) = Statistics();
+        return new SavedTransformStep<T>
+        {
+            Kind = TransformStepKind.MinMaxScale,
+            First = min.ToVector(),
+            Second = max.ToVector(),
+            TargetMin = _targetMin,
+            TargetMax = _targetMax,
+        };
+    }
+
+    private (Tensor<T> Min, Tensor<T> Max) Statistics()
+        => _min is { } first && _max is { } second
+            ? (first, second)
+            : throw new InvalidOperationException(
+                "The transform has not learned its statistics yet. Fit it on the training samples, or give it to a data " +
+                "loader and let the build do so.");
+
+    /// <inheritdoc/>
     public T[] Apply(T[] input)
     {
         if (input is null)
@@ -143,7 +193,8 @@ public class MinMaxScaleTransform<T> : ITransform<T[], T[]>
             throw new ArgumentNullException(nameof(input));
         }
 
-        int len = Math.Min(input.Length, _min.Length);
+        var (fittedMin, fittedMax) = Statistics();
+        int len = Math.Min(input.Length, fittedMin.Length);
         var result = new T[input.Length];
         T targetRange = NumOps.FromDouble(_targetMax - _targetMin);
         T targetMin = NumOps.FromDouble(_targetMin);
@@ -153,8 +204,8 @@ public class MinMaxScaleTransform<T> : ITransform<T[], T[]>
             // ((x - min) / (max - min)) * targetRange + targetMin; constant features map to targetMin
             var engine = AiDotNetEngine.Current;
             var shape = new[] { len };
-            var min = TransformTensors.Prefix(_min, len);
-            var range = engine.TensorSubtract(TransformTensors.Prefix(_max, len), min);
+            var min = TransformTensors.Prefix(fittedMin, len);
+            var range = engine.TensorSubtract(TransformTensors.Prefix(fittedMax, len), min);
             var values = TransformTensors.Prefix(input, len);
             var scaled = engine.TensorAddScalar(
                 engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(values, min), range), targetRange),

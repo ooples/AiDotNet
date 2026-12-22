@@ -313,6 +313,40 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal PreprocessingInfo<T, TInput, TOutput>? PreprocessingInfo { get; private set; }
 
     /// <summary>
+    /// Whether the inputs of <c>Predict</c> go through the transform of the data loader the model was built from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It starts with the value of <c>TransformedDataLoader.TransformNewInputs</c> and is saved with the model. Set it to
+    /// <c>false</c> for inputs that are transformed already. The steps of <c>ConfigurePreprocessing</c> always run. To
+    /// serve both kinds of input at once, use two results: a clone has its own setting.
+    /// </para>
+    /// </remarks>
+    /// <value><c>false</c> when the model was built without such a transform.</value>
+    /// <exception cref="InvalidOperationException">Set to <c>true</c> on a result that has no loader transform.</exception>
+    [JsonIgnore]
+    public bool TransformNewInputs
+    {
+        get => PreprocessingInfo is { LoaderTransform: not null, TransformNewInputs: true };
+        set
+        {
+            if (value == TransformNewInputs) return;
+            if (PreprocessingInfo is not { LoaderTransform: { } transform } info)
+            {
+                throw new InvalidOperationException(
+                    "This model has no data loader transform. It was built without one, or was saved without it because " +
+                    "the transform cannot be saved.");
+            }
+
+            PreprocessingInfo = info.With(transform, value);
+        }
+    }
+
+    /// <summary>Remembers the transform the training loader applied.</summary>
+    internal void RememberLoaderTransform(AiDotNet.Data.Transforms.LoaderTransform<T> transform, bool transformNewInputs)
+        => PreprocessingInfo = (PreprocessingInfo ?? new PreprocessingInfo<T, TInput, TOutput>()).With(transform, transformNewInputs);
+
+    /// <summary>
     /// Postprocessing pipeline configured via
     /// <see cref="AiModelBuilder{T,TInput,TOutput}.ConfigurePostprocessing(AiDotNet.Postprocessing.PostprocessingPipeline{T,TOutput,TOutput})"/>.
     /// Applied inside <see cref="Predict(TInput)"/> after the model produces its
@@ -6128,6 +6162,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public byte[] Serialize(ModelSaveOptions? options)
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+        PreprocessingInfo?.RequireSavableTransform();
 
         // The reduced view is swapped into this instance for the write and swapped back after it. Two saves at
         // once would capture each other's reduced view as "the full result": one could then write the training
