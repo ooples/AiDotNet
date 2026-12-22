@@ -2339,6 +2339,17 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// </summary>
     internal virtual int TimestepSinusoidDim => TimeEmbeddingDim;
 
+    /// <summary>
+    /// Whether the timestep embedding holds the cosines before the sines (diffusers' <c>flip_sin_to_cos</c>). Default: false.
+    /// </summary>
+    internal virtual bool TimestepCosineFirst => false;
+
+    /// <summary>
+    /// What is subtracted from the number of frequencies when they are spaced (diffusers' <c>downscale_freq_shift</c>):
+    /// frequency i is exp(-ln(10000) i / (half - shift)). Default: 1, so that the last frequency is 1 / 10000.
+    /// </summary>
+    internal virtual double TimestepFrequencyShift => 1;
+
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _timestepEmbeddingCache = new();
 
@@ -2396,7 +2407,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
 
     /// <summary>
     /// The sinusoidal embedding of a continuous timestep, [1, <see cref="TimestepSinusoidDim"/>]: sin(t f_i) and
-    /// cos(t f_i) with f_i = exp(-i ln(10000) / (half - 1)), the integer embedding's formula at a real t.
+    /// cos(t f_i) with f_i = exp(-i ln(10000) / (half - 1)), the integer embedding's formula at a real t. A network whose
+    /// published form puts the cosines first or spaces the frequencies differently uses that form.
     /// </summary>
     /// <param name="timestep">The continuous timestep.</param>
     /// <returns>The embedding.</returns>
@@ -2444,6 +2456,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         var embSpan = embedding.AsWritableSpan();
 
         var logScale = TimestepLogScale(halfDim);
+        bool cosineFirst = TimestepCosineFirst;
 
         var values = new double[width];
         for (int i = 0; i < halfDim; i++)
@@ -2451,8 +2464,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
             var freq = Math.Exp(-i * logScale);
             var angle = timestep * freq;
 
-            values[i] = Math.Sin(angle);
-            values[i + halfDim] = Math.Cos(angle);
+            values[cosineFirst ? i + halfDim : i] = Math.Sin(angle);
+            values[cosineFirst ? i : i + halfDim] = Math.Cos(angle);
         }
 
         ConversionsHelper.FromDoubles<T>(values, embSpan);
@@ -2480,21 +2493,24 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
             return new Tensor<T>(new[] { batch, width });
         var angles = Engine.TensorMultiply(
             Engine.Reshape(timesteps, new[] { batch, 1 }), TimestepFrequencies(halfDim));      // [B, half]
+        var sines = Engine.TensorSin(angles);
+        var cosines = Engine.TensorCos(angles);
+        var (first, second) = TimestepCosineFirst ? (cosines, sines) : (sines, cosines);
         var parts = width % 2 == 0
-            ? new[] { Engine.TensorSin(angles), Engine.TensorCos(angles) }
-            : new[] { Engine.TensorSin(angles), Engine.TensorCos(angles), new Tensor<T>(new[] { batch, 1 }) };
+            ? new[] { first, second }
+            : new[] { first, second, new Tensor<T>(new[] { batch, 1 }) };
         return Engine.TensorConcatenate(parts, 1);
     }
 
-    // ln(10000) / (half - 1), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
+    // ln(10000) / (half - shift), the log spacing of the sinusoid frequencies; a single frequency (half == 1) is 1, so
     // the spacing is unused and zero rather than a division by zero.
-    private static double TimestepLogScale(int halfDim) =>
-        halfDim > 1 ? Math.Log(10000.0) / (halfDim - 1) : 0.0;
+    private double TimestepLogScale(int halfDim) =>
+        halfDim > 1 ? Math.Log(10000.0) / (halfDim - TimestepFrequencyShift) : 0.0;
 
     [Scratch]
     private Tensor<T>? _timestepFrequencies;
 
-    // exp(-i * ln(10000) / (half - 1)) for i < half, as [1, half]; the frequencies of GetTimestepEmbedding(int).
+    // exp(-i * ln(10000) / (half - shift)) for i < half, as [1, half]; the frequencies of GetTimestepEmbedding(int).
     private Tensor<T> TimestepFrequencies(int halfDim)
     {
         if (_timestepFrequencies is { } cached && cached.Length == halfDim)
@@ -2804,6 +2820,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         stream.Flush();
     }
 
+    /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
+    internal virtual string SavedArchitectureNote => string.Empty;
+
     /// <inheritdoc />
     public virtual void LoadState(Stream stream)
     {
@@ -2831,7 +2850,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         {
             throw new InvalidOperationException(
                 $"Architecture mismatch: saved ({savedInputChannels}, {savedOutputChannels}, {savedBaseChannels}, {savedTimeEmbeddingDim}) " +
-                $"vs current ({InputChannels}, {OutputChannels}, {BaseChannels}, {TimeEmbeddingDim}).");
+                $"vs current ({InputChannels}, {OutputChannels}, {BaseChannels}, {TimeEmbeddingDim}).{SavedArchitectureNote}");
         }
 
         // Matches the writer above, and still reads a file written before it: a legacy payload opens
