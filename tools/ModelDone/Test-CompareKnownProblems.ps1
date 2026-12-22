@@ -23,6 +23,10 @@ function New-Lists([string[]] $Runtime, [string[]] $Untested, [string] $Counted)
     Write-File 'src/Gen/DefectBaselines.cs' ("class DefectBaselines {`n  static readonly HashSet<string> UntestedModels =`n    new HashSet<string>(StringComparer.Ordinal)`n    {`n" + (($Untested | ForEach-Object { "      `"$_`",`n" }) -join '') + "    };`n}`n")
     Write-File 'src/ElementWiseBaseline.txt' "# header`n$Counted`n"
 }
+function New-FailingTests([string[]] $Tests, [string[]] $Shards = @('Unit A')) {
+    $failures = @($Tests | ForEach-Object { $class = $_.Substring(0, $_.LastIndexOf('.')); @{ identity = "${class}::$_" } })
+    Write-File '.github/ci-test-baseline.json' (ConvertTo-Json -Depth 4 -InputObject @{ failures = $failures; shards = @($Shards | ForEach-Object { @{ name = $_; conclusion = 'failure' } }) })
+}
 function Assert-Exit([string] $Name, [int] $Expected, [scriptblock] $Change, [string] $Mentions = '') {
     Invoke-TestGit checkout -q -f base
     Invoke-TestGit clean -qfd
@@ -49,6 +53,7 @@ try {
         return "/// <see cref=`"OptionBehaviourExemptAttribute`"/> on a class like this`nclass $Class {`n  $Attributes`n  [Other(`"x`")]`n  public int Pace { get; set; } = 1;`n}`n"
     }
     Write-File 'src/Options.cs' (New-Options $kept)
+    New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops')
     Invoke-TestGit add -A
     Invoke-TestGit commit -q -m base
     Invoke-TestGit tag base
@@ -66,6 +71,14 @@ try {
     Assert-Exit 'a changed outcome is reported' 0 { New-Lists @(($a -replace 'Insensitive', 'OptionsNotHeld'), $b) @('global::N.A.Bar<T>') $counted } 'Changed outcomes: 1'
     Assert-Exit 'a list in a new file fails' 1 { Write-File 'src/Gen/OtherBaselines.cs' "class O { static HashSet<string> More = new HashSet<string>()`n {`n `"N.A.Foo<T>`",`n };`n}`n" } 'OtherBaselines.cs / More'
     Assert-Exit 'an entry the parser cannot read is an error' 2 { Write-File 'src/Gen/DefectBaselines.cs' "class D { static string[] More => [`n  `"N.A.Foo<T>`",`n ];`n}`n" }
+    Assert-Exit 'a new known failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops', 'N.A.FooTests.Waits') } 'FooTests.Waits'
+    Assert-Exit 'a swapped failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Waits') } 'FooTests.Waits'
+    Assert-Exit 'a new known failing shard fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops') @('Unit A', 'Unit B') } 'Unit B'
+    Assert-Exit 'a shorter list of failing tests passes' 0 { New-FailingTests @('N.A.FooTests.Runs') } 'Removed entries: 1'
+    Assert-Exit 'a moved test class keeps its entries' 0 { New-FailingTests @('N.B.C.FooTests.Runs', 'N.B.C.FooTests.Stops') }
+    Assert-Exit 'an empty list of failing tests passes' 0 { New-FailingTests @() @() }
+    Assert-Exit 'deleting the list of failing tests fails' 1 { Remove-Item (Join-Path $root '.github/ci-test-baseline.json') } 'Empty its lists instead'
+    Assert-Exit 'a list of failing tests that cannot be read is an error' 2 { Write-File '.github/ci-test-baseline.json' '{ "shards": [], "failures": [{ "name": "x" }] }' } 'identity'
     $extra = '[AiDotNet.Attributes.OptionBehaviourExempt("Too " + "slow to show.")]'
     $file = '.github/accepted-option-exemptions.json'
     function New-Acceptance([string] $Exemption, [string] $Reason, [string] $Because) {

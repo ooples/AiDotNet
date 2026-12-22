@@ -3,7 +3,8 @@
     Fails when a list of known problems has an entry that the base commit does not have.
 
 .DESCRIPTION
-    The lists are every tracked src/ or tests/ file named *Baseline.cs, *Baselines.cs or *Baseline.txt. They may only
+    The lists are every tracked src/ or tests/ file named *Baseline.cs, *Baselines.cs or *Baseline.txt, and the known
+    failing tests and shards in .github/ci-test-baseline.json. They may only
     shrink: a stale entry already fails the build, and this stops new ones. An entry whose namespace alone changed is
     the same entry when the old one is gone. An entry that kept its key but changed its recorded outcome is reported,
     not failed.
@@ -32,15 +33,32 @@ function Invoke-Git {
     return , [string[]] $output
 }
 
+$failingTestsPath = '.github/ci-test-baseline.json'
+
 function Get-ListFiles([string] $Commit) {
     $files = Invoke-Git @('ls-tree', '-r', '--name-only', $Commit, '--', 'src', 'tests')
-    return , @($files | Where-Object { $_ -cmatch 'Baselines?\.(cs|txt)$' })
+    $lists = @($files | Where-Object { $_ -cmatch 'Baselines?\.(cs|txt)$' })
+    return , ($lists + (Invoke-Git @('ls-tree', '--name-only', $Commit, '--', $failingTestsPath)))
 }
 
 # Entries of one file as "list -> key -> value"; the value is a count (text lists), a recorded outcome or ''.
 function Get-Entries([string] $Commit, [string] $Path) {
     $lines = Invoke-Git @('show', "${Commit}:$Path")
     $lists = @{}
+    if ($Path -ceq $failingTestsPath) {
+        $parsed = $lines -join "`n" | ConvertFrom-Json
+        foreach ($list in @{ Name = 'failures'; Key = 'identity' }, @{ Name = 'shards'; Key = 'name' }) {
+            $entries = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+            if (-not $parsed.PSObject.Properties[$list.Name]) { throw "${Path}: no '$($list.Name)'" }
+            foreach ($entry in $parsed.($list.Name)) {
+                $key = if ($entry.PSObject.Properties[$list.Key]) { $entry.($list.Key) } else { $null }
+                if ($key -isnot [string] -or -not $key.Trim()) { throw "${Path}: every entry of '$($list.Name)' needs a '$($list.Key)'" }
+                $entries[$key] = ''
+            }
+            $lists[$list.Name] = $entries
+        }
+        return $lists
+    }
     if ($Path.EndsWith('.txt', [StringComparison]::Ordinal)) {
         $entries = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
         foreach ($line in $lines) {
@@ -76,6 +94,8 @@ function Get-Entries([string] $Commit, [string] $Path) {
 
 # The entry without the namespace of its first generic type, so a moved class keeps its entries.
 function Get-MoveKey([string] $Key) {
+    # A failing test is "class::class.method".
+    if ($Key -cmatch '^(?<c>[\w.+]+)::\k<c>\.') { return [regex]::Replace($Key, '(^|::)(?:\w+\.)+(?=[\w+]+(?:::|\.[^.]*$))', '$1') }
     return [regex]::Replace($Key, '(^|\|)(?:global::)?(?:\w+\.)+(?=\w+[`<])', '$1')
 }
 
@@ -186,6 +206,10 @@ try {
             if ($isMove) { $removedCount-- }
         }
     }
+
+    # Without this file CI has nothing to compare with when no merged run is available, and then reports no regression.
+    $failingTests = "$([IO.Path]::GetFileName($failingTestsPath))|failures"
+    if ($before.ContainsKey($failingTests) -and -not $after.ContainsKey($failingTests)) { $grown.Add("${failingTestsPath}: deleted. Empty its lists instead.") }
 
     # Only files that differ can add an exemption, or be where a moved one came from.
     $differ = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
