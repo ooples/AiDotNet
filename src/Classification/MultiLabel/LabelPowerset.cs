@@ -436,7 +436,7 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         }
 
         var engine = Engine;
-        if (_classifier is IProbabilisticClassifier<T> probabilisticClassifier)
+        if (ClassifierProbabilities.Of<T>(_classifier) is { } probabilisticClassifier)
         {
             // Use class probabilities to compute label probabilities:
             // P(label) = sum of the probabilities of classes that include that label

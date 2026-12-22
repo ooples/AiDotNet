@@ -30496,3 +30496,37 @@ AiDotNet.Models.Results.FunctionMinimizationResult<T>.ObjectiveHistory.get -> Ai
 AiDotNet.Regression.LogisticRegression<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
 AiDotNet.Regression.LogisticRegression<T>.StopMessage.get -> string?
 AiDotNet.Regression.LogisticRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, double nu = 0.5) -> void
+AiDotNet.Classification.SVM.SVMBase<T>.IterationCount.get -> int?
+AiDotNet.Classification.SVM.SVMBase<T>.Converged.get -> bool?
+AiDotNet.Classification.SVM.SVMBase<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Classification.SVM.SVMBase<T>.StopMessage.get -> string?
+AiDotNet.Classification.SVM.SVMBase<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.SVMBase<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Classification.SVM.SVMBase<T>.TrainingEpochCallback.set -> void
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.SVMOptions<T>.BreakTies.get -> bool
+AiDotNet.Models.Options.SVMOptions<T>.BreakTies.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.CalibrationFolds.get -> int
+AiDotNet.Models.Options.SVMOptions<T>.CalibrationFolds.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.SVMOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.CustomKernel.get -> AiDotNet.Interfaces.IKernelFunction<T>?
+AiDotNet.Models.Options.SVMOptions<T>.CustomKernel.set -> void
+AiDotNet.Models.Options.SVMOptions<T>.Validate() -> void
+*REMOVED*AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, double nu = 0.5) -> void
+*REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Classification.SVM.SupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
