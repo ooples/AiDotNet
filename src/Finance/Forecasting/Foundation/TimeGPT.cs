@@ -213,9 +213,10 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     private Vector<T> _revinStd = new Vector<T>(0);
 
     /// <summary>
-    /// Calibration residuals for conformal prediction.
+    /// The absolute errors of the calibration windows, sorted within each forecast step: the first step's errors, then the
+    /// second's. Empty before calibration; saved with the model.
     /// </summary>
-    private List<double>? _calibrationResiduals;
+    private double[] _calibrationErrors = Array.Empty<double>();
 
     #endregion
 
@@ -505,25 +506,9 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (quantiles is { Length: > 0 }) RequireCalibration(quantiles);
         var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-
-        // For quantile forecasts with conformal prediction
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            if (_useConformalPrediction && _calibrationResiduals is not null)
-            {
-                return GenerateConformalIntervals(output, quantiles);
-            }
-            else if (_useNativeMode)
-            {
-                // Quantile generation via MC dropout only works in native mode
-                return GenerateQuantilePredictions(historicalData, quantiles);
-            }
-            // In ONNX mode without conformal prediction, return point forecast
-            // (quantile estimation requires native mode dropout sampling)
-        }
-
-        return output;
+        return quantiles is { Length: > 0 } ? ConformalQuantiles(output, quantiles) : output;
     }
 
     /// <inheritdoc/>
@@ -761,162 +746,92 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
     #region Model-Specific Processing
 
     /// <summary>
-    /// Calibrates the model using historical data for conformal prediction.
+    /// Measures the model's forecast errors on windows it was not trained on, for conformal quantile forecasts.
     /// </summary>
-    /// <param name="historicalData">Historical time series data.</param>
-    /// <param name="actuals">Actual values to compare against.</param>
+    /// <param name="historicalData">The context of each calibration window.</param>
+    /// <param name="actuals">The values that followed each context, one forecast horizon long.</param>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Conformal prediction needs to be calibrated on
-    /// historical data to provide statistically valid prediction intervals.
-    /// The calibration computes residuals that are used to determine interval widths.
+    /// <para>
+    /// The documented TimeGPT method: the absolute errors of forecasts on held-out windows, kept separately for every step
+    /// of the horizon. A new call replaces the earlier calibration. The errors are saved with the model.
+    /// </para>
+    /// <para><b>For Beginners:</b> This tells the model how wrong its forecasts usually are, so that it can say how far
+    /// the actual value may lie from its forecast. More windows give more reliable quantiles and allow more extreme ones:
+    /// the 0.1 and 0.9 quantiles need at least 4 windows, the 0.05 and 0.95 quantiles at least 9.
     /// </para>
     /// </remarks>
     public void CalibrateConformalPrediction(List<Tensor<T>> historicalData, List<Tensor<T>> actuals)
     {
+        if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
+        if (actuals is null) throw new ArgumentNullException(nameof(actuals));
         if (!_useConformalPrediction)
-            return;
+            throw new InvalidOperationException("UseConformalPrediction is off in the TimeGPT options, so there is nothing to calibrate.");
+        if (historicalData.Count == 0 || historicalData.Count != actuals.Count)
+            throw new ArgumentException(
+                $"Calibration needs one actual series per context, and at least one; got {historicalData.Count} contexts and {actuals.Count} series.",
+                nameof(actuals));
 
-        _calibrationResiduals = new List<double>();
-
-        for (int i = 0; i < historicalData.Count && i < actuals.Count; i++)
+        var byStep = new List<double>[_forecastHorizon];
+        for (int step = 0; step < byStep.Length; step++) byStep[step] = new List<double>();
+        for (int i = 0; i < historicalData.Count; i++)
         {
-            var prediction = Predict(historicalData[i]);
-            var actual = actuals[i];
-
-            for (int j = 0; j < prediction.Length && j < actual.Length; j++)
-            {
-                double pred = NumOps.ToDouble(prediction.Data.Span[j]);
-                double act = NumOps.ToDouble(actual.Data.Span[j]);
-                _calibrationResiduals.Add(Math.Abs(pred - act));
-            }
+            double[] forecast = Predict(historicalData[i]).Cast<double>().ToArray();
+            double[] actual = actuals[i].Cast<double>().ToArray();
+            if (forecast.Length != actual.Length || forecast.Length % _forecastHorizon != 0)
+                throw new ArgumentException(
+                    $"Calibration window {i} has {actual.Length} actual values for a forecast of {forecast.Length}.", nameof(actuals));
+            for (int j = 0; j < forecast.Length; j++)
+                byStep[j % _forecastHorizon].Add(Math.Abs(forecast[j] - actual[j]));
         }
 
-        // Sort residuals for quantile computation
-        _calibrationResiduals.Sort();
+        foreach (var errors in byStep) errors.Sort();
+        _calibrationErrors = byStep.SelectMany(errors => errors).ToArray();
+    }
+
+    private void RequireCalibration(double[] quantiles)
+    {
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        if (!_useConformalPrediction)
+            throw new NotSupportedException(
+                "TimeGPT does not support quantile forecasting with UseConformalPrediction off: conformal prediction is its only method.");
+        if (_calibrationErrors.Length == 0)
+            throw new NotSupportedException(
+                "TimeGPT does not support quantile forecasting before it is calibrated: call CalibrateConformalPrediction with "
+                + "windows it was not trained on.");
+        int windows = _calibrationErrors.Length / _forecastHorizon;
+        foreach (double level in quantiles)
+            if (ErrorRank(level, windows) > windows)
+                throw new ArgumentException(
+                    $"The quantile {level} needs more calibration windows than the {windows} given.", nameof(quantiles));
     }
 
     /// <summary>
-    /// Generates prediction intervals using conformal prediction.
+    /// Which of the sorted errors bounds the interval between the quantiles q and 1 - q, whose coverage is |2q - 1|: the
+    /// conformal rank ceil((n + 1) x coverage), 0 for the median.
     /// </summary>
-    /// <param name="pointForecast">Point forecast tensor.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Tensor with prediction intervals.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Conformal prediction provides calibrated intervals
-    /// that are guaranteed to contain the true value with the specified probability.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateConformalIntervals(Tensor<T> pointForecast, double[] quantiles)
-    {
-        if (_calibrationResiduals is null || _calibrationResiduals.Count == 0)
-        {
-            if (!_useNativeMode)
-            {
-                // Cannot generate quantile predictions in ONNX mode without calibration data
-                // Return point forecast replicated across quantiles
-                var fallbackResult = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-                for (int t = 0; t < _forecastHorizon && t < pointForecast.Length; t++)
-                {
-                    for (int q = 0; q < quantiles.Length; q++)
-                    {
-                        fallbackResult.Data.Span[t * quantiles.Length + q] = pointForecast.Data.Span[t];
-                    }
-                }
-                return fallbackResult;
-            }
-            // Fall back to MC dropout quantile generation in native mode
-            return GenerateQuantilePredictions(pointForecast, quantiles);
-        }
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon && t < pointForecast.Length; t++)
-        {
-            double center = NumOps.ToDouble(pointForecast.Data.Span[t]);
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                // Get conformal width for this quantile
-                int idx = (int)(quantiles[q] * _calibrationResiduals.Count);
-                idx = Math.Min(idx, _calibrationResiduals.Count - 1);
-                double width = _calibrationResiduals[idx];
-
-                // For symmetric intervals, adjust based on quantile
-                double offset = (quantiles[q] - 0.5) * 2 * width;
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(center + offset);
-            }
-        }
-
-        return result;
-    }
+    private static int ErrorRank(double level, int windows)
+        // The subtraction keeps a rank that is whole on paper from being rounded up by floating-point error.
+        => (int)Math.Ceiling((windows + 1) * Math.Abs(2.0 * level - 1.0) - 1e-9);
 
     /// <summary>
-    /// Generates quantile predictions through dropout-based sampling.
+    /// [batch, horizon, levels]: the point forecast plus or minus the calibration error that covers the level's interval at
+    /// that forecast step.
     /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Quantile predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When conformal prediction is not available,
-    /// we use Monte Carlo dropout to generate diverse forecasts and compute quantiles.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateQuantilePredictions(Tensor<T> input, double[] quantiles)
+    private Tensor<T> ConformalQuantiles(Tensor<T> forecast, double[] quantiles)
     {
-        int numSamples = 100;
-        var samples = new List<Tensor<T>>();
-
-        // Enable dropout for MC sampling
-        SetTrainingMode(true);
-        try
+        int windows = _calibrationErrors.Length / _forecastHorizon;
+        var offsets = new double[_forecastHorizon * quantiles.Length];
+        for (int i = 0; i < offsets.Length; i++)
         {
-            for (int s = 0; s < numSamples; s++)
-            {
-                samples.Add(Forward(input));
-            }
-        }
-        finally
-        {
-            SetTrainingMode(false);
+            double level = quantiles[i % quantiles.Length];
+            int rank = ErrorRank(level, windows);
+            if (rank > 0)
+                offsets[i] = Math.Sign(level - 0.5) * _calibrationErrors[i / quantiles.Length * windows + rank - 1];
         }
 
-        // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            // Guard against empty values list - use default value if no samples available
-            if (values.Count == 0)
-            {
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    result.Data.Span[t * quantiles.Length + q] = NumOps.Zero;
-                }
-                continue;
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return result;
+        var center = Engine.Reshape(forecast, new[] { forecast.Length / _forecastHorizon, _forecastHorizon, 1 });
+        return Engine.TensorAdd(
+            center, new Tensor<double>(new[] { 1, _forecastHorizon, quantiles.Length }, new Vector<double>(offsets)).Cast<T>());
     }
 
     /// <summary>
