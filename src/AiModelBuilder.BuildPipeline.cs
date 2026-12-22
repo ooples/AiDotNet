@@ -5795,6 +5795,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             Console.WriteLine("AutoML search complete.");
             Console.WriteLine($"Best score: {_autoMLModel.BestScore}");
+            if (_targetPipeline is not null && _autoMLModel is not AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>)
+            {
+                Console.WriteLine(
+                    $"The scores of {_autoMLModel.GetType().Name} are in the scaled units of the targets, not in the original " +
+                    "ones: ConfigureTargetScaling is set, and a search engine that does not derive from AutoMLModelBase scores " +
+                    "the targets as it gets them.");
+            }
+
             Console.WriteLine($"Trials completed: {_autoMLModel.GetTrialHistory().Count}");
         }
 
