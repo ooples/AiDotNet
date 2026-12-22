@@ -2337,6 +2337,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int epochs = _optimizer is not null
             ? Math.Max(1, _optimizer.GetOptions().MaxIterations)
             : 100;
+        FitPaperSchedule(_optimizer, epochs, samples.Count, maxSteps);
         var ownSetup = model as IOwnTrainingSetup<T>;
         var run = ownSetup is null
             ? null
