@@ -65,6 +65,17 @@ public sealed class ReturnedEpochTests
     [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6)]
     private sealed class PaperStepsNetwork(Adam own) : PlainNetwork(own);
 
+    /// <summary>A copy keeps the choice of returned epoch, and a default length does not become one that was set.</summary>
+    [Fact]
+    public void CopiedOptions_KeepWhatWasSetAndOnlyThat()
+    {
+        var unset = new AdamOptions(new AdamOptions { RestoreBestModel = false });
+        Assert.False(unset.RestoreBestModel);
+        Assert.Null(unset.ConfiguredMaxIterations);
+        Assert.Equal(100, unset.MaxIterations);
+        Assert.Equal(7, new AdamOptions(new AdamOptions { MaxIterations = 7 }).ConfiguredMaxIterations);
+    }
+
     /// <param name="epochs">Null leaves the epochs unset.</param>
     /// <param name="diverges">Whether the rate jumps after <see cref="GoodEpochs"/> epochs, which ruins the model.</param>
     private static Adam Optimizer(int? epochs, bool diverges = false, bool restoreBest = true)
