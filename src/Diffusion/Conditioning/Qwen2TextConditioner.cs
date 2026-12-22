@@ -144,27 +144,27 @@ public class Qwen2TextConditioner<T> : TextConditioningBase<T>
     private static int GetEmbeddingDim(Qwen2Variant variant) => variant switch
     {
         Qwen2Variant.OnePointFiveB => 1536,
-        Qwen2Variant.SevenB => 4096,
+        Qwen2Variant.SevenB => 3584,
         _ => 1536,
     };
     private static int GetHiddenSize(Qwen2Variant variant) => GetEmbeddingDim(variant);
     private static int GetNumLayers(Qwen2Variant variant) => variant switch
     {
         Qwen2Variant.OnePointFiveB => 28,
-        Qwen2Variant.SevenB => 32,
+        Qwen2Variant.SevenB => 28,
         _ => 28,
     };
     private static int GetNumHeads(Qwen2Variant variant) => variant switch
     {
         Qwen2Variant.OnePointFiveB => 12,
-        Qwen2Variant.SevenB => 32,
+        Qwen2Variant.SevenB => 28,
         _ => 12,
     };
     // Qwen2 GQA ratio (Yang 2024 Table 1): heads/kv_heads = 6 for 1.5B, 4 for 7B.
     private static int GetNumKvHeads(Qwen2Variant variant) => variant switch
     {
         Qwen2Variant.OnePointFiveB => 2,
-        Qwen2Variant.SevenB => 8,
+        Qwen2Variant.SevenB => 4,
         _ => 2,
     };
 }
