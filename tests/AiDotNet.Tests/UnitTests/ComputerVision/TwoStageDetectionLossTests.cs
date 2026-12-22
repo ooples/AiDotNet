@@ -94,6 +94,74 @@ public sealed class TwoStageDetectionLossTests
     }
 
     [Fact]
+    public void ProposalLoss_OneLogitMode_IsDetectron2StandardRpnLoss()
+    {
+        // detectron2 StandardRPNHead.losses: BCE-with-logits summed over the sampled anchors and smooth-L1 with beta 0
+        // (plain L1) summed over the positives, each divided by batch_size_per_image * num_images = 256 * 1, weight 1.0.
+        var anchors = Boxes(
+            new[] { 0.0, 0, 10, 10 },   // IoU 1.0: positive
+            new[] { 5.0, 5, 15, 15 },   // IoU 0.143: negative
+            new[] { 20.0, 20, 30, 30 }, // IoU 0: negative
+            new[] { 0.0, 0, 20, 20 },   // IoU 0.25: negative
+            new[] { 40.0, 40, 50, 50 }, // IoU 0: negative
+            new[] { 1.0, 1, 11, 11 });  // IoU 0.681: ignored
+        var gold = new[] { new[] { 0.0, 0, 10, 10 } };
+        double[] logitValues = { 0.2, 1.1, -0.7, 0.5, 0.0, 0.8 };
+        double[] deltaValues =
+        {
+            0.3, -1.7, 0.2, 2.5,  0.4, 0.4, 0.4, 0.4,  -0.3, 0.1, 0.9, -2.0,
+            1.0, 1.0, 1.0, 1.0,   0.6, -0.6, 0.0, 0.2,  0.05, 0.05, 0.05, 0.05
+        };
+        var objectness = new Tensor<double>((double[])logitValues.Clone(), new[] { 6, 1 });
+        var deltas = new Tensor<double>((double[])deltaValues.Clone(), new[] { 6, 4 });
+        var loss = new TwoStageDetectionLoss<double>(1, 1, new TwoStageDetectionLossOptions());
+
+        using var tape = new GradientTape<double>();
+        var objective = loss.ComputeProposalLoss(objectness, deltas, anchors, gold, anchorsPerLocation: 3,
+            RandomHelper.CreateSeededRandom(7));
+        var gradients = tape.ComputeGradients(objective, new[] { objectness, deltas });
+
+        // Hand computed: positive anchor 0 has BCE softplus(-0.2) = 0.598139; negatives softplus(x) of 1.1, -0.7, 0.5,
+        // 0.0 = 1.387335, 0.403186, 0.974077, 0.693147; sum 4.055884. L1 of anchor 0's deltas to the zero target:
+        // 0.3 + 1.7 + 0.2 + 2.5 = 4.7. Loss = (4.055884 + 4.7) / 256.
+        int[] labels = { 1, 0, 0, 0, 0, -1 };
+        double bce = 0;
+        for (int a = 0; a < 6; a++)
+            if (labels[a] >= 0) bce += Softplus(labels[a] == 1 ? -logitValues[a] : logitValues[a]);
+        Near(4.055884, bce, 1e-5);
+        Near((bce + 4.7) / 256.0, objective[0], 1e-10);
+
+        Assert.True(gradients.TryGetValue(objectness, out var objectnessGradient));
+        Assert.True(gradients.TryGetValue(deltas, out var deltaGradient));
+        Assert.NotNull(objectnessGradient);
+        Assert.NotNull(deltaGradient);
+        for (int a = 0; a < 6; a++)
+        {
+            double sigmoid = 1.0 / (1.0 + Math.Exp(-logitValues[a]));
+            Near(labels[a] < 0 ? 0 : (sigmoid - labels[a]) / 256.0, objectnessGradient[a, 0], 1e-10);
+            for (int k = 0; k < 4; k++)
+                Near(a == 0 ? Math.Sign(deltaValues[k]) / 256.0 : 0, deltaGradient[a, k], 1e-10);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData(0.0, 0.0)]
+    [InlineData(2.5, 2.5)]
+    public void ProposalLoss_OneLogitHead_AppliesTheRegressionWeightOnlyWhenSet(double? configured, double expected)
+    {
+        var anchors = Boxes(new[] { 0.0, 0, 10, 10 }, new[] { 30.0, 30, 40, 40 });
+        var gold = new[] { new[] { 0.0, 0, 10, 10 } };
+        var options = new TwoStageDetectionLossOptions();
+        if (configured is double weight) options.RpnRegressionWeight = weight;
+        var loss = new TwoStageDetectionLoss<double>(1, 1, options);
+        double Loss(double delta) => loss.ComputeProposalLoss(new Tensor<double>(new double[2], new[] { 2, 1 }),
+            new Tensor<double>(new[] { delta, 0, 0, 0, 0, 0, 0, 0 }, new[] { 2, 4 }), anchors, gold, 1, RandomHelper.CreateSeededRandom(7))[0];
+        // The positive anchor's targets are zero, so its L1 term is |delta| / 256.
+        Near(expected * 3.0 / 256.0, Loss(3.0) - Loss(0.0), 1e-12);
+    }
+
+    [Fact]
     public void ProposalLoss_AnObjectsBestAnchorIsPositiveEvenBelowThePositiveThreshold()
     {
         var anchors = Boxes(new[] { 0.0, 0, 10, 10 }, new[] { 30.0, 30, 40, 40 });
@@ -268,6 +336,8 @@ public sealed class TwoStageDetectionLossTests
         double logSum = max + Math.Log(logits.Sum(value => Math.Exp(value - max)));
         return logits.Select(value => value - logSum).ToArray();
     }
+
+    private static double Softplus(double x) => Math.Log(1 + Math.Exp(x));
 
     private static double SmoothL1(double x) => Math.Abs(x) < 1 ? 0.5 * x * x : Math.Abs(x) - 0.5;
 

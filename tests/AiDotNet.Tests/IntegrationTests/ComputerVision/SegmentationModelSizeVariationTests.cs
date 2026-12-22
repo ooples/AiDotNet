@@ -311,7 +311,7 @@ public class SegmentationModelSizeVariationTests : IDisposable
     [InlineData(SegGPTModelSize.ViTLarge)]
     public void SegGPT_AllModelSizes_ConstructAndPredict(SegGPTModelSize size)
     {
-        var model = new SegGPT<float>(Arch(), options: new SegGPTOptions { NumClasses = 5, ModelSize = size });
+        var model = new SegGPT<float>(Arch(), options: new SegGPTOptions { ModelSize = size, PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 });
         Assert.True(model.ParameterCount > 0);
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.True(output.Length > 0);

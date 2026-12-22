@@ -217,8 +217,9 @@ internal sealed class SamTraining<T>
                 }, 1);
             }
             var (sparse, dense, validity) = Encode(prompts, box, isBox, episode, round, net.AcceptsMaskPrompts ? previous : null);
+            // HQ-SAM's decoder returns one mask, SAM's fused with the HQ token's, in every round.
             var (low, iou) = net.DecodeMasks(embedding, positional, sparse, dense, multimask: false,
-                sparseValidity: validity, allMasks: round == 0);
+                sparseValidity: validity, allMasks: round == 0 && net.HighQuality is null);
             var full = Postprocess(low, h, w);
             Tensor<T>? best = null, chosen = null;
             for (int m = 0; m < low.Shape[1]; m++)

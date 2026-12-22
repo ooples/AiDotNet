@@ -6,7 +6,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// Configuration options for RepViT-SAM real-time mobile SAM.
 /// </summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the RepViTSAM model. Default values follow the original paper settings.</para>
+/// <para><b>For Beginners:</b> These options configure the RepViTSAM model. The defaults build the official network
+/// (THU-MIG/RepViT <c>build_sam_repvit</c>): the RepViT-M2.3 image encoder with SAM's prompt encoder and mask decoder.</para>
 /// </remarks>
 public class RepViTSAMOptions : SegmentationModelOptions
 {
@@ -33,7 +34,31 @@ public class RepViTSAMOptions : SegmentationModelOptions
         IgnoreIndex = other.IgnoreIndex;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        StageWidths = (int[])other.StageWidths.Clone();
+        StageDepths = (int[])other.StageDepths.Clone();
+        MaskFocalWeight = other.MaskFocalWeight;
+        MaskDiceWeight = other.MaskDiceWeight;
+        FocalGamma = other.FocalGamma;
+        FocalAlpha = other.FocalAlpha;
     }
+
+    /// <summary>The RepViT stage widths (official <c>repvit</c> table, RepViT-M2.3: 80, 160, 320, 640).</summary>
+    internal int[] StageWidths { get; set; } = { 80, 160, 320, 640 };
+
+    /// <summary>The RepViT stage depths, each stage after the first counting its downsampling block (official: 7, 8, 36, 3).</summary>
+    internal int[] StageDepths { get; set; } = { 7, 8, 36, 3 };
+
+    /// <summary>The focal-loss weight of SAM's mask objective (20, SAM's focal:dice ratio of 20:1).</summary>
+    internal double MaskFocalWeight { get; set; } = 20.0;
+
+    /// <summary>The dice-loss weight of SAM's mask objective (1).</summary>
+    internal double MaskDiceWeight { get; set; } = 1.0;
+
+    /// <summary>The focal loss's focusing exponent γ (2).</summary>
+    internal double FocalGamma { get; set; } = 2.0;
+
+    /// <summary>The focal loss's class balance α (0.25).</summary>
+    internal double FocalAlpha { get; set; } = 0.25;
 
     /// <summary>
     /// The AdamW learning rate used when the caller supplies no optimizer.
@@ -59,8 +84,32 @@ public class RepViTSAMOptions : SegmentationModelOptions
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not 1 (RepViT-SAM predicts class-agnostic masks for
+    /// a prompt), <see cref="SegmentationModelOptions.DropRate"/> is not 0, or an encoder or loss setting is out of range.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        if (NumClasses != 1)
+            throw new ArgumentException("RepViT-SAM predicts class-agnostic masks for a prompt: NumClasses must be 1.", nameof(NumClasses));
+        ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("RepViT-SAM's encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
+        if (StageWidths is not { Length: 4 } widths || StageDepths is not { Length: 4 } depths)
+            throw new ArgumentException("RepViT-SAM's encoder has four stages: StageWidths and StageDepths need four entries each.");
+        for (int s = 0; s < 4; s++)
+        {
+            if (widths[s] <= 0 || widths[s] % 8 != 0)
+                throw new ArgumentException("Every RepViT stage width must be a positive multiple of 8.", nameof(StageWidths));
+            if (depths[s] < (s == 0 ? 1 : 2))
+                throw new ArgumentException("The first RepViT stage needs a block, and every later stage its downsampling block and one more.", nameof(StageDepths));
+        }
+        if (!Finite(MaskFocalWeight) || !Finite(MaskDiceWeight) || MaskFocalWeight < 0 || MaskDiceWeight < 0 || MaskFocalWeight + MaskDiceWeight <= 0)
+            throw new ArgumentException("The mask loss weights must be finite, non-negative and not both zero.");
+        if (!Finite(FocalGamma) || FocalGamma < 0) throw new ArgumentException("FocalGamma must be finite and non-negative.", nameof(FocalGamma));
+        if (!Finite(FocalAlpha) || FocalAlpha < 0 || FocalAlpha > 1) throw new ArgumentException("FocalAlpha must be in [0, 1].", nameof(FocalAlpha));
+        if (!Finite(LearningRate) || LearningRate <= 0) throw new ArgumentException("LearningRate must be finite and positive.", nameof(LearningRate));
+        if (!Finite(WeightDecay) || WeightDecay < 0) throw new ArgumentException("WeightDecay must be finite and non-negative.", nameof(WeightDecay));
+    }
+
+    private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 }

@@ -34,8 +34,15 @@ public sealed class TwoStageDetectionLossOptions
     public double RpnPositiveFraction { get; set; } = 0.5;
 
     /// <summary>Weight lambda of the proposal box-regression term.</summary>
-    /// <remarks><para><b>For Beginners:</b> balances box correction against object-versus-background scoring.</para></remarks>
-    public double RpnRegressionWeight { get; set; } = 10.0;
+    /// <remarks>
+    /// <para>Left unset, it is Ren et al.'s 10 for a proposal head with two logits per anchor and detectron2's 1 for one with
+    /// a single logit; the two heads normalize the term differently. A value set here applies to either head.</para>
+    /// <para><b>For Beginners:</b> balances box correction against object-versus-background scoring.</para>
+    /// </remarks>
+    public double RpnRegressionWeight { get => ConfiguredRpnRegressionWeight ?? 10.0; set => ConfiguredRpnRegressionWeight = value; }
+
+    /// <summary>The value given to <see cref="RpnRegressionWeight"/>, or null when it was left unset.</summary>
+    internal double? ConfiguredRpnRegressionWeight { get; private set; }
 
     /// <summary>Regions of interest sampled per image for the detection-head loss.</summary>
     /// <remarks><para><b>For Beginners:</b> how many proposals per image teach the final classifier.</para></remarks>
