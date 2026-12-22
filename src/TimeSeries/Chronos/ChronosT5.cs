@@ -363,10 +363,11 @@ internal sealed class ChronosT5<T>
     /// drawn from U(0, MissingValueProbability) per window, and minimizes the cross-entropy of the label tokens, averaged over
     /// the batch's tokens, with AdamW. The learning rate decays linearly to zero over TrainingSteps, gradients are clipped to a
     /// global norm of MaxGradNorm, and weight decay skips the relative attention bias tables, as the transformers
-    /// Trainer skips parameters named "bias". Dropout is on.
+    /// Trainer skips parameters named "bias". Dropout is on. <paramref name="prepare"/> changes each drawn window.
     /// </summary>
     public void Train(IReadOnlyList<double> series, Random random, CancellationToken cancellation,
-        bool stopAtCancellation, Func<int, double, bool>? report = null)
+        bool stopAtCancellation, Func<int, double, bool>? report = null,
+        Func<double[], double[], (double[] Context, double[] Future)>? prepare = null)
     {
         var c = Settings;
         int lastSplit = series.Count - c.PredictionLength;
@@ -382,7 +383,11 @@ internal sealed class ChronosT5<T>
             if (stopAtCancellation && cancellation.IsCancellationRequested) break;
             cancellation.ThrowIfCancellationRequested();
             var windows = new List<(double[] Context, double[] Future)>(c.BatchSize);
-            while (windows.Count < c.BatchSize) windows.Add(Window(series, random));
+            while (windows.Count < c.BatchSize)
+            {
+                var window = Window(series, random);
+                windows.Add(prepare is null ? window : prepare(window.Context, window.Future));
+            }
 
             // One update on the shared eager step (which also advances the per-step schedule). The objective is built
             // once per step; the windows are drawn before it so a re-evaluation would replay them.

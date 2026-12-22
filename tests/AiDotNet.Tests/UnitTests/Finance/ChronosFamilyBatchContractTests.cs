@@ -78,6 +78,72 @@ public class ChronosBoltBatchForecastTests
     }
 }
 
+public class ChronosSamplingAndTrendTests
+{
+    private const int Horizon = 4;
+
+    private static Chronos<double> Create(AutoRegressiveTrend trend) => new(
+        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 32, outputSize: Horizon),
+        new ChronosFinanceOptions<double>
+        {
+            DropoutRate = 0.0, Seed = 5, Trend = trend,
+            T5 = new ChronosT5Settings
+            {
+                ContextLength = 32, PredictionLength = Horizon, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8,
+                NumHeads = 2, NumLayers = 1, NumSamples = 7, TrainingSteps = 1, BatchSize = 2, MinPast = 16,
+            },
+        });
+
+    private static double[] History(double slope) =>
+        Enumerable.Range(0, 32).Select(t => 10 + 2 * Math.Sin(1.3 * t) + slope * (t - 31)).ToArray();
+
+    [Fact]
+    public void SamplesQuantilesAndForecast_DescribeTheSamePaths()
+    {
+        var model = Create(AutoRegressiveTrend.None);
+        var history = new Vector<double>(History(0.5));
+        var samples = model.SampleForecasts(history, Horizon);
+        Assert.Equal((7, Horizon), (samples.Rows, samples.Columns));
+
+        var quantiles = model.ForecastWithQuantiles(history, new[] { 0.0, 0.5, 1.0 }, Horizon);
+        var forecast = model.Forecast(Tensor<double>.FromVector(history)).ToArray();
+        for (int h = 0; h < Horizon; h++)
+        {
+            var sorted = Enumerable.Range(0, 7).Select(s => samples[s, h]).OrderBy(v => v).ToArray();
+            Assert.Equal(sorted[0], quantiles[0.0][h], 10);
+            Assert.Equal(sorted[3], quantiles[0.5][h], 10);
+            Assert.Equal(sorted[6], quantiles[1.0][h], 10);
+            Assert.Equal(sorted[3], forecast[h], 10);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.ForecastWithQuantiles(history, new[] { 1.5 }, Horizon));
+        Assert.Throws<ArgumentException>(() => model.SampleForecasts(new Vector<double>(0), Horizon));
+    }
+
+    [Fact]
+    public void Trend_IsTakenOutOfTheContextAndPutBackIntoTheForecast()
+    {
+        // A line is added to a series the least-squares line of which is not flat, so compare two slopes: whatever line
+        // the context holds, what the network reads is the same.
+        var model = Create(AutoRegressiveTrend.ConstantAndLinear);
+        double[] Forecast(double slope) => model.Forecast(Tensor<double>.FromVector(new Vector<double>(History(slope)))).ToArray();
+        var gentle = Forecast(0.5);
+        var steep = Forecast(3.0);
+        for (int h = 0; h < Horizon; h++) Assert.Equal(2.5 * (h + 1), steep[h] - gentle[h], 6);
+
+        // One missing value stays missing and does not break the fit.
+        var gap = History(0.5);
+        gap[7] = double.NaN;
+        Assert.All(model.Forecast(Tensor<double>.FromVector(new Vector<double>(gap))).ToArray(), v => Assert.False(double.IsNaN(v)));
+
+        Assert.Equal(AutoRegressiveTrend.None, new ChronosFinanceOptions<double>().Trend);
+        Assert.Equal(steep, ((Chronos<double>)model.DeepCopy())
+            .Forecast(Tensor<double>.FromVector(new Vector<double>(History(3.0)))).ToArray());
+        model.TrainOnSeries(Tensor<double>.FromVector(new Vector<double>(History(1.0))));
+    }
+}
+
 public class ChronosPredictRawSeriesTests
 {
     [Fact]
