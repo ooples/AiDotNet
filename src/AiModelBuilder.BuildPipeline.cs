@@ -273,6 +273,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             result.SetClusteringEvaluation(evaluation);
+            foreach (var failure in evaluator.Failures)
+                ReportMissing($"The clustering evaluation's metric {failure.Key}", failure.Value, result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -348,6 +350,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             result.SetFinancialEvaluation(evaluation);
+            foreach (var failure in evaluator.Failures)
+                ReportMissing($"The financial evaluation's metric {failure.Key}", failure.Value, result);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
