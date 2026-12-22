@@ -1,4 +1,4 @@
-using AiDotNet.Clustering.Interfaces;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Clustering.Options;
 
@@ -48,6 +48,7 @@ public class DBSCANOptions<T> : ClusteringOptions<T>
     /// Tip: Plot a k-distance graph and look for the "elbow".
     /// </para>
     /// </remarks>
+    [PaperDefault(0.5, Source = "scikit-learn 1.10.0, DBSCAN: eps=0.5")]
     public double Epsilon { get; set; } = 0.5;
 
     /// <summary>
@@ -70,30 +71,40 @@ public class DBSCANOptions<T> : ClusteringOptions<T>
     /// - Lower values: More sensitive, may create many tiny clusters
     /// </para>
     /// </remarks>
+    [PaperDefault(5, Source = "scikit-learn 1.10.0, DBSCAN: min_samples=5")]
     public int MinPoints { get; set; } = 5;
 
     /// <summary>
     /// Gets or sets the algorithm for computing core sample neighborhoods.
     /// </summary>
     /// <value>The algorithm to use. Default is Auto.</value>
+    /// <remarks>
+    /// Every algorithm finds the same neighbors. Auto picks as scikit-learn does: brute force above 15 features or for
+    /// cosine distance, otherwise a k-d tree, or a ball tree for a metric a k-d tree cannot search by. Asking for a tree
+    /// that cannot search by the distance metric throws.
+    /// </remarks>
+    [PaperDefault(NeighborAlgorithm.Auto, Source = "scikit-learn 1.10.0, DBSCAN: algorithm='auto'")]
     public NeighborAlgorithm Algorithm { get; set; } = NeighborAlgorithm.Auto;
 
     /// <summary>
     /// Gets or sets the leaf size for BallTree or KDTree.
     /// </summary>
     /// <value>The leaf size for tree algorithms. Default is 30.</value>
+    [PaperDefault(30, Source = "scikit-learn 1.10.0, DBSCAN: leaf_size=30")]
     public int LeafSize { get; set; } = 30;
 
     /// <summary>
-    /// Gets or sets the power parameter for Minkowski distance.
+    /// Gets or sets the number of threads that search for neighbors.
     /// </summary>
-    /// <value>The Minkowski p parameter. Default is 2 (Euclidean).</value>
-    public double P { get; set; } = 2.0;
-
-    /// <summary>
-    /// Gets or sets the number of parallel jobs (-1 for all cores).
-    /// </summary>
-    /// <value>Number of parallel jobs. Default is 1 (no parallelism).</value>
+    /// <value>
+    /// A positive number of threads, -1 for every processor, -2 for all but one, and so on. Default is 1. The result does
+    /// not depend on it.
+    /// </value>
+    /// <remarks>
+    /// This is scikit-learn's n_jobs: 1 means one thread for a tree, while a brute-force search uses every processor.
+    /// A distance metric of your own always runs on one thread.
+    /// </remarks>
+    [PaperDefault(1, Source = "scikit-learn 1.10.0, DBSCAN: n_jobs=None, one thread")]
     public int NumJobs { get; set; } = 1;
 }
 

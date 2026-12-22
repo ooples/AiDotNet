@@ -115,6 +115,13 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         }
     }
 
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        DistanceMetricState.Declare(state, () => _options);
+    }
+
     /// <summary>
     /// Gets the epsilon neighborhood radius.
     /// </summary>
@@ -124,6 +131,12 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     /// Gets the minimum points for core point classification.
     /// </summary>
     public int MinPoints => _options.MinPoints;
+
+    /// <summary>
+    /// The radius the fit used. Epsilon is kept as the double it was given as: rounded to T it could move a point
+    /// across the boundary that scikit-learn, which compares in double, leaves on the other side.
+    /// </summary>
+    private double Radius => _options.AutoEpsilon ? NumOps.ToDouble(_fittedEpsilon) : _options.Epsilon;
 
     /// <summary>
     /// Gets the mask indicating which points are core points.
@@ -174,24 +187,18 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             labels[i] = (int)UndefinedLabel;
         }
 
-        // Build spatial index for efficient neighbor queries
-        var neighborFinder = CreateNeighborFinder(x);
-
         // AutoEpsilon estimates the radius from the k-distances of the standardized rows; otherwise Epsilon is used
-        var metric = _options.DistanceMetric ?? new AiDotNet.Clustering.DistanceMetrics.EuclideanDistance<T>();
-        T epsilonT = _options.AutoEpsilon && TryEstimateEpsilon(x, metric, out T estimated)
+        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        _fittedEpsilon = _options.AutoEpsilon && TryEstimateEpsilon(x, metric, out T estimated)
             ? estimated
             : NumOps.FromDouble(_options.Epsilon);
-        _fittedEpsilon = epsilonT;
 
-        // Find neighbors for each point and identify core points
-        var neighbors = new List<int>[n];
-
+        // The neighbors of every point (itself included), and which points have enough of them to be core points
+        var index = RowIndex.Create(x, metric, _options.Algorithm, _options.LeafSize);
+        var neighbors = index.WithinRadiusOfAll(RowMetric.ToRowMajor(x), Radius, _options.NumJobs);
         for (int i = 0; i < n; i++)
         {
-            var query = GetRow(x, i);
-            neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
-            _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            _corePointMask[i] = neighbors[i].Length >= _options.MinPoints;
         }
 
         // Cluster expansion
@@ -211,7 +218,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             }
 
             // Start a new cluster
-            ExpandCluster(x, i, neighbors, labels, currentCluster, epsilonT, neighborFinder);
+            ExpandCluster(i, neighbors, labels, currentCluster);
             currentCluster++;
         }
 
@@ -273,13 +280,10 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     }
 
     private void ExpandCluster(
-        Matrix<T> x,
         int seedIndex,
-        List<int>[] neighbors,
+        int[][] neighbors,
         int[] labels,
-        int clusterId,
-        T epsilon,
-        object neighborFinder)
+        int clusterId)
     {
         // Use a queue for BFS expansion
         var queue = new Queue<int>();
@@ -314,93 +318,11 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         ClusterCenters = ClusteringTensorOps.ClusterMeans(x, ClusteringTensorOps.FromIntArray<T>(labels), numClusters, out _);
     }
 
-    private object CreateNeighborFinder(Matrix<T> x)
-    {
-        var algorithm = _options.Algorithm;
-
-        // Auto-select algorithm based on data characteristics
-        if (algorithm == NeighborAlgorithm.Auto)
-        {
-            if (x.Columns > 20)
-            {
-                algorithm = NeighborAlgorithm.BallTree;
-            }
-            else if (x.Rows < 50)
-            {
-                algorithm = NeighborAlgorithm.BruteForce;
-            }
-            else
-            {
-                algorithm = NeighborAlgorithm.KDTree;
-            }
-        }
-
-        switch (algorithm)
-        {
-            case NeighborAlgorithm.KDTree:
-                var kdTree = new KDTree<T>(_options.DistanceMetric, _options.LeafSize);
-                kdTree.Build(x);
-                return kdTree;
-
-            case NeighborAlgorithm.BallTree:
-                var ballTree = new BallTree<T>(_options.DistanceMetric, _options.LeafSize);
-                ballTree.Build(x);
-                return ballTree;
-
-            case NeighborAlgorithm.BruteForce:
-            default:
-                return x; // Just return the data for brute force
-        }
-    }
-
-    private List<int> FindNeighbors(object neighborFinder, Matrix<T> data, Vector<T> query, T epsilon)
-    {
-        if (neighborFinder is KDTree<T> kdTree)
-        {
-            var results = kdTree.QueryRadius(query, epsilon);
-            return results.Select(r => r.Index).ToList();
-        }
-        else if (neighborFinder is BallTree<T> ballTree)
-        {
-            var results = ballTree.QueryRadius(query, epsilon);
-            return results.Select(r => r.Index).ToList();
-        }
-        else
-        {
-            // Brute force
-            return FindNeighborsBruteForce(data, query, epsilon);
-        }
-    }
-
-    private List<int> FindNeighborsBruteForce(Matrix<T> data, Vector<T> query, T epsilon)
-    {
-        var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var within = ClusteringTensorOps.LessOrEqualFlags(
-            ClusteringTensorOps.DistancesToPoint(distanceMetric, data, query), epsilon);
-
-        var neighbors = new List<int>();
-        for (int i = 0; i < within.Length; i++)
-        {
-            if (within[i])
-            {
-                neighbors.Add(i);
-            }
-        }
-
-        return neighbors;
-    }
-
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
         ValidatePredictInput(x);
-
-        if (_featureMeans is not null && x.Columns != _featureMeans.Length)
-        {
-            throw new ArgumentException(
-                $"Input columns ({x.Columns}) must match training data columns ({_featureMeans.Length}).");
-        }
 
         // A training row keeps its fitted label (a border point reached by two clusters belongs to the one that
         // expanded first); any other row joins the cluster of the nearest core point within Epsilon, or is noise
@@ -423,13 +345,12 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         var rows = _featureMeans is not null && _featureStds is not null
             ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
             : x;
-        var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var distances = distanceMetric.ComputePairwise(rows, _corePoints);
-        var nearest = ClusteringTensorOps.ArgMinRows(distances);
-        var reached = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.MinRows(distances), _fittedEpsilon);
+        var index = RowIndex.Create(_corePoints, _options.DistanceMetric, _options.Algorithm, _options.LeafSize);
+        var queries = RowMetric.ToRowMajor(rows);
         for (int i = 0; i < assigned.Length; i++)
         {
-            if (reached[i]) assigned[i] = _coreLabels[nearest[i]];
+            int nearest = index.NearestWithin(queries, i * rows.Columns, Radius);
+            if (nearest >= 0) assigned[i] = _coreLabels[nearest];
         }
 
         return assigned;
@@ -453,8 +374,8 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         if (ClusterCenters is null || NumClusters == 0)
         {
-            // No clusters found, return single column of zeros
-            return new Matrix<T>(x.Rows, 1);
+            throw new InvalidOperationException(
+                "Transform measures distances to the cluster centers, but DBSCAN found no cluster in the training data.");
         }
 
         return base.Transform(x);
@@ -514,7 +435,17 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             throw new ArgumentException("Data must have at least one sample.");
         }
 
-        if (_options.Epsilon <= 0)
+        if (x.Columns < 1)
+        {
+            throw new ArgumentException("Data must have at least one feature.");
+        }
+
+        if (ClusteringTensorOps.ContainsNonFinite(x))
+        {
+            throw new ArgumentException("Input data contains NaN or Infinity values.", nameof(x));
+        }
+
+        if (!(_options.Epsilon > 0))
         {
             throw new ArgumentException("Epsilon must be positive.");
         }
@@ -527,10 +458,15 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
     private void ValidatePredictInput(Matrix<T> x)
     {
-        if (ClusterCenters is not null && x.Columns != ClusterCenters.Columns)
+        if (x.Columns != NumFeatures)
         {
             throw new ArgumentException(
-                $"Input columns ({x.Columns}) must match training data columns ({ClusterCenters.Columns}).");
+                $"Input columns ({x.Columns}) must match training data columns ({NumFeatures}).");
+        }
+
+        if (ClusteringTensorOps.ContainsNonFinite(x))
+        {
+            throw new ArgumentException("Input data contains NaN or Infinity values.", nameof(x));
         }
     }
 }

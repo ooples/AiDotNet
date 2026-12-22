@@ -96,6 +96,13 @@ public partial class OPTICS<T> : ClusteringBase<T>
         _options = options;
     }
 
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        DistanceMetricState.Declare(state, () => _options);
+    }
+
     /// <summary>
     /// Gets the reachability distances in ordering.
     /// </summary>
@@ -153,16 +160,17 @@ public partial class OPTICS<T> : ClusteringBase<T>
         }
 
         // Build spatial index
-        var neighborFinder = CreateNeighborFinder(x);
+        var index = RowIndex.Create(x, _options.DistanceMetric, _options.Algorithm, _options.LeafSize);
+        var rows = RowMetric.ToRowMajor(x);
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
         // Compute core distances
-        T maxEpsT = NumOps.FromDouble(_options.MaxEpsilon);
         var coreDistances = new List<T>(n);
         for (int i = 0; i < n; i++)
         {
             var query = GetRow(x, i);
-            var neighbors = FindNeighbors(neighborFinder, x, query, maxEpsT);
+            var neighbors = new List<int>();
+            index.WithinRadius(rows, i * d, _options.MaxEpsilon, neighbors);
             coreDistances.Add(neighbors.Count >= _options.MinSamples
                 ? CoreDistance(x, query, neighbors, metric)
                 : infinity);
@@ -185,7 +193,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
             if (isCore[i])
             {
-                UpdateSeeds(x, i, orderSeeds, processed, neighborFinder, maxEpsT);
+                UpdateSeeds(x, i, orderSeeds, processed, index, rows);
 
                 while (orderSeeds.Count > 0)
                 {
@@ -199,7 +207,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
 
                     if (isCore[currentIdx])
                     {
-                        UpdateSeeds(x, currentIdx, orderSeeds, processed, neighborFinder, maxEpsT);
+                        UpdateSeeds(x, currentIdx, orderSeeds, processed, index, rows);
                     }
                 }
             }
@@ -249,12 +257,14 @@ public partial class OPTICS<T> : ClusteringBase<T>
         int centerIdx,
         SortedSet<(T, int)> seeds,
         bool[] processed,
-        object neighborFinder,
-        T maxEps)
+        RowIndex index,
+        double[] rows)
     {
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
         var centerPoint = GetRow(x, centerIdx);
-        var candidates = FindNeighbors(neighborFinder, x, centerPoint, maxEps)
+        var neighbors = new List<int>();
+        index.WithinRadius(rows, centerIdx * x.Columns, _options.MaxEpsilon, neighbors);
+        var candidates = neighbors
             .Where(neighborIdx => !processed[neighborIdx])
             .ToArray();
         if (candidates.Length == 0)
@@ -556,79 +566,6 @@ public partial class OPTICS<T> : ClusteringBase<T>
         }
 
         return false;
-    }
-
-    private object CreateNeighborFinder(Matrix<T> x)
-    {
-        var algorithm = _options.Algorithm;
-
-        if (algorithm == NeighborAlgorithm.Auto)
-        {
-            if (x.Columns > 20)
-            {
-                algorithm = NeighborAlgorithm.BallTree;
-            }
-            else if (x.Rows < 50)
-            {
-                algorithm = NeighborAlgorithm.BruteForce;
-            }
-            else
-            {
-                algorithm = NeighborAlgorithm.KDTree;
-            }
-        }
-
-        switch (algorithm)
-        {
-            case NeighborAlgorithm.KDTree:
-                var kdTree = new KDTree<T>(_options.DistanceMetric, _options.LeafSize);
-                kdTree.Build(x);
-                return kdTree;
-
-            case NeighborAlgorithm.BallTree:
-                var ballTree = new BallTree<T>(_options.DistanceMetric, _options.LeafSize);
-                ballTree.Build(x);
-                return ballTree;
-
-            case NeighborAlgorithm.BruteForce:
-            default:
-                return x;
-        }
-    }
-
-    private List<int> FindNeighbors(object neighborFinder, Matrix<T> data, Vector<T> query, T epsilon)
-    {
-        if (neighborFinder is KDTree<T> kdTree)
-        {
-            var results = kdTree.QueryRadius(query, epsilon);
-            return results.Select(r => r.Index).ToList();
-        }
-        else if (neighborFinder is BallTree<T> ballTree)
-        {
-            var results = ballTree.QueryRadius(query, epsilon);
-            return results.Select(r => r.Index).ToList();
-        }
-        else
-        {
-            return FindNeighborsBruteForce(data, query, epsilon);
-        }
-    }
-
-    private List<int> FindNeighborsBruteForce(Matrix<T> data, Vector<T> query, T epsilon)
-    {
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var within = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, data, query), epsilon);
-
-        var neighbors = new List<int>();
-        for (int i = 0; i < within.Length; i++)
-        {
-            if (within[i])
-            {
-                neighbors.Add(i);
-            }
-        }
-
-        return neighbors;
     }
 
     private void ComputeClusterCenters(Matrix<T> x)
