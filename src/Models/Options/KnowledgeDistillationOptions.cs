@@ -448,9 +448,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// had before training, whether or not the adapters freeze them.
     /// </para>
     /// <para>
-    /// More than one generation needs a neural-network student. It is not supported with a privileged teacher, with
-    /// structured pruning, or with a streaming run that is distributed or quantization-aware. A streaming run's
-    /// checkpoints hold the current teacher, so it can be resumed in any generation.
+    /// A <see cref="PrivilegedTeacher"/> teaches the first generation only. The later ones learn from the student before
+    /// them by plain distillation, with <see cref="Alpha"/> and <see cref="Temperature"/>.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student. It is not supported with structured pruning, or with a
+    /// streaming run that is distributed or quantization-aware. A streaming run's checkpoints hold the current teacher, so it can be resumed in any generation.
     /// </para>
     /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
     /// three generations are typical; each one costs a full training run.</para>
@@ -543,7 +546,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     {
         if (PrivilegedFeatureCount < 0)
             throw new ArgumentOutOfRangeException(nameof(PrivilegedFeatureCount), PrivilegedFeatureCount, "Cannot be negative.");
-        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0))
+        // A later generation has no privileged teacher any more, but validation inputs still carry the columns to drop.
+        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0) && !_taughtByPreviousGeneration)
             throw new ArgumentException(
                 "PrivilegedTeacher and a positive PrivilegedFeatureCount must be set together.", nameof(PrivilegedTeacher));
         if (PrivilegedTeacher is not null
@@ -573,8 +577,6 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     {
         if (SelfDistillationGenerations < 1)
             throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
-        if (SelfDistillationGenerations > 1 && (PrivilegedTeacher is not null || PrivilegedFeatureCount > 0))
-            throw new NotSupportedException("More than one generation is not supported with a privileged teacher.");
         return SelfDistillationGenerations;
     }
 
@@ -594,7 +596,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         return options;
     }
 
-    /// <summary>The options a later generation trains with: the previous generation is its only teacher.</summary>
+    private bool _taughtByPreviousGeneration;
+
+    /// <summary>
+    /// The options a later generation trains with: the previous generation is its only teacher. After a privileged
+    /// teacher this is plain distillation, because a strategy that weights imitation by what the teacher knows and the
+    /// student cannot see has nothing to weight: both now read the same columns.
+    /// </summary>
     internal KnowledgeDistillationOptions<T, TInput, TOutput> ForNextGeneration(IFullModel<T, TInput, TOutput> previous)
     {
         var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
@@ -603,6 +611,9 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         options.EnsembleWeights = null;
         options.TeacherForward = null;
         options.SparseTeacherForward = null;
+        options.PrivilegedTeacher = null;
+        if (options.Strategy is IImitationGapWeightedDistillationStrategy<T>) options.Strategy = null;
+        options._taughtByPreviousGeneration = true;
         options.TeacherModel = previous;
         options.FreezeTeacher = true;
         options.FeatureLayerPairs = StudentLayers(FeatureLayerPairs);

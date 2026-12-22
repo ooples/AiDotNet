@@ -8,6 +8,9 @@ using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation.Privileged;
+using AiDotNet.KnowledgeDistillation.Strategies;
+using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -523,6 +526,54 @@ public class DistillationOptionTechniqueTests
         double moved = pretrained.Zip(bases, (a, b) => Math.Abs(a - b)).Max();
         if (frozen) Assert.Equal(0.0, moved);
         else Assert.InRange(moved, 1e-3, 0.02 * Epochs * 1.5);
+    }
+
+    // Imitation is worth its full weight everywhere, whatever the probe is shown.
+    private sealed class NoGapProbe : IImitationGapProbe<double>
+    {
+        public double Fit(Tensor<double> studentFeatures, Tensor<double> teacherLogits) => 0.0;
+
+        public Tensor<double> EstimateGap(Tensor<double> studentFeatures, Tensor<double> teacherLogits)
+            => new(new[] { studentFeatures.Shape[0] });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Generations_AfterAPrivilegedTeacher_LearnFromThePreviousStudent()
+    {
+        await Task.Yield();
+        var wideRow = Row.Concat(new[] { 0.75 }).ToArray();
+        KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Privileged(int generations)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.SelfDistillationGenerations = generations;
+            kd.PrivilegedTeacher = new PrivilegedResidualTeacherModel<double>(
+                observableInputSize: InDim, privilegedInputSize: 1, outputDimension: Classes, seed: 3);
+            kd.PrivilegedFeatureCount = 1;
+            kd.PrivilegedDistillation = new PrivilegedDistillationOptions
+            {
+                TeacherEpochs = 0, ProbeWarmupEpochs = 0, ProbeStepsPerBatch = 1, StudentEpochs = Epochs, BatchSize = Rows, Seed = 5,
+            };
+            kd.Strategy = new AdvisorDistillationStrategy<double>(probe: new NoGapProbe());
+            // Rows with the privileged column, which every generation has to drop.
+            kd.ValidationInputs = new[] { Repeat(wideRow, 2) };
+            kd.ValidationLabels = new[] { Repeat(OneHot, 2) };
+            return kd;
+        }
+
+        // By hand: train one student with the privileged teacher, then a newly initialized one with that student.
+        var first = Student();
+        await Distill(streaming: false, Privileged(generations: 1), OneHot, given: first, sample: wideRow);
+        var second = Student();
+        var row = Repeat(Row, 1);
+        _ = second.Predict(row);
+        second.ReinitializeParameters(row, generation: 1);
+        var plain = Options(alpha: 0.5);
+        plain.TeacherModel = first;
+        var expected = await Distill(streaming: false, plain, OneHot, given: second);
+
+        var bornAgain = await Distill(streaming: false, Privileged(generations: 2), OneHot, sample: wideRow);
+
+        AssertTrainAlike(expected.Final, bornAgain.Final);
     }
 
     // Stops inside the first generation, at the end of it, and inside the second.
