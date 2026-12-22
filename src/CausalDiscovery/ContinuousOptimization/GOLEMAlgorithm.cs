@@ -48,31 +48,12 @@ namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 [ResearchPaper("On the Role of Sparsity and DAG Constraints for Learning Linear DAGs", "https://proceedings.neurips.cc/paper/2020/hash/d04d42cdf14579cd294e5079e0745411-Abstract.html", Year = 2020, Authors = "Ignavier Ng, AmirEmad Ghassami, Kun Zhang")]
 public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
 {
-    #region Constants
+    private const double SparsityEqualVariance = 2e-2;
+    private const double SparsityUnequalVariance = 2e-3;
 
-    private const double DEFAULT_LEARNING_RATE = 0.001;
-    private const double ADAM_BETA1 = 0.9;
-    private const double ADAM_BETA2 = 0.999;
-    private const int DEFAULT_NUM_ITERATIONS = 100000;
-    private const double DEFAULT_LAMBDA1_EQUAL_VARIANCE = 2e-2;
-    private const double DEFAULT_LAMBDA1_UNEQUAL_VARIANCE = 2e-3;
-    private const double DEFAULT_LAMBDA2 = 5.0;
-    private const double CONVERGENCE_TOL = 1e-6;
-    private const int CHECKPOINT_INTERVAL = 1000;
-
-    #endregion
-
-    #region Fields
-
-    private double _lambda2 = DEFAULT_LAMBDA2;
-    private bool _equalVariance = true;
-    private int _lastIterations;
-    private double _lastH;
-    private double _lastLoss;
-
-    #endregion
-
-    #region Properties
+    private readonly bool _equalVariance;
+    private readonly double _learningRate;
+    private (int Iterations, double FinalH, double FinalLoss) _lastRun;
 
     /// <inheritdoc/>
     public override string Name => "GOLEM";
@@ -80,216 +61,71 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
-    #endregion
-
-    #region Constructor
-
     /// <summary>
     /// Initializes GOLEM with optional configuration.
     /// </summary>
+    /// <param name="options">
+    /// Used: <see cref="CausalDiscoveryOptions.SparsityPenalty"/> (default 0.02 with equal variances, 0.002 without),
+    /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (0.3), <see cref="CausalDiscoveryOptions.LearningRate"/> (0.001)
+    /// and <see cref="CausalDiscoveryOptions.MaxIterations"/> (100,000), the number of steps of each search.
+    /// </param>
+    /// <param name="equalVariance">
+    /// Whether all noise terms have the same variance (GOLEM-EV). Without it (GOLEM-NV) the score has many local optima, so
+    /// the search starts from the result of GOLEM-EV with its own default penalty, as the authors do.
+    /// </param>
     public GOLEMAlgorithm(CausalDiscoveryOptions? options = null, bool equalVariance = true)
     {
-        Lambda1 = equalVariance ? DEFAULT_LAMBDA1_EQUAL_VARIANCE : DEFAULT_LAMBDA1_UNEQUAL_VARIANCE;
+        Lambda1 = equalVariance ? SparsityEqualVariance : SparsityUnequalVariance;
+        MaxIterations = 100000;
         ApplyOptions(options);
-        // Preserve the authors' 100,000-step default while honoring the
-        // common MaxIterations option when callers explicitly provide it.
-        if (options?.MaxIterations is null)
-            MaxIterations = DEFAULT_NUM_ITERATIONS;
+        if (LossType != "l2") throw new ArgumentException($"{Name} has a Gaussian likelihood only.", nameof(options));
+        _learningRate = options?.LearningRate ?? 1e-3;
+        if (!(_learningRate > 0) || double.IsInfinity(_learningRate))
+            throw new ArgumentException("LearningRate must be a positive finite value.", nameof(options));
         _equalVariance = equalVariance;
     }
-
-    #endregion
-
-    #region Core Algorithm
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
-        data = CenterColumns(Tensor<T>.FromMatrix(data)).ToMatrix();
+        var centred = CenterColumns(Tensor<T>.FromMatrix(data)).Cast<double>();
+        var moments = AiDotNetEngine.Current.TensorMatMul(AiDotNetEngine.Current.TensorTranspose(centred), centred);
+        var solver = new GolemSolver(CausalTensorHelpers.ToDoubles(moments), d) { LearningRate = _learningRate };
+        var weights = new double[d * d];
+        double score = solver.Minimize(weights, true, _equalVariance ? Lambda1 : SparsityEqualVariance, MaxIterations);
+        if (!_equalVariance) score = solver.Minimize(weights, false, Lambda1, MaxIterations);
+        if (double.IsNaN(score) || double.IsInfinity(score))
+            throw new InvalidOperationException("The likelihood of GOLEM has no maximum: a variable is constant or an exact combination of others.");
+        _lastRun = (_equalVariance ? MaxIterations : 2 * MaxIterations, solver.Acyclicity, score);
 
-        // Initialize W = 0
-        var weights = new Tensor<T>(new[] { d, d });
+        RemoveWeakEdges(weights, d);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
+    }
 
-        // Adam state
-        var m = new Tensor<T>(new[] { d, d });
-        var v = new Tensor<T>(new[] { d, d });
-        var offDiagonal = OffDiagonalMask(d);
-
-        double prevObj = double.MaxValue;
-        _lastIterations = 0;
-
-        for (int iter = 1; iter <= MaxIterations; iter++)
+    /// <summary>Removes the edges up to the threshold, and then the weakest ones until no cycle is left.</summary>
+    private void RemoveWeakEdges(double[] weights, int d)
+    {
+        foreach (int edge in Enumerable.Range(0, weights.Length).OrderBy(k => Math.Abs(weights[k])).ToArray())
         {
-            _lastIterations = iter;
+            if (Math.Abs(weights[edge]) > WThreshold && !HasCycle(weights, d)) return;
+            weights[edge] = 0;
+        }
+    }
 
-            // Objective and gradient, then one Adam step (diagonal re-zeroed)
-            double obj;
-            (weights, m, v, obj) = GolemAdamStep(data, weights, m, v, offDiagonal, iter, n, d);
-
-            // Convergence check
-            if (iter % CHECKPOINT_INTERVAL == 0)
-            {
-                if (Math.Abs(obj - prevObj) / (Math.Abs(prevObj) + 1e-15) < CONVERGENCE_TOL)
-                    break;
-                prevObj = obj;
-            }
+    private static bool HasCycle(double[] weights, int d)
+    {
+        // Take away variables without a remaining cause until there are none.
+        var remaining = Enumerable.Range(0, d).ToList();
+        while (remaining.RemoveAll(j => remaining.All(i => weights[(i * d) + j] == 0)) > 0)
+        {
         }
 
-        // Compute final metrics
-        var W = weights.ToMatrix();
-        var (finalLoss, _) = ComputeL2Loss(data, W);
-        _lastLoss = finalLoss;
-
-        var (hFinal, _) = ComputeNOTEARSConstraint(W);
-        _lastH = hFinal;
-
-        return ThresholdAndClean(W, WThreshold);
+        return remaining.Count > 0;
     }
-
-    #endregion
-
-    /// <summary>
-    /// One GOLEM step: score gradient plus the DAG-penalty gradient and the L1 subgradient
-    /// (off-diagonal), followed by an Adam update and a zeroed diagonal.
-    /// </summary>
-    private (Tensor<T> W, Tensor<T> M, Tensor<T> V, double Objective) GolemAdamStep(
-        Matrix<T> data, Tensor<T> W, Tensor<T> m, Tensor<T> v, Tensor<T> offDiagonal, int iter, int n, int d)
-    {
-        var current = W.ToMatrix();
-
-        // Compute objective and gradient
-        var (obj, grad) = _equalVariance
-            ? ComputeGOLEMEV(data, current, n, d)
-            : ComputeGOLEMNV(data, current, n, d);
-
-        // Add L1 subgradient and DAG penalty gradient
-        var (dagPenalty, dagGrad) = ComputeDAGPenalty(current, d);
-        obj += _lambda2 * dagPenalty;
-
-        var zeros = Engine.TensorZerosLike(W);
-        var l1 = Engine.TensorWhere(offDiagonal,
-            Engine.TensorMultiplyScalar(Engine.TensorSign(W), NumOps.FromDouble(Lambda1)), zeros);
-        var g = Engine.TensorAdd(
-            Engine.TensorAdd(Tensor<T>.FromMatrix(grad),
-                Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(dagGrad), NumOps.FromDouble(_lambda2))),
-            l1);
-
-        // Adam update
-        var (updated, newM, newV) = AdamUpdate(W, g, m, v, ADAM_BETA1, ADAM_BETA2, 1e-8, DEFAULT_LEARNING_RATE,
-            1 - Math.Pow(ADAM_BETA1, iter), 1 - Math.Pow(ADAM_BETA2, iter));
-
-        // Zero diagonal
-        return (Engine.TensorWhere(offDiagonal, updated, zeros), newM, newV, obj);
-    }
-
-    #region GOLEM Score Functions
-
-    /// <summary>
-    /// GOLEM-EV score: equal variance assumption.
-    /// Score = d/2 * log(||X - XW||²_F / (n*d)) - log|det(I - W)|, the authors' score up to a constant.
-    /// Gradient computed analytically.
-    /// </summary>
-    private (double Score, Matrix<T> Gradient) ComputeGOLEMEV(Matrix<T> X, Matrix<T> W, int n, int d)
-    {
-        // Compute residual R = X - XW
-        var x = Tensor<T>.FromMatrix(X);
-        var w = Tensor<T>.FromMatrix(W);
-        var R = Engine.TensorSubtract(x, Engine.TensorMatMul(x, w));
-        double rss = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(R)));
-
-        // (double) on one operand FIRST: n * d is an int multiply that overflows
-        // before the division promotes it, so a large graph silently divides by a
-        // negative or wrapped count.
-        double sigmaSquared = rss / ((double)n * d);
-        if (sigmaSquared < 1e-15) sigmaSquared = 1e-15;
-
-        // I - W
-        var ImW = Engine.TensorSubtract(Engine.TensorEye<T>(d), w);
-
-        double logDetImW = LogAbsDeterminant(ImW);
-
-        double score = d / 2.0 * Math.Log(sigmaSquared) - logDetImW;
-
-        // X^T R term: d/dW [(d/2)*log(sigma^2)] = -X^T R / (n sigma^2)
-        var xtr = Engine.TensorMatMul(Engine.TensorTranspose(x), R);
-        var grad = Engine.TensorDivideScalar(Engine.TensorNegate(xtr), NumOps.FromDouble(n * sigmaSquared));
-
-        // Log-det term: d/dW [-log|det(I-W)|] = (I-W)^{-T}
-        grad = AddLogDetGradient(grad, ImW);
-
-        return (score, grad.ToMatrix());
-    }
-
-    /// <summary>
-    /// Adds (I - W)^{-T} to the gradient when I - W is invertible.
-    /// </summary>
-    private Tensor<T> AddLogDetGradient(Tensor<T> grad, Tensor<T> ImW)
-    {
-        var invImW = InvertSmallMatrix(ImW.ToMatrix());
-        if (invImW is null)
-            return grad;
-
-        return Engine.TensorAdd(grad, Engine.TensorTranspose(Tensor<T>.FromMatrix(invImW)));
-    }
-
-    /// <summary>
-    /// GOLEM-NV score: non-equal variance assumption.
-    /// Score = 1/2 * sum_j log(||R_j||^2 / n) - log|det(I - W)|, the authors' score up to a constant.
-    /// </summary>
-    private (double Score, Matrix<T> Gradient) ComputeGOLEMNV(Matrix<T> X, Matrix<T> W, int n, int d)
-    {
-        var x = Tensor<T>.FromMatrix(X);
-        var w = Tensor<T>.FromMatrix(W);
-        var R = Engine.TensorSubtract(x, Engine.TensorMatMul(x, w));
-        var rssPerVar = Engine.ReduceSum(Engine.TensorSquare(R), new[] { 0 }, true); // [1, d]
-
-        // I - W
-        var ImW = Engine.TensorSubtract(Engine.TensorEye<T>(d), w);
-
-        double logDetImW = LogAbsDeterminant(ImW);
-
-        // Guard against singular I-W: return large penalty to steer optimization away
-        if (double.IsNegativeInfinity(logDetImW) || double.IsNaN(logDetImW))
-        {
-            var zeroGrad = new Matrix<T>(d, d);
-            return (double.MaxValue / 2, zeroGrad);
-        }
-
-        // Per-variable residual variance, floored at 1e-15
-        var sigma = Engine.TensorMax(Engine.TensorDivideScalar(rssPerVar, NumOps.FromDouble(n)), NumOps.FromDouble(1e-15));
-        double score = -logDetImW
-            + 0.5 * NumOps.ToDouble(Engine.TensorSum(Engine.TensorLog(sigma)));
-
-        // Gradient: -X^T R / rss_j per column
-        var xtr = Engine.TensorMatMul(Engine.TensorTranspose(x), R);
-        var grad = Engine.TensorDivide(Engine.TensorNegate(xtr), Engine.TensorBroadcastTo(rssPerVar, new[] { d, d }));
-
-        grad = AddLogDetGradient(grad, ImW);
-
-        return (score, grad.ToMatrix());
-    }
-
-    /// <summary>
-    /// Computes a soft DAG penalty: h(W) = tr(e^(W∘W)) - d.
-    /// </summary>
-    private (double Penalty, Matrix<T> Gradient) ComputeDAGPenalty(Matrix<T> W, int d)
-    {
-        return ComputeNOTEARSConstraint(W);
-    }
-
-    #endregion
-
-    #region Helper Methods
 
     /// <summary>
     /// Gets the iteration count and convergence info from the last run.
     /// </summary>
-    public (int Iterations, double FinalH, double FinalLoss) GetLastRunInfo()
-    {
-        return (_lastIterations, _lastH, _lastLoss);
-    }
-
-    #endregion
+    public (int Iterations, double FinalH, double FinalLoss) GetLastRunInfo() => _lastRun;
 }

@@ -62,7 +62,6 @@ public class CausalDiscoveryOptions : ModelOptions
         DirectionalityAsymmetryThreshold = other.DirectionalityAsymmetryThreshold;
         ConcavityParameter = other.ConcavityParameter;
         SobolevWeight = other.SobolevWeight;
-        MaxSegments = other.MaxSegments;
         InitScale = other.InitScale;
         MaxEpochs = other.MaxEpochs;
         InitialLogVariance = other.InitialLogVariance;
@@ -121,7 +120,8 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>Controls the sparsity of the learned graph. Higher values produce sparser (fewer edges) graphs.
-    /// NOTEARS default: 0.1. DAGMA default: 0.03. Set to 0 for no sparsity penalty.</para>
+    /// Set to 0 for no sparsity penalty. Defaults: NOTEARS Linear 0.1; NOTEARS Nonlinear and Sobolev 0.01; NTS-NOTEARS 0.005;
+    /// DAGMA Linear 0.03 and Nonlinear 0.02; GOLEM 0.02 with equal variances and 0.002 without.</para>
     /// </remarks>
     public double? SparsityPenalty { get; set; }
 
@@ -193,16 +193,17 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>Supported values: "l2" (least squares), "logistic", "poisson".
-    /// Matches the NOTEARS reference implementation. DAGMA Linear has no "poisson" and throws for it.</para>
+    /// NOTEARS Linear has all three. DAGMA Linear has no "poisson" and throws for it; NOTEARS Nonlinear, NOTEARS Sobolev and
+    /// GOLEM have "l2" only and throw for the others.</para>
     /// </remarks>
     public string? LossType { get; set; }
 
     /// <summary>
-    /// Learning rate for deep learning-based causal discovery methods. Default: null (1e-3).
+    /// Learning rate of the methods that take gradient steps. Default: null (1e-3).
     /// </summary>
     /// <remarks>
     /// <para>Controls the step size in gradient-based optimization for neural network methods
-    /// (DAG-GNN, GraN-DAG, DECI, CGNN, CausalVAE, etc.).</para>
+    /// (DAG-GNN, GraN-DAG, DECI, CGNN, CausalVAE, etc.) and in GOLEM. DAGMA Linear defaults to 3e-4, Nonlinear to 2e-4.</para>
     /// </remarks>
     public double? LearningRate { get; set; }
 
@@ -254,11 +255,12 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MaxLag { get; set; }
 
     /// <summary>
-    /// Number of hidden units in neural network layers for deep learning methods. Default: null (64).
+    /// Number of hidden units in neural network layers. Default: null (64; 10 in the NOTEARS and DAGMA methods).
     /// </summary>
     /// <remarks>
     /// <para>Controls the capacity of neural networks used in deep learning-based causal discovery.
-    /// Larger values can model more complex relationships but require more data.</para>
+    /// Larger values can model more complex relationships but require more data. In NOTEARS Sobolev, which has no network, it is
+    /// the number of basis functions per cause.</para>
     /// </remarks>
     public int? HiddenUnits { get; set; }
 
@@ -329,22 +331,13 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? ConcavityParameter { get; set; }
 
     /// <summary>
-    /// Sobolev regularization weight for NOTEARS Sobolev. Default: null (0.1).
+    /// Weight of the penalty on the fitted functions in NOTEARS Sobolev. Default: null (0.01).
     /// </summary>
     /// <remarks>
-    /// <para>Controls the strength of the Sobolev smoothness penalty, which encourages
-    /// smoothly varying causal functions. Distinct from <see cref="SparsityPenalty"/> (L1).</para>
+    /// <para>The penalty is half this weight times the mean square of the fitted values, so it shrinks the functions.
+    /// Distinct from <see cref="SparsityPenalty"/> (L1).</para>
     /// </remarks>
     public double? SobolevWeight { get; set; }
-
-    /// <summary>
-    /// Maximum number of segments for nonstationary time-series methods. Default: null (3).
-    /// </summary>
-    /// <remarks>
-    /// <para>Used by NTS-NOTEARS for change-point-based partitioning.
-    /// Higher values allow more regime changes to be detected.</para>
-    /// </remarks>
-    public int? MaxSegments { get; set; }
 
     /// <summary>
     /// Initialization scale for weight matrices or low-rank factors. Default: null (algorithm-specific).
@@ -438,7 +431,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MaxPathLength { get; set; }
 
     /// <summary>
-    /// Weight of the L2 penalty on all network parameters in DAGMA Nonlinear. Default: null (0.005).
+    /// Weight of the L2 penalty on the network weights in NOTEARS Nonlinear, NTS-NOTEARS and DAGMA Nonlinear. Default: null
+    /// (0.01; 0.005 in DAGMA Nonlinear).
     /// </summary>
     /// <remarks>
     /// <para>Any other method throws when this is set.</para>

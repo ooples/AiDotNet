@@ -316,8 +316,9 @@ public class CausalDiscoveryReferenceTests
     [InlineData(nameof(CausalDiscoveryOptions.MinLag), CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(nameof(CausalDiscoveryOptions.MaxPathLength), CausalDiscoveryAlgorithmType.FCI)]
-    [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear)]
-    public void OptionOfOneMethod_ThrowsForEveryOther(string option, CausalDiscoveryAlgorithmType owner)
+    [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear,
+        CausalDiscoveryAlgorithmType.NOTEARSNonlinear, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
+    public void OptionOfSomeMethods_ThrowsForEveryOther(string option, params CausalDiscoveryAlgorithmType[] owners)
     {
         var options = new CausalDiscoveryOptions();
         switch (option)
@@ -333,7 +334,7 @@ public class CausalDiscoveryReferenceTests
 
         foreach (var type in CausalDiscoveryAlgorithmFactory<double>.GetAvailableAlgorithms())
         {
-            if (type == owner)
+            if (owners.Contains(type))
             {
                 Assert.NotNull(CausalDiscoveryAlgorithmFactory<double>.Create(type, options));
                 continue;

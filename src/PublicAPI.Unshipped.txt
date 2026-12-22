@@ -30255,6 +30255,8 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.MaximizeResidualIndependence.get 
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaximizeResidualIndependence.set -> void
 *REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.ConfoundingEvidenceCutoff.get -> double?
 *REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.ConfoundingEvidenceCutoff.set -> void
+*REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.MaxSegments.get -> int?
+*REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.MaxSegments.set -> void
 AiDotNet.Enums.ResidualIndependenceMeasure
 AiDotNet.Enums.ResidualIndependenceMeasure.Hsic = 0 -> AiDotNet.Enums.ResidualIndependenceMeasure
 AiDotNet.Enums.ResidualIndependenceMeasure.FCorrelation = 1 -> AiDotNet.Enums.ResidualIndependenceMeasure

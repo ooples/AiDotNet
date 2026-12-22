@@ -24050,16 +24050,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "MaxIterations = 5000, EdgeThreshold = 0.5, Seed = 42 })";
         }
 
-        // The nonlinear NOTEARS variants keep their paper optimizer and iteration
-        // defaults in production. Bound only the generated invariant fixtures through
-        // public options; each outer step already contains up to 500 Adam steps.
-        if (category == AlgorithmCategory.CausalDiscovery &&
-            testClassName is "NOTEARSNonlinearTests" or "NOTEARSSobolevTests")
-        {
-            constructorExpr = $"new {typeName}<{numericType}>(new AiDotNet.Models.Options.CausalDiscoveryOptions {{ " +
-                "MaxIterations = 2, HiddenUnits = 4, Seed = 42 })";
-        }
-
         // Determine base class and factory method based on category
         string baseClass;
         string factoryMethod;

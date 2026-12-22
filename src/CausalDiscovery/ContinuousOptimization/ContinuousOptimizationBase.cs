@@ -79,7 +79,7 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
 
         if (options.SparsityPenalty.HasValue)
         {
-            if (options.SparsityPenalty.Value < 0)
+            if (!(options.SparsityPenalty.Value >= 0) || double.IsInfinity(options.SparsityPenalty.Value))
                 throw new ArgumentOutOfRangeException(
                     nameof(options.SparsityPenalty),
                     $"SparsityPenalty must be >= 0; got {options.SparsityPenalty.Value}.");
@@ -87,7 +87,7 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
         }
         if (options.EdgeThreshold.HasValue)
         {
-            if (options.EdgeThreshold.Value < 0)
+            if (!(options.EdgeThreshold.Value >= 0) || double.IsInfinity(options.EdgeThreshold.Value))
                 throw new ArgumentOutOfRangeException(
                     nameof(options.EdgeThreshold),
                     $"EdgeThreshold must be >= 0; got {options.EdgeThreshold.Value}.");
@@ -103,7 +103,7 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
         }
         if (options.AcyclicityTolerance.HasValue)
         {
-            if (options.AcyclicityTolerance.Value <= 0)
+            if (!(options.AcyclicityTolerance.Value > 0))
                 throw new ArgumentOutOfRangeException(
                     nameof(options.AcyclicityTolerance),
                     $"AcyclicityTolerance must be > 0; got {options.AcyclicityTolerance.Value}.");
