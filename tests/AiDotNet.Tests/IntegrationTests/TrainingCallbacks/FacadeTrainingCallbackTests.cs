@@ -305,7 +305,6 @@ public class FacadeTrainingCallbackTests
                 UseEarlyStopping = useEarlyStopping,
                 EarlyStoppingPatience = 3,
                 EarlyStoppingMinDelta = minDelta,
-                BadFitPatience = 100, // leaves the improvement rule as the only one that can stop the run
                 Seed = 7,
                 Tolerance = 0.0,
                 FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(DataSetType.Training)

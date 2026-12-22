@@ -164,17 +164,54 @@ public class EarlyStoppingTests
     }
 
     [Fact]
-    public void PersistentBadFit_StillStopsAnImprovingRun()
+    public void PoorFitRating_DoesNotStopAnImprovingRun()
     {
-        var options = OptionsFor(higherIsBetter: false, patience: 4);
-        options.BadFitPatience = 2;
-        var optimizer = new RecordingOptimizer(options);
+        var optimizer = new RecordingOptimizer(OptionsFor(higherIsBetter: false, patience: 4));
 
-        Assert.False(optimizer.Record(0, 5.0, FitType.Underfit));
-        Assert.False(optimizer.Record(1, 4.0, FitType.Underfit));
-        Assert.False(optimizer.Record(2, 3.0, FitType.Underfit));
-        Assert.True(optimizer.Record(3, 2.0, FitType.Underfit));
+        for (int i = 0; i < 30; i++) Assert.False(optimizer.Record(i, 30.0 - i, FitType.Underfit));
     }
+
+    [Fact]
+    public void OptionsSavedWithTheRemovedBadFitPatience_StillLoad()
+    {
+        // The call OptimizerBase.Deserialize makes on the options stored in a saved optimizer.
+        var options = Newtonsoft.Json.JsonConvert
+            .DeserializeObject<AdamOptimizerOptions<double, Matrix<double>, Vector<double>>>(
+                "{\"EarlyStoppingPatience\":4,\"BadFitPatience\":7,\"MaxIterations\":33}");
+
+        Assert.NotNull(options);
+        Assert.Equal(4, options.EarlyStoppingPatience);
+        Assert.Equal(33, options.MaxIterations);
+        Assert.Equal(0.0, options.EarlyStoppingMinDelta);
+    }
+
+    [Fact]
+    public void RecordedLosses_AreLowerIsBetter_WhateverTheFitnessDirection()
+    {
+        // R-squared is higher-is-better; the losses of an outside loop are not.
+        var falling = new RecordingOptimizer(OptionsFor(higherIsBetter: true, patience: 2));
+        for (int i = 0; i < 20; i++) Assert.False(RecordLoss(falling, i, 20.0 - i));
+
+        var rising = new RecordingOptimizer(OptionsFor(higherIsBetter: true, patience: 2));
+        Assert.False(RecordLoss(rising, 0, 1.0));
+        Assert.False(RecordLoss(rising, 1, 2.0));
+        Assert.True(RecordLoss(rising, 2, 3.0));
+    }
+
+    [Fact]
+    public void RecordedLosses_AreNotReadWhenEarlyStoppingIsOff_OrThereIsNoOptimizer()
+    {
+        var options = OptionsFor(higherIsBetter: false, patience: 1);
+        options.UseEarlyStopping = false;
+
+        Assert.False(OptimizerBase<double, Matrix<double>, Vector<double>>.RecordLossAndCheckEarlyStopping(
+            new RecordingOptimizer(options), 0, () => throw new InvalidOperationException("read")));
+        Assert.False(OptimizerBase<double, Matrix<double>, Vector<double>>.RecordLossAndCheckEarlyStopping(
+            null, 0, () => throw new InvalidOperationException("read")));
+    }
+
+    private static bool RecordLoss(RecordingOptimizer optimizer, int epoch, double loss)
+        => OptimizerBase<double, Matrix<double>, Vector<double>>.RecordLossAndCheckEarlyStopping(optimizer, epoch, () => loss);
 
     [Theory]
     [InlineData(-1e-9)]

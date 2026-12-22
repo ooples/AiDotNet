@@ -3533,6 +3533,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
+                    long epochStartStep = globalStep;
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -4150,7 +4151,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Check for early stopping if configured
-                    bool localOptimizerEarlyStop = _optimizer is not null && _optimizer.ShouldEarlyStop();
+                    // Judge the validation loss when training computes one, otherwise the epoch's training loss, both
+                    // already at hand. An epoch that ran no validation has nothing new to judge.
+                    long validateEvery = streamingOptions?.ValidationLoader is null ? 0 : streamingOptions.ValidateEveryNSteps;
+                    bool localOptimizerEarlyStop = false;
+                    if (validateEvery <= 0 || globalStep / validateEvery != epochStartStep / validateEvery)
+                    {
+                        T monitoredLoss = validateEvery > 0 && hasValidationLoss && lastValidationLoss is { } heldOutLoss
+                            ? heldOutLoss
+                            : avgEpochLoss;
+                        // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
+                        localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                            _optimizer, epoch, () => AverageAcrossRanks(distBackend, monitoredLoss));
+                    }
+
                     if (SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop))
                     {
                         streamingEarlyStopTriggered = true;
@@ -4774,7 +4788,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         try
         {
             RunImageSpaceTrainingLoop(
-                imageTrainable, typedLoader, raysPerBatch, imageEpochs, optimizerOptions,
+                imageTrainable, typedLoader, raysPerBatch, imageEpochs, _optimizer, optimizerOptions,
                 cancellationToken, epochBridge);
         }
         finally
@@ -4809,6 +4823,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IDataLoader<NeuralRadianceFields.Data.ImageView<T>, NeuralRadianceFields.Data.PixelBatch<T>> typedLoader,
         int raysPerBatch,
         int epochs,
+        IOptimizer<T, TInput, TOutput>? optimizer,
         AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>? optimizerOptions,
         CancellationToken cancellationToken,
         EpochProgressBridge? epochBridge = null)
@@ -4824,16 +4839,41 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // no epoch was ever reported and no veto could take effect, for every IImageTrainable model.
         // Loss is not yet surfaced per epoch by TrainOnImageBatch, so zero is reported rather than a fabricated
         // value; the epoch index, the total, and the elapsed time are real, and the veto is honoured.
-        var zeroLoss = MathHelper.GetNumericOperations<T>().Zero;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var zeroLoss = numOps.Zero;
 
+        // One iteration sees a random handful of rays, so its loss is too noisy to judge progress by. Early stopping
+        // judges the mean over as many iterations as it takes to draw every pixel once: an epoch in the usual sense.
+        int iterationsPerPass = Math.Max(1, typedLoader.BatchCount);
+        if (typedLoader is NeuralRadianceFields.Data.IViewSetProvider<T> viewSet)
+        {
+            long pixels = viewSet.Views.Sum(view => (long)view.Height * view.Width);
+            long rays = Math.Max(1, raysPerBatch);
+            iterationsPerPass = (int)Math.Min(int.MaxValue, Math.Max(1, (pixels + rays - 1) / rays));
+        }
+
+        T passLoss = numOps.Zero;
+        int passIterations = 0;
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts);
+            passLoss = AddLossScalars(passLoss, imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts));
+            passIterations++;
 
             if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, zeroLoss))
             {
                 break;
+            }
+
+            if (passIterations == iterationsPerPass)
+            {
+                T meanLoss = numOps.Divide(passLoss, numOps.FromDouble(passIterations));
+                passLoss = numOps.Zero;
+                passIterations = 0;
+                if (OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(optimizer, epoch, () => meanLoss))
+                {
+                    break;
+                }
             }
         }
 
@@ -6467,7 +6507,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // BuildImageOnlyInternalAsync route through the same helper).
                     RunImageSpaceTrainingLoop(
                         imageTrainable, typedImageLoader,
-                        raysPerBatch, imageEpochs, configuredOptimizerOptions,
+                        raysPerBatch, imageEpochs, finalOptimizer, configuredOptimizerOptions,
                         cancellationToken: cancellationToken,
                         epochBridge: epochBridge);
 
@@ -6508,8 +6548,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
                     }
 
+                    bool tracksGroupLoss = finalOptimizer.GetOptions()?.UseEarlyStopping == true;
+                    var groupLossOps = MathHelper.GetNumericOperations<T>();
                     for (int epoch = 0; epoch < groupedEpochs; epoch++)
                     {
+                        T groupLossSum = groupLossOps.Zero;
+                        int trainedGroups = 0;
                         foreach (var group in _trainingGroups)
                         {
                             if (group.Count == 0)
@@ -6528,6 +6572,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             }
 
                             groupedNet.Train(groupX, groupY);
+                            if (tracksGroupLoss)
+                            {
+                                groupLossSum = AddLossScalars(groupLossSum, groupedNet.GetLastLoss());
+                                trainedGroups++;
+                            }
+                        }
+
+                        // The training loss, not the validation rows: a ranking objective is defined within a group,
+                        // and the held-out rows have no groups to score it on.
+                        if (trainedGroups > 0
+                            && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                                finalOptimizer, epoch,
+                                () => groupLossOps.Divide(groupLossSum, groupLossOps.FromDouble(trainedGroups))))
+                        {
+                            break;
                         }
                     }
 

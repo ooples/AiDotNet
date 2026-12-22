@@ -35,7 +35,6 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
-        BadFitPatience = other.BadFitPatience;
         MinimumFeatures = other.MinimumFeatures;
         MaximumFeatures = other.MaximumFeatures;
         UseExpressionTrees = other.UseExpressionTrees;
@@ -123,16 +122,6 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
                 "EarlyStoppingMinDelta must be finite and not negative.")
             : value;
     }
-
-    /// <summary>
-    /// Gets or sets the number of iterations to wait before adjusting parameters when the model is performing poorly.
-    /// </summary>
-    /// <value>The number of iterations to wait, defaulting to 5.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> If your model is performing poorly, this setting determines how long to wait
-    /// before making adjustments. It's like giving the model a few more chances before changing your approach.</para>
-    /// </remarks>
-    public int BadFitPatience { get; set; } = 5;
 
     /// <summary>
     /// Gets or sets the minimum number of features to consider in the model.

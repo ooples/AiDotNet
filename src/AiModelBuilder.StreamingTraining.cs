@@ -1277,6 +1277,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return (sharedSeed, sharedBatchSize);
     }
 
+    /// <summary>The mean of a scalar over all ranks; the value itself when training is not distributed.</summary>
+    private static T AverageAcrossRanks(DistributedTraining.ICommunicationBackend<T>? distBackend, T value)
+    {
+        if (distBackend is not { WorldSize: > 1 })
+        {
+            return value;
+        }
+
+        var shared = new Vector<T>(1);
+        shared.AsWritableSpan()[0] = value;
+        distBackend.AllReduce(shared, DistributedTraining.ReductionOperation.Average);
+        return shared.AsSpan()[0];
+    }
+
     private static bool SynchronizeDistributedStopSignal(
         DistributedTraining.ICommunicationBackend<T>? distBackend,
         bool localStop)
