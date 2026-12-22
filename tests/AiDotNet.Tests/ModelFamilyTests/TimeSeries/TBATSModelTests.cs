@@ -11,7 +11,7 @@ public class TBATSModelTests : TimeSeriesModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new TBATSModel<double>(new AiDotNet.Models.Options.TBATSModelOptions<double>
         {
-            SeasonalPeriods = new[] { 20 } // Match test data period, fits in 100 points
+            SeasonalPeriods = new[] { 20.0 } // Match test data period, fits in 100 points
         });
 
     public override ReferenceExemption? ReferenceExemption => new(

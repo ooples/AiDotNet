@@ -479,7 +479,7 @@ public class AutoregressiveTrendForecastTests
             y[t] = At(t);
         }
 
-        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12, 30 } });
+        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12.0, 30.0 } });
         model.Train(x, y);
         var forecast = model.Forecast(y, horizon);
         for (int h = 0; h < horizon; h++) Assert.InRange(forecast[h], At(train + h) - 0.5, At(train + h) + 0.5);

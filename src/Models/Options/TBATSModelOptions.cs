@@ -163,47 +163,17 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     public double TrendDampingFactor { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the seasonal periods to model.
+    /// Gets or sets the lengths of the seasonal cycles in the data, in time steps. They need not be whole numbers.
     /// </summary>
-    /// <value>An array of positive integers, defaulting to [7, 30, 365].</value>
+    /// <value>
+    /// The periods, each at least 2 and completed at least twice by the training series. Empty by default: the model then
+    /// uses <see cref="TimeSeriesRegressionOptions{T}.SeasonalPeriod"/> when that is set, and has no season otherwise.
+    /// </value>
     /// <remarks>
-    /// <para>
-    /// This property specifies the lengths of the seasonal periods to be modeled. TBATS can handle multiple 
-    /// seasonal patterns simultaneously, making it particularly suitable for time series with nested seasonality. 
-    /// Each value in the array represents the length of a seasonal cycle in terms of the time unit of the data. 
-    /// For example, with daily data, common values might include 7 (weekly seasonality), 30 or 30.44 (monthly 
-    /// seasonality), and 365 or 365.25 (yearly seasonality). The default values of [7, 30, 365] are suitable 
-    /// for daily data with weekly, monthly, and yearly patterns. For hourly data, additional values like 24 
-    /// (daily seasonality) might be included. The optimal values depend on the known or expected seasonal 
-    /// patterns in the data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting specifies the seasonal cycles present in your data.
-    /// 
-    /// The seasonal periods:
-    /// - Define the lengths of repeating patterns in your data
-    /// - Allow the model to capture multiple seasonal cycles simultaneously
-    /// - Should match the known or expected patterns in your data
-    /// 
-    /// The default value of [7, 30, 365] means:
-    /// - The model will look for weekly (7-day), monthly (30-day), and yearly (365-day) patterns
-    /// - This is appropriate for daily data with these common seasonal cycles
-    /// 
-    /// Common seasonal periods for different data frequencies:
-    /// - Hourly data: [24, 168, 8766] (daily, weekly, yearly cycles)
-    /// - Daily data: [7, 30, 365] (weekly, monthly, yearly cycles)
-    /// - Weekly data: [52] (yearly cycle)
-    /// - Monthly data: [12] (yearly cycle)
-    /// 
-    /// When to adjust this value:
-    /// - Set based on your knowledge of the data and its natural cycles
-    /// - Include all relevant seasonal periods for your specific domain
-    /// - Remove periods that aren't relevant to your data
-    /// 
-    /// For example, for hourly electricity consumption data, you might use
-    /// [24, 168] to capture daily and weekly patterns.
-    /// </para>
+    /// <para><b>For Beginners:</b> Daily data often repeat every 7 days and every 365.25 days; hourly data every 24 and every
+    /// 168 hours; monthly data every 12 months. List every cycle your data have.</para>
     /// </remarks>
-    public int[] SeasonalPeriods { get; set; } = new int[] { 7, 30, 365 };
+    public double[] SeasonalPeriods { get; set; } = Array.Empty<double>();
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.

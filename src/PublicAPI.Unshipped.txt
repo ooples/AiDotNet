@@ -27611,6 +27611,8 @@ override AiDotNet.TimeSeries.InterventionAnalysisModel<T>.Forecast(AiDotNet.Tens
 override AiDotNet.TimeSeries.TransferFunctionModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.StateSpaceModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 *REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.BoxCoxLambda.get -> int
+*REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.SeasonalPeriods.get -> int[]!
+AiDotNet.Models.Options.TBATSModelOptions<T>.SeasonalPeriods.get -> double[]!
 *REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.TrendDampingFactor.get -> int
 *REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
 *REMOVED*AiDotNet.Models.Options.TBATSModelOptions<T>.DecompositionType.set -> void
