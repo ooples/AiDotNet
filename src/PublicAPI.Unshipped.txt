@@ -30831,3 +30831,12 @@ AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.get -
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.set -> void
 *REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
 AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! firstFrameMask) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

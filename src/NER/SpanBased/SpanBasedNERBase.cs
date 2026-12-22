@@ -473,11 +473,11 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
     /// <summary>Whether this model's paper trains on a sample of the non-entity spans instead of all of them.</summary>
     private protected virtual bool PaperSamplesNegatives => false;
 
-    // Keeps every entity span and NegativeSpanSampleRatio random non-entity spans of each sentence in the loss; the other
+    // Keeps every entity span and NegativeSpansPerSentence random non-entity spans of each sentence in the loss; the other
     // spans become -1, which the loss ignores.
     internal Tensor<T> SampleNegatives(Tensor<T> targets, int seqLen)
     {
-        bool samples = _options.NegativeSampling is null ? PaperSamplesNegatives : _options.UseNegativeSampling;
+        bool samples = _options.UseNegativeSampling ?? PaperSamplesNegatives;
         int spans = seqLen * seqLen;
         if (!samples || targets.Shape[targets.Rank - 1] != spans) return targets;
 
@@ -488,7 +488,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         {
             int left = 0;
             for (int i = 0; i < spans; i++) left += isNegative[sentence + i];
-            int wanted = Math.Min(_options.NegativeSpanSampleRatio, left);
+            int wanted = Math.Min(_options.NegativeSpansPerSentence, left);
             if (wanted == left) continue;
             // Selection sampling: each negative span stays with probability wanted / left.
             for (int i = sentence; i < sentence + spans; i++)
