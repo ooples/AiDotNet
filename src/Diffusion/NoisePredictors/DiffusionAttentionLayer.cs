@@ -191,6 +191,19 @@ public sealed partial class DiffusionAttentionLayer<T> : LayerBase<T>, IShapeCon
         RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
     }
 
+    /// <summary>Loads a diffusers <c>Attention</c> without query, key and value biases.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        MaterializeParameters();
+        source.CopyTransposedTo($"{name}.to_q.weight", _queryDimension, _queryDimension, _queryWeights);
+        source.CopyTransposedTo($"{name}.to_k.weight", _queryDimension, _contextDimension, _keyWeights);
+        source.CopyTransposedTo($"{name}.to_v.weight", _queryDimension, _contextDimension, _valueWeights);
+        source.CopyTransposedTo($"{name}.to_out.0.weight", _queryDimension, _queryDimension, _outputWeights);
+        source.CopyTo($"{name}.to_out.0.bias", new[] { _queryDimension }, _outputBias);
+        foreach (var weights in new[] { _queryWeights, _keyWeights, _valueWeights, _outputWeights, _outputBias })
+            Engine.InvalidatePersistentTensor(weights);
+    }
+
     private void InitializeLinear(Tensor<T> tensor, int fanIn)
     {
         T bound = NumOps.FromDouble(1.0 / System.Math.Sqrt(fanIn));

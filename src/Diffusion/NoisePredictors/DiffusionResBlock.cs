@@ -513,6 +513,19 @@ public partial class DiffusionResBlock<T> : LayerBase<T>, IShapeContract
         return Engine.TensorMultiply(gradOutput, deriv);
     }
 
+    /// <summary>Loads a diffusers <c>ResnetBlock2D</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        UNetNoisePredictor<T>.LoadNorm(_norm1, _inChannels, source, $"{name}.norm1");
+        UNetNoisePredictor<T>.Load(_conv1, _inChannels, _outChannels, 3, source, $"{name}.conv1");
+        if (_timeMlp is not null)
+            UNetNoisePredictor<T>.Load(_timeMlp, _timeEmbedDim, _outChannels, source, $"{name}.time_emb_proj");
+        UNetNoisePredictor<T>.LoadNorm(_norm2, _outChannels, source, $"{name}.norm2");
+        UNetNoisePredictor<T>.Load(_conv2, _outChannels, _outChannels, 3, source, $"{name}.conv2");
+        if (_skipConv is not null)
+            UNetNoisePredictor<T>.Load(_skipConv, _inChannels, _outChannels, 1, source, $"{name}.conv_shortcut");
+    }
+
     /// <summary>
     /// Computes appropriate number of groups for GroupNorm.
     /// SD uses 32 groups, but we fall back to the largest divisor ≤ numGroups.

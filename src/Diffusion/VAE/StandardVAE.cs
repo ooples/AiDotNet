@@ -386,6 +386,31 @@ public partial class StandardVAE<T> : VAEModelBase<T>
     /// The GroupNorm group count: diffusers' 32 when every width divides into 32 groups (every Stable Diffusion
     /// configuration), else the largest count below 32 that divides them all, so a reduced test-scale VAE still builds.
     /// </summary>
+    /// <summary>
+    /// Loads a diffusers <c>AutoencoderKL</c> state dict of this configuration. Stable Diffusion 1.x's file names its attention
+    /// projections as older versions did.
+    /// </summary>
+    /// <exception cref="NotSupportedException">This VAE has layers of the caller's own.</exception>
+    internal void LoadDiffusersWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (_klEncoder is null || _klQuantConv is null || _klPostQuantConv is null || _klDecoder is null)
+            throw new NotSupportedException("A VAE with custom layers has no published weights to load.");
+        KlModule<T>.Load(
+            _klEncoder.NamedTensors("encoder")
+                .Concat(_klQuantConv.NamedTensors("quant_conv"))
+                .Concat(_klPostQuantConv.NamedTensors("post_quant_conv"))
+                .Concat(_klDecoder.NamedTensors("decoder")),
+            source.WithNames(name => source.Contains(name) ? name : OlderAttentionName(name)));
+        InvalidateVAECompiledPlans();
+    }
+
+    private static string OlderAttentionName(string name) => name
+        .Replace(".to_q.", ".query.").Replace(".to_k.", ".key.").Replace(".to_v.", ".value.").Replace(".to_out.0.", ".proj_attn.");
+
+    /// <summary>The groups of this VAE's normalizations.</summary>
+    internal int NormalizationGroups => GroupCount(_channelMultipliers.Select(multiplier => _baseChannels * multiplier).ToArray());
+
     private static int GroupCount(int[] widths)
     {
         for (int groups = 32; groups > 1; groups--)

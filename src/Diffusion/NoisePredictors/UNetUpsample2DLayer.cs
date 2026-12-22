@@ -31,6 +31,8 @@ internal sealed partial class UNetUpsample2DLayer<T> : LayerBase<T>, IShapeContr
     private readonly int _channels;
     private readonly ConvolutionalLayer<T> _conv;
 
+    internal ConvolutionalLayer<T> Convolution => _conv;
+
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
