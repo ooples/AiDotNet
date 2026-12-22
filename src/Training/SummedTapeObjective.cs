@@ -98,7 +98,7 @@ internal static class SummedTapeObjective<T>
         hooks?.OnGradients?.Invoke(gradients);
         hooks?.RegularizeAndClip(reached, gradients);
         hooks?.BeforeUpdate?.Invoke();
-        update(new TapeStepContext<T>(reached, gradients, total, input, target,
+        update(new TapeStepContext<T>(selected, gradients, total, input, target,
             recomputeForward, recomputeLoss, parameterBuffer: null));
         return total;
     }

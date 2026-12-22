@@ -1,5 +1,5 @@
 torch==2.14.1+cpu
-transformers==5.18.0
+transformers==5.25.0
 safetensors==0.8.0
 speechtokenizer==1.0.1
 beartype==0.22.9

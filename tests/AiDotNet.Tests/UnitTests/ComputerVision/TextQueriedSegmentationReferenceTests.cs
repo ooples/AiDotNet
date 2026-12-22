@@ -158,38 +158,52 @@ public class TextQueriedSegmentationReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheClassLogits()
+    public async System.Threading.Tasks.Task Predict_HasOneChannelPerClosedSetName_AndTemperatureScalesTheLogits()
     {
-        // SAN (Xu et al. 2023) classifies each query by CLIP's scaled cosine: the normalized query embedding against the
-        // normalized class and background rows, times the logit scale 1 / tau. So halving tau doubles every class logit and
-        // |logit| <= 1 / tau. Predict itself returns semantic_inference's per-class probabilities
-        // (sum_q softmax(class_q)[k] * sigmoid(mask_q)), which are not linear in the scale, so the scale is checked on the
-        // class logits.
+        // SAN's recognition head scores each mask query by CLIP's cosine similarity over a temperature
+        // (classLogits = cos / tau), so halving tau doubles every class logit and |classLogit| <= 1 / tau.
+        // Predict then combines them via semantic_inference (sum_q softmax(classLogits)[k] * sigmoid(mask_q)),
+        // returning one non-negative probability channel per closed-set name.
         await System.Threading.Tasks.Task.Yield();
         var encoder = new DeterministicTextEncoder<double>(8);
-        using var sharp = new SAN<double>(Arch(), encoder,
-            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.01 });
-        using var soft = new SAN<double>(Arch(), encoder,
-            options: new SANOptions { NumClasses = 3, DropRate = 0.0, Seed = 11, Temperature = 0.02 });
+        var sharpOptions = OpenVocabularyTinyOptions.San(3);
+        sharpOptions.DropRate = 0.0;
+        sharpOptions.Seed = 11;
+        sharpOptions.Temperature = 0.5;
+        var softOptions = OpenVocabularyTinyOptions.San(3);
+        softOptions.DropRate = 0.0;
+        softOptions.Seed = 11;
+        softOptions.Temperature = 1.0;
+        using var sharp = new SAN<double>(Arch(), encoder, options: sharpOptions);
+        using var soft = new SAN<double>(Arch(), encoder, options: softOptions);
         var image = new Tensor<double>(new[] { 3, 64, 64 });
         var rng = RandomHelper.CreateSeededRandom(5);
         for (int i = 0; i < image.Length; i++) image[i] = rng.NextDouble();
 
-        Assert.Equal(3, sharp.Predict(image).Shape[0]);
+        var a = sharp.Predict(image);
+        var b = soft.Predict(image);
 
-        var batched = image.Reshape(new[] { 1, 3, 64, 64 });
-        var a = sharp.ClassLogits(batched);
-        var b = soft.ClassLogits(batched);
-        Assert.Equal(4, a.Shape[2]); // three names and the background row
-        Assert.Equal(a.Length, b.Length);
-        bool anyNonZero = false;
+        Assert.Equal(3, a.Shape[0]);
+        Assert.Equal(a.Shape.ToArray(), b.Shape.ToArray());
+        bool anyDifferent = false;
         for (int i = 0; i < a.Length; i++)
         {
-            Assert.InRange(Math.Abs(a[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
-            Assert.Equal(a[i], 2.0 * b[i], 1e-9);
-            if (Math.Abs(a[i]) > 1e-6) anyNonZero = true;
+            Assert.InRange(a[i], 0.0, sharpOptions.NumQueries + 1e-9);
+            Assert.InRange(b[i], 0.0, softOptions.NumQueries + 1e-9);
+            if (Math.Abs(a[i] - b[i]) > 1e-6) anyDifferent = true;
         }
-        Assert.True(anyNonZero, "SAN's class logits are all zero, so the comparison above checks nothing.");
+        Assert.True(anyDifferent, "Halving Temperature should sharpen SAN's class softmax in Predict.");
+
+        var batched = AiDotNetEngine.Current.Reshape(image, new[] { 1, 3, 64, 64 });
+        var classText = TextEmbeddingClassifier.EncodeNormalized(encoder, sharpOptions.ResolveClassNames());
+        var (_, sharpLogits) = sharp.Network.Forward(batched, classText, 1.0 / 0.01, all: false)[0];
+        var (_, softLogits) = soft.Network.Forward(batched, classText, 1.0 / 0.02, all: false)[0];
+        Assert.Equal(sharpLogits.Length, softLogits.Length);
+        for (int i = 0; i < sharpLogits.Length; i++)
+        {
+            Assert.InRange(Math.Abs(sharpLogits[i]), 0.0, 100.0 + 1e-9); // |cos| <= 1, scaled by 1 / 0.01
+            Assert.Equal(sharpLogits[i], 2.0 * softLogits[i], 1e-9);
+        }
     }
 
     [Fact(Timeout = 120000)]
@@ -202,12 +216,14 @@ public class TextQueriedSegmentationReferenceTests
         // cosine and no temperature (Lai et al. 2024; #3162), so models that differ only in Temperature agree. Two
         // models with one seed must also start from the same weights.
         var encoder = new DeterministicTextEncoder<double>(8);
-        // The paper configuration is LLaVA-7B + SAM ViT-H (about 7.7B weights, ~60 GB in double), so the contract is
-        // checked on the tiny configuration the LISA family tests use; the mask-logit path is the same code.
         var sharpOptions = AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(3);
-        sharpOptions.DropRate = 0.0; sharpOptions.Seed = 11; sharpOptions.Temperature = 0.01;
+        sharpOptions.DropRate = 0.0;
+        sharpOptions.Seed = 11;
+        sharpOptions.Temperature = 0.01;
         var softOptions = AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(3);
-        softOptions.DropRate = 0.0; softOptions.Seed = 11; softOptions.Temperature = 0.02;
+        softOptions.DropRate = 0.0;
+        softOptions.Seed = 11;
+        softOptions.Temperature = 0.02;
         using var sharp = new LISA<double>(Arch(), encoder, options: sharpOptions);
         using var soft = new LISA<double>(Arch(), encoder, options: softOptions);
         var image = new Tensor<double>(new[] { 3, 64, 64 });

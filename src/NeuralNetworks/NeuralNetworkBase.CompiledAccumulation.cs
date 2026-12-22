@@ -207,6 +207,7 @@ public abstract partial class NeuralNetworkBase<T>
         if (typeof(T) != typeof(float) && typeof(T) != typeof(double)) return "numeric type is neither float nor double";
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation) return "compilation disabled (TensorCodecOptions.EnableCompilation)";
         if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph) return "model opts out of compiled training";
+        if (StagesCompiledTrainingStep) return "each micro-batch of this model compiles through its staged objective instead";
         if (FusedTrainingDisabledByConfiguration) return "compiled training disabled by the model's configuration";
         if (TrainingForwardSkipsLayersPerStep) return PerStepLayerSkipReason;
         if (LossFunction is LossFunctions.LossFunctionBase<T> { ReadsTargetOnHost: true }) return "the loss decodes its target on the host";

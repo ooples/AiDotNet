@@ -143,14 +143,4 @@ public class GANDALFOptions<T> : RiskModelOptions<T>
     // UseResidualGating was declared here and never read. Same reason: the gated residual update
     // h <- (1-z)*h + z*h_out is the defining step of a GFLU (GandalfGFLULayer), not an
     // option the layer has an alternative to.
-
-    /// <summary>
-    /// Gets the number of leaves per tree (2^depth).
-    /// </summary>
-    public int NumLeaves => 1 << TreeDepth;
-
-    /// <summary>
-    /// Gets the number of internal nodes per tree (2^depth - 1).
-    /// </summary>
-    public int NumInternalNodes => NumLeaves - 1;
 }
