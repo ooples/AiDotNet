@@ -211,6 +211,7 @@ public class HTSATPaperTests
         var four = new Tensor<double>(Enumerable.Range(0, 4).SelectMany(_ => values).ToArray(), new[] { 1, 240, 16 });
         Assert.Equal(model.Predict(four).ToArray(), model.Predict(once).ToArray());
         Assert.Equal(new[] { 3 }, model.Predict(once.Reshape(60, 16)).Shape.ToArray());
+        Assert.Equal(model.Predict(once).ToArray(), model.Predict(once.Reshape(1, 1, 60, 16)).ToArray());
     }
 
     [Fact]

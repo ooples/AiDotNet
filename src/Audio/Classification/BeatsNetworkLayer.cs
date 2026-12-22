@@ -194,6 +194,19 @@ internal sealed partial class BeatsNetworkLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(Parts, GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <inheritdoc />
     internal override Dictionary<string, string> GetMetadata()
     {
         var culture = System.Globalization.CultureInfo.InvariantCulture;

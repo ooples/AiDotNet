@@ -169,35 +169,46 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
         // Frames are centered on their times, so the signal gets half a frame of silence at each end.
         var padded = Engine.TensorConstantPad(AudioEngineOps.Flatten(Engine, audio), new[] { size / 2, size / 2 }, NumOps.Zero);
         int count = 1 + (padded.Length - size) / hop;
-        var frames = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frames[f] = Engine.Reshape(Engine.TensorSlice(padded, new[] { f * hop }, new[] { size }), new[] { 1, size });
-
-        var bins = new int[count];
-        var saliences = new double[count][];
-        const int BatchSize = 32;
-        for (int start = 0; start < count; start += BatchSize)
+        void Add(double[] saliences, int bin)
         {
-            int rows = Math.Min(BatchSize, count - start);
-            var activation = Activations(Engine.TensorConcatenate(frames.Skip(start).Take(rows).ToArray(), 0)).Cast<double>().ToArray();
-            for (int r = 0; r < rows; r++)
-            {
-                saliences[start + r] = activation.AsSpan(r * _options.NumBins, _options.NumBins).ToArray();
-                bins[start + r] = PeakBin(saliences[start + r]);
-            }
-        }
-
-        if (_options.UseViterbiDecoding) bins = ViterbiPath(bins, _options.NumBins);
-        for (int f = 0; f < count; f++)
-        {
-            var detection = Decode(saliences[f], bins[f]);
+            var detection = Decode(saliences, bin);
             results.Add(new PitchFrame<T>
             {
-                Time = f * hop / (double)_options.SampleRate,
+                Time = results.Count * hop / (double)_options.SampleRate,
                 Pitch = detection is null ? NumOps.Zero : detection.Value.Pitch,
                 Confidence = detection is null ? NumOps.Zero : detection.Value.Confidence,
                 IsVoiced = detection is not null
             });
+        }
+
+        // Only a path through all frames needs all of them at once.
+        var bins = new List<int>();
+        var kept = new List<double[]>();
+        const int BatchSize = 32;
+        for (int start = 0; start < count; start += BatchSize)
+        {
+            int rows = Math.Min(BatchSize, count - start);
+            var activation = Activations(Engine.TensorConcatenate(Enumerable.Range(start, rows).Select(f => Engine.Reshape(
+                Engine.TensorSlice(padded, new[] { f * hop }, new[] { size }), new[] { 1, size })).ToArray(), 0)).Cast<double>().ToArray();
+            for (int r = 0; r < rows; r++)
+            {
+                var saliences = activation.AsSpan(r * _options.NumBins, _options.NumBins).ToArray();
+                int bin = PeakBin(saliences);
+                if (!_options.UseViterbiDecoding)
+                {
+                    Add(saliences, bin);
+                    continue;
+                }
+
+                kept.Add(saliences);
+                bins.Add(bin);
+            }
+        }
+
+        if (kept.Count > 0)
+        {
+            var path = ViterbiPath(bins.ToArray(), _options.NumBins);
+            for (int f = 0; f < count; f++) Add(kept[f], path[f]);
         }
 
         return results;

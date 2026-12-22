@@ -140,6 +140,19 @@ internal sealed partial class OnsetsAndFramesConvStackLayer<T> : LayerBase<T>, I
     }
 
     /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(GetSubLayers(), GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <inheritdoc />
     internal override Dictionary<string, string> GetMetadata()
     {
         var culture = System.Globalization.CultureInfo.InvariantCulture;

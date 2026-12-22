@@ -225,6 +225,16 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     public Tensor<T> ExtractEmbedding(Tensor<T> audio)
     {
         ThrowIfDisposed();
+        // Every recording of a batch has a voice print of length 1.
+        if (audio.Rank == 2 && audio.Shape[0] > 1)
+        {
+            return Engine.TensorConcatenate(Enumerable.Range(0, audio.Shape[0]).Select(row =>
+            {
+                var embedding = ExtractEmbedding(Engine.TensorSlice(audio, new[] { row, 0 }, new[] { 1, audio.Shape[1] }));
+                return Engine.Reshape(embedding, new[] { 1, embedding.Length });
+            }).ToArray(), 0);
+        }
+
         var features = PreprocessAudio(audio);
         Tensor<T> raw = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
         return NormalizeEmbedding(raw);

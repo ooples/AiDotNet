@@ -73,23 +73,10 @@ internal sealed partial class FrequencyDynamicBlockLayer<T> : LayerBase<T>, ISha
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double Even() => (2 * random.NextDouble()) - 1;
-        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
-        Tensor<T> Filled(Func<double> draw, double scale, params int[] shape)
-        {
-            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
-            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
-            return new Tensor<double>(values, shape).Cast<T>();
-        }
-
-        int seen = inputs * 9, hidden = Math.Max(4, inputs / Reduction), basis = Math.Max(1, kernels);
-        _kernel = Dynamic ? Filled(Normal, Math.Sqrt(2.0 / seen), basis * outputs, inputs, 3, 3) : Filled(Even, 1 / Math.Sqrt(seen), outputs, inputs, 3, 3);
-        _bias = Filled(Even, 1 / Math.Sqrt(seen), outputs);
-        _attentionIn = Filled(Normal, Math.Sqrt(2.0 / (hidden * 3)), hidden, inputs, 3);
-        _attentionOut = Filled(Normal, Math.Sqrt(2.0 / basis), basis, hidden, 1);
-        _attentionBias = new Tensor<T>(new[] { basis });
-        _gate = Filled(Even, 1 / Math.Sqrt(outputs), outputs, outputs, 1, 1);
-        _gateBias = Filled(Even, 1 / Math.Sqrt(outputs), outputs);
+        var drawn = Draw(random);
+        (_kernel, _bias, _attentionIn, _attentionOut, _gate, _gateBias) = (drawn[0], drawn[1], drawn[2], drawn[3], drawn[4], drawn[5]);
+        _attentionBias = new Tensor<T>(new[] { Math.Max(1, kernels) });
+        int hidden = Math.Max(4, inputs / Reduction);
         // The authors' normalization after a convolution all but takes over the latest batch's statistics.
         var norms = new List<BatchNormalizationLayer<T>> { new(outputs, 1e-3, 0.01) { Layout = BatchNormDataLayout.ChannelsFirst } };
         if (Dynamic) norms.Add(new BatchNormalizationLayer<T>(hidden, 1e-5, 0.9) { Layout = BatchNormDataLayout.ChannelsFirst });
@@ -107,6 +94,46 @@ internal sealed partial class FrequencyDynamicBlockLayer<T> : LayerBase<T>, ISha
 
         RegisterTrainableParameter(_gate, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_gateBias, PersistentTensorRole.Biases);
+        NoteConstructorInitialization(drawn);
+    }
+
+    // The kernel, its bias, the attention's two weights, the gate and its bias.
+    private Tensor<T>[] Draw(Random random)
+    {
+        double Even() => (2 * random.NextDouble()) - 1;
+        double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+        Tensor<T> Filled(Func<double> draw, double scale, params int[] shape)
+        {
+            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
+            for (int i = 0; i < values.Length; i++) values[i] = scale * draw();
+            return new Tensor<double>(values, shape).Cast<T>();
+        }
+
+        int seen = _inputs * 9, hidden = Math.Max(4, _inputs / Reduction), basis = Math.Max(1, _kernels);
+        return
+        [
+            Dynamic ? Filled(Normal, Math.Sqrt(2.0 / seen), basis * _outputs, _inputs, 3, 3) : Filled(Even, 1 / Math.Sqrt(seen), _outputs, _inputs, 3, 3),
+            Filled(Even, 1 / Math.Sqrt(seen), _outputs),
+            Filled(Normal, Math.Sqrt(2.0 / (hidden * 3)), hidden, _inputs, 3),
+            Filled(Normal, Math.Sqrt(2.0 / basis), basis, hidden, 1),
+            Filled(Even, 1 / Math.Sqrt(_outputs), _outputs, _outputs, 1, 1),
+            Filled(Even, 1 / Math.Sqrt(_outputs), _outputs),
+        ];
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        Tensor<T>[] weights = [_kernel, _bias, _attentionIn, _attentionOut, _gate, _gateBias];
+        if (TryBeginSeededReinitialization(weights, out var random))
+        {
+            var drawn = Draw(random);
+            for (int i = 0; i < weights.Length; i++) drawn[i].AsSpan().CopyTo(weights[i].AsWritableSpan());
+            CompleteSeededReinitialization(weights);
+        }
+
+        PropagateSeedToSubLayers();
     }
 
     /// <summary>Whether every frequency mixes a kernel of its own.</summary>
@@ -189,6 +216,19 @@ internal sealed partial class FrequencyDynamicBlockLayer<T> : LayerBase<T>, ISha
     public override void ResetState()
     {
         foreach (var layer in _norms.Concat<LayerBase<T>>(_dropout)) layer.ResetState();
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(_norms.Concat<LayerBase<T>>(_dropout), GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
     }
 
     /// <inheritdoc />

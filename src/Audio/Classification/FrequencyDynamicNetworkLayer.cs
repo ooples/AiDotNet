@@ -78,6 +78,9 @@ internal sealed partial class FrequencyDynamicNetworkLayer<T> : LayerBase<T>, IS
         _heads = Enumerable.Range(0, 2).Select(_ => new DenseLayer<T>(classes, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always)).ToArray();
     }
 
+    /// <inheritdoc />
+    protected override void OnRandomSeedAssigned() => PropagateSeedToSubLayers();
+
     internal IReadOnlyList<FrequencyDynamicBlockLayer<T>> Blocks => _blocks;
     internal IReadOnlyList<BidirectionalGruLayer<T>> Gru => _gru;
     internal IReadOnlyList<DenseLayer<T>> Heads => _heads;
@@ -141,6 +144,19 @@ internal sealed partial class FrequencyDynamicNetworkLayer<T> : LayerBase<T>, IS
     public override void ResetState()
     {
         foreach (var layer in Parts) layer.ResetState();
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(Parts, GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
     }
 
     /// <inheritdoc />

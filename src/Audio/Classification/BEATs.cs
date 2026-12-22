@@ -703,13 +703,13 @@ public partial class BEATs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// when you have a specific use case like:
     /// <list type="bullet">
     /// <item><b>Smart home</b>: Only detect "Doorbell", "Bark", "Shatter"</item>
-    /// <item><b>Wildlife monitoring</b>: Only detect "Bird song", "Frog", "Cricket"</item>
-    /// <item><b>Safety</b>: Only detect "Gunshot", "Explosion", "Siren"</item>
+    /// <item><b>Wildlife monitoring</b>: Only detect "Bird vocalization, bird call, bird song", "Frog", "Cricket"</item>
+    /// <item><b>Safety</b>: Only detect "Gunshot, gunfire", "Explosion", "Siren"</item>
     /// </list>
     ///
     /// Example:
     /// <code>
-    /// var safetyEvents = new[] { "Gunshot", "Explosion", "Shatter", "Siren" };
+    /// var safetyEvents = new[] { "Gunshot, gunfire", "Explosion", "Shatter", "Siren" };
     /// var result = beats.DetectSpecific(audio, safetyEvents);
     /// if (result.Events.Count > 0)
     /// {

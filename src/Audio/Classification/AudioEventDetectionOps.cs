@@ -690,6 +690,9 @@ internal static class AudioEventDetectionOps
                 for (; end < count && active[end]; end++)
                     if (frames[(end * classes) + c] > frames[(peak * classes) + c]) peak = end;
                 double from = Math.Min(totalDuration, startTime + (start * step)), to = Math.Min(totalDuration, startTime + (end * step));
+                start = end;
+                // Only the silence that fills up a window is after the end.
+                if (to <= from) continue;
                 yield return new AudioEvent<T>
                 {
                     EventType = labels[c],
@@ -698,7 +701,6 @@ internal static class AudioEventDetectionOps
                     EndTime = to,
                     PeakTime = Math.Min(to, startTime + ((peak + 0.5) * step)),
                 };
-                start = end;
             }
         }
     }

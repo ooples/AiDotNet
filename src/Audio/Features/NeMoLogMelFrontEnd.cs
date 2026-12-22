@@ -51,10 +51,16 @@ internal sealed class NeMoLogMelFrontEnd<T>
         _filterbank = ArenaOwnership.Owned(new Tensor<double>(filters, new[] { bins, numMels }).Cast<T>());
     }
 
-    /// <summary>The features of one recording: <c>[samples]</c> to <c>[1, mels, 1 + samples / hop]</c>.</summary>
+    /// <summary>The features of <c>[samples]</c> or <c>[batch, samples]</c>, each recording on its own: <c>[batch, mels, 1 + samples / hop]</c>.</summary>
     public Tensor<T> Extract(IEngine engine, Tensor<T> audio)
     {
         if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank == 2 && audio.Shape[0] > 1)
+        {
+            return engine.TensorConcatenate(Enumerable.Range(0, audio.Shape[0]).Select(row => Extract(
+                engine, engine.TensorSlice(audio, new[] { row, 0 }, new[] { 1, audio.Shape[1] }))).ToArray(), 0);
+        }
+
         int samples = audio.Length;
         if (samples <= _fftSize / 2)
             throw new ArgumentException($"The recording needs more than {_fftSize / 2} samples, got {samples}.", nameof(audio));

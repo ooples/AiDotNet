@@ -52,22 +52,9 @@ internal sealed partial class BidirectionalGruLayer<T> : LayerBase<T>, IShapeCon
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        double bound = 1.0 / Math.Sqrt(units);
-        Tensor<T> Uniform(params int[] shape)
-        {
-            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
-            for (int i = 0; i < values.Length; i++) values[i] = ((2 * random.NextDouble()) - 1) * bound;
-            return new Tensor<double>(values, shape).Cast<T>();
-        }
-
-        _inputAhead = Uniform(3 * units, inputs);
-        _recurrentAhead = Uniform(3 * units, units);
-        _inputBiasAhead = Uniform(3 * units);
-        _recurrentBiasAhead = Uniform(3 * units);
-        _inputBehind = Uniform(3 * units, inputs);
-        _recurrentBehind = Uniform(3 * units, units);
-        _inputBiasBehind = Uniform(3 * units);
-        _recurrentBiasBehind = Uniform(3 * units);
+        var drawn = Draw(random);
+        (_inputAhead, _recurrentAhead, _inputBiasAhead, _recurrentBiasAhead) = (drawn[0], drawn[1], drawn[2], drawn[3]);
+        (_inputBehind, _recurrentBehind, _inputBiasBehind, _recurrentBiasBehind) = (drawn[4], drawn[5], drawn[6], drawn[7]);
         RegisterTrainableParameter(_inputAhead, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_recurrentAhead, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_inputBiasAhead, PersistentTensorRole.Biases);
@@ -76,6 +63,35 @@ internal sealed partial class BidirectionalGruLayer<T> : LayerBase<T>, IShapeCon
         RegisterTrainableParameter(_recurrentBehind, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_inputBiasBehind, PersistentTensorRole.Biases);
         RegisterTrainableParameter(_recurrentBiasBehind, PersistentTensorRole.Biases);
+        NoteConstructorInitialization(drawn);
+    }
+
+    // PyTorch's start, U(±1/√units), in the order of Weights.
+    private Tensor<T>[] Draw(Random random)
+    {
+        double bound = 1.0 / Math.Sqrt(_units);
+        Tensor<T> Uniform(params int[] shape)
+        {
+            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
+            for (int i = 0; i < values.Length; i++) values[i] = ((2 * random.NextDouble()) - 1) * bound;
+            return new Tensor<double>(values, shape).Cast<T>();
+        }
+
+        return Enumerable.Range(0, 2).SelectMany(_ => new[]
+        {
+            Uniform(3 * _units, _inputs), Uniform(3 * _units, _units), Uniform(3 * _units), Uniform(3 * _units),
+        }).ToArray();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        var weights = Weights.ToArray();
+        if (!TryBeginSeededReinitialization(weights, out var random)) return;
+        var drawn = Draw(random);
+        for (int i = 0; i < weights.Length; i++) drawn[i].AsSpan().CopyTo(weights[i].AsWritableSpan());
+        CompleteSeededReinitialization(weights);
     }
 
     /// <summary>Weights and biases of the forward direction, then of the backward one, in torch's order.</summary>

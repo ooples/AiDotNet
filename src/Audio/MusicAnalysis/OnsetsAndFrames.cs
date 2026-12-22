@@ -276,6 +276,9 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         var clips = Engine.Reshape(rawAudio, new[] { batch, samples });
         if (samples < _options.FftSize) clips = Engine.TensorConstantPad(clips, new[] { 0, _options.FftSize - samples }, NumOps.Zero);
         var decibels = _frontEnd.LogMel(Engine, clips);
+        // What fills up a transform is no part of the recording.
+        if (samples < _options.FftSize)
+            decibels = Engine.TensorSlice(decibels, new[] { 0, 0, 0 }, new[] { batch, Math.Min(decibels.Shape[1], 1 + (samples / _options.HopLength)), decibels.Shape[2] });
         var floor = Engine.TensorSubtractScalar(Engine.ReduceMax(decibels, new[] { 1, 2 }, keepDims: true), NumOps.FromDouble(DynamicRangeDb));
         var features = Engine.TensorMax(decibels, Engine.TensorBroadcastTo(floor, decibels.Shape.ToArray()));
         return rawAudio.Rank == 1 ? Engine.Reshape(features, new[] { features.Shape[1], features.Shape[2] }) : features;

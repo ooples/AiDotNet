@@ -207,6 +207,26 @@ public class Data2Vec2PaperTests
     }
 
     [Fact]
+    public void Loading_StartsANewTeacher()
+    {
+        using var model = Create(("Seed", 3));
+        model.Train(Clips(), Clips());
+        var saved = model.Serialize();
+        var expected = model.Predict(Clips()).ToArray();
+        for (int i = 0; i < 3; i++) model.Train(Clips(), Clips());
+        Assert.Equal(4, model.TeacherUpdates);
+
+        model.Deserialize(saved);
+
+        Assert.Equal(0, model.TeacherUpdates);
+        Assert.Equal(expected, model.Predict(Clips()).ToArray());
+        // Training reaches the loaded layers.
+        model.Train(Clips(), Clips());
+        Assert.Equal(1, model.TeacherUpdates);
+        Assert.NotEqual(expected, model.Predict(Clips()).ToArray());
+    }
+
+    [Fact]
     public void Features_ComeFromTheLayers()
     {
         using var model = Create(("NormalizeWaveform", true));

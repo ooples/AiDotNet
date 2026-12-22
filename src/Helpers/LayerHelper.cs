@@ -21469,8 +21469,9 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for MarbleNet separable convolutional VAD (NVIDIA NeMo's <c>marblenet_3x2x64</c>) over MFCCs
-    /// <c>[batch, numMels, time]</c>, ending in background and speech logits.
+    /// Creates layers for MarbleNet separable convolutional VAD (Jia et al. 2021) over MFCCs <c>[batch, numMels, time]</c>, ending in
+    /// background and speech logits. By default its blocks repeat five times; <paramref name="subBlocksPerBlock"/> 2 gives
+    /// NVIDIA NeMo's <c>marblenet_3x2x64</c>.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultMarbleNetLayers(
         int numMels = 64, int initialFilters = 128, int numBlocks = 3,

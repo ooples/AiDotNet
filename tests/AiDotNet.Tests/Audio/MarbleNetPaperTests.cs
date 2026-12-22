@@ -136,6 +136,25 @@ public class MarbleNetPaperTests
     }
 
     [Fact]
+    public void Features_MatchNeMo()
+    {
+        // torchaudio.transforms.MFCC as AudioToMFCCPreprocessor sets it up in marblenet_3x2x64.yaml (float64): every 311th value of [1, 64, 51].
+        double[] expected =
+        {
+            -17.726568528630793, 17.792538258184205, -5.739553693039307, -4.572209689391547, 0.13929583012916683, -1.727780054378315,
+            -2.5014073264335166, -0.40127080091346345, -0.5702794410709275, -0.007172053268177056, -0.3166748618274804,
+        };
+        var audio = new Tensor<double>(Enumerable.Range(0, 8000).Select(t => (0.4 * Math.Sin(0.05 * t)) + (0.2 * Math.Sin(0.0003 * t * t))
+            + (0.1 * Math.Cos(1.1 * t))).ToArray(), new[] { 8000 });
+
+        var features = new AiDotNet.Audio.Features.TorchMfccFrontEnd<double>(16000, 512, 400, 160, 64, 64)
+            .Extract(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, audio);
+
+        Assert.Equal(new[] { 1, 64, 51 }, features.Shape.ToArray());
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(features.ToArray()[i * 311] - expected[i], -1e-6, 1e-6);
+    }
+
+    [Fact]
     public void Streaming_KeepsTheLastSegment()
     {
         var model = Model(new MarbleNetOptions { InitialFilters = 8 });

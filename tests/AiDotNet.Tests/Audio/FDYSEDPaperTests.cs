@@ -255,6 +255,29 @@ public class FDYSEDPaperTests
         => Assert.Equal(expected.Select(v => v == 1), AudioEventDetectionOps.MedianFiltered(given.Select(v => v == 1).ToArray(), length));
 
     [Fact]
+    public void Events_AfterTheRecordingAreLeftOut()
+    {
+        List<AiDotNet.Interfaces.AudioEvent<double>> Found(double duration) => AudioEventDetectionOps.EventsInFrames<double>(
+            new[] { 0.5 }, new[] { 0.1, 0.1, 0.9, 0.9 }, new[] { "dog" }, 0, 0.1, duration, 0.5, 1).ToList();
+        Assert.Empty(Found(0.15));
+        var cut = Assert.Single(Found(0.3));
+        Assert.Equal((0.2, 0.3), (Math.Round(cut.StartTime, 9), Math.Round(cut.EndTime, 9)));
+    }
+
+    [Fact]
+    public void LayersBuiltBeforehand_StartFromTheModelsSeed()
+    {
+        double[] Start(int seed)
+        {
+            var network = new FrequencyDynamicNetworkLayer<double>(16, new[] { 8, 12 }, 3, 31, 1, 6, 2, 3, 0) { RandomSeed = seed };
+            return network.Gru.SelectMany(g => g.Weights).Concat(network.Blocks.SelectMany(b => b.Weights)).SelectMany(t => t.ToArray()).ToArray();
+        }
+
+        Assert.Equal(Start(5), Start(5));
+        Assert.NotEqual(Start(5), Start(6));
+    }
+
+    [Fact]
     public void Copies_GiveTheSameResult()
     {
         using var model = Create(("Seed", 3));

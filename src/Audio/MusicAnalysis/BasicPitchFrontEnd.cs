@@ -107,8 +107,9 @@ internal sealed class BasicPitchFrontEnd
     /// </summary>
     /// <param name="engine">The engine that runs the convolutions.</param>
     /// <param name="audio">Audio <c>[batch, samples]</c>.</param>
+    /// <param name="samples">Samples that belong to the clips. Frames after them are left out. All by default.</param>
     /// <returns><c>[batch, frames, bins]</c>.</returns>
-    internal Tensor<double> Transform(IEngine engine, Tensor<double> audio)
+    internal Tensor<double> Transform(IEngine engine, Tensor<double> audio, int? samples = null)
     {
         int batch = audio.Shape[0];
         if (audio.Shape[1] < MinimumSamples)
@@ -124,7 +125,7 @@ internal sealed class BasicPitchFrontEnd
             if (o < _octaves - 1) x = engine.Conv1D(x, _lowPass, 2, (LowPassLength - 1) / 2, 1);
         }
 
-        int frames = lengths.Min();
+        int frames = Math.Min(lengths.Min(), 1 + ((samples ?? audio.Shape[1]) / _hop));
         var result = new double[batch * frames * _bins];
         for (int b = 0; b < batch; b++)
         {

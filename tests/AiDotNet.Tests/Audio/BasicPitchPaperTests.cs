@@ -128,6 +128,23 @@ public class BasicPitchPaperTests
     }
 
     [Fact]
+    public void LowSampleRates_AddNoFrames()
+    {
+        // At 16 kHz a two-second window is less than the lowest octave needs.
+        var frontEnd = new BasicPitchFrontEnd(16000, 256, 27.5, 36, 294);
+        int samples = 32000 - 256;
+        Assert.True(samples < frontEnd.MinimumSamples);
+        var audio = new Tensor<double>(new[] { 1, frontEnd.MinimumSamples });
+        for (int i = 0; i < samples; i++) audio[0, i] = 0.4 * Math.Sin(2 * Math.PI * 220 * i / 16000.0);
+
+        var transform = frontEnd.Transform(AiDotNetEngine.Current, audio, samples);
+
+        Assert.Equal(new[] { 1, 1 + (samples / 256), 294 }, transform.Shape.ToArray());
+        Assert.Equal(0, transform.ToArray().Min(), 12);
+        Assert.Equal(1, transform.ToArray().Max(), 12);
+    }
+
+    [Fact]
     public void Notes_MatchSpotifysDecoder()
     {
         const int Frames = 90;

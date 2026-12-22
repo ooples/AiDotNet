@@ -104,7 +104,6 @@ public class CREPEPaperTests
 
         count += ((4 * channels) + 1) * 360;
         Assert.Equal(expected, count);
-        if (capacity > 4) return;
         var model = Model(capacity);
         model.Predict(new Tensor<double>(new[] { 1, 1024 }));
         Assert.Equal(expected, (long)model.GetParameters().Length);
@@ -159,6 +158,14 @@ public class CREPEPaperTests
         var contour = model.ExtractDetailedPitchContour(new Tensor<double>(new[] { 1600 }));
 
         Assert.Equal(11, contour.Count);   // 1 + 1600 / 160: the first frame is centered on time 0
+        // Without a path the frames are decoded one by one, here across two batches.
+        var direct = Model(1, o => { o.VoicingThreshold = 0.5; o.UseViterbiDecoding = !o.UseViterbiDecoding; });
+        Load(direct, (name, count) => name == "classifier/bias" ? Enumerable.Range(0, count).Select(Logit).ToArray()
+            : name == "classifier/kernel" ? new double[count] : Weight(name, count));
+        var other = direct.ExtractDetailedPitchContour(new Tensor<double>(new[] { 6400 }));
+        Assert.Equal(41, other.Count);
+        Assert.Equal(0.4, other[40].Time, 9);
+        Assert.All(other, frame => Assert.Equal(expected, frame.Pitch, 4));
         for (int f = 0; f < contour.Count; f++)
         {
             Assert.Equal(f * 0.01, contour[f].Time, 9);

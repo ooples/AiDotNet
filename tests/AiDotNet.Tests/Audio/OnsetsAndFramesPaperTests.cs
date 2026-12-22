@@ -249,7 +249,7 @@ public class OnsetsAndFramesPaperTests
     {
         using var model = Model(o => { o.NumMels = 40; o.NumMidiNotes = 24; o.NumLstmLayers = 2; });
         Assert.Equal(new[] { 1 + (16000 / 512), 24 }, model.GetOnsetActivations(Recording()).Shape.ToArray());
-        Assert.Equal(new[] { 5, 24 }, model.GetFrameActivations(Recording(600)).Shape.ToArray());
+        Assert.Equal(new[] { 2, 24 }, model.GetFrameActivations(Recording(600)).Shape.ToArray());
         Assert.Equal(2, Network(model).OnsetLstms.Count);
         Assert.Throws<ArgumentException>(() => Model(o => o.LstmHiddenSize = 15));
         Assert.Throws<ArgumentException>(() => model.GetFrameActivations(new Tensor<double>(new[] { 2, 16000 })));

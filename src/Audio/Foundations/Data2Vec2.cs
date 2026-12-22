@@ -218,6 +218,13 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
         Layers.AddRange(layers);
     }
 
+    /// <inheritdoc />
+    /// <remarks>Training goes on with a copy of the loaded weights as its teacher.</remarks>
+    private protected override void OnDeserialized() => _pretraining?.ForgetTeacher();
+
+    /// <summary>Training steps since the teacher started.</summary>
+    internal int TeacherUpdates => Pretraining.Updates;
+
     private Wav2Vec2Network<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
     private Data2Vec2Pretraining<T> Pretraining => _pretraining ?? throw new InvalidOperationException("The native network is not initialized.");
 

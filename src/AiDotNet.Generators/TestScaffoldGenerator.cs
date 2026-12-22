@@ -17743,6 +17743,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // Eight frames of 309 constant-Q bins to 88 notes, 88 onsets and 264 contour bins each.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
             }
             else if (model.ClassName == "TitaNet")

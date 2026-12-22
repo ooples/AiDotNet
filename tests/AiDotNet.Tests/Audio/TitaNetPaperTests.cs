@@ -166,6 +166,22 @@ public class TitaNetPaperTests
     }
 
     [Fact]
+    public void Batches_KeepRecordingsApart()
+    {
+        var model = Model(Small());
+        var one = Recording(8000);
+        var batch = new Tensor<double>(new[] { 2, 8000 });
+        for (int i = 0; i < 8000; i++) (batch[0, i], batch[1, i]) = (one[i], one[7999 - i] * one[i]);
+        var other = new Tensor<double>(Enumerable.Range(0, 8000).Select(i => batch[1, i]).ToArray(), new[] { 8000 });
+
+        var both = model.ExtractEmbedding(batch);
+
+        var expected = model.ExtractEmbedding(one).ToArray().Concat(model.ExtractEmbedding(other).ToArray()).ToArray();
+        Assert.Equal(new[] { 2, expected.Length / 2 }, both.Shape.ToArray());
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], both.ToArray()[i], 9);
+    }
+
+    [Fact]
     public void DefaultModel_HasThePublishedSize()
     {
         // NVIDIA's titanet-large checkpoint: 25,325,040 trainable parameters, 16,681 x 192 of them its training

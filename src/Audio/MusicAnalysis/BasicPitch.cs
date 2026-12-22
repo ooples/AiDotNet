@@ -317,9 +317,10 @@ public partial class BasicPitch<T> : AudioNeuralNetworkBase<T>, IMusicTranscribe
         _frontEnd ??= new BasicPitchFrontEnd(_options.SampleRate, _options.HopLength, LowestFrequency(_options), _options.BinsPerOctave, InputBins(_options));
         int samples = rawAudio.Shape[rawAudio.Rank - 1], batch = rawAudio.Length / Math.Max(1, samples);
         var clips = Engine.Reshape(rawAudio, new[] { batch, samples });
-        int needed = Math.Max(WindowSamples, _frontEnd.MinimumSamples);
+        // At low sample rates the transform needs more than a window; what it adds is no part of the clip.
+        int length = Math.Max(WindowSamples, samples), needed = Math.Max(length, _frontEnd.MinimumSamples);
         if (samples < needed) clips = Engine.TensorConstantPad(clips, new[] { 0, needed - samples }, NumOps.Zero);
-        return _frontEnd.Transform(Engine, clips.Cast<double>()).Cast<T>();
+        return _frontEnd.Transform(Engine, clips.Cast<double>(), length).Cast<T>();
     }
 
     private static double LowestFrequency(BasicPitchOptions options) => 440.0 * Math.Pow(2.0, (options.MidiOffset - 69) / 12.0);

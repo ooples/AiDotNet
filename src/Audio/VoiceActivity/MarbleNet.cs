@@ -75,6 +75,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     private const double SegmentSeconds = 0.63;
 
     private Tensor<T>? _streamed;
+    private Features.TorchMfccFrontEnd<T>? _frontEnd;
 
     #endregion
 
@@ -294,18 +295,9 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// <summary>marblenet_3x2x64.yaml's MFCCs of 25 ms windows, as <c>[1, NumMels, time]</c>.</summary>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        var extractor = new Features.MfccExtractor<T>(new Features.MfccOptions
-        {
-            SampleRate = _options.SampleRate,
-            NumMels = _options.NumMels,
-            NumCoefficients = _options.NumMels,
-            IncludeEnergy = false,
-            FftSize = _options.FftSize,
-            WindowLength = Math.Min(_options.FftSize, _options.SampleRate / 40),
-            HopLength = _options.HopLength
-        });
-        var mfcc = Engine.TensorTranspose(extractor.Extract(AudioEngineOps.Flatten(Engine, rawAudio)));
-        return Engine.Reshape(mfcc, new[] { 1, mfcc.Shape[0], mfcc.Shape[1] });
+        _frontEnd ??= new Features.TorchMfccFrontEnd<T>(_options.SampleRate, _options.FftSize,
+            Math.Min(_options.FftSize, _options.SampleRate / 40), _options.HopLength, _options.NumMels, _options.NumMels);
+        return _frontEnd.Extract(Engine, AudioEngineOps.Flatten(Engine, rawAudio));
     }
 
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
