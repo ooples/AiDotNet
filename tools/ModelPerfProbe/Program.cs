@@ -1931,7 +1931,7 @@ internal static class Program
                 || diagnostics[0].Metric != "status"
                 || !diagnostics[0].Message.Contains("backward", StringComparison.Ordinal))
                 return Fail("timeout phase diagnostic");
-            BaselineDocument generatedBaseline = BuildBaseline(records, "0123456789abcdef");
+            BaselineDocument generatedBaseline = BuildBaseline(records, "0123456789abcdef", []);
             if (generatedBaseline.SchemaVersion != CurrentBaselineSchemaVersion
                 || generatedBaseline.Entries.Length != 1
                 || generatedBaseline.Commit != "0123456789abcdef"
