@@ -30423,3 +30423,27 @@ override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.UsesSharedS
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+AiDotNet.VisionLanguage.Interfaces.ITokenTextEncoder<T>
+AiDotNet.VisionLanguage.Interfaces.ITokenTextEncoder<T>.EncodeTokens(string! text) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask)
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.BertTextEncoder(AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions! options) -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeTexts(string![]! texts) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeTokens(string! text) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask)
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.TextEmbeddingDimension.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.BertTextEncoderOptions() -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Heads.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Heads.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Hidden.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Hidden.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Layers.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Layers.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.MaxLength.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.MaxLength.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.TokenizerPath.get -> string?
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.TokenizerPath.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Validate() -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.WeightsPath.get -> string?
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.WeightsPath.set -> void

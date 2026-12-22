@@ -57,10 +57,17 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// contrastive denoising queries (100 positive and negative noised copies of the objects, labelled by the dynamic label
 /// encoder of the pooled prompts), the attention dropout of the fusion block, SimOTA's dynamic-k matching of the decoder
 /// layers (the encoder output keeps the Hungarian matcher) with every term normalized by the matched pairs, and the IoU
-/// branch's BCE loss. Differences from the paper: the prompts are one embedding per class name (or expression), the
-/// text encoder's pooled output, rather than BERT's token sequence, because <c>ITextEncoder</c> yields one embedding per
-/// text (without a text encoder they are a fixed orthogonal set); the mask loss reads every pixel of every matched
-/// query's mask. The ViT-H variant is not supported.
+/// branch's BCE loss. With a token-level encoder (<see cref="ITokenTextEncoder{T}"/>, such as
+/// <see cref="AiDotNet.VisionLanguage.Encoders.BertTextEncoder{T}"/>) the prompts are as the paper's: the class names
+/// joined into one caption <c>"name1. name2. ..."</c> (<c>coco_dataset_mapper.create_queries_and_maps</c>), its BERT
+/// last-layer token features (<c>bert_model.py</c>) fused with the padding masked out (<c>attention_mask_l</c>), pooled over
+/// the valid tokens (<c>agg_lang_feat</c>), and each class scored as the mean of its tokens' retrieval logits
+/// (<c>convert_grounding_to_od_logits</c>); a referring expression is scored by its <c>[CLS]</c> token
+/// (<c>positive_map_label_to_token = {1: [0]}</c>). An encoder that yields only a pooled embedding gives one embedding per
+/// class name (or expression), each treated as a single-token prompt (without a text encoder they are a fixed orthogonal
+/// set). Differences from the paper: the text encoder is frozen (UNINEXT trains BERT at <c>LANG_LR</c> 1e-5), the class
+/// loss reads the class scores rather than the token-level positive-map targets, and the mask loss reads every pixel of
+/// every matched query's mask. The ViT-H variant is not supported.
 /// </para>
 /// </remarks>
 /// <example>
@@ -108,8 +115,13 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     private bool _usesSetPredictionLoss => _lossFunction is null;
     // The prompt encoder (BERT in the paper), null when the class prompts are the fixed fallback set.
     private readonly ITextEncoder<T>? _textEncoder;
-    // The class prompts [K, Dl]: the text encoder's encodings of the class names (model state).
+    // The class prompts [K, Dl]: the text encoder's encodings of the class names (model state); with a token-level encoder
+    // the caption's token features [L, Dl].
     private Tensor<T>? _classPrompts;
+    // With a token-level encoder: the caption's valid-token mask [L] and its class map [L, K] (re-derived from the encoder
+    // at construction); null for pooled prompts.
+    private Tensor<T>? _classMask;
+    private Tensor<T>? _classMap;
 
     #endregion
 
@@ -296,8 +308,23 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         Tensor<T> logits;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            var prompt = Common.TextEmbeddingClassifier.Encode(encoder, new[] { expression });
-            var predictions = network.Forward(batched, prompts: Engine.Reshape(prompt, new[] { 1, 1, prompt.Shape[1] }));
+            IReadOnlyList<Common.MaskDinoPrediction<T>> predictions;
+            if (encoder is ITokenTextEncoder<T> tokenEncoder)
+            {
+                // The expression's tokens, scored by its [CLS] token (positive_map_label_to_token = {1: [0]}).
+                var (tokenFeatures, tokenMask) = tokenEncoder.EncodeTokens(expression);
+                int tokenCount = tokenFeatures.Shape[0];
+                var clsMap = new double[tokenCount];
+                clsMap[0] = 1.0;
+                var layout = new Common.PromptTokens<T>(Engine.Reshape(tokenMask, new[] { 1, tokenCount }),
+                    new Tensor<double>(clsMap, new[] { tokenCount, 1 }).Cast<T>());
+                predictions = network.Forward(batched, prompts: Engine.Reshape(tokenFeatures, new[] { 1, tokenCount, tokenFeatures.Shape[1] }), layout: layout);
+            }
+            else
+            {
+                var prompt = Common.TextEmbeddingClassifier.Encode(encoder, new[] { expression });
+                predictions = network.Forward(batched, prompts: Engine.Reshape(prompt, new[] { 1, 1, prompt.Shape[1] }));
+            }
             var final = predictions[predictions.Count - 1];
             // The referred object is the query with the highest score (retrieval x IoU, UNINEXT_IMG.inference).
             var scores = Common.MaskDinoNetwork<T>.ClassScores(Engine, final).Cast<double>().ToArray();
@@ -353,12 +380,57 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <summary>BERT-base's hidden width (<c>LANG_DIM</c>), the prompt width without a text encoder.</summary>
     private const int BertBaseWidth = 768;
 
-    /// <summary>The class prompts <c>[B, K, Dl]</c> for a batch of <paramref name="batch"/>.</summary>
+    /// <summary>The class prompts <c>[B, K, Dl]</c> (or the caption's tokens <c>[B, L, Dl]</c>) for a batch of
+    /// <paramref name="batch"/>.</summary>
     private Tensor<T> ClassPrompts(int batch)
     {
         var prompts = _classPrompts ?? throw new InvalidOperationException("The class prompts are not initialized.");
         int k = prompts.Shape[0], dim = prompts.Shape[1];
         return Engine.TensorBroadcastTo(Engine.Reshape(prompts, new[] { 1, k, dim }), new[] { batch, k, dim });
+    }
+
+    /// <summary>The caption's token layout for a batch of <paramref name="batch"/>, or null for pooled class prompts.</summary>
+    private Common.PromptTokens<T>? ClassTokens(int batch)
+    {
+        if (_classMask is null) return null;
+        int l = _classMask.Shape[0];
+        return new Common.PromptTokens<T>(Engine.TensorBroadcastTo(Engine.Reshape(_classMask, new[] { 1, l }), new[] { batch, l }), _classMap);
+    }
+
+    /// <summary>
+    /// The class-name caption as UNINEXT builds it (<c>coco_dataset_mapper.create_queries_and_maps</c>: the names joined by
+    /// <c>". "</c>): its token features <c>[L, Dl]</c>, valid-token mask <c>[L]</c> and class map <c>[L, K]</c> (class
+    /// <c>k</c> averages its word pieces). The caption's word pieces are each name's followed by the separator's, after
+    /// <c>[CLS]</c>, as WordPiece splits words and punctuation independently; a caption cut short by the encoder's length,
+    /// or an encoder that tokenizes otherwise, throws rather than misplacing a class.
+    /// </summary>
+    private static (Tensor<T> Tokens, Tensor<T> Mask, Tensor<T> ClassMap) ClassCaption(ITokenTextEncoder<T> encoder, IReadOnlyList<string> names)
+    {
+        const string separator = ". ";
+        var bert = encoder as AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>;
+        int Valid(Tensor<T> mask) => mask.Cast<double>().ToArray().Count(v => v > 0.5);
+        // Content word pieces of a text: the tokenizer's count for BERT, else the encoder's valid tokens less [CLS] and [SEP].
+        int Pieces(string text) => bert is not null ? bert.ContentTokenCount(text) : Valid(encoder.EncodeTokens(text).mask) - 2;
+        var (tokens, captionMask) = encoder.EncodeTokens(string.Join(separator, names));
+        int l = tokens.Shape[0], k = names.Count;
+        var counts = names.Select(Pieces).ToArray();
+        for (int i = 0; i < k; i++)
+            if (counts[i] < 1) throw new ArgumentException($"The class name '{names[i]}' has no tokens.", nameof(names));
+        int separatorPieces = Pieces(separator.Trim());
+        int expected = 2 + counts.Sum() + (k - 1) * separatorPieces;
+        int valid = Valid(captionMask);
+        if (valid != expected)
+            throw new InvalidOperationException(
+                $"The class-name caption has {valid} valid tokens where its names and separators make {expected}: it is longer than the "
+                + "text encoder's length (raise BertTextEncoderOptions.MaxLength) or the encoder does not tokenize words independently.");
+        var map = new double[l * k];
+        int position = 1;                                                                               // after [CLS]
+        for (int i = 0; i < k; i++)
+        {
+            for (int j = 0; j < counts[i]; j++) map[(position + j) * k + i] = 1.0 / counts[i];
+            position += counts[i] + separatorPieces;
+        }
+        return (tokens, captionMask, new Tensor<double>(map, new[] { l, k }).Cast<T>());
     }
 
     /// <inheritdoc />
@@ -379,7 +451,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         }
         else
         {
-            var predictions = _network.Forward(input, prompts: ClassPrompts(input.Shape[0]));
+            var predictions = _network.Forward(input, prompts: ClassPrompts(input.Shape[0]), layout: ClassTokens(input.Shape[0]));
             output = Common.MaskDinoNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
         }
 
@@ -432,7 +504,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
         return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]));
+            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]), ClassTokens(batched.Shape[0]));
     }
 
     /// <inheritdoc/>
@@ -462,7 +534,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
-            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }), prompts: ClassPrompts(1));
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }), prompts: ClassPrompts(1), layout: ClassTokens(1));
         }
 
         _lazyShapesResolved = true;
@@ -535,7 +607,11 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            if (_textEncoder is not null)
+            if (_textEncoder is ITokenTextEncoder<T> tokenEncoder)
+            {
+                (_classPrompts, _classMask, _classMap) = ClassCaption(tokenEncoder, names);
+            }
+            else if (_textEncoder is not null)
             {
                 _classPrompts = Common.TextEmbeddingClassifier.Encode(_textEncoder, names);
             }
