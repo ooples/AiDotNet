@@ -186,42 +186,6 @@ public class LPCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
             }
         }
 
-        // Fallback for (near-)deterministic data: when every variable is perfectly collinear
-        // (e.g. noise-free synthetic ramps) OLS residualization drives every partial
-        // correlation to zero and the MCI step removes all links. Rather than return an empty
-        // graph, fall back to the strongest UNCONDITIONAL lagged cross-correlation per pair
-        // (single direction, past→present), preserving a meaningful, acyclic skeleton. This
-        // only triggers when no link survived conditioning, so it never affects stochastic data.
-        bool hasEdges = false;
-        for (int i = 0; i < d && !hasEdges; i++)
-            for (int j = 0; j < d && !hasEdges; j++)
-                if (i != j && linkStrength[i, j] > 0.0) hasEdges = true;
-
-        if (!hasEdges)
-        {
-            var empty = new HashSet<(int var, int lag)>();
-            for (int i = 0; i < d; i++)
-            {
-                for (int j = i + 1; j < d; j++)
-                {
-                    double best = 0.0;
-                    int bi = i, bj = j, bestLag = 1;
-                    for (int lag = 1; lag <= MaxLag; lag++)
-                    {
-                        double cij = Math.Abs(ComputeLaggedPartialCorrelation(x, j, i, lag, empty, effectiveN)); // i(t-lag) → j(t)
-                        if (cij > best) { best = cij; bi = i; bj = j; bestLag = lag; }
-                        double cji = Math.Abs(ComputeLaggedPartialCorrelation(x, i, j, lag, empty, effectiveN)); // j(t-lag) → i(t)
-                        if (cji > best) { best = cji; bi = j; bj = i; bestLag = lag; }
-                    }
-                    if (best > _correlationThreshold)
-                    {
-                        linkStrength[bi, bj] = best;
-                        links.Add((bi, bj, bestLag, best, null));
-                    }
-                }
-            }
-        }
-
         // Phase 3 — LPCMCI orientation with latent-confounder handling.
         // A confirmed lagged link is oriented by TIME ORDER (the cause precedes the effect),
         // so the directed portion is acyclic by construction (Gerhardus & Runge 2020 §3.1:

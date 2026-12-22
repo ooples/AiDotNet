@@ -112,33 +112,6 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
             result = Engine.TensorWhere(replace, structural, result);
         }
 
-        // Fallback: if neither B0 nor lagged coefficients produced edges,
-        // use pairwise cross-correlation to detect relationships.
-        // This handles deterministic/near-deterministic data where LiNGAM's
-        // non-Gaussianity assumption fails and VAR overfits.
-        bool hasEdges = CausalTensorHelpers.AnyAbove(
-            Engine.TensorWhere(offDiagonal, Engine.TensorAbs(result), Engine.TensorZerosLike(result)), NumOps.Zero);
-
-        if (!hasEdges)
-        {
-            var fallback = result.ToMatrix();
-            for (int i = 0; i < d; i++)
-            {
-                for (int j = i + 1; j < d; j++)
-                {
-                    var xi = standardized.GetColumn(i);
-                    var xj = standardized.GetColumn(j);
-                    double corr = Math.Abs(ComputeCorrelation(xi, xj));
-                    if (corr >= _threshold)
-                    {
-                        fallback[i, j] = NumOps.FromDouble(corr);
-                    }
-                }
-            }
-
-            result = Tensor<T>.FromMatrix(fallback);
-        }
-
         // A time-unrolled VAR graph may legitimately contain X_i(t-1)->X_j(t) and
         // X_j(t-1)->X_i(t) simultaneously without a directed cycle. ICausalDiscoveryAlgorithm,
         // however, returns one lag-collapsed CausalGraph whose contract is a DAG. Preserve the

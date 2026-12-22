@@ -185,15 +185,7 @@ public class NOTEARSSobolev<T> : ContinuousOptimizationBase<T>
         }
 
         var W = ExtractAdjacencyMatrix(d);
-        var result = ThresholdAndClean(W, WThreshold);
-
-        // Fallback if all edges removed
-        var offDiagonalMagnitude = Engine.TensorMultiply(
-            Engine.TensorAbs(Tensor<T>.FromMatrix(result)), OffDiagonalMask(d));
-        bool hasEdges = Engine.TensorCountNonzero(Engine.TensorGreaterThan(offDiagonalMagnitude, NumOps.Zero)) > 0;
-
-        var candidate = hasEdges ? result : FallbackCorrelationGraph(data);
-        return EnforceAcyclic(candidate);
+        return EnforceAcyclic(ThresholdAndClean(W, WThreshold));
     }
 
     private void InitializeMLPParameters(int d, int h)

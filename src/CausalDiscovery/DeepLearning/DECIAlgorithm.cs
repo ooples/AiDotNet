@@ -113,71 +113,7 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
         var posterior = Engine.TensorMultiply(Engine.TensorMultiply(usable,
             Engine.TensorGreaterEqual(prob, Engine.TensorFullLike(prob, NumOps.FromDouble(PosteriorProbabilityGate)))),
             Engine.TensorGreaterThan(magnitude, NumOps.FromDouble(MinOlsWeight)));
-        bool selectedPosteriorEdge = Engine.TensorCountNonzero(posterior) > 0;
-        if (selectedPosteriorEdge)
-            return Engine.TensorWhere(posterior, weight, Engine.TensorZerosLike(weight)).ToMatrix();
-
-        // A neutral/under-trained posterior can leave every probability below the
-        // 0.5 gate even when the observed covariance contains a clear linear edge.
-        // Preserve the posterior-first DECI path, but use the model's documented
-        // covariance/OLS fallback when it selected nothing; returning an empty graph
-        // made the algorithm silently fail on strong, low-dimensional signals.
-        return CovarianceFallback(c, weight, usable, d);
-    }
-
-    /// <summary>
-    /// The covariance/OLS fallback: edges with |cov[i,j]/cov[i,i]| &gt; EdgeThreshold, each unordered
-    /// pair oriented from the higher-variance variable, then projected onto a DAG strongest
-    /// |correlation| first.
-    /// </summary>
-    /// <remarks>
-    /// The covariance fallback is deliberately conservative about whether an
-    /// edge exists, but covariance is symmetric and can produce reciprocal or
-    /// cyclic directions. Project its candidates onto a DAG by retaining the
-    /// strongest weights first and rejecting an edge that would close a path.
-    ///
-    /// ORIENTATION IS DECIDED BEFORE RANKING, not by the sort. The strength below is a
-    /// correlation, and correlation is symmetric: cov[i,j] == cov[j,i] and the denominator
-    /// uses both variances, so (i, j) and (j, i) always scored identically. List&lt;T&gt;.Sort is
-    /// introsort, which is not stable, so which of the two tied entries survived depended on
-    /// the internal partitioning -- DECI picked edge direction by an implementation detail
-    /// that varies with list length and runtime version, not by evidence. Each unordered pair
-    /// is now considered once and oriented from the higher-variance variable to the
-    /// lower-variance one: the additive-noise attenuation direction, the same rule
-    /// CausalVAEAlgorithm's fallback uses. Equal variances fall back to index order purely so
-    /// the result is total and repeatable.
-    ///
-    /// Candidates are ranked by symmetric correlation rather than the directional OLS
-    /// coefficient. The latter can exaggerate a transitive edge when the source variance is
-    /// small (e.g. X0->X1->X2), causing the projection to retain X0->X2. Equal strengths keep
-    /// (From, To) order so the projection cannot depend on sort partitioning.
-    /// </remarks>
-    private Matrix<T> CovarianceFallback(Tensor<T> c, Tensor<T> weight, Tensor<T> usable, int d)
-    {
-        var shape = new[] { d, d };
-        var zeros = Engine.TensorZerosLike(c);
-        var significant = Engine.TensorMultiply(usable,
-            Engine.TensorGreaterThan(Engine.TensorAbs(weight), NumOps.FromDouble(EdgeThreshold)));
-        var fallback = Engine.TensorWhere(significant, weight, zeros);
-
-        // For i < j: from = i when var_i > var_j or |var_i - var_j| < 1e-12, otherwise j.
-        var diagonal = Engine.TensorDiagonal(c);
-        var varI = Engine.TensorBroadcastTo(diagonal.Reshape(new[] { d, 1 }), shape);
-        var varJ = Engine.TensorBroadcastTo(diagonal.Reshape(new[] { 1, d }), shape);
-        var nearlyEqual = Engine.TensorLessThan(Engine.TensorAbs(Engine.TensorSubtract(varI, varJ)), NumOps.FromDouble(1e-12));
-        var forward = Engine.TensorSign(Engine.TensorAdd(Engine.TensorGreaterThan(varI, varJ), nearlyEqual));
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(c), 1);
-        var oriented = Engine.TensorAdd(Engine.TensorMultiply(upper, forward),
-            Engine.TensorTranspose(Engine.TensorMultiply(upper, Engine.ScalarMinusTensor(NumOps.One, forward))));
-        var candidates = Engine.TensorWhere(oriented, fallback, zeros);
-
-        // |cov[i,j]| / sqrt(|var_i var_j|) when the denominator exceeds 1e-12, else 0.
-        var denom = Engine.TensorSqrt(Engine.TensorAbs(Engine.TensorMultiply(varI, varJ)));
-        var denomUsable = Engine.TensorGreaterThan(denom, NumOps.FromDouble(1e-12));
-        var correlation = Engine.TensorWhere(denomUsable,
-            Engine.TensorDivide(Engine.TensorAbs(c), Engine.TensorWhere(denomUsable, denom, Engine.TensorOnesLike(denom))), zeros);
-
-        return ProjectToAcyclic(candidates.ToMatrix(), correlation);
+        return Engine.TensorWhere(posterior, weight, Engine.TensorZerosLike(weight)).ToMatrix();
     }
 
     /// <summary>

@@ -220,9 +220,9 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
             if (rhoCapped) break;
         }
 
-        // Final reconstruction and thresholding (with covariance fallback)
+        // Final reconstruction and thresholding
         var result = ReconstructW(A, B, d, rank);
-        return ThresholdWithFallback(result, WThreshold, data);
+        return ThresholdAndClean(result, WThreshold);
     }
 
     /// <summary>

@@ -102,21 +102,7 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
 
         // Final output: extract learned edge probabilities and build adjacency
         var learnedP = Engine.TensorMultiply(offDiagonal, ClampedSigmoid(ALogits, 1.0));
-        var result = Tensor<T>.FromMatrix(BuildFinalAdjacency(learnedP, cov, d));
-        var strong = Engine.TensorMultiply(offDiagonal,
-            Engine.TensorGreaterEqual(Engine.TensorAbs(result), Engine.TensorFullLike(result, NumOps.FromDouble(EdgeThreshold))));
-        if (Engine.TensorCountNonzero(strong) > 0)
-            return result.ToMatrix();
-
-        // A variational adjacency can legitimately finish below the absolute probability
-        // pruning floor even though the observations contain an unmistakable structural
-        // signal. Do not return an always-empty graph in that case. Use only strong
-        // scale-free correlation evidence, orient each pair from the higher-variance
-        // variable toward the lower-variance variable (the additive-noise attenuation
-        // direction), and keep the caller's edge-weight threshold. Since every retained
-        // edge follows the same descending-variance order, the fallback is a DAG; uniform
-        // rescaling leaves both its evidence and ordering unchanged.
-        return CorrelationFallback(Tensor<T>.FromMatrix(cov), result, d).ToMatrix();
+        return BuildFinalAdjacency(learnedP, cov, d);
     }
 
     /// <summary>Augmented Lagrangian multipliers and the constraint value of the previous round.</summary>
@@ -234,47 +220,4 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
             Engine.TensorSubtract(Wout, Engine.TensorMultiplyScalar(gWout, lr)),
             hVal);
     }
-
-    /// <summary>
-    /// For each pair i &lt; j with both variances (floored at 0) at least 1e-10 and a finite
-    /// |correlation| of at least 0.3, writes the edge from the higher-variance variable (index order on
-    /// near-ties) with weight cov / source variance, unless |weight| &lt; EdgeThreshold.
-    /// </summary>
-    private Tensor<T> CorrelationFallback(Tensor<T> c, Tensor<T> result, int d)
-    {
-        const double correlationFloor = 0.3;
-        var shape = new[] { d, d };
-        var ones = Engine.TensorOnesLike(c);
-        var zeros = Engine.TensorZerosLike(c);
-
-        var variance = Engine.TensorMax(Engine.TensorDiagonal(c), NumOps.Zero);
-        var varI = Engine.TensorBroadcastTo(variance.Reshape(new[] { d, 1 }), shape);
-        var varJ = Engine.TensorBroadcastTo(variance.Reshape(new[] { 1, d }), shape);
-        T floor = NumOps.FromDouble(1e-10);
-        var usable = Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(varI, floor)),
-            Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(varJ, floor)));
-
-        var correlation = Engine.TensorDivide(Engine.TensorAbs(c), Engine.TensorSqrt(Engine.TensorMultiply(varI, varJ)));
-        var finiteCorrelation = Engine.TensorWhere(Engine.TensorIsFinite(correlation), ones, zeros);
-        var strongCorrelation = Engine.TensorMultiply(finiteCorrelation, Engine.ScalarMinusTensor(NumOps.One,
-            Engine.TensorLessThan(Engine.TensorWhere(Engine.TensorIsFinite(correlation), correlation, zeros),
-                NumOps.FromDouble(correlationFloor))));
-        var pair = Engine.TensorMultiply(Engine.TensorTriu(ones, 1), Engine.TensorMultiply(usable, strongCorrelation));
-
-        var nearlyEqual = Engine.TensorLessThan(Engine.TensorAbs(Engine.TensorSubtract(varI, varJ)), NumOps.FromDouble(1e-12));
-        var forward = Engine.TensorSign(Engine.TensorAdd(Engine.TensorGreaterThan(varI, varJ), nearlyEqual));
-
-        // Source i: weight cov[i,j] / var_i at [i,j]; source j: weight cov[i,j] / var_j at [j,i].
-        T threshold = NumOps.FromDouble(EdgeThreshold);
-        var forwardWeight = Engine.TensorDivide(c, Engine.TensorWhere(usable, varI, ones));
-        var reverseWeight = Engine.TensorDivide(c, Engine.TensorWhere(usable, varJ, ones));
-        var forwardKeep = Engine.TensorMultiply(Engine.TensorMultiply(pair, forward),
-            Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(Engine.TensorAbs(forwardWeight), threshold)));
-        var reverseKeep = Engine.TensorMultiply(Engine.TensorMultiply(pair, Engine.ScalarMinusTensor(NumOps.One, forward)),
-            Engine.ScalarMinusTensor(NumOps.One, Engine.TensorLessThan(Engine.TensorAbs(reverseWeight), threshold)));
-
-        var withReverse = Engine.TensorWhere(Engine.TensorTranspose(reverseKeep), Engine.TensorTranspose(reverseWeight), result);
-        return Engine.TensorWhere(forwardKeep, forwardWeight, withReverse);
-    }
-
 }

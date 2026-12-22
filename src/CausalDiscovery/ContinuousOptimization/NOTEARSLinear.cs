@@ -238,16 +238,8 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
         var (finalLoss, _) = ComputeL2Loss(data, W);
         _lastLoss = finalLoss + Lambda1 * ComputeL1Norm(W);
 
-        // Threshold and clean
-        var result = ThresholdAndClean(W, WThreshold);
-
-        // Fallback: if optimization produced no edges (can happen with near-degenerate data
-        // where the symmetric saddle point isn't fully escaped), use correlation structure.
-        var offDiagonalMagnitude = Engine.TensorMultiply(
-            Engine.TensorAbs(Tensor<T>.FromMatrix(result)), OffDiagonalMask(d));
-        bool hasEdges = Engine.TensorCountNonzero(Engine.TensorGreaterThan(offDiagonalMagnitude, NumOps.Zero)) > 0;
-
-        return hasEdges ? result : FallbackCorrelationGraph(data);
+        // No edge above the threshold means an empty graph.
+        return ThresholdAndClean(W, WThreshold);
     }
 
     /// <summary>
@@ -388,8 +380,7 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
             // and a descent direction spread over many coordinates puts the largest per-coordinate
             // move below INNER_TOLERANCE. The subproblem then exited on its first iteration with W
             // unchanged, h(0) = 0 satisfied HTolerance in the outer loop, the whole solver terminated
-            // at zeros, and FallbackCorrelationGraph silently replaced the NOTEARS result with a
-            // correlation graph. Distinguishing the two cases is what stops a failed search from
+            // at zeros. Distinguishing the two cases is what stops a failed search from
             // being reported as a converged one.
             if (armijoAccepted && maxStep < INNER_TOLERANCE)
             {
