@@ -66,7 +66,7 @@ public class TemporalConvolutionForecasterTests
     [InlineData(126)]
     public void WaveNet_ForecastDependsOnEarlierSteps(int bumpedStep)
     {
-        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 511 for the defaults, over a 128-step window. The class scores
+        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 128 for the defaults, the whole default window. The class scores
         // of the first forecast step are compared, not sampled values, and without window scaling, so the change can
         // only come through the convolutions.
         var model = new WaveNet<double>(Univariate(24),

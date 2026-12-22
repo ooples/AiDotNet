@@ -1719,7 +1719,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Neural.WaveNet`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.WaveNet`1::SeasonalPeriod", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.WaveNet`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Neural.WaveNet`1::UseGatedActivations", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Neural.WaveNet`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.StateSpace.Hippo`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.StateSpace.Hippo`1::EarlyStoppingMinDelta", OptionSensitivityOutcome.Insensitive },

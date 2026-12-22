@@ -30118,3 +30118,7 @@ AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.set -> void
 AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.get -> int
 AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.set -> void
 override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.get -> double
+AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.set -> void
