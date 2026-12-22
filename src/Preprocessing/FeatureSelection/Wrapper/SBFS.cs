@@ -88,7 +88,7 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             int worstFeature = -1;
             double bestScoreAfterRemoval = double.MinValue;
 
-            foreach (int j in currentSet)
+            foreach (int j in currentSet.ToArray()) // a snapshot, since each trial edits the set
             {
                 currentSet.Remove(j);
                 double score = EvaluateSubset(data, target, currentSet);
