@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 
 /// <summary>
-/// Issue #2837: MCDDetector kept only candidate subsets whose covariance determinant exceeded an absolute 1e-10.
+/// Issue #2837: The minimum covariance determinant kept only candidate subsets whose covariance determinant exceeded an absolute 1e-10.
 /// On UCI Seeds every subset determinant is below 5.5e-12, so it silently fell back to the classical mean and
 /// covariance (its scores equalled the classical Mahalanobis distance to 1.2e-13), and multiplying every feature by
 /// 10 (determinants times 1e14) switched the robust fit on and changed 28 of 210 labels. The MinCovDet rewrite for
@@ -34,9 +34,9 @@ public class MCDUnitInvarianceTests
         }
 
         // Same seed, so the same random starts on both unit systems
-        var original = new MCDDetector<double>();
+        var original = new EllipticEnvelopeDetector<double>();
         original.Fit(x);
-        var rescaled = new MCDDetector<double>();
+        var rescaled = new EllipticEnvelopeDetector<double>();
         rescaled.Fit(scaled);
 
         var d1 = original.ScoreAnomalies(x);

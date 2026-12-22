@@ -33,7 +33,7 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 /// - Window size: 7 (3 on each side)
 /// - Threshold: 3 MAD units
 /// - Scale factor: 1.4826
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// <para>
 /// Reference: Hampel, F.R. (1974). "The Influence Curve and its Role in Robust Estimation."
@@ -47,6 +47,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("The Influence Curve and its Role in Robust Estimation", "https://doi.org/10.1080/01621459.1974.10482962")]
 public class HampelDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // A row is an anomaly when its scaled deviation from the local median exceeds the configured threshold.
+    private protected override double OwnThreshold => _madThreshold;
+
     private readonly int _windowSize;
     private readonly double _madThreshold;
     private readonly double _scaleFactor;
@@ -67,16 +72,24 @@ public class HampelDetector<T> : AnomalyDetectorBase<T>
     /// <param name="windowSize">Size of the local window. Default is 7.</param>
     /// <param name="threshold">Threshold in MAD units. Default is 3.</param>
     /// <param name="scaleFactor">MAD scale factor. Default is 1.4826.</param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">
+    /// The share of training rows to flag. Null (the default) flags by <paramref name="threshold"/> instead.
+    /// </param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826,
-        double contamination = 0.1, int randomSeed = 42)
+        double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (windowSize < 3)
         {
             throw new ArgumentOutOfRangeException(nameof(windowSize),
                 "WindowSize must be at least 3. Recommended is 7.");
+        }
+
+        if (windowSize % 2 == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(windowSize),
+                "WindowSize must be odd: the window is centred on the row it scores.");
         }
 
         if (threshold <= 0)

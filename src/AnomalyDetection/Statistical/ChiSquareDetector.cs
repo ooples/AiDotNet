@@ -41,6 +41,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Contributions to the Mathematical Theory of Evolution", "https://doi.org/10.1098/rsta.1900.0009")]
 public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // The chi-square critical value at the configured significance level.
+    private protected override double OwnThreshold => NumOps.ToDouble(_chiSquareCritical);
+
     private readonly double _alpha;
     [Buffer]
     private Vector<T>? _mean;
@@ -58,9 +63,7 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
 
     /// <summary>
     /// Gets the Chi-Square critical value based on the fitted degrees of freedom (number of features) and alpha.
-    /// It is reported for reference only (compare ScoreAnomalies with it for the fixed-alpha test):
-    /// <see cref="AnomalyDetectorBase{T}.Predict"/> flags the scores above <see cref="AnomalyDetectorBase{T}.Threshold"/>,
-    /// which Fit sets from the contamination.
+    /// Predict flags the rows above it unless a contamination was given.
     /// </summary>
     public T ChiSquareCritical => _chiSquareCritical;
 
@@ -71,12 +74,12 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
     /// The significance level for the test. Default is 0.05 (5%).
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the critical value at <paramref name="alpha"/> instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public ChiSquareDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42)
+    public ChiSquareDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         _chiSquareCritical = NumOps.Zero;
@@ -117,8 +120,8 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Exact inverse of the covariance (no ridge; throws when it is singular)
         _covarianceInverse = AnomalyTensorOps.InvertCovariance(covariance, nameof(ChiSquareDetector<T>)).ToMatrix();
 
-        // Get Chi-Square critical value (approximation)
-        _chiSquareCritical = NumOps.FromDouble(GetChiSquareCritical(p, 1 - _alpha));
+        // Exact chi-square quantile (a gamma distribution with shape p / 2 and scale 2)
+        _chiSquareCritical = NumOps.FromDouble(AnomalyTensorOps.ChiSquareQuantile(p, 1 - _alpha));
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -157,34 +160,5 @@ public partial class ChiSquareDetector<T> : AnomalyDetectorBase<T>
         // Mahalanobis distance squared: D^2 = (x - mean)' * Cov^(-1) * (x - mean)
         var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
         return AnomalyTensorOps.MahalanobisSquared(centered, AnomalyTensorOps.ToTensor(covarianceInverse)).ToVector();
-    }
-
-    private double GetChiSquareCritical(int df, double p)
-    {
-        // Wilson-Hilferty approximation for Chi-Square quantile
-        // X^2 ≈ df * (1 - 2/(9*df) + z * sqrt(2/(9*df)))^3
-        double z = GetZCritical(1 - p);
-        double term = 2.0 / (9 * df);
-        double result = df * Math.Pow(1 - term + z * Math.Sqrt(term), 3);
-        return Math.Max(0, result);
-    }
-
-    private double GetZCritical(double alpha)
-    {
-        // Approximation of inverse standard normal CDF
-        double p = alpha;
-        if (p > 0.5) p = 1 - p;
-
-        double t = Math.Sqrt(-2 * Math.Log(p));
-        double c0 = 2.515517;
-        double c1 = 0.802853;
-        double c2 = 0.010328;
-        double d1 = 1.432788;
-        double d2 = 0.189269;
-        double d3 = 0.001308;
-
-        double z = t - (c0 + c1 * t + c2 * t * t) / (1 + d1 * t + d2 * t * t + d3 * t * t * t);
-
-        return alpha > 0.5 ? -z : z;
     }
 }

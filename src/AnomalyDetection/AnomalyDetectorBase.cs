@@ -199,6 +199,11 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     protected T _threshold;
 
+    // True when the caller asked for the method's own cut-off instead of a share of the training rows.
+    private readonly bool _useOwnThreshold;
+
+    private Vector<T>? _trainingScores;
+
     /// <summary>
     /// Indicates whether the detector has been fitted to data.
     /// </summary>
@@ -210,6 +215,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <param name="contamination">
     /// The expected proportion of anomalies in the training data (between 0 and 0.5).
     /// Default is 0.1 (10%), which is the industry standard for most anomaly detection scenarios.
+    /// Null uses the method's own cut-off (a test's critical value, or scikit-learn's 'auto'); a detector that has
+    /// none refuses it.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
@@ -226,16 +233,24 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when contamination is not between 0 (exclusive) and 0.5 (inclusive).
     /// </exception>
-    protected AnomalyDetectorBase(double contamination = 0.1, int randomSeed = 42)
+    protected AnomalyDetectorBase(double? contamination = 0.1, int randomSeed = 42)
     {
-        if (contamination <= 0 || contamination > 0.5)
+        if (contamination is null && !HasOwnThreshold)
+        {
+            throw new ArgumentNullException(nameof(contamination),
+                $"{GetType().Name} has no cut-off of its own, so it needs the expected proportion of anomalies.");
+        }
+
+        double share = contamination ?? 0.1;
+        if (!(share > 0 && share <= 0.5))
         {
             throw new ArgumentOutOfRangeException(nameof(contamination),
                 "Contamination must be between 0 (exclusive) and 0.5 (inclusive). " +
                 "A value of 0.1 means you expect about 10% of your data to be anomalies.");
         }
 
-        _contamination = contamination;
+        _contamination = share;
+        _useOwnThreshold = contamination is null;
         _randomSeed = randomSeed;
         _random = RandomHelper.CreateSeededRandom(randomSeed);
         _threshold = NumOps.Zero;
@@ -247,6 +262,36 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
 
     /// <inheritdoc/>
     public bool IsFitted => _isFitted;
+
+    /// <summary>
+    /// Gets the anomaly score of every training row, or null before fitting (PyOD's <c>decision_scores_</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A neighbour-based detector leaves each training row out of its own neighbourhood here, while
+    /// <see cref="ScoreAnomalies"/> treats every row as new data and finds the row itself at distance zero. These are
+    /// the scores the threshold was computed from.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this, not a second pass over the same data, to rank the rows you fitted on.</para>
+    /// </remarks>
+    public Vector<T>? TrainingScores => _trainingScores?.Clone();
+
+    /// <summary>
+    /// Gets the label of every training row, -1 for an anomaly and 1 for a normal row, or null before fitting
+    /// (PyOD's <c>labels_</c>, scikit-learn's <c>fit_predict</c>).
+    /// </summary>
+    public Vector<T>? TrainingLabels
+        => _trainingScores is null ? null : AnomalyTensorOps.LabelsFromThreshold(_trainingScores, _threshold);
+
+    // Whether the method defines a cut-off itself. Read by the constructor, so overrides return a constant.
+    private protected virtual bool HasOwnThreshold => false;
+
+    // The method's cut-off on the scale of its scores, read once the fitted state it depends on is in place.
+    private protected virtual double OwnThreshold
+        => throw new NotSupportedException($"{GetType().Name} has no cut-off of its own.");
+
+    // For a detector that computes its threshold itself: records what TrainingScores reports.
+    private protected void SetTrainingScores(Vector<T> scores) => _trainingScores = scores;
 
     /// <inheritdoc/>
     public abstract void Fit(Matrix<T> X);
@@ -304,7 +349,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </summary>
     /// <param name="scores">The anomaly scores from the training data.</param>
     /// <remarks>
-    /// Sets the threshold at the (1 - contamination) percentile of the training scores with linear
+    /// With contamination null, sets the method's own cut-off. Otherwise sets the threshold at the
+    /// (1 - contamination) percentile of the training scores with linear
     /// interpolation between order statistics (numpy <c>percentile</c>, as pyod's
     /// <c>threshold_ = percentile(decision_scores_, 100 * (1 - contamination))</c>). Because
     /// <see cref="Predict"/> labels <c>score &gt; threshold</c> strictly, so (with distinct scores) the
@@ -313,6 +359,13 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </remarks>
     protected void SetThresholdFromContamination(Vector<T> scores)
     {
+        _trainingScores = scores;
+        if (_useOwnThreshold)
+        {
+            _threshold = NumOps.FromDouble(OwnThreshold);
+            return;
+        }
+
         var sortedScores = scores.ToArray();
         Array.Sort(sortedScores, (a, b) => NumOps.LessThan(a, b) ? -1 : (NumOps.GreaterThan(a, b) ? 1 : 0));
         int n = sortedScores.Length;

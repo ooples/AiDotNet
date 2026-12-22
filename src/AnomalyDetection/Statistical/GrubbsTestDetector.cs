@@ -44,6 +44,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Sample Criteria for Testing Outlying Observations", "https://doi.org/10.1214/aoms/1177729885", Year = 1950, Authors = "Frank E. Grubbs")]
 public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // The two-sided Grubbs critical value, the same for every feature.
+    private protected override double OwnThreshold => NumOps.ToDouble((_criticalValues ?? throw new InvalidOperationException("Model not properly fitted."))[0]);
+
     private readonly double _alpha;
     [Buffer]
     private Vector<T>? _means;
@@ -67,17 +72,17 @@ public partial class GrubbsTestDetector<T> : AnomalyDetectorBase<T>
     /// <param name="alpha">
     /// The significance level for the test. Default is 0.05 (5%). Fit derives the two-sided Grubbs
     /// critical value from it (a lower alpha gives a larger critical value, a more conservative test).
-    /// <c>ScoreAnomalies</c> returns the Grubbs statistic G of each row, and <c>Predict</c> labels come
-    /// from the <paramref name="contamination"/> threshold, so neither output depends on alpha.
+    /// <c>ScoreAnomalies</c> returns the Grubbs statistic G of each row, and by default <c>Predict</c> flags the rows
+    /// whose G exceeds the critical value.
     /// Common values: 0.01, 0.05, 0.10.
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the critical value at <paramref name="alpha"/> instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public GrubbsTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42)
+    public GrubbsTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (alpha <= 0 || alpha >= 1)

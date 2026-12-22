@@ -32,7 +32,7 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Number of neighbors (k): 20 (good balance between local and global detection)
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// <para>
 /// Reference: Breunig, M. M., Kriegel, H. P., Ng, R. T., and Sander, J. (2000).
@@ -47,8 +47,14 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LOF: Identifying Density-Based Local Outliers", "https://doi.org/10.1145/335191.335388", Year = 2000, Authors = "Markus M. Breunig, Hans-Peter Kriegel, Raymond T. Ng, Joerg Sander")]
 public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // scikit-learn's contamination='auto': offset_ = -1.5.
+    private protected override double OwnThreshold => 1.5;
+
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private int _numNeighbors;
+    private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
     // Distance from every training row to its k-th nearest other training row
@@ -68,6 +74,9 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     /// </summary>
     public int NumNeighbors => _numNeighbors;
 
+    /// <summary>Gets the distance between rows.</summary>
+    public DistanceMetricType Metric => _metric;
+
     /// <summary>
     /// Creates a new Local Outlier Factor detector.
     /// </summary>
@@ -78,11 +87,13 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     /// Common values: 5-50 depending on use case.
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
-    /// Used to set the decision threshold after fitting.
+    /// The share of training rows to flag. Null (the default) flags by LOF above 1.5, scikit-learn's 'auto', instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
+    /// </param>
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
     /// </param>
     /// <remarks>
     /// <para>
@@ -97,8 +108,9 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     /// </exception>
     public LocalOutlierFactor(
         int numNeighbors = 20,
-        double contamination = 0.1,
-        int randomSeed = 42)
+        double? contamination = null,
+        int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean)
         : base(contamination, randomSeed)
     {
         if (numNeighbors < 1)
@@ -107,7 +119,13 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
                 "Number of neighbors must be at least 1. Recommended value is 20.");
         }
 
+        if (!Enum.IsDefined(typeof(DistanceMetricType), metric))
+        {
+            throw new ArgumentOutOfRangeException(nameof(metric), "Unknown distance metric.");
+        }
+
         _numNeighbors = numNeighbors;
+        _metric = metric;
     }
 
     /// <inheritdoc/>
@@ -124,8 +142,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
         }
 
         int k = NeighborCount(n);
-        var data = AnomalyTensorOps.ToTensor(X);
-        var distances = AnomalyTensorOps.NearestNeighbors(data, data, k, true, out var neighbors);
+        var distances = AnomalyTensorOps.NearestNeighbors(X, X, k, true, _metric, out var neighbors);
         var kDistances = Engine.TensorSliceAxis(distances, 1, k - 1);
         var lrd = ReachabilityDensity(distances, neighbors, kDistances);
 
@@ -160,8 +177,8 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        var distances = AnomalyTensorOps.NearestNeighbors(AnomalyTensorOps.ToTensor(X),
-            AnomalyTensorOps.ToTensor(trainingData), NeighborCount(trainingData.Rows), false, out var neighbors);
+        var distances = AnomalyTensorOps.NearestNeighbors(X, trainingData, NeighborCount(trainingData.Rows), false,
+            _metric, out var neighbors);
         return OutlierFactor(ReachabilityDensity(distances, neighbors, kDistances.AsTensor()), neighbors, lrd.AsTensor());
     }
 

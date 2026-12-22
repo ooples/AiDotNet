@@ -10,8 +10,8 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// Issue #2973 section 6: scikit-learn's EllipticEnvelope is MinCovDet (FastMCD raw estimate, consistency
 /// correction, reweighting) with offset_ = percentile(-d^2, 100 contamination). EllipticEnvelopeDetector ran a single
 /// C-step chain from the coordinate-wise median and kept the raw h-subset estimate (divisor h - 1), so on UCI Seeds
-/// its distances were up to 37% off sqrt(MinCovDet(support_fraction=0.5).mahalanobis(X)). It now shares
-/// MCDDetector's FastMCD estimate (which matches MinCovDet to 5e-12).
+/// its distances were up to 37% off sqrt(MinCovDet(support_fraction=0.5).mahalanobis(X)). It now uses
+/// the FastMCD estimate that matches MinCovDet to 5e-12.
 /// </summary>
 public class EllipticEnvelopeDetectorReferenceTests
 {
@@ -33,7 +33,7 @@ public class EllipticEnvelopeDetectorReferenceTests
     {
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new EllipticEnvelopeDetector<double>();
+        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 0.5);
         detector.FitFromStarts(x, SeedsStarts());
 
         int[] rows = { 0, 7, 50, 100, 112, 150, 203, 209 };
@@ -67,32 +67,6 @@ public class EllipticEnvelopeDetectorReferenceTests
         // 210 rows, contamination 0.1: numpy's percentile sits between order statistics 188 and 189 (0-based),
         // so scikit-learn flags 21 rows
         Assert.Equal(21, outliers);
-    }
-
-    /// <summary>
-    /// With random starts and the same seed, EllipticEnvelope and MCDDetector run the same FastMCD and so report
-    /// the same distances.
-    /// </summary>
-    [Fact(Timeout = 120000)]
-    public async Task Seeds_SameSeed_EqualsMcdDetector()
-    {
-        await Task.Yield();
-        var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        foreach (double supportFraction in new[] { 0.5, 0.75 })
-        {
-            var envelope = new EllipticEnvelopeDetector<double>(supportFraction, randomSeed: 7);
-            var mcd = new MCDDetector<double>(supportFraction, randomSeed: 7);
-            envelope.Fit(x);
-            mcd.Fit(x);
-
-            var a = envelope.ScoreAnomalies(x);
-            var b = mcd.ScoreAnomalies(x);
-            for (int i = 0; i < x.Rows; i++)
-            {
-                Assert.True(Math.Abs(a[i] - b[i]) <= 1e-10 * Math.Max(1.0, Math.Abs(b[i])),
-                    $"supportFraction {supportFraction} row {i}: EllipticEnvelope {a[i]:R}, MCD {b[i]:R}");
-            }
-        }
     }
 
     private static int[][] SeedsStarts()

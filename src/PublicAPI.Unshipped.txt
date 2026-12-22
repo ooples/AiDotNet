@@ -28789,7 +28789,6 @@ AiDotNet.Models.ModelStateRegistry<T>.DeclareChild<TChild>(string! name, System.
 override AiDotNet.AutoML.NAS.NasAutoMLModelBase<T>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 virtual AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.CreateBestModelForRestore(System.Type! recordedType) -> AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>?
 override AiDotNet.AnomalyDetection.TimeSeries.AnomalyTransformerDetector<T>.PrepareFittedShapesForRestore() -> void
-override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.PrepareFittedShapesForRestore() -> void
 override AiDotNet.AnomalyDetection.TreeBased.ExtendedIsolationForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.AnomalyDetection.TreeBased.SCiForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.MultiLabel.BinaryRelevance<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
@@ -30059,3 +30058,86 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.MCDDetector(double supportFraction = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.SupportFraction.get -> double
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Linear.MCDDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.Alpha.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.CriticalValue.get -> T
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.ESDDetector(double alpha = 0.05, int? maxOutliers = null, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.MaxOutliers.get -> int?
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ESDDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.MADs.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Medians.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ModifiedZScoreDetector(double modifiedZThreshold = 3.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ModifiedZThreshold.get -> double
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Statistical.ModifiedZScoreDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.AnomalyDetectorBase(double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.IsolationForest(int numTrees = 100, int maxSamples = 256, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.LocalOutlierFactor(int numNeighbors = 20, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.EllipticEnvelopeDetector(double supportFraction = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.SupportFraction.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.ChiSquareDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.DixonQTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int maxOutliers = 10, double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GrubbsTestDetector<T>.GrubbsTestDetector(double alpha = 0.05, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.HampelDetector<T>.HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.IQRDetector<T>.IQRDetector(double multiplier = 1.5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADDetector(double madThreshold = 3.5, double scaleFactor = 1.4826, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>.PercentileDetector(double lowPercentile = 5, double highPercentile = 95, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.ZScoreDetector(double zThreshold = 3, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.GMMDetector(int nComponents = 3, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*override AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.AnomalyDetectorBase(double? contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.TrainingScores.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.AnomalyDetectorBase<T>.TrainingLabels.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.IsolationForest(int numTrees = 100, int maxSamples = 256, double? contamination = null, int randomSeed = 42, double maxFeatures = 1, bool bootstrap = false, double? maxSamplesFraction = null) -> void
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.MaxFeatures.get -> double
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.Bootstrap.get -> bool
+AiDotNet.AnomalyDetection.TreeBased.IsolationForest<T>.MaxSamplesFraction.get -> double?
+AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.LocalOutlierFactor(int numNeighbors = 20, double? contamination = null, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LocalOutlierFactor<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.KNNScoreMethod method = AiDotNet.Enums.KNNScoreMethod.Largest, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.KNNDetector<T>.Method.get -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Largest = 0 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Mean = 1 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.Enums.KNNScoreMethod.Median = 2 -> AiDotNet.Enums.KNNScoreMethod
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.EllipticEnvelopeDetector(double? supportFraction = null, double contamination = 0.1, int randomSeed = 42, bool assumeCentered = false) -> void
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.SupportFraction.get -> double?
+AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.AssumeCentered.get -> bool
+AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.ChiSquareDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.GrubbsTestDetector<T>.GrubbsTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.HampelDetector<T>.HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.IQRDetector<T>.IQRDetector(double multiplier = 1.5, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADDetector(double madThreshold = 3.5, double scaleFactor = 1.4826, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.PercentileDetector<T>.PercentileDetector(double lowPercentile = 5, double highPercentile = 95, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.ZScoreDetector<T>.ZScoreDetector(double zThreshold = 3, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.GMMDetector(int nComponents = 1, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42, AiDotNet.Clustering.Options.CovarianceType covarianceType = AiDotNet.Clustering.Options.CovarianceType.Full, double tolerance = 0.001, double regCovar = 1E-06, int nInit = 1) -> void
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.CovarianceType.get -> AiDotNet.Clustering.Options.CovarianceType
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.RegCovar.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.GMMDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.HBOSDetector(int? nBins = 10, double alpha = 0.1, double tolerance = 0.5, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.NBins.get -> int?
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Tolerance.get -> double
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!

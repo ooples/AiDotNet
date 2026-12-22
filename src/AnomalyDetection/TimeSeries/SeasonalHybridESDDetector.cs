@@ -163,7 +163,8 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
         // points the test kept (the largest of all when it found none), so the training points flagged are the
         // test's anomalies whenever they are the highest-scoring ones (removing a point moves the median and the MAD
         // only slightly, so they almost always are).
-        double[] scores = ScoreAnomaliesInternal(X).AsTensor().Cast<double>().ToArray();
+        var trainingScores = ScoreAnomaliesInternal(X);
+        double[] scores = trainingScores.AsTensor().Cast<double>().ToArray();
         var flagged = new HashSet<int>(anomalies);
         double threshold = double.NegativeInfinity;
         for (int i = 0; i < n; i++)
@@ -173,6 +174,7 @@ public partial class SeasonalHybridESDDetector<T> : AnomalyDetectorBase<T>
 
         if (double.IsNegativeInfinity(threshold)) threshold = scores.Min() - 1;
         _threshold = NumOps.FromDouble(threshold);
+        SetTrainingScores(trainingScores);
         _anomalyCount = anomalies.Count;
 
         _isFitted = true;

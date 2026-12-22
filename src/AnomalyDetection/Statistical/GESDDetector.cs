@@ -7,29 +7,29 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.AnomalyDetection.Statistical;
 
 /// <summary>
-/// Detects anomalies using GESD-based (Generalized Extreme Studentized Deviate) scoring.
+/// Detects anomalies with Rosner's generalized extreme Studentized deviate (GESD) test.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> This detector uses standardized residuals (the core statistic from the GESD test)
-/// to identify outliers. Points that deviate significantly from the mean are flagged as anomalies.
+/// <b>For Beginners:</b> The test removes the most extreme value again and again and checks each time whether it was
+/// too extreme for normal data. That way several outliers cannot hide each other.
 /// </para>
 /// <para>
-/// <b>Implementation:</b> This is a scoring-based approach:
-/// 1. Compute the GESD statistic for each point: max|x - mean| / std across features
-/// 2. Use contamination-based threshold to classify anomalies (top X% of scores)
-/// Critical values are computed from alpha for reference but thresholding uses contamination.
+/// <b>Implementation</b>, for every feature:
+/// 1. Compute |x - mean| / std for each value
+/// 2. Remove the most extreme value, recompute the mean and deviation, and repeat up to maxOutliers times
+/// 3. The outliers are all values removed up to the last step whose statistic exceeds its critical value
 /// </para>
 /// <para>
 /// <b>When to use:</b>
 /// - Data is approximately normally distributed
-/// - You want Z-score style detection with contamination-based thresholding
+/// - Several outliers may hide each other from a single-outlier test
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Alpha (significance level): 0.05 (5%)
-/// - Contamination: 10% of data flagged as outliers
+/// - Contamination: none, so the test itself decides which rows are outliers
 /// </para>
 /// <para>
 /// Reference: Rosner, B. (1983). "Percentage Points for a Generalized ESD Many-Outlier Procedure."
@@ -44,6 +44,14 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Percentage Points for a Generalized ESD Many-Outlier Procedure", "https://doi.org/10.2307/1268549", Year = 1983, Authors = "Bernard Rosner")]
 public partial class GESDDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // Scores are in units of the test's cut-off.
+    private protected override double OwnThreshold => 1.0;
+
+    // Version 1: scores became distances in units of the sequential test's cut-off.
+    private protected override int ScoringVersion => 1;
+
     private readonly double _alpha;
     private readonly int _maxOutliers;
     [Buffer]
@@ -52,7 +60,6 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _stds;
     [Buffer]
     private Vector<T>? _criticalValues;
-    private int _fittedN;
     private int _nFeatures;
 
     /// <summary>
@@ -79,12 +86,12 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     /// The significance level for the test. Default is 0.05 (5%).
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the generalized ESD test at <paramref name="alpha"/> instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public GESDDetector(int maxOutliers = 10, double alpha = 0.05, double contamination = 0.1, int randomSeed = 42)
+    public GESDDetector(int maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (maxOutliers < 1)
@@ -104,20 +111,17 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Runs Rosner's (1983) sequential test on every feature. The mean and deviation of the values left after removing
+    /// the outliers become the reference for scoring, and the cut-off for a value is Grubbs' critical value for that
+    /// value joined to them, which is the comparison the last step of the test makes.
+    /// </remarks>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
 
         int n = X.Rows;
-        _fittedN = n;
-
-        if (n <= _maxOutliers)
-        {
-            throw new ArgumentException(
-                $"Number of samples ({n}) must be greater than maximum outliers ({_maxOutliers}).",
-                nameof(X));
-        }
-
+        int d = X.Columns;
         // lambda_r needs t on n - r - 1 >= 1 degrees of freedom, so two samples must remain after r removals
         if (n - _maxOutliers < 2)
         {
@@ -126,44 +130,67 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _nFeatures = X.Columns;
-        // R = max |x - mean| / s with s the sample standard deviation (n - 1 divisor), Rosner (1983)
-        (_means, _stds) = AnomalyTensorOps.ColumnMeanStd(X, 1);
-
-        // Precompute critical values for each iteration, each lambda_i converted to T once
-        var criticalValues = new Vector<T>(_maxOutliers);
-        for (int i = 0; i < _maxOutliers; i++)
+        var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var critical = new double[_maxOutliers];
+        for (int i = 0; i < critical.Length; i++)
         {
-            criticalValues[i] = NumOps.FromDouble(ComputeLambda(n, i + 1, _alpha));
+            critical[i] = GrubbsCriticalValue(n - i);
         }
 
+        var means = new T[d];
+        var scales = new T[d];
+        var removed = new bool[n];
+        for (int j = 0; j < d; j++)
+        {
+            var (mean, deviation, outliers) = SequentialTest(values, n, d, j, critical);
+            foreach (int row in outliers)
+            {
+                removed[row] = true;
+            }
+
+            means[j] = NumOps.FromDouble(mean);
+            scales[j] = NumOps.FromDouble(deviation * CutoffInDeviations(n - outliers.Count));
+        }
+
+        var criticalValues = new Vector<T>(critical.Length);
+        for (int i = 0; i < critical.Length; i++)
+        {
+            criticalValues[i] = NumOps.FromDouble(critical[i]);
+        }
+
+        _nFeatures = d;
+        _means = new Vector<T>(means);
+        _stds = new Vector<T>(scales);
         _criticalValues = criticalValues;
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        // A value removed early can lie nearer the final mean than the last one removed; the test still counts it
+        // as an outlier, so its training score is held above the cut-off.
+        var trainingScores = AnomalyTensorOps.MaxStandardizedDeviation(X, _means, _stds);
+        T aboveCutoff = NumOps.FromDouble(1.000001);
+        for (int i = 0; i < n; i++)
+        {
+            if (removed[i] && !NumOps.GreaterThan(trainingScores[i], NumOps.One))
+            {
+                trainingScores[i] = aboveCutoff;
+            }
+        }
 
+        SetThresholdFromContamination(trainingScores);
         _isFitted = true;
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The score is the distance from the mean of the clean values divided by the test's cut-off distance, the largest
+    /// over the features: above 1, the test calls the value an outlier.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
 
-        var means = _means;
-        var stds = _stds;
-        if (means == null || stds == null)
-        {
-            throw new InvalidOperationException("Model has not been fitted. Call Fit() first.");
-        }
-
+        var means = _means ?? throw new InvalidOperationException("Model not properly fitted.");
+        var stds = _stds ?? throw new InvalidOperationException("Model not properly fitted.");
         if (X.Columns != _nFeatures)
         {
             throw new ArgumentException(
@@ -171,18 +198,98 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // GESD statistic: max standardized residual R = |x - mean| / std across features (zero-std features skipped)
         return AnomalyTensorOps.MaxStandardizedDeviation(X, means, stds);
     }
 
-    private double ComputeLambda(int n, int i, double alpha)
+    // Removes the most extreme value up to r times. The outliers are the values removed up to the last step whose
+    // statistic exceeds its critical value; the mean and deviation are those of the values that are left then.
+    private static (double Mean, double Deviation, List<int> Outliers) SequentialTest(double[] values, int n, int d,
+        int column, double[] critical)
     {
-        // Rosner (1983) GESD critical value for the i-th largest statistic (i = 1..r) of n observations:
-        // lambda_i = (n - i) t_{p, n-i-1} / sqrt((n - i - 1 + t^2)(n - i + 1)), p = 1 - alpha / (2(n - i + 1))
-        // Fit guarantees i <= n - 2, so df >= 1
-        int df = n - i - 1;
-        double p = 1 - alpha / (2.0 * (n - i + 1));
-        double t = AnomalyTensorOps.StudentTQuantile(p, df);
-        return (n - i) * t / Math.Sqrt((n - i - 1 + t * t) * (n - i + 1));
+        var rows = new List<int>(n);
+        for (int i = 0; i < n; i++)
+        {
+            rows.Add(i);
+        }
+
+        var order = new List<int>(critical.Length);
+        var (mean, deviation) = MeanDeviation(values, d, column, rows);
+        double bestMean = mean;
+        double bestDeviation = deviation;
+        int outlierCount = 0;
+        for (int step = 0; step < critical.Length && deviation > 0.0; step++)
+        {
+            int farthest = 0;
+            double distance = -1.0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                double candidate = Math.Abs(values[rows[i] * d + column] - mean);
+                if (candidate > distance)
+                {
+                    distance = candidate;
+                    farthest = i;
+                }
+            }
+
+            bool exceeds = distance / deviation > critical[step];
+            order.Add(rows[farthest]);
+            rows.RemoveAt(farthest);
+            (mean, deviation) = MeanDeviation(values, d, column, rows);
+            if (exceeds)
+            {
+                outlierCount = order.Count;
+                bestMean = mean;
+                bestDeviation = deviation;
+            }
+        }
+
+        return (bestMean, bestDeviation, order.GetRange(0, outlierCount));
+    }
+
+    // Mean and sample standard deviation (n - 1); exactly (value, 0) when all values are the same.
+    private static (double Mean, double Deviation) MeanDeviation(double[] values, int d, int column, List<int> rows)
+    {
+        double first = values[rows[0] * d + column];
+        double sum = 0.0;
+        bool constant = true;
+        foreach (int row in rows)
+        {
+            double value = values[row * d + column];
+            constant &= value == first;
+            sum += value;
+        }
+
+        if (constant)
+        {
+            return (first, 0.0);
+        }
+
+        double mean = sum / rows.Count;
+        double squares = 0.0;
+        foreach (int row in rows)
+        {
+            double difference = values[row * d + column] - mean;
+            squares += difference * difference;
+        }
+
+        return (mean, Math.Sqrt(squares / (rows.Count - 1)));
+    }
+
+    // Rosner's lambda_i for n observations depends only on N = n - i + 1, the number still in the sample, and equals
+    // the two-sided Grubbs critical value for N: (N - 1) t / sqrt((N - 2 + t^2) N), t = t(1 - alpha / (2N), N - 2).
+    private double GrubbsCriticalValue(int sampleSize)
+    {
+        double t = AnomalyTensorOps.StudentTQuantile(1 - _alpha / (2.0 * sampleSize), sampleSize - 2);
+        return (sampleSize - 1) * t / Math.Sqrt((sampleSize - 2 + t * t) * sampleSize);
+    }
+
+    // The distance from the mean of m values, in their standard deviations, at which one more value reaches the
+    // critical value R of the m + 1 values together. With a = m / (m + 1), the joined statistic satisfies
+    // R^2 = m a^2 z^2 / (m - 1 + a z^2), solved here for z.
+    private double CutoffInDeviations(int m)
+    {
+        double critical = GrubbsCriticalValue(m + 1);
+        double a = m / (m + 1.0);
+        return Math.Sqrt(critical * critical * (m - 1) / (a * (m * a - critical * critical)));
     }
 }

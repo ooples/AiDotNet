@@ -34,7 +34,7 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 /// <b>Industry Standard Defaults:</b>
 /// - Number of trees: 100 (provides stable results)
 /// - Max samples: 256 (balances speed and accuracy)
-/// - Contamination: 0.1 (10%)
+/// - Contamination: none, so the method's own cut-off labels the rows
 /// </para>
 /// <para>
 /// Reference: Liu, F. T., Ting, K. M., and Zhou, Z. H. (2008). "Isolation Forest."
@@ -50,9 +50,18 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 [ResearchPaper("Isolation Forest", "https://doi.org/10.1109/ICDM.2008.17", Year = 2008, Authors = "Fei Tony Liu, Kai Ming Ting, Zhi-Hua Zhou")]
 public partial class IsolationForest<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // scikit-learn's contamination='auto': offset_ = -0.5.
+    private protected override double OwnThreshold => 0.5;
+
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private int _numTrees;
     private int _maxSamples;
+    private double _maxFeatures;
+    private bool _bootstrap;
+    // 0 when the number of rows per tree is given by _maxSamples
+    private double _maxSamplesFraction;
 
     // The trees of the forest in one set of arrays, node by node. _treeRoots[t] is the root of tree t. A node is a
     // leaf when _splitFeatures is negative; _pathLengths is then its depth plus c(size). A row goes left when its
@@ -83,6 +92,15 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     /// </summary>
     public int MaxSamples => _maxSamples;
 
+    /// <summary>Gets the share of the features each tree may split on.</summary>
+    public double MaxFeatures => _maxFeatures;
+
+    /// <summary>Gets whether a tree's rows are drawn with replacement.</summary>
+    public bool Bootstrap => _bootstrap;
+
+    /// <summary>Gets the rows per tree as a share of the training rows, or null when MaxSamples applies.</summary>
+    public double? MaxSamplesFraction => _maxSamplesFraction > 0.0 ? _maxSamplesFraction : null;
+
     /// <summary>
     /// Creates a new Isolation Forest anomaly detector.
     /// </summary>
@@ -97,11 +115,19 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     /// The original paper recommends 256 as a good default.
     /// </param>
     /// <param name="contamination">
-    /// The expected proportion of anomalies in the data. Default is 0.1 (10%).
-    /// Used to set the decision threshold after fitting.
+    /// The share of training rows to flag. Null (the default) flags by a score above 0.5, scikit-learn's 'auto', instead.
     /// </param>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
+    /// </param>
+    /// <param name="maxFeatures">
+    /// The share of the features each tree may split on, drawn at random per tree. Default is 1 (all features).
+    /// </param>
+    /// <param name="bootstrap">
+    /// Whether a tree's rows are drawn with replacement. Default is false.
+    /// </param>
+    /// <param name="maxSamplesFraction">
+    /// The rows per tree as a share of the training rows. When set it replaces <paramref name="maxSamples"/>.
     /// </param>
     /// <remarks>
     /// <para>
@@ -119,8 +145,11 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     public IsolationForest(
         int numTrees = 100,
         int maxSamples = 256,
-        double contamination = 0.1,
-        int randomSeed = 42)
+        double? contamination = null,
+        int randomSeed = 42,
+        double maxFeatures = 1.0,
+        bool bootstrap = false,
+        double? maxSamplesFraction = null)
         : base(contamination, randomSeed)
     {
         if (numTrees < 1)
@@ -135,6 +164,21 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                 "Max samples must be at least 1. Recommended value is 256.");
         }
 
+        if (!(maxFeatures > 0.0 && maxFeatures <= 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxFeatures),
+                "Max features must be above 0 and at most 1. Recommended value is 1.");
+        }
+
+        if (maxSamplesFraction is double fraction && !(fraction > 0.0 && fraction <= 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxSamplesFraction),
+                "Max samples fraction must be above 0 and at most 1.");
+        }
+
+        _maxFeatures = maxFeatures;
+        _bootstrap = bootstrap;
+        _maxSamplesFraction = maxSamplesFraction ?? 0.0;
         _numTrees = numTrees;
         _maxSamples = maxSamples;
     }
@@ -151,17 +195,18 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
 
         int n = X.Rows;
         int d = X.Columns;
-        int samples = Math.Min(_maxSamples, n);
+        int samples = _maxSamplesFraction > 0.0 ? (int)(_maxSamplesFraction * n) : Math.Min(_maxSamples, n);
         if (samples < 2)
         {
             throw new ArgumentException(
-                $"Isolation Forest requires at least 2 samples. Got {n} samples with maxSamples={_maxSamples}.",
+                $"Isolation Forest requires at least 2 samples. Got {samples} per tree from {n} rows.",
                 nameof(X));
         }
 
         var values = ValuesWithoutInfinity(X);
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
-        var builder = new ForestBuilder(values, d, (int)Math.Ceiling(Math.Log(samples) / Math.Log(2)), random);
+        var builder = new ForestBuilder(values, d, (int)Math.Ceiling(Math.Log(samples) / Math.Log(2)), random,
+            Math.Max(1, (int)(_maxFeatures * d)));
         var roots = new int[_numTrees];
         var rows = new int[n];
         for (int i = 0; i < n; i++)
@@ -175,6 +220,12 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
             // The first steps of a Fisher-Yates shuffle draw the sample without replacement
             for (int i = 0; i < samples; i++)
             {
+                if (_bootstrap)
+                {
+                    sample[i] = random.Next(n);
+                    continue;
+                }
+
                 int j = random.Next(i, n);
                 (rows[i], rows[j]) = (rows[j], rows[i]);
                 sample[i] = rows[i];
@@ -243,10 +294,11 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                     feature = features[node];
                 }
 
-                total += lengths[node];
+                // Relative to c(samples): identical rows then score exactly 0.5, with no rounding above the cut-off
+                total += lengths[node] - _averagePathLength;
             }
 
-            scores[i] = NumOps.FromDouble(Math.Pow(2.0, -total / scale));
+            scores[i] = NumOps.FromDouble(Math.Pow(2.0, -1.0 - total / scale));
         });
         return new Vector<T>(scores);
     }
@@ -290,6 +342,7 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         private readonly int _maxDepth;
         private readonly Random _random;
         private readonly int[] _features;
+        private readonly int _treeFeatures;
 
         public List<int> SplitFeatures { get; } = new List<int>();
         public List<double> SplitValues { get; } = new List<double>();
@@ -298,12 +351,13 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         public List<int> MissingChildren { get; } = new List<int>();
         public List<double> PathLengths { get; } = new List<double>();
 
-        public ForestBuilder(double[] values, int d, int maxDepth, Random random)
+        public ForestBuilder(double[] values, int d, int maxDepth, Random random, int treeFeatures)
         {
             _values = values;
             _d = d;
             _maxDepth = maxDepth;
             _random = random;
+            _treeFeatures = treeFeatures;
             _features = new int[d];
             for (int j = 0; j < d; j++)
             {
@@ -312,7 +366,17 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         }
 
         // Grows one tree on the given rows (reordered in place) and returns its root node.
-        public int AddTree(int[] rows) => AddNode(rows, 0, rows.Length, 0, 0);
+        public int AddTree(int[] rows)
+        {
+            // The tree splits on the first _treeFeatures entries only
+            for (int i = 0; _treeFeatures < _d && i < _treeFeatures; i++)
+            {
+                int j = _random.Next(i, _d);
+                (_features[i], _features[j]) = (_features[j], _features[i]);
+            }
+
+            return AddNode(rows, 0, rows.Length, 0, 0);
+        }
 
         // The first `constants` entries of _features are the features already found constant above this node.
         // They are constant in every node below too, and a child only reorders the entries after them.
@@ -331,9 +395,9 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
             {
                 // Draw among the features that still vary (scikit-learn's random splitter; Liu et al. stop only when
                 // all rows are equal). Drawing a constant feature removes it and draws again.
-                while (constants < _d)
+                while (constants < _treeFeatures)
                 {
-                    int drawn = _random.Next(constants, _d);
+                    int drawn = _random.Next(constants, _treeFeatures);
                     int feature = _features[drawn];
                     var (low, high, missingCount) = Extent(rows, start, end, feature);
                     bool onlyMissing = missingCount == size;

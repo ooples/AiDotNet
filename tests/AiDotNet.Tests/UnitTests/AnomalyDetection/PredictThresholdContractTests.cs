@@ -19,7 +19,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// <code>
 /// z   = np.max(np.abs(X - X.mean(0)) / X.std(0), 1)                       # ZScore (population std)
 /// med = np.median(X, 0); mad = np.median(np.abs(X - med), 0)
-/// mz  = np.max(np.abs(0.6745 * (X - med)) / mad, 1)                         # ModifiedZScore
+/// mz  = np.max(np.abs(0.6745 * (X - med)) / mad, 1)                         # MAD
 /// c   = X - X.mean(0); chi = np.einsum('ij,jk,ik->i', c, np.linalg.inv(np.cov(X.T)), c)   # ChiSquare
 /// s = np.sort(X, 0); lo, hi, r = s[1], s[-2], s[-1] - s[0]
 /// q = np.max(np.where(X &lt; lo, (lo - X) / r, np.where(X &gt; hi, (X - hi) / r, 0)), 1)    # DixonQTest
@@ -27,7 +27,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// </remarks>
 public class PredictThresholdContractTests
 {
-    public static TheoryData<string> Detectors => new() { "ZScore", "ModifiedZScore", "ChiSquare", "DixonQTest" };
+    public static TheoryData<string> Detectors => new() { "ZScore", "MAD", "ChiSquare", "DixonQTest" };
 
     [Theory(Timeout = 120000)]
     [MemberData(nameof(Detectors))]
@@ -63,17 +63,17 @@ public class PredictThresholdContractTests
     private static (IAnomalyDetector<double> Detector, double Threshold, int[] Flagged) Create(string name) => name switch
     {
         // Old Predict (|z| > 3.0) flagged 2 rows
-        "ZScore" => (new ZScoreDetector<double>(), 2.0817798812465553,
+        "ZScore" => (new ZScoreDetector<double>(contamination: 0.1), 2.0817798812465553,
             new[] { 77, 87, 88, 90, 94, 97, 108, 114, 141, 145, 149, 151, 157, 158, 170, 174, 185, 186, 188, 203, 207 }),
         // Old Predict (|modified z| > 3.5) flagged none
-        "ModifiedZScore" => (new ModifiedZScoreDetector<double>(), 2.562356340526733,
+        "MAD" => (new MADDetector<double>(scaleFactor: 1.0 / 0.6745, contamination: 0.1), 2.562356340526733,
             new[] { 77, 78, 83, 87, 88, 89, 90, 94, 96, 97, 98, 103, 108, 114, 119, 149, 157, 158, 174, 203, 207 }),
         // Old Predict (D^2 > Wilson-Hilferty chi-square(7) 95% critical value) flagged 14
-        "ChiSquare" => (new ChiSquareDetector<double>(), 12.162282342880866,
+        "ChiSquare" => (new ChiSquareDetector<double>(contamination: 0.1), 12.162282342880866,
             new[] { 3, 24, 59, 76, 77, 82, 88, 89, 94, 97, 108, 113, 114, 120, 122, 124, 149, 157, 170, 203, 207 }),
         // 200 rows score 0 (inside the band of every feature), so Threshold is 0 and the 10 positive rows are
         // flagged; old Predict (Q > Q critical) flagged none
-        "DixonQTest" => (new DixonQTestDetector<double>(), 0.0,
+        "DixonQTest" => (new DixonQTestDetector<double>(contamination: 0.1), 0.0,
             new[] { 16, 22, 59, 88, 108, 114, 157, 189, 193, 203 }),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };

@@ -188,31 +188,6 @@ public class LinearAnomalyDetectionTests
 
     #endregion
 
-    #region MCDDetector Tests
-
-    [Fact(Timeout = 120000)]
-    public async Task MCD_OutlierGetsHighestScore()
-    {
-        var detector = new MCDDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var scores = detector.ScoreAnomalies(data);
-        Assert.Equal(data.Rows, scores.Length);
-        AssertOutlierScoresHighest(scores, OutlierIndex);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task MCD_PredictClassifiesOutlierAsAnomaly()
-    {
-        var detector = new MCDDetector<double>();
-        var data = CreateTestData();
-        detector.Fit(data);
-        var predictions = detector.Predict(data);
-        AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
-    }
-
-    #endregion
-
     #region KernelPCADetector Tests
 
     [Fact(Timeout = 120000)]
@@ -281,7 +256,6 @@ public class LinearAnomalyDetectionTests
             new PCADetector<double>(),
             new OneClassSVM<double>(),
             new EllipticEnvelopeDetector<double>(),
-            new MCDDetector<double>(),
             new KernelPCADetector<double>(),
             new RobustPCADetector<double>(),
         };

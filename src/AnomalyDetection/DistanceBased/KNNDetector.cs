@@ -19,8 +19,8 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// The algorithm works by:
 /// 1. For each point, find the k nearest neighbors
-/// 2. Calculate the average distance to these neighbors
-/// 3. Points with large average distances are anomalies
+/// 2. Turn the k distances into a score: the largest (default), the mean or the median
+/// 3. Points with large scores are anomalies
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -44,8 +44,14 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
 {
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private int _k;
+    private KNNScoreMethod _method;
+    private DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
+
+    // Version 1: the default score became the k-th distance, so thresholds of the mean distance do not apply.
+    private protected override int ScoringVersion => 1;
+
     private int _nFeatures;
 
     /// <summary>
@@ -53,13 +59,26 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     public int K => _k;
 
+    /// <summary>Gets how the k distances become one score.</summary>
+    public KNNScoreMethod Method => _method;
+
+    /// <summary>Gets the distance between rows.</summary>
+    public DistanceMetricType Metric => _metric;
+
     /// <summary>
     /// Creates a new KNN anomaly detector.
     /// </summary>
     /// <param name="k">Number of nearest neighbors to consider. Default is 5.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="method">
+    /// The score made from the k distances. Default is the distance to the k-th neighbour, as in PyOD.
+    /// </param>
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
+    /// </param>
+    public KNNDetector(int k = 5, double contamination = 0.1, int randomSeed = 42,
+        KNNScoreMethod method = KNNScoreMethod.Largest, DistanceMetricType metric = DistanceMetricType.Euclidean)
         : base(contamination, randomSeed)
     {
         if (k < 1)
@@ -68,7 +87,19 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
                 "K must be at least 1. Recommended range is 3-20.");
         }
 
+        if (!Enum.IsDefined(typeof(KNNScoreMethod), method))
+        {
+            throw new ArgumentOutOfRangeException(nameof(method), "Unknown KNN score method.");
+        }
+
+        if (!Enum.IsDefined(typeof(DistanceMetricType), metric))
+        {
+            throw new ArgumentOutOfRangeException(nameof(metric), "Unknown distance metric.");
+        }
+
         _k = k;
+        _method = method;
+        _metric = metric;
     }
 
     /// <inheritdoc/>
@@ -119,27 +150,8 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Self-exclusion by index is only meaningful when X IS the training set, which the caller states.
-        bool isSameAsTraining = excludeSelf;
-
         var trainingData = _trainingData ?? throw new InvalidOperationException("_trainingData is null where it is required.");
-        var engine = Engine;
-        int nTrain = trainingData.Rows;
-
-        // Self-exclusion: push each row's own entry past every real distance so it sorts last.
-        bool excludeOwnRow = isSameAsTraining && X.Rows == nTrain;
-        int available = excludeOwnRow ? nTrain - 1 : nTrain;
-
-        // Average of the k smallest remaining distances (the sum does not depend on how ties order),
-        // reduced per bounded block of query rows so the [X.Rows, nTrain] matrix is never built.
-        int count = Math.Min(_k, available);
-        if (count <= 0)
-        {
-            return new Vector<T>(X.Rows);
-        }
-
-        var nearest = AnomalyTensorOps.NearestNeighbors(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(trainingData),
-            count, excludeOwnRow, out _);
-        return engine.TensorDivideScalar(engine.ReduceSum(nearest, new[] { 1 }, false), NumOps.FromDouble(count)).ToVector();
+        var nearest = AnomalyTensorOps.NearestNeighbors(X, trainingData, _k, excludeSelf, _metric, out _);
+        return AnomalyTensorOps.NeighborScores(nearest, _method);
     }
 }

@@ -1,9 +1,10 @@
+using AiDotNet.Enums;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.AnomalyDetection;
 
 /// <summary>
-/// Exact k-nearest-neighbour search by squared Euclidean distance, on rows stored end to end.
+/// Exact k-nearest-neighbour search on rows stored end to end.
 /// </summary>
 /// <remarks>
 /// A k-d tree answers the queries in low dimension and a bounded linear scan in high dimension, where a tree
@@ -22,6 +23,7 @@ internal sealed class NeighborSearch
     private readonly int[] _rows;
     private readonly int _n;
     private readonly int _d;
+    private readonly DistanceMetricType _metric;
     private readonly List<Node> _nodes = new List<Node>();
     private double[] _boxes = Array.Empty<double>();
 
@@ -35,8 +37,9 @@ internal sealed class NeighborSearch
         public bool SinglePoint;
     }
 
-    private NeighborSearch(double[] reference, int n, int d, bool useTree)
+    private NeighborSearch(double[] reference, int n, int d, bool useTree, DistanceMetricType metric)
     {
+        _metric = metric;
         _n = n;
         _d = d;
         _rows = new int[n];
@@ -74,9 +77,10 @@ internal sealed class NeighborSearch
     /// <param name="k">The number of neighbours, at most n (n - 1 when a row excludes itself).</param>
     /// <param name="excludeSelf">Whether query row i must not return reference row i.</param>
     /// <param name="indices">The reference row of every neighbour ([m, k]).</param>
-    /// <returns>The squared distances ([m, k]).</returns>
+    /// <param name="metric">The distance; Mahalanobis is Euclidean on whitened rows and is not accepted here.</param>
+    /// <returns>The distances ([m, k]), squared for the Euclidean metric.</returns>
     internal static double[] Find(double[] query, int m, double[] reference, int n, int d, int k, bool excludeSelf,
-        out int[] indices)
+        out int[] indices, DistanceMetricType metric = DistanceMetricType.Euclidean)
     {
         int available = excludeSelf ? n - 1 : n;
         if (k < 1 || k > available)
@@ -85,8 +89,9 @@ internal sealed class NeighborSearch
                 $"The number of neighbours must be between 1 and {available}. Got {k}.");
         }
 
-        bool useTree = d <= MaxTreeDimensions && k < n / 2 && n > 4 * LeafSize;
-        var search = new NeighborSearch(reference, n, d, useTree);
+        bool boxed = metric == DistanceMetricType.Euclidean || metric == DistanceMetricType.Manhattan;
+        bool useTree = boxed && d <= MaxTreeDimensions && k < n / 2 && n > 4 * LeafSize;
+        var search = new NeighborSearch(reference, n, d, useTree, metric);
         var distances = new double[checked(m * k)];
         var rows = new int[m * k];
         long work = (long)m * d * (useTree ? Math.Min(n, 64L + 16L * k) : n);
@@ -177,7 +182,12 @@ internal sealed class NeighborSearch
             int offset = i * _d;
             double sum = 0.0;
             int j = 0;
-            if (_d > MaxTreeDimensions)
+            if (_metric != DistanceMetricType.Euclidean)
+            {
+                sum = Distance(query, queryOffset, points, offset);
+                j = _d;
+            }
+            else if (_d > MaxTreeDimensions)
             {
                 // Only the linear scan reaches this many dimensions, so the lane-wise sum is never compared
                 // with a box distance.
@@ -208,6 +218,50 @@ internal sealed class NeighborSearch
             {
                 return;
             }
+        }
+    }
+
+    // scikit-learn's pairwise formulas for the metrics other than Euclidean.
+    private double Distance(double[] a, int aOffset, double[] b, int bOffset)
+    {
+        double first = 0.0;
+        double second = 0.0;
+        double third = 0.0;
+        switch (_metric)
+        {
+            case DistanceMetricType.Manhattan:
+                for (int j = 0; j < _d; j++) first += Math.Abs(a[aOffset + j] - b[bOffset + j]);
+                return first;
+
+            case DistanceMetricType.Cosine:
+                for (int j = 0; j < _d; j++)
+                {
+                    first += a[aOffset + j] * b[bOffset + j];
+                    second += a[aOffset + j] * a[aOffset + j];
+                    third += b[bOffset + j] * b[bOffset + j];
+                }
+
+                // A zero row has no direction: its distance is 1 to every other row
+                if (!(second > 0.0) || !(third > 0.0)) return 1.0;
+                return Math.Max(0.0, Math.Min(2.0, 1.0 - first / (Math.Sqrt(second) * Math.Sqrt(third))));
+
+            case DistanceMetricType.Hamming:
+                for (int j = 0; j < _d; j++) if (a[aOffset + j] != b[bOffset + j]) first++;
+                return first / _d;
+
+            case DistanceMetricType.Jaccard:
+                for (int j = 0; j < _d; j++)
+                {
+                    bool inA = a[aOffset + j] != 0.0;
+                    bool inB = b[bOffset + j] != 0.0;
+                    if (inA != inB) first++;
+                    if (inA || inB) second++;
+                }
+
+                return second > 0.0 ? first / second : 0.0;
+
+            default:
+                throw new NotSupportedException($"The {_metric} distance is not supported by this search.");
         }
     }
 
@@ -250,7 +304,7 @@ internal sealed class NeighborSearch
             double low = _boxes[offset + j];
             double high = _boxes[offset + _d + j];
             double difference = value < low ? low - value : (value > high ? value - high : 0.0);
-            sum += difference * difference;
+            sum += _metric == DistanceMetricType.Manhattan ? difference : difference * difference;
         }
 
         return sum;

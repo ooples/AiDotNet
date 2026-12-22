@@ -39,6 +39,11 @@ namespace AiDotNet.AnomalyDetection.Statistical;
 [ResearchPaper("Exploratory Data Analysis", "https://doi.org/10.1002/bimj.4710230408")]
 public partial class IQRDetector<T> : AnomalyDetectorBase<T>
 {
+    private protected override bool HasOwnThreshold => true;
+
+    // The score is the distance outside the fences, so any positive score is an anomaly.
+    private protected override double OwnThreshold => 0.0;
+
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private double _multiplier;
     [Buffer]
@@ -92,10 +97,10 @@ public partial class IQRDetector<T> : AnomalyDetectorBase<T>
     /// - 3.0: "Extreme" outliers only
     /// </param>
     /// <param name="contamination">
-    /// Expected proportion of anomalies. Default is 0.1 (10%).
+    /// The share of training rows to flag. Null (the default) flags by the fences set by <paramref name="multiplier"/> instead.
     /// </param>
     /// <param name="randomSeed">Random seed for reproducibility.</param>
-    public IQRDetector(double multiplier = 1.5, double contamination = 0.1, int randomSeed = 42)
+    public IQRDetector(double multiplier = 1.5, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (multiplier <= 0)

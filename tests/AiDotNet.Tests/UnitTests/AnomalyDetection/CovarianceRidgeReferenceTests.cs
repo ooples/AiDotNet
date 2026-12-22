@@ -43,7 +43,7 @@ public class CovarianceRidgeReferenceTests
     }
 
     /// <summary>
-    /// MCDDetector against scikit-learn 1.10's MinCovDet(support_fraction=0.5): FastMCD (30 starts, 2 C-steps
+    /// EllipticEnvelopeDetector's estimate against scikit-learn 1.10's MinCovDet(support_fraction=0.5): FastMCD (30 starts, 2 C-steps
     /// each, the best 10 refined to convergence), the consistency correction and the reweighting. FastMCD starts
     /// from random subsets, and on Seeds different starts end in different local minima (200 random_state values
     /// of MinCovDet reach four raw supports), so a random-start comparison cannot be exact. Both sides therefore
@@ -68,7 +68,7 @@ public class CovarianceRidgeReferenceTests
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
         int[] a = { 1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 121, 127, 131 };
-        Assert.Equal(MCDDetector<double>.CandidateCount, a.Length);
+        Assert.Equal(MinimumCovarianceDeterminant.CandidateCount, a.Length);
         var starts = new int[a.Length][];
         for (int t = 0; t < a.Length; t++)
         {
@@ -79,7 +79,7 @@ public class CovarianceRidgeReferenceTests
             }
         }
 
-        var detector = new MCDDetector<double>();
+        var detector = new EllipticEnvelopeDetector<double>(supportFraction: 0.5);
         detector.FitFromStarts(x, starts);
 
         int[] rows = { 0, 7, 50, 100, 112, 150, 203, 209 };
@@ -89,7 +89,7 @@ public class CovarianceRidgeReferenceTests
             16.214257482345207, 1.9021693881116253, 4.357455508729956, 1.8372751899587938,
         };
         AssertRelative(expected, rows, detector.ScoreAnomalies(x), 1e-9, "MCD distance");
-        AssertRelative(new[] { 16.003181558848333 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "MCD threshold");
+        AssertRelative(new[] { 16.003192730046333 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "MCD threshold");
         AssertRelative(new[] { 14.385651964706241 }, new[] { 0 }, detector.ScoreAnomalies(QueryMatrix()), 1e-9, "MCD query distance");
     }
 
@@ -146,7 +146,6 @@ public class CovarianceRidgeReferenceTests
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new ChiSquareDetector<double>().Fit(x)).Message);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new EllipticEnvelopeDetector<double>().Fit(x)).Message);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new BayesianDetector<double>().Fit(x)).Message);
-        Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new MCDDetector<double>().Fit(x)).Message);
     }
 
     private static Matrix<double> QueryMatrix()

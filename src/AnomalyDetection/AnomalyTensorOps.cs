@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AiDotNet.Enums;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
@@ -513,6 +514,29 @@ internal static class AnomalyTensorOps
         return 0.5 * (lo + hi);
     }
 
+    /// <summary>The chi-square quantile: a gamma distribution with shape df / 2 and rate 1 / 2.</summary>
+    internal static double ChiSquareQuantile(int degreesOfFreedom, double p)
+    {
+        // Bisection on the exact CDF. The mean is df and the variance 2 df, so doubling from there brackets it.
+        var distribution = new AiDotNet.Distributions.GammaDistribution<double>(degreesOfFreedom / 2.0, 0.5);
+        double lo = 0;
+        double hi = degreesOfFreedom + 1.0;
+        while (distribution.Cdf(hi) < p && hi < 1e15)
+        {
+            lo = hi;
+            hi *= 2;
+        }
+
+        for (int i = 0; i < 200 && hi - lo > 1e-13 * hi; i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            if (distribution.Cdf(mid) < p) lo = mid;
+            else hi = mid;
+        }
+
+        return 0.5 * (lo + hi);
+    }
+
     /// <summary>
     /// Per row, the largest |x_ij - mean_j| / std_j over the columns. In a column whose std is zero a row on the
     /// mean contributes 0 and any other row the largest finite value, as PyOD's MAD does with
@@ -617,6 +641,72 @@ internal static class AnomalyTensorOps
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The k nearest reference rows of every query row under a metric. The Mahalanobis metric uses the sample
+    /// covariance of the reference rows.
+    /// </summary>
+    internal static Tensor<T> NearestNeighbors<T>(Matrix<T> query, Matrix<T> reference, int k, bool excludeSelf,
+        DistanceMetricType metric, out Tensor<int> indices)
+    {
+        var referenceRows = ToTensor(reference);
+        var queryRows = excludeSelf ? referenceRows : ToTensor(query);
+        if (metric == DistanceMetricType.Euclidean)
+        {
+            return NearestNeighbors(queryRows, referenceRows, k, excludeSelf, out indices);
+        }
+
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        if (metric == DistanceMetricType.Mahalanobis)
+        {
+            // (x - y)' P (x - y) with P = L L' is the squared Euclidean distance between x'L and y'L
+            _ = ToFiniteDoubles(referenceRows, nameof(reference));
+            var centered = SubtractRow(referenceRows, engine.ReduceMean(referenceRows, new[] { 0 }, false));
+            var precision = InvertCovariance(
+                Covariance(centered, numOps.FromDouble(Math.Max(1, reference.Rows - 1))), "The Mahalanobis distance");
+            var (factor, _) = LinalgDispatch<T>.CholeskyEx(precision);
+            var whitened = engine.TensorMatMul(referenceRows, factor);
+            return NearestNeighbors(excludeSelf ? whitened : engine.TensorMatMul(queryRows, factor), whitened, k,
+                excludeSelf, out indices);
+        }
+
+        int m = queryRows.Shape[0];
+        var distances = NeighborSearch.Find(ToFiniteDoubles(queryRows, nameof(query)), m,
+            ToFiniteDoubles(referenceRows, nameof(reference)), reference.Rows, reference.Columns, k, excludeSelf,
+            out var rows, metric);
+        var result = new Tensor<T>(new[] { m, k });
+        var target = result.AsWritableSpan();
+        for (int i = 0; i < distances.Length; i++)
+        {
+            target[i] = numOps.FromDouble(distances[i]);
+        }
+
+        indices = new Tensor<int>(rows, new[] { m, k });
+        return result;
+    }
+
+    /// <summary>One score per row from its k neighbour distances in ascending order ([m, k]).</summary>
+    internal static Vector<T> NeighborScores<T>(Tensor<T> ascending, KNNScoreMethod method)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int k = ascending.Shape[1];
+        switch (method)
+        {
+            case KNNScoreMethod.Mean:
+                return engine.TensorDivideScalar(
+                    engine.ReduceSum(ascending, new[] { 1 }, false), numOps.FromDouble(k)).ToVector();
+            case KNNScoreMethod.Median:
+                var upper = engine.TensorSliceAxis(ascending, 1, k / 2);
+                return k % 2 == 1
+                    ? upper.ToVector()
+                    : engine.TensorMultiplyScalar(engine.TensorAdd(engine.TensorSliceAxis(ascending, 1, k / 2 - 1), upper),
+                        numOps.FromDouble(0.5)).ToVector();
+            default:
+                return engine.TensorSliceAxis(ascending, 1, k - 1).ToVector();
+        }
     }
 
     /// <summary>The columns of a matrix as separate 1-D tensors.</summary>
@@ -803,10 +893,13 @@ internal static class AnomalyTensorOps
         var below = engine.TensorSubtract(BroadcastRow(low, rows), data);
         var above = SubtractRow(data, high);
         var outside = engine.TensorMax(engine.TensorMax(below, above), numOps.Zero);
-        // Zero-scale columns are skipped: they are divided by 1 instead of 0 (no division by zero for types
-        // such as decimal) and then zeroed; NaN entries (NaN inputs) become 0.
+        // A zero-scale column is divided by 1 instead of 0 (no division by zero for types such as decimal). It has no
+        // unit to measure a distance in, so a row outside its band gets the largest finite value and a row on it 0.
+        // NaN entries (NaN inputs) become 0.
         var safeScale = engine.TensorAdd(scale, engine.TensorEquals(scale, numOps.Zero));
         var score = MultiplyRow(DivideRow(outside, safeScale), engine.TensorNotEquals(scale, numOps.Zero));
+        var offScale = MultiplyRow(engine.TensorGreaterThan(outside, numOps.Zero), engine.TensorEquals(scale, numOps.Zero));
+        score = engine.TensorMaskedFill(score, offScale, numOps.MaxValue);
         score = engine.TensorMaskedFill(score, engine.TensorIsNan(score), numOps.Zero);
         return engine.ReduceMax(score, new[] { 1 }, false).ToVector();
     }
