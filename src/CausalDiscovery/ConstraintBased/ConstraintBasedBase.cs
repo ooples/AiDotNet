@@ -32,7 +32,7 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     private protected override bool TwoWayWeightsAreUndirected => true;
 
     /// <summary>
-    /// Significance level (alpha) for conditional independence tests.
+    /// Significance level (alpha) for conditional independence tests, between 0 and 1.
     /// </summary>
     protected double Alpha { get; set; } = 0.05;
 
@@ -47,114 +47,144 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     protected void ApplyConstraintOptions(Models.Options.CausalDiscoveryOptions? options)
     {
         if (options == null) return;
-        if (options.SignificanceLevel.HasValue) Alpha = Math.Max(0.001, Math.Min(0.5, options.SignificanceLevel.Value));
-        if (options.MaxConditioningSetSize.HasValue) MaxConditioningSetSize = Math.Max(0, options.MaxConditioningSetSize.Value);
+        if (options.SignificanceLevel is { } alpha)
+        {
+            if (!(alpha > 0 && alpha < 1))
+                throw new ArgumentOutOfRangeException(nameof(options), alpha, "SignificanceLevel must be between 0 and 1.");
+            Alpha = alpha;
+        }
+
+        if (options.MaxConditioningSetSize is { } size)
+        {
+            if (size < 0)
+                throw new ArgumentOutOfRangeException(nameof(options), size, "MaxConditioningSetSize must not be negative.");
+            MaxConditioningSetSize = size;
+        }
     }
 
     /// <summary>
-    /// Computes Pearson correlation between two columns of data.
+    /// Computes Pearson correlation between two columns of data; 0 when either column is constant.
     /// </summary>
-    protected double ComputeCorrelation(Matrix<T> data, int col1, int col2)
-    {
-        var source = Tensor<T>.FromMatrix(data);
-        var (sxyT, sxxT, syyT) = CenteredCrossProducts(
-            SelectColumns(source, new[] { col1 }), SelectColumns(source, new[] { col2 }));
-        double sxy = NumOps.ToDouble(sxyT), sxx = NumOps.ToDouble(sxxT), syy = NumOps.ToDouble(syyT);
-
-        return (sxx > 1e-10 && syy > 1e-10) ? sxy / Math.Sqrt(sxx * syy) : 0;
-    }
+    protected double ComputeCorrelation(Matrix<T> data, int col1, int col2) => StatisticsOf(data).Correlation(col1, col2);
 
     /// <summary>
-    /// Keeps the entries of <paramref name="weights"/> where <paramref name="mask"/> is set and
-    /// zeroes the rest.
+    /// Signed linear effects for the edges of <paramref name="mask"/> (row-major [d x d]; an edge set in both
+    /// directions is undirected).
     /// </summary>
-    /// <param name="mask">Row-major [d x d] edge mask.</param>
-    /// <param name="weights">Edge weights [d x d].</param>
-    private protected Matrix<T> ApplyEdgeMask(bool[] mask, Matrix<T> weights)
-    {
-        var values = Tensor<T>.FromMatrix(weights);
-        return Engine.TensorWhere(mask, values, Engine.TensorZerosLike(values)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Sums of centered cross products (sxy, sxx, syy) of two [n x 1] columns.
-    /// </summary>
-    private (T Sxy, T Sxx, T Syy) CenteredCrossProducts(Tensor<T> x, Tensor<T> y)
-    {
-        var dx = CenterColumns(x);
-        var dy = CenterColumns(y);
-        return (Engine.TensorSum(Engine.TensorMultiply(dx, dy)),
-            Engine.TensorSum(Engine.TensorSquare(dx)),
-            Engine.TensorSum(Engine.TensorSquare(dy)));
-    }
+    private protected Matrix<T> WeighEdges(Matrix<T> data, bool[] mask) => StructuralWeights(StatisticsOf(data), mask);
 
     /// <summary>
     /// Tests conditional independence between variables i and j given conditioning set,
     /// using Fisher's z-transform of partial correlation.
     /// </summary>
     protected bool TestCI(Matrix<T> data, int i, int j, List<int> condSet, double alpha)
-    {
-        double partialCorr = ComputePartialCorr(data, i, j, condSet);
-        int n = data.Rows;
-        int dof = n - condSet.Count - 3;
-        if (dof <= 0) return true; // insufficient data — cannot reject independence
-
-        double clampedCorr = Math.Max(-0.999999, Math.Min(partialCorr, 0.999999));
-        double z = Math.Sqrt(dof) * 0.5 * Math.Log((1 + clampedCorr) / (1 - clampedCorr));
-        double pValue = 2 * (1 - NormalCDF(Math.Abs(z)));
-        return pValue > alpha;
-    }
+        => StatisticsOf(data).FisherZPValue(i, j, condSet.ToArray(), condSet.Count) > alpha;
 
     /// <summary>
-    /// Computes partial correlation between variables i and j given conditioning set.
+    /// Computes partial correlation between variables i and j given conditioning set; 0 when the conditioning set
+    /// determines either of them exactly.
     /// </summary>
     protected double ComputePartialCorr(Matrix<T> data, int i, int j, List<int> condSet)
     {
-        if (condSet.Count == 0)
-            return ComputeCorrelation(data, i, j);
+        double r = StatisticsOf(data).PartialCorrelation(i, j, condSet.ToArray(), condSet.Count);
+        return double.IsNaN(r) ? 0 : r;
+    }
 
-        var residI = ComputeResiduals(data, i, condSet);
-        var residJ = ComputeResiduals(data, j, condSet);
+    /// <summary>
+    /// The adjacency search of the PC and FCI algorithms in its order-independent ("stable") form (Colombo and
+    /// Maathuis 2014): starting from the complete graph, an edge x - y is removed when x and y are independent given
+    /// some subset of the current neighbours of x, or of y, for subsets of growing size. Edges are removed only after
+    /// all tests of one size.
+    /// </summary>
+    /// <param name="statistics">Statistics of the data.</param>
+    /// <returns>
+    /// The adjacencies, and for each removed pair (smaller index first) the union of the sets that separated it.
+    /// </returns>
+    private protected (bool[,] Adjacent, Dictionary<(int, int), HashSet<int>> Separators) StableSkeleton(
+        GaussianStatistics statistics)
+    {
+        int d = statistics.Variables;
+        var adjacent = new bool[d, d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                adjacent[i, j] = i != j;
 
-        var (sxyT, sxxT, syyT) = CenteredCrossProducts(residI, residJ);
-        double sxy = NumOps.ToDouble(sxyT), sxx = NumOps.ToDouble(sxxT), syy = NumOps.ToDouble(syyT);
-
-        if (sxx < 1e-10 || syy < 1e-10)
+        var separators = new Dictionary<(int, int), HashSet<int>>();
+        var given = new int[d];
+        for (int size = 0; size <= MaxConditioningSetSize; size++)
         {
-            // Near-zero residual variance means the conditioning set perfectly predicts
-            // one or both variables. Partial correlation is undefined — return 0 (no evidence
-            // of direct association beyond what the conditioning set explains).
-            return 0;
+            var neighbours = new int[d][];
+            int largestDegree = 0;
+            for (int x = 0; x < d; x++)
+            {
+                neighbours[x] = Adjacencies(adjacent, x);
+                largestDegree = Math.Max(largestDegree, neighbours[x].Length);
+            }
+
+            if (largestDegree - 1 < size) break;
+
+            var separated = new HashSet<(int, int)>();
+            for (int x = 0; x < d; x++)
+            {
+                foreach (int y in neighbours[x])
+                {
+                    var candidates = neighbours[x].Where(z => z != y).ToArray();
+                    foreach (int[] subset in Subsets(candidates.Length, size))
+                    {
+                        for (int s = 0; s < size; s++) given[s] = candidates[subset[s]];
+                        if (statistics.FisherZPValue(x, y, given, size) <= Alpha) continue;
+
+                        var pair = x < y ? (x, y) : (y, x);
+                        if (!separators.TryGetValue(pair, out var separator))
+                            separators[pair] = separator = new HashSet<int>();
+                        for (int s = 0; s < size; s++) separator.Add(given[s]);
+                        separated.Add(pair);
+                    }
+                }
+            }
+
+            foreach (var (x, y) in separated)
+            {
+                adjacent[x, y] = false;
+                adjacent[y, x] = false;
+            }
         }
 
-        return sxy / Math.Sqrt(sxx * syy);
+        return (adjacent, separators);
+    }
+
+    private static int[] Adjacencies(bool[,] adjacent, int x)
+    {
+        var result = new List<int>();
+        for (int y = 0; y < adjacent.GetLength(0); y++)
+            if (adjacent[x, y]) result.Add(y);
+        return result.ToArray();
     }
 
     /// <summary>
-    /// Computes residuals of column target after regressing on predictor columns.
+    /// Every way to choose <paramref name="size"/> of the indices 0 to <paramref name="count"/> - 1, in lexicographic
+    /// order. The same array is returned each time with new content.
     /// </summary>
-    private Tensor<T> ComputeResiduals(Matrix<T> data, int target, List<int> predictors)
+    private protected static IEnumerable<int[]> Subsets(int count, int size)
     {
-        var source = Tensor<T>.FromMatrix(data);
-        if (predictors.Count == 0) return SelectColumns(source, new[] { target });
-
-        // Least squares on [1 | data[:, predictors]] with ridge 1e-6.
-        return CausalTensorHelpers.InterceptOlsResidual(source, target, predictors, 1e-6);
+        if (size > count) yield break;
+        var chosen = new int[size];
+        for (int i = 0; i < size; i++) chosen[i] = i;
+        while (true)
+        {
+            yield return chosen;
+            int position = size - 1;
+            while (position >= 0 && chosen[position] == count - size + position) position--;
+            if (position < 0) yield break;
+            chosen[position]++;
+            for (int i = position + 1; i < size; i++) chosen[i] = chosen[i - 1] + 1;
+        }
     }
 
     /// <summary>
-    /// Standard normal CDF approximation.
+    /// Standard normal cumulative distribution function.
     /// </summary>
-    protected static double NormalCDF(double x)
-    {
-        double a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741;
-        double a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
-        int sign = x < 0 ? -1 : 1;
-        x = Math.Abs(x) / Math.Sqrt(2);
-        double t = 1.0 / (1.0 + p * x);
-        double y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.Exp(-x * x);
-        return 0.5 * (1.0 + sign * y);
-    }
+    protected static double NormalCDF(double x) => StatisticalSpecialFunctions.NormalCdf(x);
 
     /// <summary>
     /// Generates all combinations of size k from the given list.

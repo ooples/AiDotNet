@@ -74,7 +74,7 @@ public class MMPCAlgorithm<T> : ConstraintBasedBase<T>
             }
         }
 
-        var W = ApplyEdgeMask(edgeMask, ComputeAbsoluteCorrelationMatrix(data));
+        var W = WeighEdges(data, edgeMask);
 
         return W;
     }
