@@ -37,6 +37,11 @@ public interface IConstrainedFunctionOptimizer<T>
     /// <param name="upperBounds">The largest value of every parameter, or null when there are no bounds.</param>
     /// <param name="maxIterations">The most iterations.</param>
     /// <param name="tolerance">The largest violation of the optimality conditions to accept.</param>
+    /// <param name="onIteration">
+    /// Call this after every iteration with its number, starting at zero, and the full objective, penalties included.
+    /// When it returns false, stop and return the parameters so far, with <see cref="SolverStopReason.StoppedByCallback"/>.
+    /// Null when nobody is watching. An optimizer that never calls it cannot be watched or stopped early.
+    /// </param>
     /// <returns>The parameters found and, as far as the optimizer knows, how the search went.</returns>
     FunctionMinimizationResult<T> Minimize(
         Vector<T> initialParameters,
@@ -45,5 +50,6 @@ public interface IConstrainedFunctionOptimizer<T>
         Vector<T>? lowerBounds,
         Vector<T>? upperBounds,
         int maxIterations,
-        T tolerance);
+        T tolerance,
+        Func<int, T, bool>? onIteration = null);
 }

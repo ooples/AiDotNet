@@ -82,6 +82,8 @@ public class SafeSerializationBinder : ISerializationBinder
     /// <exception cref="InvalidOperationException">Thrown when the type is not allowed for deserialization.</exception>
     public Type BindToType(string? assemblyName, string typeName)
     {
+        if (AiDotNet.Helpers.ModelTypeRegistry.ExplainRemoved(typeName) is { } removed) throw new InvalidOperationException(removed);
+
         // Resolve the type first using the default binder
         var resolvedType = _defaultBinder.BindToType(assemblyName, typeName);
 
