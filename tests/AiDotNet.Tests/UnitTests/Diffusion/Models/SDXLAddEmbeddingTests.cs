@@ -223,6 +223,42 @@ public class SDXLAddEmbeddingTests
     }
 
     [Fact]
+    public void NegativeStates_WithoutANegativePrompt_AreZeros()
+    {
+        // diffusers' encode_prompt with force_zeros_for_empty_prompt, which SDXL base publishes as true: a missing negative
+        // prompt gives zero states and a zero pooled text, while an empty one is encoded.
+        var clip = new AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double>(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        var model = new SDXLModel<double>(
+            unet: SmallUNet(),
+            vae: new StandardVAE<double>(
+                inputChannels: 3, latentChannels: 4,
+                baseChannels: 32, channelMultipliers: [1, 2],
+                numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3),
+            conditioner1: clip,
+            useDualEncoder: false,
+            crossAttentionDim: 12,
+            seed: 3);
+        var prompt = model.EncodeTextDual("a cat");
+
+        var missing = model.EncodeNegative(null, prompt);
+        Assert.Equal(prompt.Shape.ToArray(), missing.Shape.ToArray());
+        Assert.All(missing.ToArray(), value => Assert.Equal(0.0, value));
+        Assert.All(model.PoolTextEmbedding(missing).ToArray(), value => Assert.Equal(0.0, value));
+
+        var encoded = model.EncodeTextDual(string.Empty).ToArray();
+        Assert.Contains(encoded, value => value != 0.0);
+        Assert.Equal(encoded, model.EncodeNegative(string.Empty, prompt).ToArray());
+
+        model.ForceZerosForEmptyPrompt = false;
+        Assert.Equal(encoded, model.EncodeNegative(null, prompt).ToArray());
+    }
+
+    [Fact]
     public void PoolTextEmbedding_ProjectedPooledWidthCanDifferFromSequenceWidth()
     {
         // The CLIP x4-upscaler encoder has 1024-wide sequence embeddings but a 512-wide text projection, so the

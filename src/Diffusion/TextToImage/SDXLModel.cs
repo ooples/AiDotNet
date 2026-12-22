@@ -546,9 +546,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
 
             if (useCFG)
             {
-                negativeEmbedding = !string.IsNullOrEmpty(negativePrompt)
-                    ? EncodeTextDual(negativePrompt ?? string.Empty)
-                    : GetUnconditionalEmbeddingDual();
+                negativeEmbedding = EncodeNegative(negativePrompt, promptEmbedding);
             }
 
             // Create micro-conditioning vector
@@ -741,7 +739,12 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         // primary prompt when both are required.
         Tensor<T> promptEmbedding;
         Tensor<T>? negativeEmbedding = null;
-        if (useCFG)
+        if (useCFG && negativePrompt is null && ForceZerosForEmptyPrompt)
+        {
+            promptEmbedding = await EncodeTextDualAsync(prompt, cancellationToken).ConfigureAwait(false);
+            negativeEmbedding = EncodeNegative(null, promptEmbedding);
+        }
+        else if (useCFG)
         {
             // Two independent encode jobs (positive + negative prompts) — overlap
             // them. Each one internally runs both CLIP encoders concurrently when
@@ -868,9 +871,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         if (useCFG)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            negativeEmbedding = !string.IsNullOrEmpty(negativePrompt)
-                ? EncodeTextDual(negativePrompt ?? string.Empty)
-                : GetUnconditionalEmbeddingDual();
+            negativeEmbedding = EncodeNegative(negativePrompt, promptEmbedding);
         }
 
         var microCond = CreateMicroCondition(
@@ -1028,6 +1029,29 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
+    /// Whether guidance without a negative prompt reads zeros for the text states and the pooled text, as diffusers does
+    /// under <c>force_zeros_for_empty_prompt</c>. The model_index.json of stabilityai/stable-diffusion-xl-base-1.0 sets it.
+    /// An empty negative prompt is still encoded.
+    /// </summary>
+    internal bool ForceZerosForEmptyPrompt { get; set; } = true;
+
+    /// <summary>The states guidance steers away from; <paramref name="promptEmbedding"/> gives the zeros their shape.</summary>
+    internal Tensor<T> EncodeNegative(string? negativePrompt, Tensor<T> promptEmbedding)
+    {
+        if (negativePrompt is null && ForceZerosForEmptyPrompt)
+        {
+            var zeros = new Tensor<T>(promptEmbedding._shape);
+            _zeroPooled.Add(zeros, zeros);
+            return zeros;
+        }
+        return string.IsNullOrEmpty(negativePrompt) ? GetUnconditionalEmbeddingDual() : EncodeTextDual(negativePrompt ?? string.Empty);
+    }
+
+    // The zero results of EncodeNegative. Their pooled text is zero too; pooling zero states would add the projection's
+    // bias for an encoder that has one.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, Tensor<T>> _zeroPooled = new();
+
+    /// <summary>
     /// Gets unconditional embedding for CFG with dual encoders.
     /// </summary>
     private Tensor<T> GetUnconditionalEmbeddingDual()
@@ -1123,6 +1147,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int width = shape[shape.Length - 1];
         int batch = shape.Length >= 2 ? shape[0] : 1;
         int tokens = textEmbedding.Length / (batch * width);
+        if (_zeroPooled.TryGetValue(textEmbedding, out _)) return new Tensor<T>(new[] { batch, _pooledTextDim });
         if (width < _pooledSequenceDim)
             throw new ArgumentException(
                 $"The text embedding is {width} wide but the SDXL add-embedding expects {_pooledSequenceDim}.",
@@ -1390,6 +1415,8 @@ public class SDXLRefiner<T>
         if (_conditioner != null)
         {
             (promptEmbedding, promptEncoded) = SdxlTextEncoding<T>.Encode(_conditioner, prompt);
+            // The refiner's model_index.json (stabilityai/stable-diffusion-xl-refiner-1.0) sets force_zeros_for_empty_prompt
+            // to false: without a negative prompt it encodes the empty one.
             (negativeEmbedding, negativeEncoded) = string.IsNullOrEmpty(negativePrompt)
                 ? SdxlTextEncoding<T>.Unconditional(_conditioner)
                 : SdxlTextEncoding<T>.Encode(_conditioner, negativePrompt ?? string.Empty);
