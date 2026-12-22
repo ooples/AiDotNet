@@ -97,7 +97,6 @@ public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.I
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
     /// accurate and slower.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the Swin-T to Swin-L and R50/R101 presets; the generated fixture builds the same network at test width through the internal ArchitectureOverride, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public Mask2FormerModelSize ModelSize { get; set; }
 
     /// <summary>

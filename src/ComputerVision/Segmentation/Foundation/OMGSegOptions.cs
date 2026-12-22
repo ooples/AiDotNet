@@ -49,7 +49,6 @@ public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfi
     /// <para><b>For Beginners:</b> Which size of backbone to use. A larger one is more
     /// accurate and slower.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the ConvNeXt-B and ConvNeXt-L presets and their CLIP text widths; the generated fixture builds the same network at test width through the internal ArchitectureOverride and TextDimOverride, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public OMGSegModelSize ModelSize { get; set; }
 
     /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>

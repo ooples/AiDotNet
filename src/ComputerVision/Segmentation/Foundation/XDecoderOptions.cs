@@ -55,7 +55,6 @@ public class XDecoderOptions : PanopticSegmentationOptions, AiDotNet.Models.ICon
     /// <summary>
     /// Gets or sets the backbone size variant. Default: <see cref="XDecoderModelSize.Tiny"/>.
     /// </summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the Swin-T, Swin-B and Swin-L presets; the generated fixture builds the same network at test width through the internal ArchitectureOverride, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public XDecoderModelSize ModelSize { get; set; }
 
     /// <summary>

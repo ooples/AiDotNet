@@ -91,7 +91,6 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
     /// <para><b>For Beginners:</b> Which size of the underlying vision transformer to use. A
     /// larger one is more accurate and slower.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("ModelSize selects the DINOv2 ViT-S, ViT-B and ViT-L presets; the generated fixture builds the same network at test width through the internal EmbedDim, Depth, Heads and QueryBlocks overrides, which replace every field the preset sets, because the presets do not fit the test budget.")]
     public EoMTModelSize ModelSize { get; set; }
 
     /// <summary>
