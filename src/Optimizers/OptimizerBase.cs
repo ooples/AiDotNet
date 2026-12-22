@@ -2427,7 +2427,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         var commitDeclared = AiDotNet.Models.ModelStateEnvelope.Stage(
-            DeclaredState, data, out var inner, out bool declaredFallible);
+            DeclaredState, data, out var inner, out bool declaredFallible, out bool declaredComplete);
 
         using MemoryStream ms = new(inner);
         using BinaryReader reader = new(ms);
@@ -2465,6 +2465,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             ValidateRestoredOptions(options);
         }
 
+        // A checkpoint written before some state was saved does not carry it. That state starts over instead of keeping
+        // what this instance held, which would mix two trainings.
+        Action commitState = declaredComplete ? commitDeclared : () =>
+        {
+            Reset();
+            commitDeclared();
+        };
+
         // A subclass that overrides DeserializeAdditionalData reads AND applies in one step, in stream order, after the
         // options. Its restore keeps that sequential order and is always protected by the rollback snapshot.
         if (OverridesDeserializeAdditionalData())
@@ -2473,7 +2481,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             long bodyStart = ms.Position;
             return new StagedRestore(options, () =>
             {
-                commitDeclared();
+                commitState();
                 AdoptRestoredOptions(options);
                 using var replay = new MemoryStream(body);
                 replay.Position = bodyStart;
@@ -2486,7 +2494,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var commitExtension = StageExtensionData(reader, out bool extensionFallible);
         return new StagedRestore(options, () =>
         {
-            commitDeclared();
+            commitState();
             AdoptRestoredOptions(options);
             commitExtension();
         }, declaredFallible || extensionFallible);

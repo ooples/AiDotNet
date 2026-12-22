@@ -4951,7 +4951,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         hasFallibleCommit = false;
         if (reader.BaseStream.Position >= reader.BaseStream.Length)
         {
-            return () => { };
+            // Written before the tape state was saved: it starts over rather than keeping what this instance held.
+            return () => CommitExtensionPayload(new ParsedExtensionPayload { Counters = (0, 0) });
         }
 
         // Transactional: the whole extension payload is parsed and validated into locals first, and live state is
