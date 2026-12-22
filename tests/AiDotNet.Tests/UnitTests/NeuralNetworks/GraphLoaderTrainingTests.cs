@@ -393,7 +393,7 @@ public class GraphLoaderTrainingTests
     {
         var loader = new InMemoryGraphDataLoader<double>(Graph(20, 1));
         await Assert.ThrowsAsync<NotSupportedException>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-            .ConfigureModel(new GraphNeuralNetwork<double>())
+            .ConfigureModel(new FeedForwardNeuralNetwork<double>(Architecture()))
             .ConfigureDataLoader(loader)
             .BuildAsync());
 

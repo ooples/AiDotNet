@@ -144,7 +144,7 @@ public class GraphTrainingIssue3091Tests
     public void GCN_FirstLayerL2_RegularizesOnlyTheFirstWeightTensor()
     {
         const double strength = 5e-4;
-        var gcn = new GraphNeuralNetwork<double>(Arch(), graphConvolutionalActivation: (AiDotNet.Interfaces.IActivationFunction<double>?)null, options: new GraphNeuralNetworkOptions
+        var gcn = new GraphNeuralNetwork<double>(Arch(), options: new GraphNeuralNetworkOptions
         {
             DropoutRate = 0.0, NodeFeatureSize = 5, NumClasses = 3, L2Regularization = strength,
         });

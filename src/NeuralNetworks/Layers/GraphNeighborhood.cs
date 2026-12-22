@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -25,6 +26,25 @@ internal static class GraphNeighborhood<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private static AiDotNet.Tensors.Engines.IEngine Engine => AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+
+    /// <summary>Equal for layers that need the same graph of a training step.</summary>
+    internal static object PreparationKey(IGraphConvolutionLayer<T> layer) => layer switch
+    {
+        IGraphPreparingLayer<T> preparing => preparing.PreparationKey,
+        IDirectedGraphLayer directed => directed.AggregationDirection,
+        _ => GraphAggregationDirection.EdgeTargets,
+    };
+
+    /// <summary>The graph a layer aggregates over.</summary>
+    /// <param name="layer">The graph layer.</param>
+    /// <param name="graph">The graph as the caller gave it.</param>
+    /// <param name="isDirected">Whether its rows already list the nodes each node collects from.</param>
+    internal static Tensor<T> Prepare(IGraphConvolutionLayer<T> layer, Tensor<T> graph, bool isDirected) => layer switch
+    {
+        IGraphPreparingLayer<T> preparing => preparing.PrepareGraph(graph, isDirected),
+        IDirectedGraphLayer directed when !isDirected => Directed(graph, directed.AggregationDirection),
+        _ => graph,
+    };
 
     /// <summary>The graph whose row i lists the nodes that node i collects from.</summary>
     /// <param name="adjacency">[nodes, nodes] or [batch, nodes, nodes], with entry [i, j] for an edge from i to j.</param>

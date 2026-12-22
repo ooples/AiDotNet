@@ -30379,3 +30379,46 @@ AiDotNet.Models.Options.GraphEncoderOptions.AggregationDirection.get -> AiDotNet
 AiDotNet.Models.Options.GraphEncoderOptions.AggregationDirection.set -> void
 AiDotNet.Models.Options.GraphEncoderOptions.LayerAggregationDirections.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.GraphAggregationDirection>?
 AiDotNet.Models.Options.GraphEncoderOptions.LayerAggregationDirections.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.AuxiliaryLossWeight.get -> T
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.AuxiliaryLossWeight.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.ComputeAuxiliaryLoss() -> T
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.GetAuxiliaryLossDiagnostics() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.GetDiagnostics() -> System.Collections.Generic.Dictionary<string!, string!>!
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.GraphNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IActivationFunction<T>? graphConvolutionalActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? activationLayerActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? finalDenseLayerActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? finalActivationLayerActivation = null, AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.GraphNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? graphConvolutionalVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? activationLayerVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? finalDenseLayerVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? finalActivationLayerVectorActivation = null, AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.UseAuxiliaryLoss.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.UseAuxiliaryLoss.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AuxiliaryLossWeight.get -> double
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AuxiliaryLossWeight.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.UseAuxiliaryLoss.get -> bool
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.UseAuxiliaryLoss.set -> void
+AiDotNet.Enums.GraphNormalization
+AiDotNet.Enums.GraphNormalization.None = 0 -> AiDotNet.Enums.GraphNormalization
+AiDotNet.Enums.GraphNormalization.Symmetric = 1 -> AiDotNet.Enums.GraphNormalization
+AiDotNet.Enums.GraphNormalization.Row = 2 -> AiDotNet.Enums.GraphNormalization
+AiDotNet.Enums.GraphNormalization.Custom = 3 -> AiDotNet.Enums.GraphNormalization
+AiDotNet.Interfaces.IGraphNormalization<T>
+AiDotNet.Interfaces.IGraphNormalization<T>.Normalize(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacency) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.GraphNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions? options = null, AiDotNet.Interfaces.IActivationFunction<T>? hiddenActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? outputActivation = null, AiDotNet.Interfaces.IGraphNormalization<T>? normalization = null) -> void
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.CustomNormalization.get -> AiDotNet.Interfaces.IGraphNormalization<T>?
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.CustomNormalization.set -> void
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.SetCustomActivations(AiDotNet.Interfaces.IActivationFunction<T>? hiddenActivation, AiDotNet.Interfaces.IActivationFunction<T>? outputActivation) -> void
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.SetEdges(AiDotNet.Tensors.LinearAlgebra.Tensor<int>! sourceIndices, AiDotNet.Tensors.LinearAlgebra.Tensor<int>! targetIndices, int numNodes) -> void
+AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200) -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AddSelfLoops.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AddSelfLoops.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AdjacencyNormalization.get -> AiDotNet.Enums.GraphNormalization
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AdjacencyNormalization.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.DiagonalEnhancement.get -> double
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.DiagonalEnhancement.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.HiddenActivation.get -> AiDotNet.Enums.ActivationFunction
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.HiddenActivation.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.OutputActivation.get -> AiDotNet.Enums.ActivationFunction
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.OutputActivation.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.MaxGradNorm.get -> double
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.MaxGradNorm.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AggregationDirection.get -> AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.AggregationDirection.set -> void
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.GraphAggregationDirection>?
+AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions.LayerAggregationDirections.set -> void
+override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
