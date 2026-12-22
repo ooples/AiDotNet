@@ -116,6 +116,12 @@ internal static class GraphModelGraph<T>
         return rows;
     }
 
+    /// <summary>The loss as training computes it, without recording a step.</summary>
+    internal static T LossOf(ILossFunction<T> loss, Tensor<T> predictions, Tensor<T> labels)
+        => loss is AiDotNet.LossFunctions.LossFunctionBase<T> tapeLoss
+            ? tapeLoss.ComputeTapeLoss(predictions, labels).ToVector()[0]
+            : loss.CalculateLoss(predictions.ToVector(), labels.ToVector());
+
     // [selected, nodes] with a single 1 per row: multiplying by it picks the rows with a recorded operation.
     private static Tensor<T> RowSelection(int[] rows, int nodeCount)
     {

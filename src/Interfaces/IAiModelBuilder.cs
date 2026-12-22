@@ -1811,6 +1811,25 @@ public interface IAiModelBuilder<T, TInput, TOutput>
         StreamingTrainingOptions<T, TInput, TOutput>? trainingOptions = null);
 
     /// <summary>
+    /// Configures a graph data loader and, optionally, how the model trains on its graphs.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A single graph trains on the nodes of its <c>TrainMask</c>. <c>ValMask</c> chooses the best epoch and drives early
+    /// stopping, and <c>TestMask</c> gives the test score. Without any mask the nodes are split 70/15/15 at random; setting
+    /// only some of the masks is an error. The connections and features of all nodes are visible in training, the labels
+    /// outside <c>TrainMask</c> are not. Several graphs are split 70/15/15 graph by graph and trained in batches.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this for data made of connected things, such as papers that cite each other. The
+    /// result predicts on the training graph; use <c>PredictOnGraph</c> for another one.</para>
+    /// </remarks>
+    /// <param name="dataLoader">The loader that provides the graphs.</param>
+    /// <param name="trainingOptions">How to train on them; null trains on whole graphs.</param>
+    /// <returns>The builder instance for method chaining.</returns>
+    IAiModelBuilder<T, TInput, TOutput> ConfigureDataLoader(IGraphDataLoader<T> dataLoader,
+        GraphTrainingOptions? trainingOptions = null);
+
+    /// <summary>
     /// Configures Program Synthesis to prefer calling <c>AiDotNet.Serving</c> for sandboxed execution and evaluation.
     /// </summary>
     /// <remarks>

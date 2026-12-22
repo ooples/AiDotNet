@@ -1211,8 +1211,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _dataPipeline.ConfigureDataLoader(dataLoader);
         _dataLoader = _dataPipeline.DataLoader;
-        // Streaming training options belong to the streaming loader they came with.
+        // Streaming and graph training options belong to the loader they came with.
         _streamingTrainingOptions = null;
+        _graphTrainingOptions = null;
         return this;
     }
 
@@ -1588,6 +1589,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return result;
         }
 
+        // GRAPH PATH - the nodes of a graph are not independent rows, so none of the row-based paths can train on them.
+        if (_dataLoader is IGraphDataLoader<T> graphLoader)
+        {
+            try
+            {
+                result = await BuildGraphLoaderAsync(graphLoader, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseModelOptimizer();
+            }
+
+            await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
+            return result;
+        }
+
         // DATA LOADER PATH - check if data loader is configured and provides input/output data
         if (_dataLoader is IInputOutputDataLoader<T, TInput, TOutput> inputOutputLoader)
         {
@@ -1606,7 +1623,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Delegate to the internal supervised training method
             try
             {
-                result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                result = NodesOfTheModelsGraph(features, labels) is { } graph
+                    ? BuildGraphInternal([graph], cancellationToken)
+                    : await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
             }
             finally
             {

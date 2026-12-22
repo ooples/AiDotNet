@@ -30319,3 +30319,23 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.Restore
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IGraphDataLoader<T>! dataLoader, AiDotNet.Models.Options.GraphTrainingOptions? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureDataLoader(AiDotNet.Interfaces.IGraphDataLoader<T>! dataLoader, AiDotNet.Models.Options.GraphTrainingOptions? trainingOptions = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>
+AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.InMemoryGraphDataLoader(AiDotNet.Data.Structures.GraphData<T>! graph) -> void
+AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.InMemoryGraphDataLoader(System.Collections.Generic.IReadOnlyList<AiDotNet.Data.Structures.GraphData<T>!>! graphs) -> void
+override AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.LoadDataCoreAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+override AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.Name.get -> string!
+override AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.NumClasses.get -> int
+override AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.UnloadDataCore() -> void
+AiDotNet.Models.Options.GraphTrainingOptions
+AiDotNet.Models.Options.GraphTrainingOptions.GraphTrainingOptions() -> void
+AiDotNet.Models.Options.GraphTrainingOptions.GraphTrainingOptions(AiDotNet.Models.Options.GraphTrainingOptions! other) -> void
+AiDotNet.Models.Options.GraphTrainingOptions.NeighborSampleSizes.get -> int[]?
+AiDotNet.Models.Options.GraphTrainingOptions.NeighborSampleSizes.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.NodeBatchSize.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.NodeBatchSize.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.get -> bool?
+AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.Validate() -> void
+AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.ForwardOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
