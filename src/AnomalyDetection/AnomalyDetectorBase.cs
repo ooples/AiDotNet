@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Helpers;
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -202,6 +203,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     // True when the caller asked for the method's own cut-off instead of a share of the training rows.
     private readonly bool _useOwnThreshold;
 
+    [TrainingRows]
     private Vector<T>? _trainingScores;
 
     /// <summary>
@@ -274,14 +276,23 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// </para>
     /// <para><b>For Beginners:</b> Use this, not a second pass over the same data, to rank the rows you fitted on.</para>
     /// </remarks>
-    public Vector<T>? TrainingScores => _trainingScores?.Clone();
+    /// <exception cref="InvalidOperationException">The detector was loaded from a file that leaves the scores out.</exception>
+    public Vector<T>? TrainingScores => RecordedTrainingScores()?.Clone();
 
     /// <summary>
     /// Gets the label of every training row, -1 for an anomaly and 1 for a normal row, or null before fitting
     /// (PyOD's <c>labels_</c>, scikit-learn's <c>fit_predict</c>).
     /// </summary>
+    /// <exception cref="InvalidOperationException">The detector was loaded from a file that leaves the scores out.</exception>
     public Vector<T>? TrainingLabels
-        => _trainingScores is null ? null : AnomalyTensorOps.LabelsFromThreshold(_trainingScores, _threshold);
+        => RecordedTrainingScores() is { } scores ? AnomalyTensorOps.LabelsFromThreshold(scores, _threshold) : null;
+
+    private Vector<T>? RecordedTrainingScores()
+        => _trainingScores is null && _isFitted
+            ? throw new InvalidOperationException(
+                "TrainingScores holds one score per training row, which saved files leave out. Fit the model again, or save " +
+                "a result with ModelSaveOptions.IncludeTrainingData. The threshold is in the file.")
+            : _trainingScores;
 
     // Whether the method defines a cut-off itself. Read by the constructor, so overrides return a constant.
     private protected virtual bool HasOwnThreshold => false;

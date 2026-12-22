@@ -40,6 +40,10 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// Reference: Schölkopf, B., Smola, A., Müller, K.R. (1998). "Nonlinear Component Analysis
 /// as a Kernel Eigenvalue Problem." Neural Computation.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Kernel)]

@@ -38,6 +38,10 @@ namespace AiDotNet.AnomalyDetection.Probabilistic;
 /// Reference: Li, Z., et al. (2022). "ECOD: Unsupervised Outlier Detection Using
 /// Empirical Cumulative Distribution Functions." IEEE TKDE.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training values:</b> every column is stored, sorted on its own, because a new value is ranked
+/// among them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Statistical)]

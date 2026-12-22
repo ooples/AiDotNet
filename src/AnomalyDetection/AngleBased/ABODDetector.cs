@@ -39,6 +39,10 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// <para>
 /// Reference: Kriegel, H., et al. (2008). "Angle-Based Outlier Detection in High-dimensional Data." KDD.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Statistical)]

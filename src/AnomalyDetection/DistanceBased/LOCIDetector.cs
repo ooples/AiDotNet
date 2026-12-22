@@ -47,6 +47,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// PyOD's LOCI scores differ; set <c>allRadii: false</c> and a contamination of 0.1 to get them. The query rows also
 /// differ: PyOD scores a new batch only against itself, this detector always against the training rows.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.InstanceBased)]
@@ -115,6 +119,8 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     /// takes the ratio at the first radius that exceeds <paramref name="deviations"/>, or else at the last radius, counts
     /// points strictly within alpha * r, and evaluates a radius when the mean count, not the neighbourhood, reaches
     /// <paramref name="minNeighbors"/>. Where all counts are equal PyOD's ratio is 0 / 0; it is 0 here.
+    /// This changes the scores only. PyOD also labels a fixed share of the rows, so set <paramref name="contamination"/> to
+    /// 0.1, its default, to get its labels as well.
     /// </param>
     public LOCIDetector(double alpha = 0.5, int minNeighbors = 20, double? contamination = null, int randomSeed = 42,
         double deviations = 3, bool allRadii = true)
@@ -175,25 +181,16 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
     {
         EnsureFitted();
         ValidateInput(X);
-        if (_trainingData is not { } trainingData || TrainingScores is not { } trainingScores)
+        if (_trainingData is not { } trainingData)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
         var rows = RowDistances.Create(trainingData);
         var query = rows.Prepare(X);
-        var same = new int[X.Rows];
-        for (int q = 0; q < same.Length; q++)
-        {
-            same[q] = rows.FirstEqual(query, q);
-        }
-
-        // Training rows need no distances at all, so scoring them again is cheap
-        var sorted = Array.Exists(same, s => s < 0) ? SortedDistances(rows) : Array.Empty<double[]>();
+        var sorted = SortedDistances(rows);
         var scores = new double[X.Rows];
-        ForEachRow(rows, query, (q, distances) => scores[q] = same[q] >= 0
-            ? NumOps.ToDouble(trainingScores[same[q]])
-            : Score(distances, sorted, true));
+        ForEachRow(rows, query, (q, distances) => scores[q] = Score(distances, sorted, rows.FirstEqual(query, q) < 0));
         return RowDistances.ToVector<T>(scores);
     }
 

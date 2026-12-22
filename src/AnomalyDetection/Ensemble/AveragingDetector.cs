@@ -34,6 +34,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// - Default detectors: LOF, IsolationForest, KNN
 /// - Contamination: 0.1 (10%)
 /// </para>
+/// <para>
+/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Ensemble)]

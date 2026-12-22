@@ -38,6 +38,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// Reference: Breunig, M. M., Kriegel, H. P., Ng, R. T., and Sander, J. (2000).
 /// "LOF: Identifying Density-Based Local Outliers." ACM SIGMOD Record.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.InstanceBased)]

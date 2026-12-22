@@ -24,6 +24,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// Reference: Tang, J., et al. (2002). "Enhancing Effectiveness of Outlier Detections for Low Density Patterns." PAKDD.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Statistical)]

@@ -37,6 +37,10 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// Reference: Zhao, Y., et al. (2021). "SUOD: Accelerating Large-Scale Unsupervised
 /// Heterogeneous Outlier Detection." MLSys.
 /// </para>
+/// <para>
+/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Ensemble)]

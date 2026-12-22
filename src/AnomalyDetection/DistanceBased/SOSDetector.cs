@@ -41,6 +41,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// The affinity uses the squared distance, as in the paper. The authors' package and PyOD use the distance itself; set
 /// squaredDistances to false for that.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Statistical)]
@@ -165,16 +169,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         });
 
         // The score of row j: the probability that no other row binds to it (Janssens et al. 2012)
-        var scores = rows.Score(rows.Fitted, (j, distances) =>
-        {
-            double unbound = 1.0;
-            for (int i = 0; i < n; i++)
-            {
-                if (i != j) unbound *= 1.0 - Affinity(distances[i], precisions[i], nearest[i]) / sums[i];
-            }
-
-            return Math.Max(0.0, unbound);
-        });
+        var scores = rows.Score(rows.Fitted, (j, distances) => Unbound(distances, precisions, nearest, sums, j));
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
@@ -186,6 +181,17 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
     }
 
     private double Dissimilarity(double distance) => _squaredDistances ? distance * distance : distance;
+
+    private double Unbound(double[] distances, double[] precisions, double[] nearest, double[] sums, int row)
+    {
+        double unbound = 1.0;
+        for (int i = 0; i < sums.Length; i++)
+        {
+            if (i != row) unbound *= 1.0 - Affinity(distances[i], precisions[i], nearest[i]) / sums[i];
+        }
+
+        return Math.Max(0.0, unbound);
+    }
 
     private double Affinity(double distance, double precision, double nearest)
         => Math.Exp(-precision * (Dissimilarity(distance) - nearest));
@@ -251,7 +257,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         if (_trainingData is not { } trainingData || _precisions is not { } precisions || _nearest is not { } nearest
-            || _affinitySums is not { } sums || TrainingScores is not { } trainingScores)
+            || _affinitySums is not { } sums)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
@@ -263,7 +269,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
             int same = rows.FirstEqual(query, q);
             if (same >= 0)
             {
-                return NumOps.ToDouble(trainingScores[same]);
+                return Unbound(distances, precisions, nearest, sums, same);
             }
 
             // b_iq = a_iq / (sum_i + a_iq), so 1 - b_iq = sum_i / (sum_i + a_iq)

@@ -37,6 +37,10 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// <para>
 /// Reference: Jin, W., et al. (2006). "Mining Top-n Local Outliers in Large Databases." KDD.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training rows:</b> new rows are compared with them, so the detector cannot score without
+/// them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.InstanceBased)]

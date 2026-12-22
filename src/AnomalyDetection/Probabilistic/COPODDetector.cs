@@ -36,6 +36,10 @@ namespace AiDotNet.AnomalyDetection.Probabilistic;
 /// <para>
 /// Reference: Li, Z., et al. (2020). "COPOD: Copula-Based Outlier Detection." ICDM.
 /// </para>
+/// <para>
+/// <b>Saved files contain the training values:</b> every column is stored, sorted on its own, because a new value is ranked
+/// among them. Do not share a saved detector when its training data is private.
+/// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Statistical)]
