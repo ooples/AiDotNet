@@ -674,6 +674,9 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
         return 1.0 - t;
     }
 
+    /// <inheritdoc />
+    bool IContinuousModelTimesteps.HasContinuousModelTimesteps => InvertSigmas;
+
     private void ThrowIfInvertedWithoutVelocity()
     {
         if (InvertSigmas && Config.PredictionType != DiffusionPredictionType.VPrediction)
