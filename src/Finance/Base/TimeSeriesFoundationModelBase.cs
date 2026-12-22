@@ -132,8 +132,6 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     /// </remarks>
     public virtual TimeSeriesFoundationModelTask CurrentTask { get; } = TimeSeriesFoundationModelTask.Forecasting;
 
-    /// <inheritdoc/>
-    public abstract FoundationModelSize ModelSize { get; }
 
     /// <inheritdoc/>
     public abstract int MaxContextLength { get; }

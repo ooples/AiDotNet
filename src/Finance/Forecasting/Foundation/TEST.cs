@@ -116,8 +116,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
-    /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
     public override int MaxPredictionHorizon => _forecastHorizon;
@@ -251,7 +249,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
                 { "NumLayers", _numLayers },
                 { "NumPrototypes", _numPrototypes },
                 { "AlignmentWeight", _alignmentWeight },
-                { "ModelSize", ModelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

@@ -90,7 +90,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private int _ssmRank;
     private bool _useDiscretization;
-    private FoundationModelSize _modelSize;
 
     // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
     // FlowState normalizes each input series before the SSM; without restoring
@@ -118,8 +117,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -196,7 +193,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         _dropout = options.DropoutRate;
         _ssmRank = options.SSMRank;
         _useDiscretization = options.UseDiscretization;
-        _modelSize = options.ModelSize;
     }
 
     #endregion
@@ -267,7 +263,6 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
                 { "StateDimension", _stateDimension },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
-                { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

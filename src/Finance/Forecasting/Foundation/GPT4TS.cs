@@ -78,7 +78,6 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     private int _numLayers;
     private int _numHeads;
     private double _dropout;
-    private FoundationModelSize _modelSize;
     private TimeSeriesFoundationModelTask _task;
     private bool _freezeBackbone;
 
@@ -100,8 +99,6 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -175,7 +172,6 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
-        _modelSize = options.ModelSize;
         _task = options.Task;
         _freezeBackbone = options.FreezeBackbone;
     }
@@ -259,7 +255,6 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
                 { "NumHeads", _numHeads },
                 { "Task", _task.ToString() },
                 { "FreezeBackbone", _freezeBackbone },
-                { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

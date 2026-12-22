@@ -41,7 +41,6 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        ModelSize = other.ModelSize;
         BridgeDimension = other.BridgeDimension;
         UseStationarityGating = other.UseStationarityGating;
         LearningRate = other.LearningRate;
@@ -61,8 +60,6 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     public int NumHeads { get; set; } = 8;
     /// <summary>Width of the feed-forward layer inside each transformer block.</summary>
     public int IntermediateSize { get; set; } = 2048;
-    /// <summary>Preset size of the foundation model.</summary>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
     /// <summary>
     /// Gets or sets the dimension of the non-stationarity bridge module.

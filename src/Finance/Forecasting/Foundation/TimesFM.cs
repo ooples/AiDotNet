@@ -233,8 +233,6 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
 
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => FoundationModelSize.Base;
 
     /// <inheritdoc/>
     public override int MaxContextLength => _options.MaxContextLength;

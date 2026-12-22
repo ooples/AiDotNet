@@ -30353,3 +30353,55 @@ AiDotNet.Models.Options.TinyTimeMixersOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.TinyTimeMixersOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.UniTSOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.UniTSOptions<T>.NumFeatures.set -> void
+*REMOVED*AiDotNet.Finance.Interfaces.ITimeSeriesFoundationModel<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*abstract AiDotNet.Finance.Base.TimeSeriesFoundationModelBase<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Kairos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.Kairos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.MOIRAI<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.MOIRAI<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TOTO<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.TOTO<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.VisionTS<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.VisionTS<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.YingLong<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.YingLong<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.FlowState<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimeBridge<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TEST<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.CCDM<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.MGTSD<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.SimMTM<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TFC<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TSDiff<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimeDiff<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimeGrad<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimeMAE<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*AiDotNet.Models.Options.FlowStateOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*AiDotNet.Models.Options.FlowStateOptions<T>.ModelSize.set -> void
+*REMOVED*AiDotNet.Models.Options.GPT4TSOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*AiDotNet.Models.Options.GPT4TSOptions<T>.ModelSize.set -> void
+*REMOVED*AiDotNet.Models.Options.TimeBridgeOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
+*REMOVED*AiDotNet.Models.Options.TimeBridgeOptions<T>.ModelSize.set -> void
