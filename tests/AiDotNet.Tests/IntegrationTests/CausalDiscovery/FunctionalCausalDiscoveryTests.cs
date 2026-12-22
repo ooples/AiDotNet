@@ -26,6 +26,24 @@ public class FunctionalCausalDiscoveryTests
         return new Matrix<double>(data);
     }
 
+    /// <summary>
+    /// The chain X0 -> X1 -> X2 with uniform noise. ICA-LiNGAM separates one noise source per variable, so it cannot
+    /// work on columns that are exact linear functions of each other.
+    /// </summary>
+    private static Matrix<double> CreateNoisyChain()
+    {
+        var random = new System.Random(3);
+        var data = new double[200, 3];
+        for (int i = 0; i < 200; i++)
+        {
+            data[i, 0] = random.NextDouble();
+            data[i, 1] = 2.0 * data[i, 0] + random.NextDouble();
+            data[i, 2] = 1.5 * data[i, 1] + random.NextDouble();
+        }
+
+        return new Matrix<double>(data);
+    }
+
     private static readonly string[] FeatureNames = ["X0", "X1", "X2"];
 
     [Fact(Timeout = 120000)]
@@ -68,7 +86,7 @@ public class FunctionalCausalDiscoveryTests
     public async Task ICALiNGAM_FindsCausalStructure()
     {
         var algo = new ICALiNGAMAlgorithm<double>();
-        var graph = algo.DiscoverStructure(CreateSyntheticData(), FeatureNames);
+        var graph = algo.DiscoverStructure(CreateNoisyChain(), FeatureNames);
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }

@@ -144,7 +144,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? SparsityPenalty { get; set; }
 
     /// <summary>
-    /// Edge weight threshold for pruning. Default: null (0.3).
+    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DirectLiNGAM, ICA-LiNGAM and VAR-LiNGAM).
     /// </summary>
     /// <remarks>
     /// <para>After optimization, edges with absolute weight below this threshold are removed.
@@ -164,7 +164,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MaxConditioningSetSize { get; set; }
 
     /// <summary>
-    /// Maximum number of outer iterations for optimization-based methods. Default: null (100).
+    /// Maximum number of outer iterations for optimization-based methods. Default: null (100; 1000 for ICA-LiNGAM).
     /// </summary>
     public int? MaxIterations { get; set; }
 
@@ -262,7 +262,8 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI, 3 for the others).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI and VAR-LiNGAM, 3 for the
+    /// others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods

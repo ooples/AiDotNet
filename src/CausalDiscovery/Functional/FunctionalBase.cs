@@ -1,6 +1,7 @@
 using AiDotNet.Helpers;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.Functional;
 
@@ -265,106 +266,52 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
     }
 
     /// <summary>
-    /// Smallest standard deviation, relative to the column's largest absolute value, at which a column
-    /// still counts as varying (below it the column is constant up to rounding).
-    /// </summary>
-    private const double RelativeConstantColumnTolerance = 1e-12;
-
-    /// <summary>
-    /// Coefficients of each target on its causal predecessors, estimated as DirectLiNGAM does
-    /// (Shimizu et al. 2011; the lingam / causal-learn <c>predict_adaptive_lasso</c>): the target is
-    /// regressed on ALL its predecessors jointly, the support is selected by an adaptive lasso
-    /// (weights |OLS coefficient|, penalty chosen by BIC along the lasso path), and the selected
-    /// predecessors are refitted by OLS. Every fit is done on standardized columns.
+    /// The direct effects of each column's possible causes on it, as DirectLiNGAM estimates them
+    /// (<see cref="LingamSolver.DirectEffects"/>).
     /// </summary>
     /// <param name="data">The [n x d] data.</param>
-    /// <param name="predecessors">For each target column, the columns it may be regressed on
-    /// (empty for a root).</param>
+    /// <param name="predecessors">For each target column, the columns it may be regressed on (empty for a root).</param>
     /// <returns>
-    /// <c>Raw</c>: [d x d] B with B[p, j] the direct effect of p on j in the units of
-    /// <paramref name="data"/> (0 off the selected support). <c>Standardized</c>: the same effects
-    /// between standardized variables, B[p, j] · sd(p) / sd(j), which is what edge thresholds compare
-    /// so that the graph does not depend on the units of the input.
+    /// Matrices of the effect of the row variable on the column variable, in the units of <paramref name="data"/> and
+    /// between standardized variables. Edge thresholds compare the latter, so the graph does not depend on units.
     /// </returns>
-    /// <remarks>
-    /// A coefficient from a simple (one-predictor) regression is the TOTAL effect of p on j, so every
-    /// ancestor would become a parent; the joint regression gives direct effects, and the adaptive-lasso
-    /// step removes predecessors whose direct effect is zero. Each column is first divided by its
-    /// largest absolute value, so large finite inputs cannot overflow the Gram matrix, and a column is
-    /// treated as constant only when its standard deviation is negligible relative to its own scale.
-    /// </remarks>
-    private protected (Matrix<T> Raw, Matrix<T> Standardized) EstimateDirectEffects(Matrix<T> data,
+    private protected static (Matrix<T> Raw, Matrix<T> Standardized) EstimateDirectEffects(Matrix<T> data,
         IReadOnlyList<int>[] predecessors)
     {
-        int n = data.Rows;
         int d = data.Columns;
-        var values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var (raw, standardized) = LingamSolver.DirectEffects(
+            CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, d, predecessors);
+        return (BySource(raw), BySource(standardized));
 
-        // Per column: scale = max |x|, then z = x / scale, centered, with sd(z); u = centered z / sd(z).
-        var scale = new double[d];
-        var sdScaled = new double[d];
-        var varying = new bool[d];
-        var u = new double[n * d];
-        for (int j = 0; j < d; j++)
+        Matrix<T> BySource(double[] byTarget)
         {
-            double maxAbs = 0;
-            for (int i = 0; i < n; i++) maxAbs = Math.Max(maxAbs, Math.Abs(values[i * d + j]));
-            if (double.IsNaN(maxAbs) || double.IsInfinity(maxAbs))
-                throw new ArgumentException($"Column {j} contains a non-finite value.", nameof(data));
-            if (maxAbs == 0) continue;
-
-            double mean = 0;
-            for (int i = 0; i < n; i++) mean += values[i * d + j] / maxAbs;
-            mean /= n;
-            double sumSquares = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double centered = values[i * d + j] / maxAbs - mean;
-                sumSquares += centered * centered;
-            }
-            double sd = Math.Sqrt(sumSquares / n);
-            if (!(sd > RelativeConstantColumnTolerance)) continue;
-
-            scale[j] = maxAbs;
-            sdScaled[j] = sd;
-            varying[j] = true;
-            for (int i = 0; i < n; i++) u[i * d + j] = (values[i * d + j] / maxAbs - mean) / sd;
+            var values = new double[d * d];
+            for (int target = 0; target < d; target++)
+                for (int source = 0; source < d; source++) values[(source * d) + target] = byTarget[(target * d) + source];
+            return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { d, d }).ToMatrix();
         }
+    }
 
-        var correlation = new double[d, d];
-        for (int a = 0; a < d; a++)
-        {
-            if (!varying[a]) continue;
-            for (int b = a; b < d; b++)
-            {
-                if (!varying[b]) continue;
-                double sum = 0;
-                for (int i = 0; i < n; i++) sum += u[i * d + a] * u[i * d + b];
-                correlation[a, b] = sum / n;
-                correlation[b, a] = correlation[a, b];
-            }
-        }
+    /// <summary>
+    /// The graph of a causal order: the direct effects of the variables before each variable, without those whose
+    /// standardized size is below <paramref name="threshold"/>.
+    /// </summary>
+    private protected Matrix<T> GraphOfOrder(Matrix<T> data, IReadOnlyList<int> order, double threshold)
+    {
+        var predecessors = Enumerable.Range(0, data.Columns).Select(_ => (IReadOnlyList<int>)Array.Empty<int>()).ToArray();
+        for (int position = 0; position < order.Count; position++)
+            predecessors[order[position]] = order.Take(position).ToArray();
+        var (raw, standardized) = EstimateDirectEffects(data, predecessors);
+        return KeepStandardizedEffectsAbove(raw, standardized, threshold);
+    }
 
-        var raw = new double[d * d];
-        var standardized = new double[d * d];
-        for (int target = 0; target < d; target++)
-        {
-            if (!varying[target]) continue;
-            var predictors = predecessors[target].Where(p => p != target && varying[p]).ToArray();
-            if (predictors.Length == 0) continue;
-
-            var coefficients = AdaptiveLassoStandardized(correlation, n, target, predictors);
-            for (int k = 0; k < predictors.Length; k++)
-            {
-                int p = predictors[k];
-                standardized[p * d + target] = coefficients[k];
-                // sd(target) / sd(p) = (sdScaled[target] / sdScaled[p]) · (scale[target] / scale[p]).
-                raw[p * d + target] = coefficients[k] * (sdScaled[target] / sdScaled[p]) * (scale[target] / scale[p]);
-            }
-        }
-
-        return (new Tensor<T>(ConversionsHelper.FromDoubles<T>(raw), new[] { d, d }).ToMatrix(),
-            new Tensor<T>(ConversionsHelper.FromDoubles<T>(standardized), new[] { d, d }).ToMatrix());
+    /// <summary>The edge threshold of the options, or 0 (keep every edge) when it is not set.</summary>
+    private protected static double EdgeThresholdOf(CausalDiscoveryOptions? options)
+    {
+        double threshold = options?.EdgeThreshold ?? 0;
+        if (double.IsNaN(threshold) || double.IsInfinity(threshold) || threshold < 0)
+            throw new ArgumentException("EdgeThreshold must be a non-negative finite value.", nameof(options));
+        return threshold;
     }
 
     /// <summary>
@@ -378,113 +325,6 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
         var keep = Engine.TensorGreaterEqual(Engine.TensorAbs(standardizedTensor),
             Engine.TensorFullLike(standardizedTensor, NumOps.FromDouble(threshold)));
         return Engine.TensorWhere(keep, rawTensor, Engine.TensorZerosLike(rawTensor)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Adaptive lasso of <paramref name="target"/> on <paramref name="predictors"/> from the correlation
-    /// matrix of standardized columns: OLS gives weights w = |beta|, a coordinate-descent lasso path on
-    /// the weighted predictors is scored by BIC = RSS/sigma² + df·ln n with sigma² the OLS residual
-    /// variance RSS_OLS / (n - p - 1) (scikit-learn's LassoLarsIC), and the predictors selected by the
-    /// best BIC are refitted by OLS. Coefficients are between standardized variables.
-    /// </summary>
-    private static double[] AdaptiveLassoStandardized(double[,] R0, int n, int target, int[] predictors)
-    {
-        int p = predictors.Length;
-        var r = new double[p];
-        var R = new double[p, p];
-        for (int a = 0; a < p; a++)
-        {
-            r[a] = R0[predictors[a], target];
-            for (int b = 0; b < p; b++)
-                R[a, b] = R0[predictors[a], predictors[b]];
-        }
-
-        var ols = SolveRegularized(R, r);
-        double olsExplained = 0;
-        for (int a = 0; a < p; a++) olsExplained += ols[a] * r[a];
-        double olsRss = Math.Max(0, n * (1 - olsExplained));
-        double noiseVariance = Math.Max(olsRss / Math.Max(1, n - p - 1), 1e-12);
-
-        // Weighted problem: z_a = w_a x_a, Gram Gz = w_a w_b R_ab, cross-products cz = w_a r_a (all per n).
-        // The effective coefficient of x_a is w_a · b_a.
-        var w = new double[p];
-        for (int a = 0; a < p; a++) w[a] = Math.Abs(ols[a]);
-        var gz = new double[p, p];
-        var cz = new double[p];
-        double alphaMax = 0;
-        for (int a = 0; a < p; a++)
-        {
-            cz[a] = w[a] * r[a];
-            alphaMax = Math.Max(alphaMax, Math.Abs(cz[a]));
-            for (int b = 0; b < p; b++) gz[a, b] = w[a] * w[b] * R[a, b];
-        }
-
-        // Path: the empty model, 100 log-spaced penalties from alphaMax down to alphaMax * 1e-4, and the
-        // unpenalized end point b = sign(OLS) (so that w_a · b_a is the signed OLS coefficient).
-        var bestSupport = new bool[p];
-        double bestCriterion = n / noiseVariance; // empty model: RSS = n (standardized target), df = 0
-        var bvec = new double[p];
-        const int steps = 100;
-        for (int step = 0; step <= steps; step++)
-        {
-            bool unpenalized = step == steps;
-            double alpha = unpenalized ? 0 : alphaMax * Math.Pow(1e-4, step / (double)(steps - 1));
-            if (unpenalized)
-            {
-                for (int a = 0; a < p; a++) bvec[a] = Math.Sign(ols[a]);
-            }
-            else
-            {
-                for (int sweep = 0; sweep < 1000; sweep++)
-                {
-                    double maxChange = 0;
-                    for (int a = 0; a < p; a++)
-                    {
-                        if (gz[a, a] <= 1e-15) { bvec[a] = 0; continue; }
-                        double rho = cz[a];
-                        for (int b = 0; b < p; b++)
-                            if (b != a) rho -= gz[a, b] * bvec[b];
-                        double updated = Math.Sign(rho) * Math.Max(Math.Abs(rho) - alpha, 0) / gz[a, a];
-                        maxChange = Math.Max(maxChange, Math.Abs(updated - bvec[a]));
-                        bvec[a] = updated;
-                    }
-                    if (maxChange < 1e-10) break;
-                }
-            }
-
-            double fit = 0, quadratic = 0;
-            int df = 0;
-            for (int a = 0; a < p; a++)
-            {
-                fit += bvec[a] * cz[a];
-                for (int b = 0; b < p; b++) quadratic += bvec[a] * gz[a, b] * bvec[b];
-                if (bvec[a] * w[a] != 0) df++;
-            }
-            double rss = Math.Max(0, n * (1 - 2 * fit + quadratic));
-            double criterion = rss / noiseVariance + df * Math.Log(n);
-            if (criterion < bestCriterion - 1e-12)
-            {
-                bestCriterion = criterion;
-                for (int a = 0; a < p; a++) bestSupport[a] = bvec[a] * w[a] != 0;
-            }
-        }
-
-        // OLS refit on the selected predictors, in standardized coordinates.
-        var selected = Enumerable.Range(0, p).Where(a => bestSupport[a]).ToArray();
-        var coefficients = new double[p];
-        if (selected.Length == 0) return coefficients;
-
-        var S = new double[selected.Length, selected.Length];
-        var s = new double[selected.Length];
-        for (int a = 0; a < selected.Length; a++)
-        {
-            s[a] = r[selected[a]];
-            for (int b = 0; b < selected.Length; b++)
-                S[a, b] = R[selected[a], selected[b]];
-        }
-        var refit = SolveRegularized(S, s);
-        for (int a = 0; a < selected.Length; a++) coefficients[selected[a]] = refit[a];
-        return coefficients;
     }
 
     /// <summary>
