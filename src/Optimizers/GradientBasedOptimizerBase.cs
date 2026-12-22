@@ -4476,6 +4476,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <summary>Whether the options leave biases and normalization parameters out of weight decay.</summary>
     internal bool ExcludesBiasAndNormFromWeightDecay => GradientOptions.EffectiveExcludeBiasAndNormFromWeightDecay;
 
+    /// <summary>The layer-wise learning-rate decay in force; 1 when there is none.</summary>
+    internal double LayerwiseLearningRateDecay => GradientOptions.EffectiveLayerwiseLearningRateDecay;
+
     // The parameters of the step that is running which take no weight decay, or null.
     private HashSet<Tensor<T>>? _decayExemptParameters;
 
@@ -4488,14 +4491,28 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>
     /// Says which parameter each segment of a sharded step belongs to, so that per-parameter rates and decay exemptions
-    /// reach it; null once the step is over.
+    /// reach it, until the returned scope is disposed.
     /// </summary>
-    internal void UseSegmentParameters(Dictionary<Tensor<T>, Tensor<T>>? segmentParameters)
-        => _segmentParameters = segmentParameters;
+    internal IDisposable UseSegmentParameters(Dictionary<Tensor<T>, Tensor<T>> segmentParameters)
+    {
+        _segmentParameters = segmentParameters;
+        return new SegmentScope(this);
+    }
+
+    private sealed class SegmentScope(GradientBasedOptimizerBase<T, TInput, TOutput> optimizer) : IDisposable
+    {
+        public void Dispose() => optimizer._segmentParameters = null;
+    }
 
     /// <summary>The weight decay of <paramref name="parameter"/>: 0 when the options exempt it.</summary>
     private protected double WeightDecayOf(Tensor<T> parameter, double weightDecay)
         => _decayExemptParameters is not null && _decayExemptParameters.Contains(parameter) ? 0.0 : weightDecay;
+
+    /// <summary>The network whose parameters this optimizer steps, when it knows it.</summary>
+    internal AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? SteppedNetwork
+        => _steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)
+            ? stepping
+            : Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
 
     private string OptimizedModelName => Model?.GetType().Name.Split('`')[0] ?? "the model";
 
@@ -4548,13 +4565,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         bool exempts = ExcludesBiasAndNormFromWeightDecay;
         if (GradientOptions.EffectiveLayerwiseLearningRateDecay == 1.0 && !exempts && _segmentParameters is null) return null;
 
-        AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network = null;
         // Joined parameters are one vector of a model without a parameter list, so neither depth nor rank is known.
-        if (!StepsJoinedParameters)
-        {
-            if (_steppingNetwork is not null && _steppingNetwork.TryGetTarget(out var stepping)) network = stepping;
-            network ??= Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
-        }
+        var network = StepsJoinedParameters ? null : SteppedNetwork;
 
         var rates = LayerwiseRateFactors(network);
         if (_segmentParameters is not null) network?.IncludeLayerLearningRateScales(ref rates);

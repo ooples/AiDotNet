@@ -14,7 +14,7 @@ namespace AiDotNet.Training;
 /// Concrete optimizers only provide the per-element update rule and moment layout.
 /// </summary>
 internal abstract class BlockQuantizedStreamingOptimizer<T>
-    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IDisposable
+    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IStreamingParameterGroups<T>, IDisposable
 {
     protected sealed class QuantizedState
     {
@@ -78,7 +78,17 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
     /// built with <c>sharedStepCount</c> counts every step for every parameter instead.
     /// </summary>
     protected int Step { get; private set; }
-    protected double LearningRate { get; private set; }
+    private double _learningRate;
+    private readonly StreamingParameterGroups<T> _groups = new();
+
+    /// <summary>The learning rate of the parameter being updated.</summary>
+    protected double LearningRate => _learningRate * _groups.RateFactor;
+
+    /// <summary>The weight decay of the parameter being updated: 0 when it is exempt.</summary>
+    protected double ParameterWeightDecay(double weightDecay) => _groups.Decays ? weightDecay : 0.0;
+
+    public void SetParameterGroups(Dictionary<Tensor<T>, double>? rateFactors, HashSet<Tensor<T>>? decayExempt)
+        => _groups.Set(rateFactors, decayExempt);
 
     protected BlockQuantizedStreamingOptimizer(
         string optimizerName,
@@ -94,7 +104,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         _parameterSteps = new StreamingParameterSteps<T> { SharedCount = sharedStepCount };
         UseBf16Moments = useBf16Moments;
         Min8BitSize = Math.Max(0, min8BitSize);
-        LearningRate = learningRate;
+        _learningRate = learningRate;
         _signedMoments = signedMoments;
         BlockSize = Math.Max(1, blockSize);
         MaxUpdateRatio = maxUpdateRatio > 0 ? maxUpdateRatio : 5.0;
@@ -113,7 +123,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
     {
         if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
         {
-            LearningRate = learningRate;
+            _learningRate = learningRate;
         }
     }
 
@@ -149,6 +159,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
             return true;
         }
         Step = _parameterSteps.UpdateNumber(param);
+        _groups.Enter(param);
         return false;
     }
 
@@ -234,12 +245,15 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
             return;
         }
 
-        // Each call takes one Step, so a batch whose parameters were updated different numbers of times is split.
+        // Each call takes one Step, learning rate and weight decay, so a batch whose parameters differ in them is split.
         _parameterSteps.ForEachUpdateNumber(parameters, gradients, (step, groupParameters, groupGradients) =>
         {
             Step = step;
-            if (TryApplyBatchOnGpu(groupParameters, groupGradients)) return;
-            for (int i = 0; i < groupParameters.Count; i++) Apply(groupParameters[i], groupGradients[i]);
+            _groups.ForEachGroup(groupParameters, groupGradients, (sameRate, sameRateGradients) =>
+            {
+                if (TryApplyBatchOnGpu(sameRate, sameRateGradients)) return;
+                for (int i = 0; i < sameRate.Count; i++) Apply(sameRate[i], sameRateGradients[i]);
+            });
         });
     }
 

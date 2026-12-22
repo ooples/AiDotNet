@@ -497,16 +497,19 @@ internal sealed class FusedTrainingSession<T>
         // thread-static and stacks on the enclosing arena, so a decline after it would leave it current for the
         // eager fallback and every later step.
         double l2 = 0.0;
+        double groupedL2 = 0.0;
         if (!isDistributed && OptimizerRegularizationOf(optimizer) is { } regularization)
         {
-            // The plan adds one L2 strength to every parameter; a model that excludes some (TF EfficientNet decays
-            // nothing in batch normalization) trains on the eager tape, which skips them.
+            // The plan adds one L2 strength to every parameter. A model that excludes some (TF EfficientNet decays
+            // nothing in batch normalization) trains in parameter groups instead, whose decay is the same L2 term.
             if (regularization is AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>> l2Regularization)
             {
-                if (request.ExcludesParametersFromWeightDecay?.Invoke() == true)
-                    return RejectUnsupportedConfiguration(
-                        "L2 with parameters excluded from weight decay has no fused form; the eager tape applies it");
                 l2 = l2Regularization.GetOptions().Strength;
+                if (l2 != 0.0 && request.ExcludesParametersFromWeightDecay?.Invoke() == true)
+                {
+                    groupedL2 = l2;
+                    l2 = 0.0;
+                }
             }
             else
                 return RejectUnsupportedConfiguration("regularization " + regularization.GetType().Name
@@ -526,6 +529,31 @@ internal sealed class FusedTrainingSession<T>
             clip = clip > 0.0 ? Math.Min(clip, optimizerClip) : optimizerClip;
         // The plan adds its L2 term on the optimizer's side of the clip; after it is PyTorch's order, the default.
         bool l2AfterClip = optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RegularizesAfterClip: true };
+        // Some callers key a session by the optimizer or the objective; the optimizer then knows the network.
+        var network = _owner as NeuralNetworks.NeuralNetworkBase<T>
+            ?? (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.SteppedNetwork;
+        // A group's decay is added after the clip, and only the network knows which parameters it excludes.
+        if (groupedL2 != 0.0 && (network is null || (clip > 0.0 && !l2AfterClip) || config.WeightDecay != 0.0
+                || !FusedParameterGroups.DecaysThroughGradient(config.Type, config.Extras)))
+            return RejectUnsupportedConfiguration(
+                "L2 with parameters excluded from weight decay has no fused form for this optimizer or clip order; the eager "
+                + "tape applies it");
+
+        // Parameters with their own rate or decay: the plan runs them as parameter groups. The data-parallel step whose
+        // update stays outside the plan applies them in the optimizer's own step.
+        FusedParameterGroupPolicy<T>? groupPolicy = null;
+        if (!isDistributed || network is { DistributedCoordinator.CompiledOptimizerUpdate: true })
+        {
+            if (network?.HasNonUniformLayerLearningRates() == true)
+                return RejectUnsupportedConfiguration(
+                    "a layer caps its learning rate or gives part of a tensor its own; the eager step applies it");
+            groupPolicy = FusedParameterGroupPolicy<T>.Create(
+                optimizer, network, groupedL2 != 0.0 ? groupedL2 : config.WeightDecay, gradientDecay: groupedL2 != 0.0);
+            if (groupPolicy is not null && !IsCommitted && groupPolicy.RateFactors() is not null
+                && (FusedParameterGroups.KeepsGlobalState(config.Type)
+                    || optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { SupportsLearningRatePerParameter: false }))
+                return Decline($"optimizer {optimizer.GetType().Name} has no fused form with a learning rate per parameter");
+        }
 
         // A deliberate break is selected before probing: the objective and its RNG execute exactly once.
         if (request.ClosureGraphBreakPolicy != ClosureGraphBreakPolicy.Disallow)
@@ -539,7 +567,7 @@ internal sealed class FusedTrainingSession<T>
                 return FusedStepOutcome.CommittedFailure;
             }
             if (!CompiledTapeTrainingStep<T>.TryDeclaredGraphBreak(_owner, _stateKey, request, config,
-                    l2, l2AfterClip, clip, out var hybridLoss))
+                    l2, l2AfterClip, clip, groupPolicy, out var hybridLoss))
             {
                 LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException()
                     ?? new InvalidOperationException("The configured optimizer refused the declared graph break.");
@@ -702,7 +730,8 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
+                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                groupPolicy: groupPolicy);
         }
         finally
         {

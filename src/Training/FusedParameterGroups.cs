@@ -1,0 +1,141 @@
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.LinearAlgebra;
+using OptimizerType = AiDotNet.Tensors.Engines.Compilation.OptimizerType;
+
+namespace AiDotNet.Training;
+
+/// <summary>
+/// The parameter groups of a compiled plan's optimizer: which group each parameter is in, and each group's learning-rate
+/// factor and weight decay (PyTorch's <c>param_groups</c>).
+/// </summary>
+internal sealed class FusedParameterGroups
+{
+    internal FusedParameterGroups(int[] assignments, double[] rateFactors, double[] weightDecays)
+    {
+        Assignments = assignments;
+        RateFactors = rateFactors;
+        WeightDecays = weightDecays;
+    }
+
+    /// <summary>The group of each parameter, in the plan's parameter order.</summary>
+    internal int[] Assignments { get; }
+
+    /// <summary>What multiplies the scheduled learning rate, by group.</summary>
+    internal double[] RateFactors { get; }
+
+    /// <summary>The weight decay, by group.</summary>
+    internal double[] WeightDecays { get; }
+
+    /// <summary>
+    /// Whether two configurations group the parameters and decay them alike. The rate factors may differ: a plan reads the
+    /// groups' rates on every step, so a changed factor does not restart its moments.
+    /// </summary>
+    internal static bool SamePartition(FusedParameterGroups? left, FusedParameterGroups? right)
+        => left is null || right is null
+            ? left is null && right is null
+            : left.Assignments.SequenceEqual(right.Assignments) && left.WeightDecays.SequenceEqual(right.WeightDecays);
+
+    /// <summary>Whether <paramref name="type"/> keeps one state over all parameters, so it cannot run in groups.</summary>
+    internal static bool KeepsGlobalState(OptimizerType type)
+        => type is OptimizerType.HypergradientSGD or OptimizerType.DAdaptationSGD or OptimizerType.ScheduleFreeSGD
+            or OptimizerType.LBFGS or OptimizerType.TrustRegion or OptimizerType.ConjugateGradient;
+
+    /// <summary>Whether the plan's weight decay of <paramref name="type"/> is an L2 term added to the gradient.</summary>
+    internal static bool DecaysThroughGradient(OptimizerType type, FusedOptimizerExtras? extras)
+        => type is OptimizerType.SGD or OptimizerType.SGDMomentum or OptimizerType.Adam or OptimizerType.Nadam
+                or OptimizerType.RAdam or OptimizerType.RMSprop or OptimizerType.Adagrad or OptimizerType.AdaMax
+                or OptimizerType.AdaDelta
+            || (type == OptimizerType.AMSGrad && extras?.DecoupledWeightDecay != true);
+}
+
+/// <summary>
+/// What decides a step's <see cref="FusedParameterGroups"/>: the optimizer's layer-wise learning-rate decay and weight-decay
+/// exemptions, and the rates the network's layers declare.
+/// </summary>
+internal sealed class FusedParameterGroupPolicy<T>
+{
+    private readonly GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> _optimizer;
+    private readonly NeuralNetworkBase<T>? _network;
+    private readonly double _weightDecay;
+    private readonly bool _exempts;
+    private readonly bool _gradientDecay;
+
+    private FusedParameterGroupPolicy(
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, NeuralNetworkBase<T>? network,
+        double weightDecay, bool exempts, bool gradientDecay, (double, bool, double, long) key)
+    {
+        _optimizer = optimizer;
+        _network = network;
+        _weightDecay = weightDecay;
+        _exempts = exempts;
+        _gradientDecay = gradientDecay;
+        Key = key;
+    }
+
+    /// <summary>
+    /// Equal keys on an unchanged parameter set give equal groups, so a steady-state step does not walk the layers again.
+    /// </summary>
+    internal (double RateDecay, bool Exempts, double WeightDecay, long LayerRateEpoch) Key { get; }
+
+    /// <summary>The policy of a step, or null when every parameter trains alike.</summary>
+    /// <param name="optimizer">The step's optimizer.</param>
+    /// <param name="network">The network that is stepping, or null when the owner is not one.</param>
+    /// <param name="weightDecay">The weight decay of the parameters that take it.</param>
+    /// <param name="gradientDecay">Whether that decay replaces the optimizer's L2 term, which spares the model's own
+    /// exclusions as well.</param>
+    internal static FusedParameterGroupPolicy<T>? Create(
+        object optimizer, NeuralNetworkBase<T>? network, double weightDecay, bool gradientDecay)
+    {
+        if (optimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source) return null;
+        double decay = source.LayerwiseLearningRateDecay;
+        bool exempts = gradientDecay || (source.ExcludesBiasAndNormFromWeightDecay && weightDecay != 0.0);
+        long epoch = network is null ? 0 : NeuralNetworks.Layers.LayerBase<T>.LearningRatePolicyEpoch;
+        return decay == 1.0 && !exempts && epoch == 0
+            ? null
+            : new FusedParameterGroupPolicy<T>(source, network, weightDecay, exempts, gradientDecay,
+                (decay, exempts, weightDecay, epoch));
+    }
+
+    /// <summary>The factor of every parameter that does not train at the optimizer's own rate, or null when all do.</summary>
+    internal Dictionary<Tensor<T>, double>? RateFactors()
+    {
+        var factors = _optimizer.LayerwiseRateFactors(_network);
+        _network?.IncludeLayerLearningRateScales(ref factors);
+        return factors;
+    }
+
+    /// <summary>The groups of <paramref name="parameters"/>, or null when all of them train alike.</summary>
+    internal FusedParameterGroups? Resolve(IReadOnlyList<Tensor<T>> parameters)
+    {
+        var factors = RateFactors();
+        var excluded = _exempts ? _network?.DecayExcludedParameters(_optimizer) : null;
+        bool exemptsVectors = _exempts && _optimizer.ExcludesBiasAndNormFromWeightDecay;
+        var groups = new Dictionary<(double Factor, double Decay), int>();
+        var assignments = new int[parameters.Count];
+        bool uniform = true;
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var parameter = parameters[i];
+            double factor = factors is not null && factors.TryGetValue(parameter, out double own) ? own : 1.0;
+            bool exempt = (exemptsVectors && parameter.Rank <= 1) || excluded?.Contains(parameter) == true;
+            var key = (factor, exempt ? 0.0 : _weightDecay);
+            if (!groups.TryGetValue(key, out int group)) groups[key] = group = groups.Count;
+            assignments[i] = group;
+            uniform &= factor == 1.0 && !exempt;
+        }
+
+        // The groups alone carry a decay that replaces the L2 term, so without exempt parameters one is still needed.
+        if (uniform && !_gradientDecay) return null;
+        var rates = new double[groups.Count];
+        var decays = new double[groups.Count];
+        foreach (var entry in groups)
+        {
+            rates[entry.Value] = entry.Key.Factor;
+            decays[entry.Value] = entry.Key.Decay;
+        }
+
+        return new FusedParameterGroups(assignments, rates, decays);
+    }
+}

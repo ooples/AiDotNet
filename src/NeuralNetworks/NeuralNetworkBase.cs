@@ -17129,6 +17129,20 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             useStreamingDefaults,
             StreamingTrainingLearningRate);
 
+        // The adapter steps the configured optimizer itself, which applies its own groups.
+        var grouped = _streamingOptimizerState as Training.IStreamingParameterGroups<T>;
+        if (resolvedOptimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source
+            && (grouped is not null || !needsOwnerMatch))
+        {
+            var rates = source.LayerwiseRateFactors(this);
+            IncludeLayerLearningRateScales(ref rates);
+            grouped?.SetParameterGroups(rates, source.ExcludesBiasAndNormFromWeightDecay ? DecayExcludedParameters(source) : null);
+        }
+        else
+        {
+            grouped?.SetParameterGroups(null, null);
+        }
+
         // Whole-model solvers and the optimizer adapter index their state by this order, so the layout they keep does
         // not depend on the order backward callbacks deliver gradients in.
         if (_streamingOptimizerState is Training.IStagedClippingStreamingOptimizer<T> ordered)
@@ -20376,7 +20390,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// factor changes with the schedule, or a rate for part of a tensor. A plain <c>LearningRateScale</c> is one factor
     /// per parameter, which the plan applies.
     /// </summary>
-    private bool HasLayerLearningRatePolicy()
+    internal bool HasNonUniformLayerLearningRates()
     {
         int sv = _layerStructureVersion;
         int pe = LayerBase<T>.ParameterSurfaceEpoch;
@@ -20595,7 +20609,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // The plan takes one rate per parameter (LayerBase.LearningRateScale, the layer-wise decay). A rate cap or a rate
         // for part of a tensor (MaxLearningRate, LoRA+) must take the eager step, where GradientBasedOptimizerBase.Step
         // applies it.
-        if (HasLayerLearningRatePolicy())
+        if (HasNonUniformLayerLearningRates())
         {
             // A committed plan owns the optimizer moments, which cannot move to the eager optimizer: declaring a layer
             // rate now (MaxLearningRate, LoRA+'s LearningRateRatio) would continue on fresh moments

@@ -24,7 +24,7 @@ namespace AiDotNet.Training;
 /// classic optimizer applying it over the concatenated parameter vector.</para>
 /// </summary>
 internal abstract class FullPrecisionStreamingOptimizer<T>
-    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IDisposable
+    : IStagedClippingStreamingOptimizer<T>, IStreamingOptimizerLearningRate, IStreamingParameterGroups<T>, IDisposable
 {
     private readonly Dictionary<Tensor<T>, double[][]> _moments =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
@@ -42,19 +42,29 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
     /// </summary>
     protected int Step { get; private set; }
 
-    protected double LearningRate { get; private set; }
+    private double _learningRate;
+    private readonly StreamingParameterGroups<T> _groups = new();
+
+    /// <summary>The learning rate of the parameter being updated.</summary>
+    protected double LearningRate => _learningRate * _groups.RateFactor;
+
+    /// <summary>The weight decay of the parameter being updated: 0 when it is exempt.</summary>
+    protected double ParameterWeightDecay(double weightDecay) => _groups.Decays ? weightDecay : 0.0;
+
+    public void SetParameterGroups(Dictionary<Tensor<T>, double>? rateFactors, HashSet<Tensor<T>>? decayExempt)
+        => _groups.Set(rateFactors, decayExempt);
 
     protected FullPrecisionStreamingOptimizer(string optimizerName, double learningRate, int momentCount)
     {
         _optimizerName = optimizerName;
-        LearningRate = learningRate;
+        _learningRate = learningRate;
         _momentCount = momentCount;
     }
 
     public void SetLearningRate(double learningRate)
     {
         if (learningRate > 0.0 && !double.IsNaN(learningRate) && !double.IsInfinity(learningRate))
-            LearningRate = learningRate;
+            _learningRate = learningRate;
     }
 
     public void ConfigureStagedClipping(
@@ -89,6 +99,7 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             return true;
         }
         Step = _parameterSteps.UpdateNumber(param);
+        _groups.Enter(param);
         return false;
     }
 
@@ -169,12 +180,15 @@ internal abstract class FullPrecisionStreamingOptimizer<T>
             return;
         }
 
-        // Each call takes one Step, so a batch whose parameters were updated different numbers of times is split.
+        // Each call takes one Step, learning rate and weight decay, so a batch whose parameters differ in them is split.
         _parameterSteps.ForEachUpdateNumber(parameters, gradients, (step, groupParameters, groupGradients) =>
         {
             Step = step;
-            if (TryApplyBatchOnGpu(groupParameters, groupGradients)) return;
-            for (int i = 0; i < groupParameters.Count; i++) Apply(groupParameters[i], groupGradients[i]);
+            _groups.ForEachGroup(groupParameters, groupGradients, (sameRate, sameRateGradients) =>
+            {
+                if (TryApplyBatchOnGpu(sameRate, sameRateGradients)) return;
+                for (int i = 0; i < sameRate.Count; i++) Apply(sameRate[i], sameRateGradients[i]);
+            });
         });
     }
 

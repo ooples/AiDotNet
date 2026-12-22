@@ -45,6 +45,8 @@ public static partial class CompiledTapeTrainingStep<T>
     {
         internal DistributedTapeCoordinator<T> Coordinator = null!;
         internal ICompiledTrainingPlan<T>? Plan;
+        internal FusedParameterGroups? Groups;
+        internal (double, bool, double, long)? GroupKey;
         internal long LocalTokens;
         internal double GlobalLoss;
         internal bool Exchanged;
@@ -103,8 +105,10 @@ public static partial class CompiledTapeTrainingStep<T>
     {
         internal DistributedFusedConfig(OptimizerType type, double learningRate, double beta1, double beta2,
             double epsilon, double weightDecay, LrSchedule? schedule, FusedOptimizerExtras? extras,
-            double l2Regularization, bool l2AfterClip, bool useBf16Moments, int int8MomentBlockSize)
+            double l2Regularization, bool l2AfterClip, bool useBf16Moments, int int8MomentBlockSize,
+            FusedParameterGroupPolicy<T>? groupPolicy)
         {
+            GroupPolicy = groupPolicy;
             Type = type; LearningRate = learningRate; Beta1 = beta1; Beta2 = beta2; Epsilon = epsilon;
             WeightDecay = weightDecay; Schedule = schedule; Extras = extras; L2Regularization = l2Regularization;
             L2AfterClip = l2AfterClip; UseBf16Moments = useBf16Moments; Int8MomentBlockSize = int8MomentBlockSize;
@@ -122,6 +126,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal bool L2AfterClip { get; }
         internal bool UseBf16Moments { get; }
         internal int Int8MomentBlockSize { get; }
+        internal FusedParameterGroupPolicy<T>? GroupPolicy { get; }
     }
 
     /// <summary>
@@ -376,6 +381,17 @@ public static partial class CompiledTapeTrainingStep<T>
             CurrentState.distributedCompiledUpdate = state;
         }
 
+        if (state.Plan is null || !Nullable.Equals(state.GroupKey, config.GroupPolicy?.Key))
+        {
+            var groups = config.GroupPolicy?.Resolve(parameters);
+            if (state.Plan is not null && !FusedParameterGroups.SamePartition(state.Groups, groups))
+                throw new InvalidOperationException(
+                    "The parameters' learning-rate or weight-decay groups changed after the data-parallel update had moved into the "
+                    + "compiled plan, whose optimizer moments belong to the earlier groups.");
+            state.Groups = groups;
+            state.GroupKey = config.GroupPolicy?.Key;
+        }
+
         if (!ReferenceEquals(state.Plan, plan))
         {
             if (state.Plan is { } previous)
@@ -386,12 +402,8 @@ public static partial class CompiledTapeTrainingStep<T>
             }
             else
             {
-                if (config.Schedule is { } schedule)
-                    plan.ConfigureOptimizer(config.Type, schedule, config.Beta1, config.Beta2, config.Epsilon,
-                        config.WeightDecay, config.Extras);
-                else
-                    plan.ConfigureOptimizer(config.Type, config.LearningRate, config.Beta1, config.Beta2, config.Epsilon,
-                        config.WeightDecay, config.Extras);
+                ConfigurePlanOptimizer(plan, config.Type, state.Groups, config.Schedule, config.LearningRate,
+                    config.Beta1, config.Beta2, config.Epsilon, config.WeightDecay, config.Extras);
                 // The reference path clips at maxGradNorm in the coordinator and the optimizer instance then clips at its
                 // own threshold too, so the global clip it applies is the smaller of the two.
                 maxGradNorm = NeuralNetworks.NeuralNetworkBase<T>.EffectiveGlobalGradNormClip(eagerOptimizer, maxGradNorm);
@@ -407,7 +419,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 else if (config.L2Regularization > 0.0)
                     plan.SetL2Regularization(config.L2Regularization);
                 // The eager optimizer ran this run's steps until now; its moments and step count move into the plan.
-                var linked = LinkFusedOptimizerState(plan, eagerOptimizer);
+                var linked = LinkFusedOptimizerState(plan, eagerOptimizer, state.Groups);
                 state.InstalledAwaitingStep = linked;
                 Fd($"distributed in-plan update engaged: eager optimizer state {(linked is null ? "NOT installed" : "installed")}, "
                     + $"plan optimizer step {concrete.OptimizerStep}, clip {maxGradNorm}, l2 {config.L2Regularization} after clip {config.L2AfterClip}, "
@@ -429,6 +441,7 @@ public static partial class CompiledTapeTrainingStep<T>
         state.VerifyPending = verifyDistributedReplay;
         state.EagerReplayLoss = distributedEagerReplayLoss;
         state.ReplayTolerance = distributedReplayTolerance;
+        SetGroupLearningRates(plan, state.Groups, config.Schedule, config.LearningRate);
         distNet.MarkDistributedMutationStarted();
         plan.Step();
         if (!state.Exchanged)
