@@ -4470,7 +4470,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Tensor<T> yTrain,
         int epochs,
         EpochProgressBridge? epochBridge = null,
-        IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null)
+        IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
+        OptimizationInputData<T, TInput, TOutput>? evaluationData = null)
     {
         var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -4514,6 +4515,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     break;
                 }
+            }
+
+            // The optimizer's own loop does not run on this path, so its early-stopping options are applied here.
+            if (evaluationData is not null
+                && resolvedOptimizer is OptimizerBase<T, TInput, TOutput> stoppingOptimizer
+                && stoppingOptimizer.RecordEpochAndCheckEarlyStopping(epoch, model, evaluationData))
+            {
+                break;
             }
         }
 
@@ -6533,7 +6542,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && yTrain is Tensor<T> neuralY)
                 {
                     int epochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer);
+                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer, optimizationInputData);
                     // Direct training reports no evaluation, so configured regression/classification metrics would
                     // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
                     int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);

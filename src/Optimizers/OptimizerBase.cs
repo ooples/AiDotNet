@@ -170,8 +170,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     // ReduceLROnPlateau-coordinated-with-stopping state (opt-in via Options.MaxLearningRateReductionsOnPlateau).
     // _plateauReductionsUsed counts how many times the LR has been halved on a plateau this run;
     // _earlyStopHistoryFloor is the iteration-history index from which ShouldEarlyStop measures its window, so a
-    // reduction clears the plateau window and grants the lowered LR a fresh patience budget. Floor 0 (the
-    // default when the feature is off) makes ShouldEarlyStop byte-for-byte the historical behavior.
+    // reduction clears the plateau window and grants the lowered LR a fresh patience budget. A new run on the same
+    // optimizer moves it too, because the history list keeps earlier runs' entries.
     private int _plateauReductionsUsed;
     private int _earlyStopHistoryFloor;
 
@@ -2093,6 +2093,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     protected bool UpdateIterationHistoryAndCheckEarlyStopping(int iteration, OptimizationStepData<T, TInput, TOutput> stepData)
     {
+        // Iterations count up within a run, so one that does not follow the last entry starts a new run. Its patience
+        // must not be spent against the best of the run before it.
+        int recorded = IterationHistoryList.Count;
+        if (recorded > 0 && iteration <= IterationHistoryList[recorded - 1].Iteration)
+        {
+            _earlyStopHistoryFloor = recorded;
+        }
+
         IterationHistoryList.Add(new OptimizationIterationInfo<T>
         {
             Iteration = iteration,
@@ -2193,8 +2201,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <returns>True if early stopping criteria are met, false otherwise.</returns>
     /// <remarks>
     /// <para>
-    /// This method checks if the fitness score has not improved significantly over a specified number of iterations.
-    /// If the improvement is below a threshold for a consecutive number of iterations, it suggests stopping early.
+    /// Stops once <c>EarlyStoppingPatience</c> iterations in a row have failed to beat the best fitness by more than
+    /// <c>EarlyStoppingMinDelta</c>, or once the fit has been poor for <c>BadFitPatience</c> iterations in a row.
+    /// Always false when <c>UseEarlyStopping</c> is off.
     /// </para>
     /// <para><b>For Beginners:</b> This method decides if it's time to stop trying to improve the solution.
     /// 
@@ -2211,11 +2220,82 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     public virtual bool ShouldEarlyStop()
     {
-        // Measure the plateau over the CURRENT window only. Without ReduceLROnPlateau the floor is 0, so this is
-        // the whole history (byte-for-byte the historical behavior); after a plateau LR reduction the floor
-        // advances so the lowered LR is judged on its own fresh window, not against the pre-reduction best.
+        // Checked here rather than at each call site, so the streaming loop, TrainerBase and the distributed wrappers
+        // cannot stop a run whose options turn early stopping off.
+        if (!Options.UseEarlyStopping)
+        {
+            return false;
+        }
+
+        // Only the current window counts: the floor moves past a previous run's entries, and past a plateau
+        // learning-rate reduction so the lowered rate is not judged against the best from before it.
         int totalCount = IterationHistoryList.Count;
         int floor = Math.Min(_earlyStopHistoryFloor, totalCount);
+
+        return HasStoppedImproving(floor) || HasPersistentBadFit(floor);
+    }
+
+    /// <summary>
+    /// Whether the last <c>EarlyStoppingPatience</c> iterations all failed to beat the best fitness by more than
+    /// <c>EarlyStoppingMinDelta</c>.
+    /// </summary>
+    /// <param name="floor">The first history index of the current window.</param>
+    /// <remarks>
+    /// The rule of Keras' <c>EarlyStopping</c> and PyTorch Lightning's: the reference moves only on a qualifying
+    /// improvement, which also resets the wait, so small gains below the threshold add up against a fixed reference
+    /// instead of being forgotten. Patience 0 and 1 both stop at the first iteration without one.
+    /// </remarks>
+    private bool HasStoppedImproving(int floor)
+    {
+        int totalCount = IterationHistoryList.Count;
+        if (floor >= totalCount)
+        {
+            return false;
+        }
+
+        T bestFitness = IterationHistoryList[floor].Fitness;
+        int wait = 0;
+        for (int i = floor + 1; i < totalCount; i++)
+        {
+            T candidate = IterationHistoryList[i].Fitness;
+            if (ImprovesOn(candidate, bestFitness))
+            {
+                bestFitness = candidate;
+                wait = 0;
+            }
+            else
+            {
+                wait++;
+            }
+        }
+
+        return wait >= Math.Max(1, Options.EarlyStoppingPatience);
+    }
+
+    /// <summary>Whether a fitness beats the reference by more than <c>EarlyStoppingMinDelta</c>.</summary>
+    private bool ImprovesOn(T candidate, T reference)
+    {
+        // Nothing compares as better than NaN, so a NaN reference would never be replaced.
+        if (double.IsNaN(Convert.ToDouble(reference)))
+        {
+            return !double.IsNaN(Convert.ToDouble(candidate));
+        }
+
+        T minDelta = NumOps.FromDouble(Options.EarlyStoppingMinDelta);
+        T discounted = FitnessCalculator.IsHigherScoreBetter
+            ? NumOps.Subtract(candidate, minDelta)
+            : NumOps.Add(candidate, minDelta);
+        return FitnessCalculator.IsBetterFitness(discounted, reference);
+    }
+
+    /// <summary>
+    /// Whether the last <c>BadFitPatience</c> iterations were all judged something other than a good fit, looking no
+    /// further back than <c>EarlyStoppingPatience</c> iterations and only once that many exist.
+    /// </summary>
+    /// <param name="floor">The first history index of the current window.</param>
+    private bool HasPersistentBadFit(int floor)
+    {
+        int totalCount = IterationHistoryList.Count;
         int windowCount = totalCount - floor;
         if (windowCount < Options.EarlyStoppingPatience)
         {
@@ -2223,44 +2303,65 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         int recentStart = floor + Math.Max(0, windowCount - Options.EarlyStoppingPatience);
-
-        // Find the best fitness score (within the current window)
-        T bestFitness = IterationHistoryList[floor].Fitness;
-        for (int i = floor + 1; i < totalCount; i++)
-        {
-            T candidate = IterationHistoryList[i].Fitness;
-            if (FitnessCalculator.IsBetterFitness(candidate, bestFitness))
-            {
-                bestFitness = candidate;
-            }
-        }
-
-        // Check for improvement in recent iterations
-        bool noImprovement = true;
-        for (int i = recentStart; i < totalCount; i++)
-        {
-            if (FitnessCalculator.IsBetterFitness(IterationHistoryList[i].Fitness, bestFitness))
-            {
-                noImprovement = false;
-                break;
-            }
-        }
-
-        // Check for consecutive bad fits (reverse order over recent window)
         int consecutiveBadFits = 0;
         for (int i = totalCount - 1; i >= recentStart; i--)
         {
-            if (IterationHistoryList[i].FitDetectionResult.FitType != FitType.GoodFit)
-            {
-                consecutiveBadFits++;
-            }
-            else
+            if (IterationHistoryList[i].FitDetectionResult.FitType == FitType.GoodFit)
             {
                 break;
             }
+
+            consecutiveBadFits++;
         }
 
-        return noImprovement || consecutiveBadFits >= Options.BadFitPatience;
+        return consecutiveBadFits >= Options.BadFitPatience;
+    }
+
+    /// <summary>
+    /// Scores a model trained outside <see cref="Optimize"/> after one epoch, records the score and applies the same
+    /// stopping rules as the optimizer's own loop.
+    /// </summary>
+    /// <param name="epoch">The zero-based epoch that has just finished.</param>
+    /// <param name="model">The model being trained. It is evaluated in inference mode and not changed.</param>
+    /// <param name="inputData">The data splits the fitness calculator scores.</param>
+    /// <returns>True if training should stop.</returns>
+    /// <remarks>
+    /// Does nothing when early stopping is off, so such a run does not pay for the evaluation.
+    /// </remarks>
+    internal bool RecordEpochAndCheckEarlyStopping(
+        int epoch,
+        IFullModel<T, TInput, TOutput> model,
+        OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        if (!Options.UseEarlyStopping)
+        {
+            return false;
+        }
+
+        var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        bool wasTraining = network?.IsTrainingMode ?? false;
+        network?.SetTrainingMode(false);
+        T fitness;
+        FitDetectorResult<T> fitDetectionResult;
+        try
+        {
+            (fitness, fitDetectionResult, _) = TrainAndEvaluateSolution(
+                new ModelEvaluationInput<T, TInput, TOutput> { Model = model, InputData = inputData },
+                skipTraining: true);
+        }
+        finally
+        {
+            network?.SetTrainingMode(wasTraining);
+        }
+
+        // A fitness left over from an earlier Optimize call must not stand in for this epoch's.
+        _hasObservedFitness = false;
+        return UpdateIterationHistoryAndCheckEarlyStopping(epoch, new OptimizationStepData<T, TInput, TOutput>
+        {
+            Solution = model,
+            FitnessScore = fitness,
+            FitDetectionResult = fitDetectionResult
+        });
     }
 
     /// <summary>

@@ -34,6 +34,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         MaxIterations = other.MaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
+        EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         BadFitPatience = other.BadFitPatience;
         MinimumFeatures = other.MinimumFeatures;
         MaximumFeatures = other.MaximumFeatures;
@@ -101,6 +102,27 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// giving it more chances to find improvements.</para>
     /// </remarks>
     public int EarlyStoppingPatience { get; set; } = 10;
+
+    private double _earlyStoppingMinDelta;
+
+    /// <summary>
+    /// Gets or sets how much the fitness must improve on the best so far to count as progress for early stopping.
+    /// </summary>
+    /// <value>An absolute change in the fitness score, defaulting to 0 (any improvement counts).</value>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative, NaN or infinite.</exception>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> With the default, even a tiny improvement keeps training going. Set this to, say,
+    /// 0.001 to treat anything smaller as no improvement, so training stops sooner once progress has slowed to
+    /// almost nothing.</para>
+    /// </remarks>
+    public double EarlyStoppingMinDelta
+    {
+        get => _earlyStoppingMinDelta;
+        set => _earlyStoppingMinDelta = value < 0 || double.IsNaN(value) || double.IsInfinity(value)
+            ? throw new ArgumentOutOfRangeException(nameof(EarlyStoppingMinDelta), value,
+                "EarlyStoppingMinDelta must be finite and not negative.")
+            : value;
+    }
 
     /// <summary>
     /// Gets or sets the number of iterations to wait before adjusting parameters when the model is performing poorly.
