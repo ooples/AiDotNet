@@ -72,10 +72,11 @@ namespace AiDotNet.VisionLanguage.Encoders;
                         + "epochs, the final rate of 0 and the parameters without weight decay "
                         + "(facebookresearch/flip, configs/default.py).")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, WeightDecay = 0.05, Beta1 = 0.9, Beta2 = 0.999, ReferenceBatchSize = 256,
-                Epochs = 50, WarmupFraction = 0.1, MinLearningRate = 0,
+                Epochs = 50, WarmupFraction = 0.1, MinLearningRate = 0, LayerwiseLearningRateDecay = 0.75,
                 Schedule = LearningRateSchedulerType.CosineAnnealing, Phase = TrainingPhase.FineTuning,
                 Source = "Li et al. 2023, Table 12: ImageNet fine-tuning of the L and H models with AdamW, a base "
-                        + "rate of 5e-5 per 256 samples, weight decay 0.05 and 5 of 50 epochs of warmup.")]
+                        + "rate of 5e-5 per 256 samples, weight decay 0.05, layer-wise rate decay 0.75 and "
+                        + "5 of 50 epochs of warmup.")]
 public partial class FLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     private readonly FLIPOptions _options;
@@ -200,6 +201,14 @@ public partial class FLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisionLan
             result[labels[i]] = probs[i];
         return result;
     }
+
+    /// <inheritdoc />
+    /// <remarks>The image encoder: its patch embedding and first normalization, then each block. Its projection and the text
+    /// encoder train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _useNativeMode && Layers.Count == 3 + _options.NumVisionLayers * (_options.DropoutRate > 0 ? 6 : 5)
+            ? LearningRateDepthGroupsBySize(_options.DropoutRate > 0 ? 6 : 5, embeddingLayers: 2)
+            : Array.Empty<IReadOnlyList<Tensor<T>>>();
 
     protected override void InitializeLayers()
     {

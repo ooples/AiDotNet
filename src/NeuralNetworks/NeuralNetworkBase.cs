@@ -22754,14 +22754,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
-    /// <see cref="GetLearningRateDepthGroups"/> for a model whose <see cref="Layers"/> are an embedding and then blocks of
-    /// <paramref name="layersPerBlock"/> layers each: the embedding, then each block.
+    /// <see cref="GetLearningRateDepthGroups"/> for a model whose <see cref="Layers"/> are <paramref name="embeddingLayers"/>
+    /// layers of embedding, then blocks of <paramref name="layersPerBlock"/> layers each, then any layers too few for a
+    /// block: the embedding, then each block.
     /// </summary>
-    private protected IReadOnlyList<IReadOnlyList<Tensor<T>>> LearningRateDepthGroupsBySize(int layersPerBlock)
+    private protected IReadOnlyList<IReadOnlyList<Tensor<T>>> LearningRateDepthGroupsBySize(int layersPerBlock, int embeddingLayers = 1)
     {
-        if (Layers.Count <= layersPerBlock) return Array.Empty<IReadOnlyList<Tensor<T>>>();
-        var groups = new List<IReadOnlyList<Tensor<T>>> { LearningRateDepthGroup(Layers.Take(1)) };
-        for (int start = 1; start < Layers.Count; start += layersPerBlock)
+        if (Layers.Count < embeddingLayers + layersPerBlock) return Array.Empty<IReadOnlyList<Tensor<T>>>();
+        var groups = new List<IReadOnlyList<Tensor<T>>> { LearningRateDepthGroup(Layers.Take(embeddingLayers)) };
+        for (int start = embeddingLayers; start + layersPerBlock <= Layers.Count; start += layersPerBlock)
             groups.Add(LearningRateDepthGroup(Layers.Skip(start).Take(layersPerBlock)));
         return groups;
     }
