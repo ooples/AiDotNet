@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Enums;
 using SimdVector = System.Numerics.Vector<double>;
 
@@ -73,7 +74,11 @@ internal sealed class KernelDualSolver
     private double[] _fall = Array.Empty<double>();
 
     // Kernel rows over the points in the search, the least recently used one replaced first.
-    private double[]?[] _cached = Array.Empty<double[]?>();
+    // Place s lies in block s / _perBlock. A new array for every row costs several times as much as computing the row.
+    private readonly List<double[]> _blocks = new();
+    private int _blockSize;
+    private int _perBlock = 1;
+    private int[] _placeOf = Array.Empty<int>();
     private long[] _usedAt = Array.Empty<long>();
     private readonly List<int> _held = new();
     private int _capacity;
@@ -83,7 +88,7 @@ internal sealed class KernelDualSolver
     /// <param name="columns">Its number of columns.</param>
     /// <param name="rows">The rows that are the points of the problem.</param>
     /// <param name="kernel">The kernel.</param>
-    /// <param name="cacheMegabytes">The memory for kernel rows. Two rows are always kept.</param>
+    /// <param name="cacheMegabytes">The memory for kernel rows. Three rows are always kept.</param>
     internal KernelDualSolver(double[] x, int columns, int[] rows, KernelMap kernel, double cacheMegabytes)
     {
         _x = x;
@@ -237,11 +242,16 @@ internal sealed class KernelDualSolver
         int perRound = Math.Max(1, Math.Min(n, 1000)), untilRound = perRound;
         bool unshrunk = false, whole = true;
         int idleRounds = 0;
+
+        // With one variable per point the update of S finds the next candidate on its way.
+        bool together = groups == 1 && blocks == 1, known = false;
+        (int Variable, double Violation) next = (-1, 0.0);
         while (maxSteps < 0 || steps < maxSteps)
         {
             if (untilRound == 0)
             {
                 untilRound = perRound;
+                known = false;
                 RequireFinite(objective);
                 idleRounds = objective == history[history.Count - 1] ? idleRounds + 1 : 0;
                 history.Add(objective);
@@ -274,12 +284,12 @@ internal sealed class KernelDualSolver
             // lowers the objective most.
             int first = -1, second = -1;
             double worst = double.NegativeInfinity, best = 0.0, gain = 0.0, curvature = 0.0;
-            double[]? row = null;
+            var row = default(RowValues);
             for (int g = 0; g < groups; g++)
             {
-                var (candidate, largest) = LargestRise(ranges[g]);
+                var (candidate, largest) = known ? next : LargestRise(ranges[g]);
                 if (candidate < 0) continue;
-                double[] candidateRow = KernelRow(candidate % m);
+                var candidateRow = KernelRow(candidate % m);
                 var (partner, decrease, opposite) = BestPartner(ranges[g], candidate % m, candidateRow, largest);
                 worst = Math.Max(worst, largest + opposite);
                 if (partner < 0 || decrease < best) continue;
@@ -291,7 +301,7 @@ internal sealed class KernelDualSolver
                 curvature = Curvature(candidate % m, partner % m, candidateRow);
             }
 
-            if (row is null || worst < tolerance)
+            if (first < 0 || worst < tolerance)
             {
                 if (whole)
                 {
@@ -300,6 +310,7 @@ internal sealed class KernelDualSolver
                 }
 
                 // The shortened problem is solved; the whole one may not be.
+                known = false;
                 TakeAll();
                 whole = true;
                 continue;
@@ -316,7 +327,9 @@ internal sealed class KernelDualSolver
             SetRoom(first);
             SetRoom(second);
             objective -= step * (gain - 0.5 * step * curvature);
-            if (first % m != second % m) AddDifference(_state, row, KernelRow(second % m), step);
+            if (together) next = AddDifferenceAndSearch(row, KernelRow(second), step);
+            else if (first % m != second % m) AddDifference(_state, row, KernelRow(second % m), step);
+            known = together;
             steps++;
             untilRound--;
         }
@@ -428,6 +441,7 @@ internal sealed class KernelDualSolver
     }
 
     // The last variable with the largest violation among those that can rise; -1 when none can.
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
     private (int Variable, double Violation) LargestRise(List<(int Start, int End)> ranges)
     {
         double[] state = _state, offset = _offset, rise = _rise;
@@ -435,94 +449,157 @@ internal sealed class KernelDualSolver
         double smallest = double.PositiveInfinity;
         foreach (var (from, to) in ranges)
         {
-            int v = from, k = from % m;
-            var lows = new SimdVector(double.PositiveInfinity);
-            for (; v <= to - width; v += width, k += width)
+            // Only the last stretch that holds the smallest value is searched again for its place.
+            int stretch = -1;
+            for (int start = from; start < to; start += Stretch)
             {
-                lows = System.Numerics.Vector.Min(
-                    lows, new SimdVector(state, k) + new SimdVector(offset, v) + new SimdVector(rise, v));
+                int end = Math.Min(to, start + Stretch), v = start, k = start % m;
+                var lows = new SimdVector(double.PositiveInfinity);
+                for (; v <= end - width; v += width, k += width)
+                {
+                    lows = System.Numerics.Vector.Min(
+                        lows, new SimdVector(state, k) + new SimdVector(offset, v) + new SimdVector(rise, v));
+                }
+
+                double low = double.PositiveInfinity;
+                for (int lane = 0; lane < width; lane++) low = Math.Min(low, lows[lane]);
+                for (; v < end; v++, k++) low = Math.Min(low, state[k] + offset[v] + rise[v]);
+                if (double.IsPositiveInfinity(low) || low > smallest) continue;
+                smallest = low;
+                stretch = start;
             }
 
-            double low = double.PositiveInfinity;
-            for (int lane = 0; lane < width; lane++) low = Math.Min(low, lows[lane]);
-            for (; v < to; v++, k++) low = Math.Min(low, state[k] + offset[v] + rise[v]);
-            if (double.IsPositiveInfinity(low) || low > smallest) continue;
-            smallest = low;
-            for (v = to - 1, k = v % m; v >= from; v--, k--)
+            if (stretch < 0) continue;
+            for (int v = Math.Min(to, stretch + Stretch) - 1; v >= stretch; v--)
             {
-                if (state[k] + offset[v] + rise[v] == low) break;
+                if (state[v % m] + offset[v] + rise[v] != smallest) continue;
+                found = v;
+                break;
             }
-
-            found = v >= from ? v : -1;
         }
 
         return (found, -smallest);
     }
 
-    // The last variable among those with the largest decrease; -1 when none lowers the objective.
-    private (int Variable, double Decrease, double Falling) BestPartner(
-        List<(int Start, int End)> ranges, int point, double[] row, double largest)
+    // AddDifference and LargestRise in one pass over all variables, one per point.
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
+    private (int Variable, double Violation) AddDifferenceAndSearch(RowValues plus, RowValues minus, double factor)
     {
-        double[] state = _state, offset = _offset, fall = _fall, diagonal = _diagonal;
-        int m = state.Length, width = SimdVector.Count, found = -1;
+        double[] state = _state, offset = _offset, rise = _rise, first = plus.Values, second = minus.Values;
+        int m = state.Length, width = SimdVector.Count, p = plus.Start, q = minus.Start, stretch = -1;
+        double smallest = double.PositiveInfinity;
+        var factors = new SimdVector(factor);
+        for (int start = 0; start < m; start += Stretch)
+        {
+            int end = Math.Min(m, start + Stretch), k = start;
+            var lows = new SimdVector(double.PositiveInfinity);
+            for (; k <= end - width; k += width)
+            {
+                var value = new SimdVector(state, k) + factors * (new SimdVector(first, p + k) - new SimdVector(second, q + k));
+                value.CopyTo(state, k);
+                lows = System.Numerics.Vector.Min(lows, value + new SimdVector(offset, k) + new SimdVector(rise, k));
+            }
+
+            double low = double.PositiveInfinity;
+            for (int lane = 0; lane < width; lane++) low = Math.Min(low, lows[lane]);
+            for (; k < end; k++)
+            {
+                state[k] += factor * (first[p + k] - second[q + k]);
+                low = Math.Min(low, state[k] + offset[k] + rise[k]);
+            }
+
+            if (double.IsPositiveInfinity(low) || low > smallest) continue;
+            smallest = low;
+            stretch = start;
+        }
+
+        for (int k = Math.Min(m, stretch + Stretch) - 1; stretch >= 0 && k >= stretch; k--)
+        {
+            if (state[k] + offset[k] + rise[k] == smallest) return (k, -smallest);
+        }
+
+        return (-1, -smallest);
+    }
+
+    // The last variable among those with the largest decrease; -1 when none lowers the objective.
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
+    private (int Variable, double Decrease, double Falling) BestPartner(
+        List<(int Start, int End)> ranges, int point, RowValues row, double largest)
+    {
+        double[] state = _state, offset = _offset, fall = _fall, diagonal = _diagonal, values = row.Values;
+        int at = row.Start, m = state.Length, width = SimdVector.Count, found = -1;
         double best = 0.0, falling = double.NegativeInfinity, own = diagonal[point];
         SimdVector owns = new(own), largests = new(largest);
         var tiny = new SimdVector(SmallestCurvature);
         foreach (var (from, to) in ranges)
         {
-            int v = from, k = from % m;
-            var tops = SimdVector.Zero;
-            var falls = new SimdVector(double.NegativeInfinity);
-            for (; v <= to - width; v += width, k += width)
+            int stretch = -1;
+            for (int start = from; start < to; start += Stretch)
             {
-                var value = new SimdVector(state, k) + new SimdVector(offset, v) - new SimdVector(fall, v);
-                falls = System.Numerics.Vector.Max(falls, value);
-                var difference = System.Numerics.Vector.Max(value + largests, SimdVector.Zero);
-                var twice = new SimdVector(row, k);
-                var bend = owns + new SimdVector(diagonal, k) - (twice + twice);
-                bend = System.Numerics.Vector.ConditionalSelect(
-                    System.Numerics.Vector.GreaterThan(bend, SimdVector.Zero), bend, tiny);
-                tops = System.Numerics.Vector.Max(tops, difference * difference / bend);
+                int end = Math.Min(to, start + Stretch), v = start, k = start % m;
+                var tops = SimdVector.Zero;
+                var falls = new SimdVector(double.NegativeInfinity);
+                for (; v <= end - width; v += width, k += width)
+                {
+                    var value = new SimdVector(state, k) + new SimdVector(offset, v) - new SimdVector(fall, v);
+                    falls = System.Numerics.Vector.Max(falls, value);
+                    var difference = System.Numerics.Vector.Max(value + largests, SimdVector.Zero);
+                    var twice = new SimdVector(values, at + k);
+                    var bend = owns + new SimdVector(diagonal, k) - (twice + twice);
+                    bend = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(bend, SimdVector.Zero), bend, tiny);
+                    tops = System.Numerics.Vector.Max(tops, difference * difference / bend);
+                }
+
+                double top = 0.0;
+                for (int lane = 0; lane < width; lane++)
+                {
+                    top = Math.Max(top, tops[lane]);
+                    falling = Math.Max(falling, falls[lane]);
+                }
+
+                for (; v < end; v++, k++)
+                {
+                    falling = Math.Max(falling, state[k] + offset[v] - fall[v]);
+                    top = Math.Max(top, Decrease(state[k] + offset[v] - fall[v] + largest, own + diagonal[k], values[at + k]));
+                }
+
+                if (!(top > 0.0) || top < best) continue;
+                best = top;
+                stretch = start;
             }
 
-            double top = 0.0;
-            for (int lane = 0; lane < width; lane++)
+            if (stretch < 0) continue;
+            for (int v = Math.Min(to, stretch + Stretch) - 1; v >= stretch; v--)
             {
-                top = Math.Max(top, tops[lane]);
-                falling = Math.Max(falling, falls[lane]);
+                int k = v % m;
+                if (Decrease(state[k] + offset[v] - fall[v] + largest, own + diagonal[k], values[at + k]) != best) continue;
+                found = v;
+                break;
             }
-
-            for (; v < to; v++, k++)
-            {
-                falling = Math.Max(falling, state[k] + offset[v] - fall[v]);
-                top = Math.Max(top, Decrease(v, k));
-            }
-
-            if (!(top > 0.0) || top < best) continue;
-            best = top;
-            for (v = to - 1, k = v % m; v >= from; v--, k--)
-            {
-                if (Decrease(v, k) == top) break;
-            }
-
-            found = v >= from ? v : found;
         }
 
         return (found, best, falling);
+    }
 
-        double Decrease(int v, int k)
-        {
-            double difference = Math.Max(0.0, state[k] + offset[v] - fall[v] + largest);
-            return difference * difference / Curvature(point, k, row);
-        }
+    // What the step along a violation lowers the objective by. A local function would keep the arrays of the search above
+    // out of registers.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Decrease(double violation, double diagonals, double between)
+    {
+        double difference = Math.Max(0.0, violation), bend = diagonals - (between + between);
+        return difference * difference / (bend > 0.0 ? bend : SmallestCurvature);
     }
 
     private const double SmallestCurvature = 1e-12;
 
+    // The variables searched at a time.
+    private const int Stretch = 128;
+
     // Rounds without a change of the objective before the search gives up.
     private const int IdleRounds = 1000;
 
-    private double Curvature(int a, int b, double[] rowOfA)
+    private double Curvature(int a, int b, RowValues rowOfA)
     {
         double bend = _diagonal[a] + _diagonal[b] - (rowOfA[b] + rowOfA[b]);
         return bend > 0.0 ? bend : SmallestCurvature;
@@ -560,71 +637,121 @@ internal sealed class KernelDualSolver
         return double.IsInfinity(high) ? low : double.IsInfinity(low) ? high : (high + low) / 2.0;
     }
 
-    private double[] KernelRow(int k)
+    // A kernel row: a part of a block of the cache.
+    private readonly struct RowValues
     {
-        _usedAt[k] = ++_clock;
-        if (_cached[k] is { } known) return known;
-        double[]? values = null;
-        if (_held.Count >= _capacity)
+        internal RowValues(double[] values, int start)
         {
-            int oldest = 0;
-            for (int h = 1; h < _held.Count; h++)
-            {
-                if (_usedAt[_held[h]] < _usedAt[_held[oldest]]) oldest = h;
-            }
-
-            values = _cached[_held[oldest]];
-            _cached[_held[oldest]] = null;
-            _held[oldest] = _held[_held.Count - 1];
-            _held.RemoveAt(_held.Count - 1);
+            Values = values;
+            Start = start;
         }
 
-        values ??= new double[_points.Length];
-        _held.Add(k);
-        _kernel.Row(_x, _features.Rows[k], _features, values, parallel: true);
-        _cached[k] = values;
-        return values;
+        internal double[] Values { get; }
+
+        internal int Start { get; }
+
+        internal double this[int k] => Values[Start + k];
+    }
+
+    private RowValues Place(int place, int width) => new(_blocks[place / _perBlock], place % _perBlock * width);
+
+    private RowValues KernelRow(int k)
+    {
+        _usedAt[k] = ++_clock;
+        int width = _points.Length;
+        if (_placeOf[k] >= 0) return Place(_placeOf[k], width);
+        int place = _held.Count;
+        if (place >= _capacity)
+        {
+            place = 0;
+            for (int h = 1; h < _held.Count; h++)
+            {
+                if (_usedAt[_held[h]] < _usedAt[_held[place]]) place = h;
+            }
+
+            _placeOf[_held[place]] = -1;
+            _held[place] = k;
+        }
+        else
+        {
+            _held.Add(k);
+            if (place / _perBlock == _blocks.Count) _blocks.Add(new double[_blockSize]);
+        }
+
+        var row = Place(place, width);
+        _kernel.Row(_x, _features.Rows[k], _features, row.Values, parallel: true, row.Start);
+        _placeOf[k] = place;
+        return row;
     }
 
     // Shortens the cached rows to the new points, or drops them when the search grows.
     private void KeepRowsOf(int[] points, int before)
     {
-        var cached = new double[points.Length][];
-        var usedAt = new long[points.Length];
-        var held = new List<int>();
-        if (points.Length <= before)
+        int width = points.Length;
+        var kept = new List<int>();
+        var usedAt = new long[width];
+        int[] placeOf = Enumerable.Repeat(-1, width).ToArray();
+        if (width <= before)
         {
-            var place = new Dictionary<int, int>();
-            for (int k = 0; k < before; k++) place[_points[k]] = k;
-            int[] old = Array.ConvertAll(points, p => place[p]);
-            for (int k = 0; k < points.Length; k++)
+            var next = new int[_rows.Length];
+            for (int k = 0; k < width; k++) next[points[k]] = k + 1;
+            var old = new int[width];
+            for (int k = 0; k < before; k++)
             {
-                if (_cached[old[k]] is not { } row) continue;
-                var shorter = new double[old.Length];
-                for (int at = 0; at < old.Length; at++) shorter[at] = row[old[at]];
-                cached[k] = shorter;
-                usedAt[k] = _usedAt[old[k]];
-                held.Add(k);
+                if (next[_points[k]] > 0) old[next[_points[k]] - 1] = k;
+            }
+
+            // Every value moves towards the start of the blocks, so in this order none is overwritten before it moved.
+            int perBlock = _perBlock;
+            _perBlock = Math.Max(1, _blockSize / Math.Max(1, width));
+            for (int place = 0; place < _held.Count; place++)
+            {
+                int k = next[_points[_held[place]]] - 1;
+                if (k < 0) continue;
+                double[] from = _blocks[place / perBlock];
+                int start = place % perBlock * before;
+                var to = Place(kept.Count, width);
+                for (int at = 0; at < width; at++) to.Values[to.Start + at] = from[start + old[at]];
+                placeOf[k] = kept.Count;
+                usedAt[k] = _usedAt[_held[place]];
+                kept.Add(k);
             }
         }
+        else
+        {
+            if (_blockSize < width)
+            {
+                _blocks.Clear();
+                double fitting = Math.Min(width, _cacheBytes / ((double)sizeof(double) * width));
+                _blockSize = width * (int)Math.Max(1.0, Math.Min(fitting, BlockValues / width));
+            }
 
-        _cached = cached;
+            _perBlock = _blockSize / width;
+        }
+
+        // A step uses up to three rows at once: a candidate per sign and the partner.
+        double blocks = Math.Max(1.0, Math.Floor(_cacheBytes / ((double)sizeof(double) * Math.Max(1, _blockSize))));
+        _capacity = (int)Math.Max(3.0, Math.Min(width, blocks * _perBlock));
+        _placeOf = placeOf;
         _usedAt = usedAt;
         _held.Clear();
-        _held.AddRange(held);
-        double fitting = _cacheBytes / (sizeof(double) * Math.Max(1.0, points.Length));
-        _capacity = (int)Math.Max(2.0, Math.Min(fitting, Math.Max(2, points.Length)));
+        _held.AddRange(kept);
     }
 
-    private static void AddDifference(double[] state, double[] plus, double[] minus, double factor)
+    // The values in a block of the cache, unless a single row is longer: two megabytes.
+    private const int BlockValues = 1 << 18;
+
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
+    private static void AddDifference(double[] state, RowValues plus, RowValues minus, double factor)
     {
-        int width = SimdVector.Count, k = 0;
+        double[] first = plus.Values, second = minus.Values;
+        int width = SimdVector.Count, k = 0, p = plus.Start, q = minus.Start;
         var factors = new SimdVector(factor);
         for (; k <= state.Length - width; k += width)
         {
-            (new SimdVector(state, k) + factors * (new SimdVector(plus, k) - new SimdVector(minus, k))).CopyTo(state, k);
+            (new SimdVector(state, k) + factors * (new SimdVector(first, p + k) - new SimdVector(second, q + k))).CopyTo(state, k);
         }
 
-        for (; k < state.Length; k++) state[k] += factor * (plus[k] - minus[k]);
+        for (; k < state.Length; k++) state[k] += factor * (first[p + k] - second[q + k]);
     }
 }
