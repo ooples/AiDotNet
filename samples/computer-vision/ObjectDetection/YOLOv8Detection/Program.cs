@@ -15,29 +15,29 @@ using AiDotNet.Tensors.LinearAlgebra;
 Console.WriteLine("=== AiDotNet YOLOv8 Object Detection ===\n");
 
 // ── Configure the detector ─────────────────────────────────────────────────
+const int inputSize = 320;
 var options = new ObjectDetectionOptions<float>
 {
     Architecture = DetectionArchitecture.YOLOv8,
     Size = ModelSize.Nano,
     NumClasses = 80,                 // COCO
     ConfidenceThreshold = 0.25,
-    NmsThreshold = 0.45,
-    InputSize = new[] { 320, 320 },
-    UsePretrained = false
+    NmsThreshold = 0.5,
+    InputSize = new[] { inputSize, inputSize }
 };
 
 Console.WriteLine("Configuration:");
 Console.WriteLine($"  Architecture: {options.Architecture}");
 Console.WriteLine($"  Model size:   {options.Size}");
-Console.WriteLine($"  Input size:   {options.InputSize[0]}x{options.InputSize[1]}");
+Console.WriteLine($"  Input size:   {inputSize}x{inputSize}");
 Console.WriteLine($"  Classes:      {options.NumClasses} (COCO)\n");
 
 // Synthetic image batch: [batch, channels, height, width].
 var rng = new Random(42);
-var image = new Tensor<float>(new[] { 1, 3, options.InputSize[1], options.InputSize[0] });
+var image = new Tensor<float>(new[] { 1, 3, inputSize, inputSize });
 for (int c = 0; c < 3; c++)
-    for (int h = 0; h < options.InputSize[1]; h++)
-        for (int w = 0; w < options.InputSize[0]; w++)
+    for (int h = 0; h < inputSize; h++)
+        for (int w = 0; w < inputSize; w++)
             image[new[] { 0, c, h, w }] = (float)rng.NextDouble();
 
 // The facade fits the detector on a labeled image pipeline; here we attach a

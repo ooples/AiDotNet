@@ -78,7 +78,7 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         _detectionLoss = new DETRSetLoss<T>(checked(options.NumClasses + 1), lossOptions);
 
         // The paper's ResNet-50 unless the options name another ResNet (DETR also reports ResNet-101).
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.Resolve(options.Backbone) });
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "DETR") });
 
         // Project backbone features to hidden dimension
         int backboneChannels = Backbone.OutputChannels[^1];
@@ -232,9 +232,9 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         var nmsResults = ApplyNms(candidateDetections, EffectiveNmsThreshold(nmsThreshold));
 
         // Limit to max detections
-        if (nmsResults.Count > Options.MaxDetections)
+        if (nmsResults.Count > MaxDetections)
         {
-            return nmsResults.Take(Options.MaxDetections).ToList();
+            return nmsResults.Take(MaxDetections).ToList();
         }
 
         return nmsResults;

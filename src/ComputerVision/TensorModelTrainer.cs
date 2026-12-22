@@ -355,11 +355,19 @@ internal static class TensorModelTrainer<T>
     }
 
     /// <summary>
-    /// The distinct live tensors the registry marks trainable, in registry order.
+    /// The distinct live tensors a training step updates, in registry order: those the registry marks trainable, less
+    /// the ones the model holds frozen.
     /// </summary>
     public static Tensor<T>[] LiveTrainableTensors(ModelBase<T, Tensor<T>, Tensor<T>> model)
+        => TrainableTensors(model, model is VisionTaskModelBase<T> vision ? vision.FrozenTensors() : Array.Empty<Tensor<T>>());
+
+    /// <summary>The distinct live tensors the registry marks trainable, frozen or not.</summary>
+    internal static Tensor<T>[] TrainableTensors(AiDotNet.Models.Parameters.IParameterChunkSource<T> model)
+        => TrainableTensors(model, Array.Empty<Tensor<T>>());
+
+    private static Tensor<T>[] TrainableTensors(AiDotNet.Models.Parameters.IParameterChunkSource<T> model, IEnumerable<Tensor<T>> excluded)
     {
-        var seen = new HashSet<Tensor<T>>(TensorReferenceComparer.Instance);
+        var seen = new HashSet<Tensor<T>>(excluded, TensorReferenceComparer.Instance);
         var result = new List<Tensor<T>>();
         foreach (var chunk in model.GetParameterStateChunks())
         {

@@ -30263,3 +30263,41 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]!
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.get -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.Neck.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.set -> void
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.get -> bool
+*REMOVED*AiDotNet.Models.Options.ObjectDetectionOptions<T>.UsePretrained.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.get -> AiDotNet.Models.Options.BackboneType?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Backbone.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ConfidenceThreshold.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.get -> double?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.NmsThreshold.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.get -> int?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.MaxDetections.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.get -> int[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.InputSize.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.get -> AiDotNet.Models.Options.ImageResizeMode?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ResizeMode.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.get -> double
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.PaddingValue.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageMean.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.get -> double[]?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.ImageStd.set -> void
+AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.Stretch = 0 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.Letterbox = 1 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.LetterboxMinimumRectangle = 2 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 3 -> AiDotNet.Models.Options.ImageResizeMode
+AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelSize

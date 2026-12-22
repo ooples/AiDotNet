@@ -278,6 +278,7 @@ public static class PretrainedRegistry
             Models.Options.ModelSize.Small => "s",
             Models.Options.ModelSize.Medium => "m",
             Models.Options.ModelSize.Large => "l",
+            Models.Options.ModelSize.Balanced => "b",
             Models.Options.ModelSize.XLarge => "x",
             _ => "m"
         };

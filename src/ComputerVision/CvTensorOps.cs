@@ -195,8 +195,48 @@ internal static class CvTensorOps<T>
             return result;
         }
 
-        var (x0, x1, wx0, wx1) = BilinearTaps(srcW, targetW);
-        var (y0, y1, wy0, wy1) = BilinearTaps(srcH, targetH);
+        return Interpolate(x, BilinearTaps(srcW, targetW), BilinearTaps(srcH, targetH));
+    }
+
+    /// <summary>
+    /// Bilinear resize of an NCHW tensor with half-pixel centres, <c>src = (dst + 0.5) * in / out - 0.5</c>, clamped to
+    /// the image and without antialiasing: OpenCV's <c>INTER_LINEAR</c> and PyTorch's
+    /// <c>interpolate(mode="bilinear", align_corners=False)</c>.
+    /// </summary>
+    public static Tensor<T> ResizeBilinearHalfPixel(Tensor<T> x, int targetH, int targetW)
+        => x.Shape[2] == targetH && x.Shape[3] == targetW
+            ? x
+            : Interpolate(x, HalfPixelTaps(x.Shape[3], targetW), HalfPixelTaps(x.Shape[2], targetH));
+
+    /// <summary>Surrounds an NCHW tensor with a constant border.</summary>
+    public static Tensor<T> PadConstant(Tensor<T> x, int top, int bottom, int left, int right, double value)
+    {
+        int n = x.Shape[0], c = x.Shape[1];
+        if (left > 0 || right > 0)
+        {
+            var parts = new List<Tensor<T>>(3);
+            if (left > 0) parts.Add(Fill(new[] { n, c, x.Shape[2], left }, value));
+            parts.Add(x);
+            if (right > 0) parts.Add(Fill(new[] { n, c, x.Shape[2], right }, value));
+            x = Engine.TensorConcatenate(parts.ToArray(), axis: 3);
+        }
+        if (top > 0 || bottom > 0)
+        {
+            var parts = new List<Tensor<T>>(3);
+            if (top > 0) parts.Add(Fill(new[] { n, c, top, x.Shape[3] }, value));
+            parts.Add(x);
+            if (bottom > 0) parts.Add(Fill(new[] { n, c, bottom, x.Shape[3] }, value));
+            x = Engine.TensorConcatenate(parts.ToArray(), axis: 2);
+        }
+        return x;
+    }
+
+    private static Tensor<T> Interpolate(Tensor<T> x,
+        (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) alongWidth,
+        (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) alongHeight)
+    {
+        var (x0, x1, wx0, wx1) = alongWidth;
+        var (y0, y1, wy0, wy1) = alongHeight;
 
         // Along width: [N, C, srcH, targetW].
         var left = Select(x, x0, 3);
@@ -1399,6 +1439,33 @@ internal static class CvTensorOps<T>
         }
 
         var wHi = Engine.TensorDivideScalar(IndicesAsValues(remainder, dst), NumOps.FromDouble(dst));
+        var wLo = Engine.ScalarMinusTensor(NumOps.One, wHi);
+        return (lo, hi, wLo, wHi);
+    }
+
+    private static (int[] Lo, int[] Hi, Tensor<T> WeightLo, Tensor<T> WeightHi) HalfPixelTaps(int src, int dst)
+    {
+        // (i + 0.5) * src / dst - 0.5 = ((2i + 1) * src - dst) / (2 * dst), split exactly in integers as above.
+        var lo = new int[dst];
+        var hi = new int[dst];
+        var remainder = new int[dst];
+        long denominator = 2L * dst;
+        for (int i = 0; i < dst; i++)
+        {
+            long numerator = ((2L * i + 1) * src) - dst;
+            if (numerator <= 0) continue; // before the first centre: the first pixel
+            long i0 = numerator / denominator;
+            if (i0 >= src - 1)
+            {
+                lo[i] = hi[i] = src - 1; // past the last centre: the last pixel
+                continue;
+            }
+            lo[i] = (int)i0;
+            hi[i] = (int)i0 + 1;
+            remainder[i] = (int)(numerator - (i0 * denominator));
+        }
+
+        var wHi = Engine.TensorDivideScalar(IndicesAsValues(remainder, 2 * dst), NumOps.FromDouble(denominator));
         var wLo = Engine.ScalarMinusTensor(NumOps.One, wHi);
         return (lo, hi, wLo, wHi);
     }

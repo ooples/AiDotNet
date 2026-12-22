@@ -1,0 +1,125 @@
+using AiDotNet.Models.Options;
+
+namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
+
+/// <summary>The settings a detector was published with, used wherever its options leave a value unset.</summary>
+internal sealed class DetectorDefaults
+{
+    /// <summary>
+    /// ultralytics 8.4.253's prediction defaults (cfg/default.yaml and engine/predictor.py: conf 0.25, iou 0.5,
+    /// max_det 1000, imgsz 640, LetterBox with auto=True), which serve every YOLO here.
+    /// </summary>
+    internal static readonly DetectorDefaults Yolo =
+        new(0.25, 0.5, 1000, 640, 640, ImageResizeMode.LetterboxMinimumRectangle);
+
+    internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize)
+    {
+        Confidence = confidence;
+        Nms = nms;
+        MaxDetections = maxDetections;
+        InputHeight = inputHeight;
+        InputWidth = inputWidth;
+        Resize = resize;
+    }
+
+    internal double Confidence { get; }
+    internal double Nms { get; }
+    internal int MaxDetections { get; }
+    internal int InputHeight { get; }
+    internal int InputWidth { get; }
+    internal ImageResizeMode Resize { get; }
+}
+
+/// <summary>
+/// The resize and padding a detector applies to an image of one size, and its inverse for the detected boxes.
+/// </summary>
+/// <remarks>
+/// Everything follows from the image size, so post-processing rebuilds the transform the pre-processing used.
+/// </remarks>
+internal readonly struct DetectionImageTransform
+{
+    private const int Stride = 32;
+
+    private readonly int _imageHeight, _imageWidth;
+
+    /// <summary>The image's size after the resize, before padding.</summary>
+    internal int ResizedHeight { get; }
+
+    /// <inheritdoc cref="ResizedHeight"/>
+    internal int ResizedWidth { get; }
+
+    internal int Top { get; }
+    internal int Bottom { get; }
+    internal int Left { get; }
+    internal int Right { get; }
+
+    private DetectionImageTransform(int imageHeight, int imageWidth, int resizedHeight, int resizedWidth,
+        int top, int bottom, int left, int right)
+    {
+        (_imageHeight, _imageWidth) = (imageHeight, imageWidth);
+        (ResizedHeight, ResizedWidth) = (resizedHeight, resizedWidth);
+        (Top, Bottom, Left, Right) = (top, bottom, left, right);
+    }
+
+    /// <summary>
+    /// The transform of an image into an input size, which is first rounded up to a multiple of the stride (ultralytics
+    /// <c>check_imgsz</c>). The letterboxes are ultralytics' <c>LetterBox</c>, whose rounding this follows;
+    /// <see cref="ImageResizeMode.ShortestEdge"/> is torchvision's <c>GeneralizedRCNNTransform</c>.
+    /// </summary>
+    internal static DetectionImageTransform Create(ImageResizeMode mode, int imageHeight, int imageWidth, int inputHeight, int inputWidth)
+    {
+        if (imageHeight <= 0 || imageWidth <= 0)
+            throw new ArgumentException($"A detector needs a nonempty image; got {imageHeight}x{imageWidth}.");
+
+        if (mode == ImageResizeMode.ShortestEdge)
+        {
+            double scale = Math.Min((double)inputHeight / Math.Min(imageHeight, imageWidth),
+                (double)inputWidth / Math.Max(imageHeight, imageWidth));
+            int scaledHeight = Math.Max((int)Math.Floor(imageHeight * scale), 1);
+            int scaledWidth = Math.Max((int)Math.Floor(imageWidth * scale), 1);
+            return new DetectionImageTransform(imageHeight, imageWidth, scaledHeight, scaledWidth,
+                0, RoundUp(scaledHeight) - scaledHeight, 0, RoundUp(scaledWidth) - scaledWidth);
+        }
+
+        inputHeight = RoundUp(inputHeight);
+        inputWidth = RoundUp(inputWidth);
+        if (mode == ImageResizeMode.Stretch)
+            return new DetectionImageTransform(imageHeight, imageWidth, inputHeight, inputWidth, 0, 0, 0, 0);
+
+        double ratio = Math.Min((double)inputHeight / imageHeight, (double)inputWidth / imageWidth);
+        // Math.Round rounds halves to even, as Python's round does.
+        int width = Math.Max((int)Math.Round(imageWidth * ratio), 1);
+        int height = Math.Max((int)Math.Round(imageHeight * ratio), 1);
+        int freeWidth = inputWidth - width, freeHeight = inputHeight - height;
+        if (mode == ImageResizeMode.LetterboxMinimumRectangle)
+        {
+            freeWidth %= Stride;
+            freeHeight %= Stride;
+        }
+        else if (mode != ImageResizeMode.Letterbox)
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown image resize mode.");
+        }
+        double padWidth = freeWidth / 2.0, padHeight = freeHeight / 2.0;
+        return new DetectionImageTransform(imageHeight, imageWidth, height, width,
+            top: (int)Math.Round(padHeight - 0.1), bottom: (int)Math.Round(padHeight + 0.1),
+            left: (int)Math.Round(padWidth - 0.1), right: (int)Math.Round(padWidth + 0.1));
+    }
+
+    private static int RoundUp(int size) => checked((size + Stride - 1) / Stride * Stride);
+
+    /// <summary>Resizes and pads a <c>[B, C, H, W]</c> image with values in 0..255.</summary>
+    internal Tensor<T> Apply<T>(Tensor<T> image, double paddingValue)
+        => CvTensorOps<T>.PadConstant(CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
+            Top, Bottom, Left, Right, paddingValue);
+
+    /// <summary>Maps a box from network-input pixels to the image and clips it (ultralytics <c>scale_boxes</c>).</summary>
+    internal (double X1, double Y1, double X2, double Y2) ToImage(double x1, double y1, double x2, double y2)
+    {
+        double gainX = (double)ResizedWidth / _imageWidth, gainY = (double)ResizedHeight / _imageHeight;
+        return (Clip((x1 - Left) / gainX, _imageWidth), Clip((y1 - Top) / gainY, _imageHeight),
+            Clip((x2 - Left) / gainX, _imageWidth), Clip((y2 - Top) / gainY, _imageHeight));
+    }
+
+    private static double Clip(double value, int size) => Math.Min(Math.Max(value, 0.0), size);
+}

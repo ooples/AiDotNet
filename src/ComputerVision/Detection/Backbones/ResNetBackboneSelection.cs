@@ -8,11 +8,8 @@ namespace AiDotNet.ComputerVision.Detection.Backbones;
 /// </summary>
 /// <remarks>
 /// <para>
-/// DETR, DINO and DBNet build a ResNet backbone, and each one ignored the options' <c>Backbone</c>
-/// and built a ResNet-50: the papers' default. <see cref="ObjectDetectionOptions{T}.Backbone"/> defaults
-/// to CSPDarknet for the YOLO family, which none of these can use, so a backbone that is not a ResNet
-/// still selects the paper's ResNet-50 and nothing changes for existing callers. A backbone that names a
-/// ResNet is now honoured: DBNet's paper reports DB-ResNet-18 alongside DB-ResNet-50, DETR's reports
+/// DBNet's options name a backbone that is not a ResNet by default, which selects the paper's ResNet-50; the object
+/// detectors' options name none by default and are refused when they name something else. DBNet's paper reports DB-ResNet-18 alongside DB-ResNet-50, DETR's reports
 /// ResNet-101, and a smaller trunk is what bounds these models at test scale.
 /// </para>
 /// <para><b>For Beginners:</b> The backbone is the part of a detector that turns an image into
@@ -32,5 +29,15 @@ public static class ResNetBackboneSelection
             BackboneType.ResNet50 => ResNetVariant.ResNet50,
             BackboneType.ResNet101 => ResNetVariant.ResNet101,
             _ => paperDefault,
+        };
+
+    /// <summary>The ResNet an object detector's options name, or the paper's when they name none.</summary>
+    /// <exception cref="ArgumentException">The backbone named is not a ResNet.</exception>
+    internal static ResNetVariant ResolveOptional(BackboneType? backbone, string model, ResNetVariant paperDefault = ResNetVariant.ResNet50)
+        => backbone switch
+        {
+            null => paperDefault,
+            BackboneType.ResNet18 or BackboneType.ResNet34 or BackboneType.ResNet50 or BackboneType.ResNet101 => Resolve(backbone.Value, paperDefault),
+            _ => throw new ArgumentException($"{model} is built on a ResNet and cannot use {backbone}.", nameof(backbone)),
         };
 }

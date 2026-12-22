@@ -96,7 +96,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         _roiOutputSize = roiOutputSize;
 
         // Backbone: ResNet-50 with FPN
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetVariant.ResNet50 });
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Faster R-CNN") });
         Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), outputChannels: 256);
 
         // Region Proposal Network
@@ -501,9 +501,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
 
         // Limit to max detections
-        if (nmsResults.Count > Options.MaxDetections)
+        if (nmsResults.Count > MaxDetections)
         {
-            return nmsResults.Take(Options.MaxDetections).ToList();
+            return nmsResults.Take(MaxDetections).ToList();
         }
 
         return nmsResults;
