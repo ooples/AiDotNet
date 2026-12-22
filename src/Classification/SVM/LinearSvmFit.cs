@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using AiDotNet.Solvers.QuadraticProgramming;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Classification.SVM;
@@ -121,6 +123,7 @@ internal static class LinearSvmFit
         return result;
     }
 
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
     private static double Dot(double[] a, int atA, double[] b, int atB, int length)
     {
         double sum = 0.0;
@@ -141,6 +144,7 @@ internal static class LinearSvmFit
         return sum;
     }
 
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
     private static void AddTo(double[] target, int at, double factor, double[] values, int from, int length)
     {
         int i = 0;
@@ -166,24 +170,6 @@ internal static class LinearSvmFit
         int all = parts;
         if (all == 1) body(0, 0, count);
         else Parallel.For(0, all, part => body(part, (int)((long)count * part / all), (int)((long)count * (part + 1) / all)));
-    }
-
-    /// <summary>One value per row and machine: the row times the coefficients of the machine, plus its intercept.</summary>
-    internal static double[] Decide(double[] x, int rows, int features, double[] coefficients, double[] intercepts)
-    {
-        int machines = intercepts.Length;
-        var decisions = new double[rows * machines];
-        InParts(rows, (long)features * machines, (_, start, end) =>
-        {
-            for (int i = start; i < end; i++)
-            {
-                for (int m = 0; m < machines; m++)
-                {
-                    decisions[i * machines + m] = intercepts[m] + Dot(x, i * features, coefficients, m * features, features);
-                }
-            }
-        }, out int _);
-        return decisions;
     }
 
     // Row by row: the products of the rows with a vector.
@@ -238,6 +224,7 @@ internal static class LinearSvmFit
     }
 
     // Solves a symmetric positive definite system in place, given its lower triangle; false when it is not definite.
+    [MethodImpl(KernelMap.OptimizedAtOnce)]
     private static bool SolveDefinite(double[] a, int n, double[] b)
     {
         for (int j = 0; j < n; j++)
@@ -479,7 +466,7 @@ internal static class LinearSvmFit
 
             if (p <= a)
             {
-                double[] system = Products(ScaledColumns(Enumerable.Range(0, p).ToArray(), curvatures, active), p, a);
+                double[] system = ColumnProducts(Enumerable.Range(0, p).ToArray(), curvatures, active);
                 for (int j = 0; j < p; j++) system[j * p + j] += 1.0;
                 if (SolveDefinite(system, p, b)) return;
                 ConjugateGradients(b, curvatures);
@@ -499,6 +486,41 @@ internal static class LinearSvmFit
             }
 
             AddTo(b, 0, -1.0, TransposedTimes(scaled, p, inner), 0, p);
+        }
+
+        // The lower triangle of C' D C, with C the given columns of the active rows and D their curvatures.
+        private double[] ColumnProducts(int[] columns, double[] curvatures, int[] active)
+        {
+            int f = columns.Length;
+            if (f > 128) return Products(ScaledColumns(columns, curvatures, active), f, active.Length);
+
+            // A few rows at a time: they stay in the fast caches, and no copy of the whole matrix is needed.
+            const int block = 128;
+            var sums = new double[64][];
+            InParts(active.Length, (long)f * f / 2, (part, start, end) =>
+            {
+                var sum = new double[f * f];
+                var scaled = new double[f * block];
+                for (int first = start; first < end; first += block)
+                {
+                    int size = Math.Min(block, end - first);
+                    for (int i = 0; i < size; i++)
+                    {
+                        int row = active[first + i], at = row * _columns;
+                        double root = Math.Sqrt(curvatures[row]);
+                        for (int j = 0; j < f; j++) scaled[j * block + i] = root * _x[at + columns[j]];
+                    }
+
+                    for (int j = 0; j < f; j++)
+                    {
+                        for (int k = 0; k <= j; k++) sum[j * f + k] += Dot(scaled, j * block, scaled, k * block, size);
+                    }
+                }
+
+                sums[part] = sum;
+            }, out int parts);
+            for (int part = 1; part < parts; part++) AddTo(sums[0], 0, 1.0, sums[part], 0, f * f);
+            return sums[0];
         }
 
         // The given columns of the active rows, each row times the root of its curvature, one column after another.
@@ -566,7 +588,7 @@ internal static class LinearSvmFit
             int f = free.Length;
             if (f == 0) return result;
 
-            double[] h = Products(ScaledColumns(free, curvatures, active), f, active.Length);
+            double[] h = ColumnProducts(free, curvatures, active);
             for (int j = 0; j < f; j++)
             {
                 for (int k = 0; k < j; k++) h[k * f + j] = h[j * f + k];
