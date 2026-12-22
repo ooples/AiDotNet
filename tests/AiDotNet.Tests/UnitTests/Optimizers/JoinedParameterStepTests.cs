@@ -3,10 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Structures;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
+using AiDotNet.MetaLearning.Algorithms;
+using AiDotNet.MetaLearning.Options;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -252,6 +256,146 @@ public class JoinedParameterStepTests
         Assert.True(optimizer.TapeStepCount > 0, $"{name} took no tape step.");
         Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
     }
+
+    /// <summary>A meta-learner given an inner and an outer optimizer takes both kinds of step through them.</summary>
+    [Fact]
+    public async Task Builder_MetaTrainsThroughTheTapeStepOfBothOptimizers()
+    {
+        var tasks = new List<MetaLearningTask<double, Matrix<double>, Vector<double>>>();
+        for (int t = 0; t < 2; t++)
+        {
+            var (supportX, supportY) = LinearData(12, 3);
+            var (queryX, queryY) = LinearData(20, 3);
+            tasks.Add(new MetaLearningTask<double, Matrix<double>, Vector<double>>
+            {
+                SupportSetX = supportX,
+                SupportSetY = supportY,
+                QuerySetX = queryX,
+                QuerySetY = queryY,
+            });
+        }
+
+        var model = new LinearVectorModel(3);
+        var start = model.GetParameters();
+        var inner = Adam(0.01);
+        var outer = Adam(0.1);
+        var learner = new MAMLAlgorithm<double, Matrix<double>, Vector<double>>(
+            new MAMLOptions<double, Matrix<double>, Vector<double>>(model)
+            {
+                UseFirstOrder = true,
+                AdaptationSteps = 3,
+                MetaBatchSize = 2,
+                NumMetaIterations = 20,
+                InnerOptimizer = inner,
+                MetaOptimizer = outer,
+                DataLoader = new TestEpisodicDataLoader<double, Matrix<double>, Vector<double>>(tasks, 2, 6, 10, 2),
+            });
+
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureMetaLearning(learner)
+            .BuildAsync();
+
+        Assert.Equal(20, outer.TapeStepCount);
+        Assert.True(inner.TapeStepCount >= 20 * 2 * 3, $"the inner optimizer took {inner.TapeStepCount} steps");
+        var (x, y) = LinearData(20, 3);
+        var untrained = new LinearVectorModel(3);
+        untrained.SetParameters(start);
+        double Error(Vector<double> predictions) => predictions.Select((value, r) => Math.Pow(value - y[r], 2)).Sum();
+        Assert.True(Error(result.Predict(x)) < 0.5 * Error(untrained.Predict(x)));
+    }
+
+    /// <summary>
+    /// Two ranks with different data train through the builder: the wrapped optimizer steps on the averaged gradient,
+    /// so both ranks end with the same parameters, whether each rank updates all of them or only its shard.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Builder_TrainsShardedRanksThroughTheTapeStep()
+    {
+        var replicated = await TrainTwoRanks(DistributedStrategy.DDP);
+        var sharded = await TrainTwoRanks(DistributedStrategy.ZeRO2);
+
+        for (int i = 0; i < replicated.Length; i++) Assert.Equal(replicated[i], sharded[i], 12);
+    }
+
+    private static async Task<double[]> TrainTwoRanks(DistributedStrategy strategy)
+    {
+        string group = Guid.NewGuid().ToString("N");
+        var predictions = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(async () =>
+        {
+            var (x, y) = LinearData(60, 3);
+            for (int r = 0; r < y.Length; r++) y[r] *= rank + 1;
+            var (probe, _) = LinearData(10, 3);
+            var model = new LinearVectorModel(3);
+            // Momentum rather than Adam: Adam's first step hides the size of the gradient.
+            var optimizer = new MomentumOptimizer<double, Matrix<double>, Vector<double>>(model,
+                new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.05 });
+            var backend = new InMemoryCommunicationBackend<double>(rank, 2, group);
+            backend.Initialize();
+            try
+            {
+                var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                    .ConfigureModel(model)
+                    .ConfigureOptimizer(optimizer)
+                    .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+                    .ConfigureDistributedTraining(backend, strategy)
+                    .BuildAsync();
+                Assert.True(optimizer.TapeStepCount > 0, $"{strategy}: rank {rank} took no tape step.");
+                var trained = result.Predict(probe).ToArray();
+                Assert.NotEqual(new LinearVectorModel(3).Predict(probe).ToArray(), trained);
+                return trained;
+            }
+            finally
+            {
+                backend.Shutdown();
+            }
+        })));
+
+        for (int i = 0; i < predictions[0].Length; i++) Assert.Equal(predictions[0][i], predictions[1][i], 12);
+        return predictions[0];
+    }
+
+    /// <summary>
+    /// A reset solver starts over: its next step is a new instance's first step. These kept their curvature, directions
+    /// or duals across a reset.
+    /// </summary>
+    [Theory]
+    [InlineData("ADMM")]
+    [InlineData("BFGS")]
+    [InlineData("ConjugateGradient")]
+    [InlineData("CoordinateDescent")]
+    [InlineData("DFP")]
+    public void Reset_ClearsWhatASolverRemembers(string name) => OnCpu(() =>
+    {
+        static GradientBasedOptimizerBase<double, Matrix<double>, Vector<double>> New(string solver) => solver switch
+        {
+            "ADMM" => new ADMMOptimizer<double, Matrix<double>, Vector<double>>(null),
+            "BFGS" => new BFGSOptimizer<double, Matrix<double>, Vector<double>>(null),
+            "ConjugateGradient" => new ConjugateGradientOptimizer<double, Matrix<double>, Vector<double>>(null),
+            "CoordinateDescent" => new CoordinateDescentOptimizer<double, Matrix<double>, Vector<double>>(null),
+            "DFP" => new DFPOptimizer<double, Matrix<double>, Vector<double>>(null),
+            _ => throw new ArgumentOutOfRangeException(nameof(solver), solver, null),
+        };
+        // The gradient of 0.5 * (x0^2 + 4 x1^2 + 9 x2^2).
+        static Vector<double> Gradient(Vector<double> p) => V(p[0], 4 * p[1], 9 * p[2]);
+        static void Train(GradientBasedOptimizerBase<double, Matrix<double>, Vector<double>> optimizer)
+        {
+            var p = V(1.0, -2.0, 0.5);
+            for (int i = 0; i < 3; i++) p = optimizer.StepJoined(p, Gradient(p));
+        }
+
+        var start = V(-0.3, 0.7, 1.1);
+        var first = New(name).StepJoined(start, Gradient(start)).ToArray();
+        var used = New(name);
+        Train(used);
+        var reset = New(name);
+        Train(reset);
+
+        reset.Reset();
+
+        Assert.Equal(first, reset.StepJoined(start, Gradient(start)).ToArray());
+        // Control: without the reset the earlier steps do change this one.
+        Assert.NotEqual(first, used.StepJoined(start, Gradient(start)).ToArray());
+    });
 
     /// <summary>
     /// Newton's method and Levenberg-Marquardt need more than a gradient. Optimize gives them the training data, so
