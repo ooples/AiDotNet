@@ -859,6 +859,13 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
         return parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 0);
     }
+
+    /// <summary>
+    /// Whether the forward pass applies <see cref="NeuralNetworkBase{T}.Layers"/> one after another. A model that
+    /// reshapes or branches between layers returns false, and its activations are recorded from a real forecast.
+    /// </summary>
+    private protected virtual bool ForwardIsLayerChain => true;
+
     /// <summary>
     /// Walks the layer stack the way this family's forward passes do: instance-normalize the input and
     /// promote a bare rank-1 series to [1, N] before it reaches the first layer.
@@ -879,6 +886,8 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var activations = new Dictionary<string, Tensor<T>>();
         if (!UseNativeMode || Layers.Count == 0)
             return activations;
+        if (!ForwardIsLayerChain)
+            return ObservedLayerActivations(input, activations);
 
         var current = ApplyInstanceNormalization(input);
         if (current.Rank == 1)

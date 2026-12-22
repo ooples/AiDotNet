@@ -33,31 +33,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// no second copy that could disagree with it.</summary>
     private AdamOptimizerOptions<T, TInput, TOutput> _options => (AdamOptimizerOptions<T, TInput, TOutput>)Options;
 
-    /// <summary>
-    /// The first moment vector (moving average of gradients).
-    /// </summary>
-    private Vector<T> _m;
-
-    /// <summary>
-    /// The second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<T> _v;
-
-    /// <summary>
-    /// Running maximum of v̂ when AMSGrad is enabled, for the
-    /// Vector-based UpdateParameters / UpdateSolution paths (the tape-based
-    /// Step path tracks vMax per-tensor in <see cref="_tapeVMax"/>).
-    /// Reddi, Kale, Kumar 2018 §4 — non-decreasing v̂_max prevents the
-    /// post-convergence m / sqrt(v) drift Adam exhibits on fixed-input
-    /// regression. Issue #1332 cluster 6.
-    /// </summary>
-    private Vector<T>? _vMaxVector;
-
-    /// <summary>
-    /// The current time step (iteration count).
-    /// </summary>
-    private int _t;
-
 
     /// <summary>
     /// The current value of beta1 (exponential decay rate for first moment estimates).
@@ -68,32 +43,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// The current value of beta2 (exponential decay rate for second moment estimates).
     /// </summary>
     private T _currentBeta2;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of first moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousM;
-
-    /// <summary>
-    /// Stores the pre-update snapshot of second moment vector for accurate reverse updates.
-    /// </summary>
-    private Vector<T>? _previousV;
-
-    /// <summary>
-    /// Stores the pre-update timestep for accurate reverse updates.
-    /// </summary>
-    private int _previousT;
-    // Half parameters need FP32 moments and epsilon; rounding moments back to Half loses
-    // small squared gradients even when the final parameter update is representable.
-    // Native arrays are carried by the shared generated state envelope, including the
-    // most recent update needed to reverse a quantized parameter step exactly.
-    [Buffer] private float[]? _halfMaster;
-    [Buffer] private float[]? _halfM;
-    [Buffer] private float[]? _halfV;
-    [Buffer] private float[]? _halfVMax;
-    [Buffer] private float[]? _halfLastStep;
-    [Buffer] private T[]? _halfPreviousParameters;
-    [Buffer] private T[]? _halfUpdatedParameters;
 
     // The generated declaration of HalfTapeState is the sole checkpoint owner. These maps are
     // identity/index views of that same state, not additional serialized copies.
@@ -360,9 +309,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         AdamOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _t = 0;
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;
 
@@ -460,21 +406,8 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        // Issue #1221: defer _m/_v allocation. Lazy-shape models report a
-        // truncated parameter count before the first Forward; UpdateSolution
-        // right-sizes against the actual gradient.
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _t = 0;
-        // Also reset the AMSGrad v̂_max buffer — reusing the optimizer
-        // instance for a second Optimize() would otherwise carry the
-        // previous run's running maximum as a lower bound and suppress
-        // early updates in the new run. (PR #1350 round-2 review.)
-        _vMaxVector = null;
-        ResetHalfVectorState();
         ResetHalfTapeState();
-        // Reset the NN tape-side state. The flat-vector path got reset
-        // above; the tape path uses parameter-tensor-keyed dictionaries
+        // Reset the NN tape-side state. It uses parameter-tensor-keyed dictionaries
         // (_tapeM, _tapeV, _tapeVMax) and a separate _tapeStep counter
         // that PERSIST across Optimize calls on the same optimizer
         // instance. Without this clear, a second Optimize call on the
@@ -555,7 +488,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
                 foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
                 {
-                    _t++;
                     // Calculate gradient on the batch
                     if (TryModelOwnStep(currentSolution, xBatch, yBatch))
                     {
@@ -756,7 +688,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// the base-class <see cref="GradientBasedOptimizerBase{T,TInput,TOutput}.UpdateSolution"/>
     /// intercepts NN solutions and delegates to <see cref="Step(TapeStepContext{T})"/>
     /// via <see cref="GradientBasedOptimizerBase{T,TInput,TOutput}.SynthesizeTapeStepContext"/>,
-    /// so the legacy flat-vector path here only runs for non-NN models — eliminating
+    /// while non-NN models step on their joined parameters — eliminating
     /// the historical two-Adam-implementations split (#1413). All NN training
     /// goes through Step, which has the anomaly guard + gradient clipping safeguards.
     /// </summary>
@@ -768,333 +700,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// It uses the current gradient and past information to decide how to change each parameter.
     /// </para>
     /// </remarks>
-    // #1413 ARCHITECTURAL CONSOLIDATION: AdamOptimizer's flat-vector
-    // UpdateSolution override is REMOVED. NN solutions go through the base
-    // class's UpdateSolution which synthesizes a TapeStepContext from the
-    // flat gradient and delegates to Step(TapeStepContext) — the SAME code
-    // path the per-sample nn.Train bypass uses, with the SAME anomaly
-    // guard, gradient clipping, AMSGrad, and float-loop fast path. Non-NN
-    // solutions fall through to the base's UpdateParameters dispatch which
-    // resolves to AdamOptimizer.UpdateParameters (still present below).
-    // This is the elimination of the two-Adam-implementations split that
-    // caused #1380.
-
-    /// <summary>
-    /// Updates a vector of parameters using the Adam optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method applies the Adam algorithm to a vector of parameters.
-    /// It's like adjusting multiple knobs on a machine all at once, where each knob represents a parameter.
-    /// The method decides how much to turn each knob based on past adjustments and the current gradient.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-        if (typeof(T) == typeof(Half))
-            return UpdateHalfParameters(parameters, gradient);
-
-
-        if (_m == null || _v == null || _m.Length != parameters.Length || _m.Length != gradient.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _previousM = new Vector<T>(parameters.Length);
-            _previousV = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-        if (_options.UseAMSGrad && (_vMaxVector is null || _vMaxVector.Length != parameters.Length))
-        {
-            _vMaxVector = new Vector<T>(parameters.Length);
-        }
-
-        // Save pre-update state for accurate reverse updates. Allocated once, then copied
-        // into IN PLACE.
-        //
-        // This runs on EVERY step, and `new Vector<T>(_m)` allocated two FULL-LENGTH vectors
-        // each time. At FastText's paper scale -- a (10,000 + 2,000,000) x 100 embedding table,
-        // ~201M parameters -- that is ~3.2 GB allocated and immediately discarded per optimizer
-        // step, and Adam is the default optimizer for most models here, so every large model paid
-        // it. The old comment called it a "vectorized copy"; `new Vector<T>(...)` is an allocation.
-        //
-        // The two allocations in the guard were dead for the same reason: whatever they produced
-        // was overwritten by the next two lines before anything could read it.
-        //
-        // Worse than the allocation: `new Vector<T>(_m)` binds to Vector(IEnumerable<T>), so the
-        // copy ran through an enumerator one element at a time -- 201M interface-dispatched reads
-        // per step at that scale. Span.CopyTo is a single vectorized memmove, so this is faster as
-        // well as allocation-free. skipZeroInit is safe because the CopyTo below overwrites every
-        // element of the buffer it just created.
-        if (_previousM == null || _previousM.Length != _m.Length)
-        {
-            _previousM = new Vector<T>(_m.Length, skipZeroInit: true);
-        }
-        if (_previousV == null || _previousV.Length != _v.Length)
-        {
-            _previousV = new Vector<T>(_v.Length, skipZeroInit: true);
-        }
-
-        _m.AsSpan().CopyTo(_previousM.AsWritableSpan());
-        _v.AsSpan().CopyTo(_previousV.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        // === Vectorized Adam Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated gradient updates
-
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-
-        // Whole-vector engine ops in T: _m and _v (and the AMSGrad running max) are updated in place,
-        // every constant stays a scalar operand, and `parameters` is not mutated.
-        // m = (m*b1) + (g*(1-b1)); v = (v*b2) + ((g*g)*(1-b2));
-        // out = p - ((m/bc1) / (sqrt(vHat) + eps)) * lr.
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-
-        Tensor<T> vHat;
-        if (_options.UseAMSGrad)
-        {
-            // PyTorch amsgrad=True, which the fused kernel and the float tape path implement: the running max is
-            // over the RAW second moment (Reddi 2018), and bias correction applies to that max.
-            var vMaxState = (_vMaxVector ?? throw new InvalidOperationException("_vMaxVector is null where it is required.")).AsTensor();
-            var vMaxNew = engine.TensorMax(vMaxState, v);
-            engine.TensorCopy(vMaxNew, vMaxState);
-            vHat = engine.TensorDivideScalar(vMaxNew, biasCorrection2);
-        }
-        else
-        {
-            vHat = engine.TensorDivideScalar(v, biasCorrection2);
-        }
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrection1);
-        var denominator = engine.TensorAddScalar(engine.TensorSqrt(vHat), epsilon);
-        var update = engine.TensorDivide(mHat, denominator);
-        return engine.TensorSubtract(
-            parameters.AsTensor(),
-            engine.TensorMultiplyScalar(update, CurrentLearningRate)).AsVector();
-    }
-
-
-    private static Tensor<float> HalfStateTensor(float[] values)
-        => Tensor<float>.FromMemory(values.AsMemory(), new[] { values.Length });
-
-    private void ValidateHalfVectorState()
-    {
-        if (_m.Length != 0 || _v.Length != 0 || (_vMaxVector?.Length ?? 0) != 0)
-            throw new NotSupportedException("Legacy Half Adam moments cannot resume without FP32 master state. Reset the optimizer before starting a new run.");
-        bool hasNativeState = _halfMaster is not null || _halfM is not null || _halfV is not null
-            || _halfVMax is not null || _halfLastStep is not null
-            || _halfPreviousParameters is not null || _halfUpdatedParameters is not null;
-        if (!hasNativeState)
-        {
-            if (_t != 0)
-                throw new NotSupportedException("Half Adam state has a step count but no FP32 master state. Reset the optimizer before starting a new run.");
-            return;
-        }
-        int length = _halfMaster?.Length ?? -1;
-        if (length < 0 || _halfM?.Length != length || _halfV?.Length != length
-            || _halfLastStep?.Length != length || _halfPreviousParameters?.Length != length
-            || _halfUpdatedParameters?.Length != length || _t <= 0 || _previousT != _t - 1
-            || (_options.UseAMSGrad && _halfVMax?.Length != length)
-            || (_halfVMax is not null && _halfVMax.Length != length))
-            throw new InvalidOperationException("Half Adam checkpoint state is incomplete or inconsistent; no update was applied.");
-    }
-
-
-    private void ResetHalfVectorState()
-    {
-        _halfMaster = null;
-        _halfM = null;
-        _halfV = null;
-        _halfVMax = null;
-        _halfLastStep = null;
-        _halfPreviousParameters = null;
-        _halfUpdatedParameters = null;
-    }
-
-    private Vector<T> UpdateHalfParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        ValidateHalfVectorState();
-        int length = parameters.Length;
-        if (_halfM is null || _halfM.Length != length)
-        {
-            ResetHalfVectorState();
-            _t = 0;
-        }
-        bool hasMaster = _halfMaster is not null;
-        var masterArray = _halfMaster ??= new float[length];
-        var master = HalfStateTensor(masterArray);
-        var mArray = _halfM ??= new float[length];
-        var vArray = _halfV ??= new float[length];
-        var lastStep = _halfLastStep ??= new float[length];
-        var previousParameters = _halfPreviousParameters ??= new T[length];
-        var updatedParameters = _halfUpdatedParameters ??= new T[length];
-        // A changed input is an explicit caller weight replacement. Rebase its master
-        // weights while preserving optimizer moments; an unchanged published Half view
-        // must retain the unrounded FP32 residual from previous updates.
-        if (!hasMaster || !parameters.SequenceEqual(updatedParameters))
-            Engine.TensorCopy(parameters.AsTensor().Cast<float>(), master);
-        parameters.AsSpan().CopyTo(previousParameters);
-        _previousT = _t;
-        _t++;
-
-        var engine = Engine;
-        var g = gradient.AsTensor().Cast<float>();
-        var mState = HalfStateTensor(mArray);
-        var vState = HalfStateTensor(vArray);
-        var m = engine.TensorAddScaled(mState, g, (float)_options.Beta1, (float)(1 - _options.Beta1));
-        var v = engine.TensorAdd(engine.TensorMultiplyScalar(vState, (float)_options.Beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), (float)(1 - _options.Beta2)));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-        // Vector/matrix updates return host-owned values. Commit every native state
-        // array at that same boundary; checkpoint serialization reads these arrays
-        // directly, and later wrapper instances must never observe a stale GPU copy.
-        mState.CopyLogicalTo(mArray);
-        vState.CopyLogicalTo(vArray);
-        Tensor<float> secondMoment = v;
-        if (_options.UseAMSGrad)
-        {
-            var maximumArray = _halfVMax ??= new float[length];
-            var maximum = HalfStateTensor(maximumArray);
-            secondMoment = engine.TensorMax(maximum, v);
-            engine.TensorCopy(secondMoment, maximum);
-            maximum.CopyLogicalTo(maximumArray);
-        }
-        var mHat = engine.TensorDivideScalar(m, (float)(1 - Math.Pow(_options.Beta1, _t)));
-        var vHat = engine.TensorDivideScalar(secondMoment, (float)(1 - Math.Pow(_options.Beta2, _t)));
-        var denominator = engine.TensorAddScalar(engine.TensorSqrt(vHat), (float)_options.Epsilon);
-        var step = engine.TensorMultiplyScalar(engine.TensorDivide(mHat, denominator),
-            (float)NumOps.ToDouble(CurrentLearningRate));
-        var stepState = HalfStateTensor(lastStep);
-        engine.TensorCopy(step, stepState);
-        stepState.CopyLogicalTo(lastStep);
-        engine.TensorCopy(engine.TensorSubtract(master, step), master);
-        master.CopyLogicalTo(masterArray);
-        var updated = master.Cast<T>().AsVector();
-        updated.AsSpan().CopyTo(updatedParameters);
-        return updated;
-    }
-
-
-    /// <summary>
-    /// Updates a matrix of parameters using the Adam optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter matrix to be updated.</param>
-    /// <param name="gradient">The gradient matrix corresponding to the parameters.</param>
-    /// <returns>The updated parameter matrix.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method is similar to UpdateVector, but it works on a 2D grid of parameters instead of a 1D list.
-    /// It's like adjusting a whole panel of knobs, where each knob is positioned in a grid.
-    /// </para>
-    /// </remarks>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        if (typeof(T) == typeof(Half))
-        {
-            if (parameters.Rows != gradient.Rows || parameters.Columns != gradient.Columns)
-                throw new ArgumentException("Parameter and gradient matrix shapes must match.", nameof(gradient));
-            var updated = UpdateParameters(parameters.ToRowVector(), gradient.ToRowVector());
-            var result = new Matrix<T>(parameters.Rows, parameters.Columns);
-            updated.AsSpan().CopyTo(result.AsWritableSpan());
-            return result;
-        }
-
-        int totalSize = parameters.Rows * parameters.Columns;
-
-        if (_m == null || _v == null || _m.Length != totalSize)
-        {
-            _m = new Vector<T>(totalSize);
-            _v = new Vector<T>(totalSize);
-            _t = 0;
-        }
-
-        _t++;
-
-        // === Vectorized Adam Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated gradient updates
-        // Flatten matrices to vectors for vectorized operations
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(_m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradVec, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update biased second moment: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradVec, gradVec);
-        var vScaled = (Vector<T>)Engine.Multiply(_v, beta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Compute bias-corrected moments
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-
-        // AMSGrad: same v̂_max correction the Vector / UpdateSolution
-        // paths apply. Without this branch the Matrix-parameter path
-        // silently ran plain Adam even with UseAMSGrad=true. PR #1350 review.
-        var vHatForDenominator = vHat;
-        if (_options.UseAMSGrad)
-        {
-            if (_vMaxVector is null || _vMaxVector.Length != vHat.Length)
-                _vMaxVector = new Vector<T>(vHat.Length);
-            // Max over the raw second moment, then correct (PyTorch amsgrad=True; see the scalar path).
-            _vMaxVector = (Vector<T>)Engine.Max(_vMaxVector, _v);
-            vHatForDenominator = (Vector<T>)Engine.Divide(_vMaxVector, biasCorrection2);
-        }
-
-        // Compute update
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHatForDenominator);
-        var denominator = Engine.TensorAddScalar(vHatSqrt.AsTensor(), epsilon).AsVector();
-        var update = (Vector<T>)Engine.Divide(mHat, denominator);
-        var scaledUpdate = (Vector<T>)Engine.Multiply(update, CurrentLearningRate);
-
-        // Apply update
-        var updatedVec = (Vector<T>)Engine.Subtract(paramVec, scaledUpdate);
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
-    }
-
     // Per-parameter Adam state for tape-based training (keyed by tensor reference identity).
     // ConcurrentDictionary so the per-tensor moments survive concurrent
     // TrainWithTape steps once HOGWILD! / DDP-shard trainers land (#1369);
@@ -1165,6 +770,10 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
     /// <inheritdoc />
     protected override bool ReportsRetainedOutputUpdateOutcome => true;
+
+    /// <inheritdoc />
+    /// <remarks>The <see cref="Half"/> step keeps each parameter's count in its promoted state.</remarks>
+    private protected override bool CountsStepsPerParameter => typeof(T) != typeof(Half);
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -1296,7 +905,8 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             ApplyGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm, globalNormSq);
         }
 
-        if (ReferenceEquals(context, _rankInvariantContext))
+        // The gradient dictionary identifies the step: the context itself is a part of it when step counts differ.
+        if (_rankInvariantContext is { } rankInvariant && ReferenceEquals(context.Gradients, rankInvariant.Gradients))
         {
             try
             {
@@ -1807,113 +1417,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Reverses an Adam gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This override provides accurate reversal for Adam's adaptive update rule:
-    /// params_old = params_new + lr * m_hat / (sqrt(v_hat) + epsilon)
-    /// </para>
-    /// <para>
-    /// Uses the current moment estimates (_m, _v, _t) to reconstruct the exact
-    /// update that was applied, accounting for bias correction and adaptive learning rates.
-    /// </para>
-    /// <para><b>For Beginners:</b> This accurately undoes an Adam update by accounting
-    /// for all of Adam's special features (momentum, adaptive learning rate, bias correction).
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (typeof(T) == typeof(Half)) ValidateHalfVectorState();
-        // ReverseUpdate reconstructs the forward step from m / v / bias-
-        // correction state. Under UseAMSGrad the forward step divides by
-        // sqrt(v̂_max) instead of sqrt(v̂), and the running v̂_max from
-        // before the step isn't snapshotted on _previousM / _previousV.
-        // A naive reverse pass would use the post-update _vMaxVector and
-        // produce wrong parameters. Until a snapshot is added (the
-        // larger fix), fail fast so callers get a clear error instead
-        // of silently incorrect rollback. PR #1350 review.
-        if (_options.UseAMSGrad)
-        {
-            throw new NotSupportedException(
-                "ReverseUpdate is not supported when UseAMSGrad is enabled — the AMSGrad " +
-                "v̂_max state at the time of the forward step is not snapshotted, so the " +
-                "reverse pass cannot reconstruct the original parameters exactly.");
-        }
-
-        if (typeof(T) == typeof(Half) && _halfLastStep is not null
-            && _halfPreviousParameters is not null && _halfUpdatedParameters is not null)
-        {
-            if (updatedParameters.Length != _halfLastStep.Length)
-                throw new ArgumentException("The parameter shape differs from the most recent Adam step.", nameof(updatedParameters));
-            // Quantization is not invertible. For the actual last result retain the exact input;
-            // otherwise preserve ReverseUpdate's additive correction of the supplied vector.
-            if (updatedParameters.SequenceEqual(_halfUpdatedParameters))
-                return new Vector<T>((T[])_halfPreviousParameters.Clone());
-            return Engine.TensorAdd(updatedParameters.AsTensor().Cast<float>(), HalfStateTensor(_halfLastStep))
-                .Cast<T>().AsVector();
-        }
-
-        // Ensure previous moment buffers are initialized
-        if (_previousM == null || _previousV == null || _previousM.Length != updatedParameters.Length || _previousT == 0)
-        {
-            // If moments aren't initialized, fall back to SGD-style reversal
-            // This shouldn't happen in normal usage but provides a safe fallback
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // === Vectorized Reverse Adam Update using IEngine (Phase B: US-GPU-015) ===
-        // Recompute the moments that were used during the update
-        var beta1Vec = Vector<T>.CreateDefault(_previousM.Length, NumOps.FromDouble(_options.Beta1));
-        var oneMinusBeta1Vec = Vector<T>.CreateDefault(_previousM.Length, NumOps.FromDouble(1 - _options.Beta1));
-        var beta2Vec = Vector<T>.CreateDefault(_previousV.Length, NumOps.FromDouble(_options.Beta2));
-        var oneMinusBeta2Vec = Vector<T>.CreateDefault(_previousV.Length, NumOps.FromDouble(1 - _options.Beta2));
-
-        var mAtUpdateTime = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousM, beta1Vec),
-            (Vector<T>)Engine.Multiply(appliedGradients, oneMinusBeta1Vec)
-        );
-
-        var gradSquared = (Vector<T>)Engine.Multiply(appliedGradients, appliedGradients);
-        var vAtUpdateTime = (Vector<T>)Engine.Add(
-            (Vector<T>)Engine.Multiply(_previousV, beta2Vec),
-            (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2Vec)
-        );
-
-        // Compute bias-corrected moments
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _previousT + 1));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _previousT + 1));
-        var biasCorrection1Vec = Vector<T>.CreateDefault(mAtUpdateTime.Length, biasCorrection1);
-        var biasCorrection2Vec = Vector<T>.CreateDefault(vAtUpdateTime.Length, biasCorrection2);
-
-        var mHat = (Vector<T>)Engine.Divide(mAtUpdateTime, biasCorrection1Vec);
-        var vHat = (Vector<T>)Engine.Divide(vAtUpdateTime, biasCorrection2Vec);
-
-        // Compute the update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var update = (Vector<T>)Engine.Divide(mHat, denominator);
-        var currentLrVec = Vector<T>.CreateDefault(update.Length, CurrentLearningRate);
-        var scaledUpdate = (Vector<T>)Engine.Multiply(update, currentLrVec);
-
-        // Reverse: params_old = params_new + scaled_update
-        return (Vector<T>)Engine.Add(updatedParameters, scaledUpdate);
-    }
-
-    /// <summary>
     /// Resets the optimizer's internal state.
     /// </summary>
     /// <remarks>
@@ -1924,14 +1427,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override void Reset()
     {
         base.Reset();
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _t = 0;
         // Also clear the AMSGrad per-coord v̂_max so reuse after Reset
         // doesn't carry a stale upper bound into the next training run.
-        ResetHalfVectorState();
         ResetHalfTapeState();
-        _vMaxVector = null;
         // Tape-step moment dictionaries + tape step counter: same
         // rationale — reusing the optimizer with WithParameters-cloned
         // models post-Reset would otherwise leak per-tensor moments
@@ -1980,84 +1478,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for first moment estimates (m).
-    /// </summary>
-    private IGpuBuffer? _gpuM;
-
-    /// <summary>
-    /// GPU buffer for second moment estimates (v).
-    /// </summary>
-    private IGpuBuffer? _gpuV;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes Adam optimizer state on the GPU.
-    /// </summary>
-    /// <param name="parameterCount">Number of parameters.</param>
-    /// <param name="backend">GPU backend for memory allocation.</param>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuM != null && _gpuV != null)
-            return;
-
-        // Allocate GPU buffers for first and second moment estimates (initialized to zero)
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-
-        _t = 0;
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the Adam kernel.
-    /// </summary>
-    /// <param name="parameters">GPU buffer containing parameters to update (modified in-place).</param>
-    /// <param name="gradients">GPU buffer containing gradients.</param>
-    /// <param name="parameterCount">Number of parameters.</param>
-    /// <param name="backend">The GPU backend to use for execution.</param>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        // Call the Adam GPU kernel
-        // Note: Adam (unlike AdamW) doesn't use weight decay, so pass 0.0f
-        backend.AdamUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuV ?? throw new InvalidOperationException("_gpuV is null where it is required.")),
-            (float)_options.InitialLearningRate,
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            (float)_options.Epsilon,
-            0.0f, // Adam doesn't use weight decay (use AdamW for that)
-            _t,
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuM = null;
-        _gpuV?.Dispose();
-        _gpuV = null;
-        _gpuStateInitialized = false;
-        base.DisposeGpuState();
-    }
 
     private readonly List<Tensor<float>> _deviceGradsScratch = new();
 
@@ -2154,17 +1577,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (HasNonFiniteElement(grad)) return true;
         }
         return false;
-    }
-
-    /// <summary>
-    /// Flat-vector overload of <see cref="AnyGradientIsAnomalous(TapeStepContext{T})"/>
-    /// for the Optimize / UpdateSolution path (#1380 part 2). Iterates the
-    /// gradient Vector directly since UpdateSolution doesn't have a
-    /// TapeStepContext to walk.
-    /// </summary>
-    private bool AnyGradientIsAnomalous(Vector<T> gradient)
-    {
-        return HasNonFiniteElement(gradient.AsTensor());
     }
 
     /// <summary>

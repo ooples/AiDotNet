@@ -194,6 +194,9 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         return Forward(input);
     }
 
+    /// <summary>The backbone's learning rate relative to the decoder's (Mask2Former's BACKBONE_MULTIPLIER).</summary>
+    private const double BackboneLearningRateMultiplier = 0.1;
+
     /// <summary>
     /// Supplies the training optimizer. Honors a constructor-supplied optimizer; otherwise
     /// uses a linear-warmup Adam at 1e-3 rather than the framework-default rate.
@@ -211,6 +214,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     {
         if (_hasUserSuppliedOptimizer && _optimizer is not null)
             return _optimizer;
+
+        // Mask2Former's recipe, which UniVS trains with (SOLVER.BACKBONE_MULTIPLIER = 0.1): the backbone learns at a
+        // tenth of the decoder's rate. Without it Adam moves all 23.5M ResNet-50 weights by the full rate every step.
+        for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
+        {
+            if (Layers[i] is LayerBase<T> backboneLayer)
+                backboneLayer.LearningRateScale = BackboneLearningRateMultiplier;
+        }
 
         // Small warmup into 3e-4, then linear DECAY to ~0 over the training horizon. A loss probe
         // showed a held 1e-3 rate lets the deep from-scratch backbone DIVERGE over longer training

@@ -376,17 +376,19 @@ public class UncertaintyQuantificationDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task TemperatureScaling_Calibrate_PerfectModel_TemperatureNearOne()
     {
-        // All predictions correct with high confidence -> T should stay near 1.0
-        int numSamples = 10;
-        var logits = new Matrix<double>(numSamples, 3);
+        // Perfectly calibrated probabilities at T = 1.0: softmax([ln(3), 0]) = [0.75, 0.25],
+        // matching the empirical class frequencies (3 of 4 in class 0, 1 of 4 in class 1),
+        // so dNLL/dbeta = 0 at T = 1.0 exactly.
+        int numSamples = 12;
+        var logits = new Matrix<double>(numSamples, 2);
         var labels = new Vector<int>(numSamples);
+        double ln3 = Math.Log(3.0);
 
         for (int i = 0; i < numSamples; i++)
         {
-            logits[i, 0] = 5.0;
+            logits[i, 0] = ln3;
             logits[i, 1] = 0.0;
-            logits[i, 2] = 0.0;
-            labels[i] = 0;
+            labels[i] = (i % 4 == 0) ? 1 : 0;
         }
 
         var ts = new TemperatureScaling<double>(initialTemperature: 1.0);
