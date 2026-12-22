@@ -2222,29 +2222,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Scales gradients for mixed-precision training if enabled.
-    /// </summary>
-    /// <param name="gradient">The gradient to scale.</param>
-    /// <returns>The scaled gradient if mixed-precision is enabled, otherwise the original gradient.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> In mixed-precision training, gradients can become very small
-    /// when computed in FP16. Loss scaling multiplies gradients by a large factor to prevent
-    /// them from underflowing to zero. The gradients are later unscaled before the optimizer step.
-    /// </para>
-    /// </remarks>
-    protected virtual Vector<T> ApplyMixedPrecisionScaling(Vector<T> gradient)
-    {
-        if (_mixedPrecisionContext == null)
-        {
-            return gradient;
-        }
-
-        // Scale gradient by the loss scale factor using efficient vector multiplication
-        double scale = _mixedPrecisionContext.LossScaler.Scale;
-        return gradient.Multiply(NumOps.FromDouble(scale));
-    }
-
-    /// <summary>
     /// Applies gradient clipping based on the configured options.
     /// </summary>
     /// <param name="gradient">The gradient to clip.</param>
