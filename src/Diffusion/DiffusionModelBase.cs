@@ -1835,6 +1835,142 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // tensors than GetParameters knows about, which is now the norm after
         // migrating layers like FlashAttentionLayer from Matrix<T> to Tensor<T>.
 
+        var (noisySampleTensor, targetVector, timesteps, isBatched) = DrawDenoisingTask(input, expectedOutput);
+        int batchSize = timesteps.Length;
+        PrepareTrainingTimestepEmbedding();
+
+        // Fused path: forward, loss, backward and the optimizer update as one compiled plan, on the shared
+        // session every base class trains through, with the timesteps as a plan input. It must own the
+        // optimizer from the first step: an eager first step would leave its Adam moments in the eager
+        // optimizer, and the plan would restart them from zero (a full learning-rate step off per step). QAT
+        // stays eager: its straight-through estimator restores full-precision weights between backward and update.
+        if (!IsQuantizationAwareTrainingEnabled
+            && CanPredictFromTimestepTensor
+            && TensorCodecOptions.Current.EnableCompilation
+            && PrepareFusedDenoising(noisySampleTensor, timesteps, isBatched, input, expectedOutput) is { } fusedOptimizer
+            && TryFusedDenoisingStep(noisySampleTensor, targetVector, timesteps, batchSize, input, expectedOutput, fusedOptimizer))
+        {
+            // The fused optimizer owns its gradient buffers and does not expose them; say so rather than leave
+            // a stale or empty public snapshot behind.
+            if (RetainTrainingGradientSurface)
+                _trainingGradientSurfaceUnavailable = true;
+            FusedTrainingStepCount++;
+            return;
+        }
+
+        EagerTrainingStepCount++;
+
+        // The eager step: the shared TapeTrainingStepper loop (forward and loss under the tape, gradients of the
+        // trainable tensors collected AFTER the forward so lazily initialized layers are seen, update inside the
+        // tape's scope). Batched inputs route through the per-element PredictNoiseBatched (Ho et al. 2020 canonical
+        // pattern); rank-1 unbatched inputs go through the scalar PredictNoise for backward compat.
+        //
+        // DDPM training objective (Ho et al. 2020, L_simple = E[||eps - eps_theta||^2]) is the MEAN squared error
+        // between predicted and true noise, matching HuggingFace diffusers' F.mse_loss. A SUM scales the gradient by
+        // the element count and destabilised plain SGD (Imagen2's Training_ShouldReducePredictionError rose
+        // 0.317 -> 0.321 over 10 steps). The objective replays the same timesteps and noise when an optimizer
+        // re-evaluates it (line search).
+        // A model that predicts from a timestep tensor runs the whole batch through one forward, each element at its
+        // own timestep; the int-array path runs one forward per element.
+        var denoisingLoss = DenoisingLoss(noisySampleTensor, targetVector, timesteps, isBatched, input, expectedOutput);
+
+        Tensor<T>[]? trainedTensors = null;
+        IReadOnlyList<Tensor<T>> TrainedTensors()
+        {
+            trainedTensors = CollectTrainableParameters();
+            if (trainedTensors.Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"{GetType().Name} has no trainable parameters discoverable via " +
+                    "CollectTrainableParameters. Make sure layers register their weights via " +
+                    "LayerBase.RegisterTrainableParameter so the gradient tape can reach them.");
+            }
+            return trainedTensors;
+        }
+
+        // Global gradient-norm clipping (clip_grad_norm_(params, 1.0), the diffusers / SVD recipe) is the default
+        // optimizer's MaxGradientNorm, applied inside its Step on the SIMD path.
+        //
+        // G5 (#1624): the full-precision shadow weights are restored before the optimizer step, so the update lands
+        // on full precision (straight-through estimator): the forward used the quantized values, the gradients are
+        // computed against them but applied to the full-precision weights.
+        //
+        // Default optimizer: paper-faithful Adam (DDPM: beta1=0.9, beta2=0.999, eps=1e-8, no weight decay, fixed LR
+        // captured at the first Train). Supply DiffusionModelOptions.OptimizerFactory for schedules.
+        var trainingOptimizer = GetOrCreateTrainingOptimizer();
+        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? gradientHook = RetainTrainingGradientSurface
+            ? gradients => RetainTrainingParameterGradients(trainedTensors ?? CollectTrainableParameters(), gradients)
+            : null;
+        T eagerLoss;
+        if (qatParams is { } shadowedParams && qatShadows is { } shadows)
+        {
+            eagerLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                TrainedTensors,
+                denoisingLoss,
+                trainingOptimizer,
+                onGradients: gradientHook,
+                beforeUpdate: () =>
+                {
+                    for (int i = 0; i < shadowedParams.Length; i++)
+                        RestoreShadow(shadowedParams[i], shadows[i]);
+                });
+        }
+        else
+        {
+            // True eager step: models reaching this fallback either lack CanPredictFromTimestepTensor (so timesteps
+            // is a host int[] that must not be baked into a compiled closure plan) or declined fused denoising above.
+            var placeholder = new Tensor<T>(new[] { 1 });
+            eagerLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerStep(
+                new AiDotNet.Training.FusedTrainingStepRequest<T>
+                {
+                    Layers = Array.Empty<ITrainableLayer<T>>(),
+                    Input = placeholder,
+                    Target = placeholder,
+                    Forward = _ => denoisingLoss(),
+                    ComputeLoss = (loss, _) => loss,
+                    Optimizer = trainingOptimizer,
+                    ExtraParameters = new DeferredParameterList(TrainedTensors),
+                    OnEagerGradients = gradientHook,
+                },
+                owner: this);
+        }
+        RecordTrainingLoss(eagerLoss);
+    }
+
+    /// <summary>
+    /// The mean squared error a training step minimizes, on the noise and timesteps drawn from <paramref name="seed"/>, without
+    /// training: the same seed gives the same draw, so the losses of two evaluations differ only through the weights.
+    /// </summary>
+    /// <remarks>No caption is dropped, and an image is encoded to the mean of its latent distribution instead of a sample of it.</remarks>
+    internal T EvaluateDenoisingLoss(Tensor<T> input, Tensor<T> expectedOutput, int seed)
+    {
+        var training = RandomGenerator;
+        RandomGenerator = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        _evaluatesLoss = true;
+        try
+        {
+            using var noGrad = new NoGradScope<T>();
+            var (noisySample, target, timesteps, isBatched) = DrawDenoisingTask(input, expectedOutput);
+            PrepareTrainingTimestepEmbedding();
+            return DenoisingLoss(noisySample, target, timesteps, isBatched, input, expectedOutput)()[0];
+        }
+        finally
+        {
+            _evaluatesLoss = false;
+            RandomGenerator = training;
+        }
+    }
+
+    /// <summary>Whether the current pass measures the training loss without training.</summary>
+    private protected bool EvaluatesLoss => _evaluatesLoss;
+
+    [Scratch]
+    private bool _evaluatesLoss;
+
+    // A step's noisy sample, what the network must predict from it, and the timesteps, drawn from RandomGenerator.
+    private (Tensor<T> NoisySample, Vector<T> Target, int[] Timesteps, bool IsBatched) DrawDenoisingTask(
+        Tensor<T> input, Tensor<T> expectedOutput)
+    {
         // Conditional diffusion models can use input only as conditioning and train against a
         // transformed expected output, such as the VAE latent of an HR target.
         var trainingSample = PrepareTrainingSample(input, expectedOutput);
@@ -1912,41 +2048,12 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             noisySampleTensor = edm.Input;
             targetVector = edm.Target;
         }
-        PrepareTrainingTimestepEmbedding();
+        return (noisySampleTensor, targetVector, timesteps, isBatched);
+    }
 
-        // Fused path: forward, loss, backward and the optimizer update as one compiled plan, on the shared
-        // session every base class trains through, with the timesteps as a plan input. It must own the
-        // optimizer from the first step: an eager first step would leave its Adam moments in the eager
-        // optimizer, and the plan would restart them from zero (a full learning-rate step off per step). QAT
-        // stays eager: its straight-through estimator restores full-precision weights between backward and update.
-        if (!IsQuantizationAwareTrainingEnabled
-            && CanPredictFromTimestepTensor
-            && TensorCodecOptions.Current.EnableCompilation
-            && PrepareFusedDenoising(noisySampleTensor, timesteps, isBatched, input, expectedOutput) is { } fusedOptimizer
-            && TryFusedDenoisingStep(noisySampleTensor, targetVector, timesteps, batchSize, input, expectedOutput, fusedOptimizer))
-        {
-            // The fused optimizer owns its gradient buffers and does not expose them; say so rather than leave
-            // a stale or empty public snapshot behind.
-            if (RetainTrainingGradientSurface)
-                _trainingGradientSurfaceUnavailable = true;
-            FusedTrainingStepCount++;
-            return;
-        }
-
-        EagerTrainingStepCount++;
-
-        // The eager step: the shared TapeTrainingStepper loop (forward and loss under the tape, gradients of the
-        // trainable tensors collected AFTER the forward so lazily initialized layers are seen, update inside the
-        // tape's scope). Batched inputs route through the per-element PredictNoiseBatched (Ho et al. 2020 canonical
-        // pattern); rank-1 unbatched inputs go through the scalar PredictNoise for backward compat.
-        //
-        // DDPM training objective (Ho et al. 2020, L_simple = E[||eps - eps_theta||^2]) is the MEAN squared error
-        // between predicted and true noise, matching HuggingFace diffusers' F.mse_loss. A SUM scales the gradient by
-        // the element count and destabilised plain SGD (Imagen2's Training_ShouldReducePredictionError rose
-        // 0.317 -> 0.321 over 10 steps). The objective replays the same timesteps and noise when an optimizer
-        // re-evaluates it (line search).
-        // A model that predicts from a timestep tensor runs the whole batch through one forward, each element at its
-        // own timestep; the int-array path runs one forward per element.
+    private Func<Tensor<T>> DenoisingLoss(Tensor<T> noisySampleTensor, Vector<T> targetVector, int[] timesteps, bool isBatched,
+        Tensor<T> input, Tensor<T> expectedOutput)
+    {
         Tensor<T>? timestepTensor = null;
         if (isBatched && CanPredictFromTimestepTensor)
         {
@@ -1967,67 +2074,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 Engine.ReduceSum(sq, null), NumOps.FromDouble(1.0 / sq.Length));
         }
 
-        Tensor<T>[]? trainedTensors = null;
-        IReadOnlyList<Tensor<T>> TrainedTensors()
-        {
-            trainedTensors = CollectTrainableParameters();
-            if (trainedTensors.Length == 0)
-            {
-                throw new InvalidOperationException(
-                    $"{GetType().Name} has no trainable parameters discoverable via " +
-                    "CollectTrainableParameters. Make sure layers register their weights via " +
-                    "LayerBase.RegisterTrainableParameter so the gradient tape can reach them.");
-            }
-            return trainedTensors;
-        }
-
-        // Global gradient-norm clipping (clip_grad_norm_(params, 1.0), the diffusers / SVD recipe) is the default
-        // optimizer's MaxGradientNorm, applied inside its Step on the SIMD path.
-        //
-        // G5 (#1624): the full-precision shadow weights are restored before the optimizer step, so the update lands
-        // on full precision (straight-through estimator): the forward used the quantized values, the gradients are
-        // computed against them but applied to the full-precision weights.
-        //
-        // Default optimizer: paper-faithful Adam (DDPM: beta1=0.9, beta2=0.999, eps=1e-8, no weight decay, fixed LR
-        // captured at the first Train). Supply DiffusionModelOptions.OptimizerFactory for schedules.
-        var trainingOptimizer = GetOrCreateTrainingOptimizer();
-        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? gradientHook = RetainTrainingGradientSurface
-            ? gradients => RetainTrainingParameterGradients(trainedTensors ?? CollectTrainableParameters(), gradients)
-            : null;
-        T eagerLoss;
-        if (qatParams is { } shadowedParams && qatShadows is { } shadows)
-        {
-            eagerLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                TrainedTensors,
-                NoisePredictionLoss,
-                trainingOptimizer,
-                onGradients: gradientHook,
-                beforeUpdate: () =>
-                {
-                    for (int i = 0; i < shadowedParams.Length; i++)
-                        RestoreShadow(shadowedParams[i], shadows[i]);
-                });
-        }
-        else
-        {
-            // True eager step: models reaching this fallback either lack CanPredictFromTimestepTensor (so timesteps
-            // is a host int[] that must not be baked into a compiled closure plan) or declined fused denoising above.
-            var placeholder = new Tensor<T>(new[] { 1 });
-            eagerLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerStep(
-                new AiDotNet.Training.FusedTrainingStepRequest<T>
-                {
-                    Layers = Array.Empty<ITrainableLayer<T>>(),
-                    Input = placeholder,
-                    Target = placeholder,
-                    Forward = _ => NoisePredictionLoss(),
-                    ComputeLoss = (loss, _) => loss,
-                    Optimizer = trainingOptimizer,
-                    ExtraParameters = new DeferredParameterList(TrainedTensors),
-                    OnEagerGradients = gradientHook,
-                },
-                owner: this);
-        }
-        RecordTrainingLoss(eagerLoss);
+        return NoisePredictionLoss;
     }
 
     private sealed class DeferredParameterList(Func<IReadOnlyList<Tensor<T>>> provider) : IReadOnlyList<Tensor<T>>

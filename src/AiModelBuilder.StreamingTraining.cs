@@ -1805,6 +1805,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var batchLosses = new List<T>();
         int batches = 0;
+        int scored = 0;
         double localWeightedLossSum = 0.0;
         long localSampleCount = 0L;
         // A distillation run that averages its student's weights returns the average, so that is what is validated.
@@ -1846,13 +1847,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && TryStackTensorBatch(processedOutputs.Cast<Tensor<T>>().ToArray(), out var stackedY)
                     && stackedX is TInput batchX && stackedY is TOutput batchY)
                 {
-                    batchLoss = SampleLoss(model, lossFunction, batchX, batchY);
+                    batchLoss = HeldOutLoss(model, lossFunction, batchX, batchY, scored++);
                 }
                 else
                 {
                     // Mean of the per-sample losses (each sample is scored in order).
                     var sampleLosses = processedInputs
-                        .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i]))
+                        .Select((input, i) => HeldOutLoss(model, lossFunction, input, processedOutputs[i], scored++))
                         .ToArray();
                     batchLoss = AiDotNetEngine.Current.TensorMean(Vector<T>.FromArray(sampleLosses).AsTensor());
                 }

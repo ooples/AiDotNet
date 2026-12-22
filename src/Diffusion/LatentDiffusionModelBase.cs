@@ -462,11 +462,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         if (sample.Rank == 3)
         {
             var batched = EncodeToLatent(
-                Engine.Reshape(sample, new[] { 1, sample.Shape[0], sample.Shape[1], sample.Shape[2] }), sampleMode: true);
+                Engine.Reshape(sample, new[] { 1, sample.Shape[0], sample.Shape[1], sample.Shape[2] }), sampleMode: !EvaluatesLoss);
             return Engine.Reshape(batched, new[] { batched.Shape[1], batched.Shape[2], batched.Shape[3] });
         }
 
-        return EncodeToLatent(sample, sampleMode: true);
+        return EncodeToLatent(sample, sampleMode: !EvaluatesLoss);
     }
 
     // The captions of the current training step: the states the denoiser attends to, with their pooled text attached.
@@ -538,7 +538,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     private Tensor<T> DropCaptions(Tensor<T> text)
     {
-        double probability = CaptionDropoutProbability;
+        double probability = EvaluatesLoss ? 0.0 : CaptionDropoutProbability;
         if (probability <= 0) return text;
         int batch = text.Shape[0];
         var dropped = new bool[batch];

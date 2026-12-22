@@ -4547,7 +4547,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // already at hand. An epoch that ran no validation has nothing new to judge.
                     long validateEvery = streamingOptions?.ValidationLoader is null ? 0 : streamingOptions.ValidateEveryNSteps;
                     bool localOptimizerEarlyStop = false;
-                    if (validateEvery <= 0 || globalStep / validateEvery != epochStartStep / validateEvery)
+                    if (UsesEarlyStopping && (validateEvery <= 0 || globalStep / validateEvery != epochStartStep / validateEvery))
                     {
                         T monitoredLoss = validateEvery > 0 && hasValidationLoss && lastValidationLoss is { } heldOutLoss
                             ? heldOutLoss

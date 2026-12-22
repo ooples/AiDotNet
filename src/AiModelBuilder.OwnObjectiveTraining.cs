@@ -55,8 +55,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             refused.Add("GradientAccumulationSteps: every batch is one update; use a larger batch size");
         if (worldSize > 1)
             refused.Add("several ranks: the ranks' gradients are not exchanged");
-        if (_streamingTrainingOptions?.ValidationLoader is not null)
-            refused.Add("ValidationLoader: its loss compares a prediction with a target, and this model is trained on noise it draws itself");
         if (refused.Count > 0)
             throw new NotSupportedException($"Training {diffusion.GetType().Name} from a stream does not support {string.Join("; ", refused)}.");
     }
@@ -84,6 +82,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         return (numOps.Divide(sum, numOps.FromDouble(inputs.Length)), inputs.Length);
     }
+
+    /// <summary>
+    /// A model's loss on held-out data: for a diffusion model the loss it trains on, with noise and timesteps drawn from
+    /// <paramref name="draw"/>, so that every evaluation asks for the same predictions.
+    /// </summary>
+    private static T HeldOutLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y, int draw) =>
+        model is DiffusionModelBase<T> diffusion && x is Tensor<T> input && y is Tensor<T> output
+            ? diffusion.EvaluateDenoisingLoss(input, diffusion.TrainsOnConditions(input, output) ? output : input, ValidationSeed + draw)
+            : SampleLoss(model, lossFunction, x, y);
+
+    private const int ValidationSeed = 42;
+
+    /// <summary>
+    /// Whether the optimizer's early stopping applies. A diffusion model's loss varies with the noise drawn for each step, so
+    /// there it must be asked for.
+    /// </summary>
+    private bool UsesEarlyStopping => _model is not DiffusionModelBase<T> || _optimizer?.GetOptions().ChosenEarlyStopping == true;
 
     /// <summary>
     /// The samples at <paramref name="indices"/> as one batch: tensors whose first axis holds one row each, joined along it.
@@ -156,7 +171,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             T loss = MathHelper.GetNumericOperations<T>().FromDouble(meanLoss);
             if (!_bridge.OnEpoch(epoch, _epochs, loss))
                 StopReason = _bridge.StopReason ?? "a training callback requested a stop";
-            else if (_owner._model is DiffusionModelBase<T>
+            else if (_owner._model is DiffusionModelBase<T> && _owner.UsesEarlyStopping
                 && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(_owner._optimizer, epoch, () => loss))
                 StopReason = $"optimizer early-stopping criterion met at epoch {epoch}";
             return StopReason is not null;
