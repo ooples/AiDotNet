@@ -33453,11 +33453,9 @@ public static partial class LayerHelper<T>
     /// </summary>
     /// <remarks>
     /// The blocks are those of LLaMA-2, one of the paper's language models: root-mean-square normalization before each part,
-    /// causal attention with rotary positions, and a gated SiLU feed-forward layer two thirds of four times as wide. The
-    /// architecture is not read: the output is always the token vocabulary.
+    /// causal attention with rotary positions, and a gated SiLU feed-forward layer two thirds of four times as wide.
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultLLMTimeLayers(
-        NeuralNetworkArchitecture<T> architecture,
         int contextLength = 512, int forecastHorizon = 96,
         int hiddenDimension = 768, int numLayers = 12, int numHeads = 12,
         double dropout = 0.0)

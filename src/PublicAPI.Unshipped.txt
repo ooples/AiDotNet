@@ -30476,3 +30476,5 @@ override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.DefineTrainingObject
 override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLLMTimeLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 512, int forecastHorizon = 96, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLLMTimeLayers(int contextLength = 512, int forecastHorizon = 96, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

@@ -211,7 +211,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultLLMTimeLayers(
-                Architecture, _contextLength, _forecastHorizon,
+                _contextLength, _forecastHorizon,
                 _hiddenDimension, _numLayers, _numHeads, _dropout));
         }
     }
