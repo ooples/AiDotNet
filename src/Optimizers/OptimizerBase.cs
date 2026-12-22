@@ -2505,7 +2505,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             commitState();
             AdoptRestoredOptions(options);
             commitExtension();
-        }, declaredFallible || extensionFallible);
+        }, !declaredComplete || declaredFallible || extensionFallible); // The reset above steps a scheduler, which may throw.
     }
 
     private void AdoptRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput>? options)
