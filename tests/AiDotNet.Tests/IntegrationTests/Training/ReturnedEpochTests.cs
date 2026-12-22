@@ -76,6 +76,19 @@ public sealed class ReturnedEpochTests
         Assert.Equal(7, new AdamOptions(new AdamOptions { MaxIterations = 7 }).ConfiguredMaxIterations);
     }
 
+    [Fact]
+    public void AnOptimizersOwnDefaultLength_IsNotTakenForOneTheUserSet()
+    {
+        var sgd = new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>();
+        Assert.Equal(1000, sgd.MaxIterations);
+        Assert.Null(sgd.ConfiguredMaxIterations);
+        var annealing = new SimulatedAnnealingOptions<float, Tensor<float>, Tensor<float>>();
+        Assert.Equal(10000, annealing.MaxIterations);
+        Assert.Null(annealing.ConfiguredMaxIterations);
+        sgd.MaxIterations = 5;
+        Assert.Equal(5, sgd.ConfiguredMaxIterations);
+    }
+
     /// <param name="epochs">Null leaves the epochs unset.</param>
     /// <param name="diverges">Whether the rate jumps after <see cref="GoodEpochs"/> epochs, which ruins the model.</param>
     private static Adam Optimizer(int? epochs, bool diverges = false, bool restoreBest = true)

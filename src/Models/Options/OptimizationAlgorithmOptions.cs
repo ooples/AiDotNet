@@ -32,6 +32,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
 
         Seed = other.Seed;
         ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        DefaultMaxIterations = other.DefaultMaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
         RestoreBestModel = other.RestoreBestModel;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
@@ -81,12 +82,15 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// </remarks>
     public int MaxIterations
     {
-        get => ConfiguredMaxIterations ?? 100;
+        get => ConfiguredMaxIterations ?? DefaultMaxIterations;
         set => ConfiguredMaxIterations = value;
     }
 
     /// <summary><see cref="MaxIterations"/> when the user or the model set it, else null.</summary>
     internal int? ConfiguredMaxIterations { get; set; }
+
+    /// <summary>What <see cref="MaxIterations"/> is until it is set. An optimizer's options may use their own.</summary>
+    private protected int DefaultMaxIterations { get; set; } = 100;
 
     /// <summary>
     /// Gets or sets whether to use early stopping to prevent overfitting.

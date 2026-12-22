@@ -72,7 +72,7 @@ public class ProximalGradientDescentOptimizerOptions<T, TInput, TOutput> : Gradi
     /// </remarks>
     public ProximalGradientDescentOptimizerOptions()
     {
-        MaxIterations = 1000;
+        DefaultMaxIterations = 1000;
         Regularization = new L1Regularization<T, TInput, TOutput>();
     }
 
