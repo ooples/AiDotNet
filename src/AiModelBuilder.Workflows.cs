@@ -1017,6 +1017,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             MetricType.BIC => false,
             MetricType.AICAlt => false,
             MetricType.Perplexity => false,
+            MetricType.MeanAbsolutePercentageError => false,
+            MetricType.MedianAbsoluteError => false,
+            MetricType.MaxError => false,
+            MetricType.TheilUStatistic => false,
+            MetricType.SampleStandardError => false,
+            MetricType.PopulationStandardError => false,
+            MetricType.CRPS => false,
+            MetricType.BrierScore => false,
+            MetricType.CalibrationError => false,
+            MetricType.KLDivergence => false,
+            MetricType.LevenshteinDistance => false,
+            MetricType.BhattacharyyaDistance => false,
             _ => true
         };
     }
