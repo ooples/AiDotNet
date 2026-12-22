@@ -179,8 +179,9 @@ internal sealed class DiffSegNetwork<T> : ILayerAliasOwner<T>
             }
             Up.Add(new UpBlock(resnets, attentions, upsample));
         }
-        OutNorm = Add(new GroupNormalizationLayer<T>(DiffusionResBlock<T>.ComputeNumGroups(c.BaseChannels, 32), c.BaseChannels, 1e-5));
-        OutConv = Add(ConvolutionalLayer<T>.WithInputDepth(c.BaseChannels, c.LatentChannels, 3, 1, 1, identity));
+        // The last up block's width, which is the first multiplier's.
+        OutNorm = Add(new GroupNormalizationLayer<T>(DiffusionResBlock<T>.ComputeNumGroups(previous, 32), previous, 1e-5));
+        OutConv = Add(ConvolutionalLayer<T>.WithInputDepth(previous, c.LatentChannels, 3, 1, 1, identity));
         NullPrompt = new Tensor<T>(new[] { 1, c.ContextTokens * c.ContextDim });
     }
 
@@ -403,7 +404,7 @@ internal sealed class DiffSegNetwork<T> : ILayerAliasOwner<T>
             }
             if (l > 0) total += ch * ch * 9 + ch;
         }
-        return total + 2 * c0 + c0 * c.LatentChannels * 9 + c.LatentChannels;
+        return total + 2 * previous + previous * c.LatentChannels * 9 + c.LatentChannels;
     }
 
     /// <summary>The VAE encoder's parameters, <c>quant_conv</c> included (SD v1.4: 34,163,664).</summary>
