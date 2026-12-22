@@ -154,54 +154,81 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + $"neural-network student over Tensor<T>; got '{student.GetType().Name}'.");
         }
 
-        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>)
+        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>
+            && network is Pruning.IStructuredSlimmingNetwork<T>)
         {
             throw new NotSupportedException(
-                "SelfDistillationGenerations above 1 is not supported with structured pruning: a generation's newly drawn "
-                + "weights would undo the pruning, whose schedule runs once.");
+                $"SelfDistillationGenerations above 1 is not supported when pruning {network.GetType().Name}: it is narrowed from "
+                + "pretrained weights, which a generation's newly drawn weights would discard.");
         }
 
         return network;
     }
 
-    /// <summary>
-    /// The weights a LoRA student has before its first training step, which every generation returns to; null without
-    /// LoRA, where a generation draws all weights again.
-    /// </summary>
-    private NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? CaptureGenerationStart(
-        NeuralNetworks.NeuralNetworkBase<T> student, Tensor<T> sampleInput)
+    /// <summary>What a student was before its first training step and a later generation needs again.</summary>
+    private sealed class GenerationStart
     {
-        if (_loraConfiguration is null) return null;
+        internal GenerationStart(NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? weights, NeuralNetworks.NeuralNetworkBase<T>? unpruned)
+        {
+            Weights = weights;
+            Unpruned = unpruned;
+        }
+
+        /// <summary>The weights every generation of a LoRA student returns to; null without LoRA.</summary>
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Weights { get; }
+
+        /// <summary>A copy at the full width every generation of a pruned student starts from; null without pruning.</summary>
+        internal NeuralNetworks.NeuralNetworkBase<T>? Unpruned { get; }
+    }
+
+    /// <summary>Keeps what a later generation needs of the untrained student, or null when it draws all weights again.</summary>
+    private GenerationStart? CaptureGenerationStart(NeuralNetworks.NeuralNetworkBase<T> student, Tensor<T> sampleInput)
+    {
+        bool pruned = student.PruningSchedule is not null;
+        if (_loraConfiguration is null && !pruned) return null;
         // Layers without an adapter may still be waiting for their first input.
         using (new NoGradScope<T>())
             _ = student.Predict(sampleInput);
         // Multi-token heads may be attached already; they belong to one generation, not to its start.
         var copy = (NeuralNetworks.NeuralNetworkBase<T>)student.DeepCopy();
+        bool keepsCopy = false;
         try
         {
             copy.DetachAuxiliaryTrainingHeads();
-            return copy.CaptureWeights();
+            var start = new GenerationStart(_loraConfiguration is null ? null : copy.CaptureWeights(), pruned ? copy : null);
+            keepsCopy = pruned;
+            return start;
         }
         finally
         {
-            (copy as IDisposable)?.Dispose();
+            if (!keepsCopy) (copy as IDisposable)?.Dispose();
         }
     }
 
     /// <summary>
     /// Copies the trained student as the next generation's teacher, then draws the student's weights again (under LoRA
-    /// only its adapters, on the pretrained weights) and starts the optimizer over. Returns the teacher.
+    /// only its adapters, on the pretrained weights) and starts the optimizer over. A pruned student ends its pruning
+    /// first, so the teacher is the pruned network, and starts the next generation at full width with the schedule at its
+    /// first step. Returns the teacher.
     /// </summary>
     private IFullModel<T, TInput, TOutput> BeginNextGeneration(
         NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput,
-        NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? start, int generation)
+        GenerationStart? start, int generation)
     {
+        var pruning = student.PruningSchedule;
+        CompleteConfiguredPruning(pruning, student);
         var teacher = (IFullModel<T, TInput, TOutput>)(object)student.DeepCopy();
+        if (pruning is not null)
+        {
+            student.RestorePrunedChannels(
+                start?.Unpruned ?? throw new InvalidOperationException("The student's full width was not kept."));
+        }
+
         if (_loraConfiguration is { } lora)
         {
             student.ReinitializeAdapters(
                 lora,
-                start ?? throw new InvalidOperationException("The weights the LoRA student started from were not kept."),
+                start?.Weights ?? throw new InvalidOperationException("The weights the LoRA student started from were not kept."),
                 generation);
         }
         else
@@ -209,6 +236,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             student.ReinitializeParameters(sampleInput, generation);
         }
 
+        pruning?.Restart(student);
         // The next step gives every rank the weights rank 0 drew.
         student.DistributedCoordinator?.ResetParameterSync();
         optimizer?.Reset();
@@ -222,7 +250,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private int _distillationGeneration;
     private IFullModel<T, TInput, TOutput>? _generationTeacher;
     private Tensor<T>? _generationSample;
-    private NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? _generationStart;
+    private GenerationStart? _generationStart;
 
     private const int DistillationStateVersion = 1;
 
@@ -313,7 +341,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (!generations) return;
         writer.Write(_distillationGeneration);
         WriteSample(writer, _generationSample);
-        WriteWeights(writer, _generationStart);
+        WriteWeights(writer, _generationStart?.Weights);
         WriteWeights(writer, (_generationTeacher as NeuralNetworks.NeuralNetworkBase<T>)?.CaptureWeights());
     }
 

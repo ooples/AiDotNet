@@ -3812,7 +3812,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         _distillationGeneration = savedGeneration;
                         _generationSample = resumed.Sample;
-                        _generationStart = resumed.Start;
+                        _generationStart = resumed.Start is null ? null : new GenerationStart(resumed.Start, unpruned: null);
                         if (resumed.Teacher is { } teacherWeights)
                         {
                             var teacher = _model.DeepCopy();

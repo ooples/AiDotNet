@@ -70,6 +70,16 @@ internal sealed class NetworkPruningSchedule<T>
         network.PruningSchedule = this;
     }
 
+    /// <summary>Follows the network again from the first step, as a new schedule would.</summary>
+    internal void Restart(NeuralNetworkBase<T> network)
+    {
+        Prunings = 0;
+        _steps = 0;
+        _layerGroups = null;
+        _networkGroups = null;
+        Attach(network);
+    }
+
     /// <summary>Stops following the network (idempotent).</summary>
     public void Detach()
     {
