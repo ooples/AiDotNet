@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using SimdVector = System.Numerics.Vector<double>;
@@ -44,6 +45,12 @@ internal sealed class KernelMap
     private const int Block = 1024;
     private const int ParallelValues = 1 << 18;
 
+    /// <summary>
+    /// MethodImplOptions.AggressiveOptimization, which .NET Framework does not name and ignores. A fit is often over
+    /// before the runtime has replaced its first, slow version of a loop, above all on one core.
+    /// </summary>
+    internal const MethodImplOptions OptimizedAtOnce = (MethodImplOptions)512;
+
     private readonly KernelType _type;
     private readonly double _gamma;
     private readonly double _coef0;
@@ -88,15 +95,15 @@ internal sealed class KernelMap
     /// <summary>
     /// The kernel between row <paramref name="row"/> of the row-major matrix <paramref name="a"/> and every point. With a
     /// precomputed kernel the entries of <paramref name="a"/> already are the kernel, one column per training row, and
-    /// the points are training row numbers.
+    /// the points are training row numbers. The values go into <paramref name="result"/> from <paramref name="at"/> on.
     /// </summary>
-    internal void Row(double[] a, int row, KernelPoints points, double[] result, bool parallel)
+    internal void Row(double[] a, int row, KernelPoints points, double[] result, bool parallel, int at = 0)
     {
         int count = points.Count, columns = points.Width;
         if (IsPrecomputed)
         {
             int[] rows = points.Rows;
-            for (int t = 0; t < count; t++) result[t] = a[row * columns + rows[t]];
+            for (int t = 0; t < count; t++) result[at + t] = a[row * columns + rows[t]];
             return;
         }
 
@@ -105,11 +112,11 @@ internal sealed class KernelMap
         int blocks = (count + Block - 1) / Block;
         if (parallel && AllowsThreads && blocks > 1 && (long)count * (columns + 8) >= ParallelValues)
         {
-            Parallel.For(0, blocks, block => Fill(left, points, result, block * Block, Math.Min(count, (block + 1) * Block)));
+            Parallel.For(0, blocks, block => Fill(left, points, result, at, block * Block, Math.Min(count, (block + 1) * Block)));
             return;
         }
 
-        for (int block = 0; block < blocks; block++) Fill(left, points, result, block * Block, Math.Min(count, (block + 1) * Block));
+        for (int block = 0; block < blocks; block++) Fill(left, points, result, at, block * Block, Math.Min(count, (block + 1) * Block));
     }
 
     /// <summary>The kernel of a row with itself.</summary>
@@ -120,7 +127,8 @@ internal sealed class KernelMap
         return result[0];
     }
 
-    private void Fill(double[] left, KernelPoints points, double[] result, int start, int end)
+    [MethodImpl(OptimizedAtOnce)]
+    private void Fill(double[] left, KernelPoints points, double[] result, int into, int start, int end)
     {
         if (_custom is { } custom)
         {
@@ -128,33 +136,33 @@ internal sealed class KernelMap
             for (int t = start; t < end; t++)
             {
                 Array.Copy(points.Source, points.Rows[t] * points.Width, right, 0, right.Length);
-                result[t] = custom(left, right);
+                result[into + t] = custom(left, right);
             }
 
             return;
         }
 
-        Array.Clear(result, start, end - start);
+        Array.Clear(result, into + start, end - start);
         switch (_type)
         {
             case KernelType.Linear:
-                AddProducts(left, points, result, start, end);
+                AddProducts(left, points, result, into, start, end);
                 break;
             case KernelType.Polynomial:
-                AddProducts(left, points, result, start, end);
-                for (int t = start; t < end; t++) result[t] = Power(_gamma * result[t] + _coef0, _degree);
+                AddProducts(left, points, result, into, start, end);
+                for (int t = start; t < end; t++) result[into + t] = Power(_gamma * result[into + t] + _coef0, _degree);
                 break;
             case KernelType.Sigmoid:
-                AddProducts(left, points, result, start, end);
-                for (int t = start; t < end; t++) result[t] = Math.Tanh(_gamma * result[t] + _coef0);
+                AddProducts(left, points, result, into, start, end);
+                for (int t = start; t < end; t++) result[into + t] = Math.Tanh(_gamma * result[into + t] + _coef0);
                 break;
             case KernelType.RBF:
-                AddSquaredDistances(left, points, result, start, end);
-                for (int t = start; t < end; t++) result[t] = Math.Exp(-_gamma * result[t]);
+                AddSquaredDistances(left, points, result, into, start, end);
+                for (int t = start; t < end; t++) result[into + t] = Math.Exp(-_gamma * result[into + t]);
                 break;
             case KernelType.Laplacian:
-                AddDistances(left, points, result, start, end);
-                for (int t = start; t < end; t++) result[t] = Math.Exp(-_gamma * result[t]);
+                AddDistances(left, points, result, into, start, end);
+                for (int t = start; t < end; t++) result[into + t] = Math.Exp(-_gamma * result[into + t]);
                 break;
             default:
                 throw new NotSupportedException($"The {_type} kernel is not supported here.");
@@ -174,7 +182,8 @@ internal sealed class KernelMap
     }
 
     // The three sums over the columns take four columns at a time, which saves most reads and writes of the result.
-    private static void AddProducts(double[] left, KernelPoints points, double[] result, int start, int end)
+    [MethodImpl(OptimizedAtOnce)]
+    private static void AddProducts(double[] left, KernelPoints points, double[] result, int into, int start, int end)
     {
         double[] values = points.Values;
         int n = points.Count, width = SimdVector.Count, j = 0;
@@ -185,14 +194,14 @@ internal sealed class KernelMap
             int at = j * n, t = start;
             for (; t <= end - width; t += width)
             {
-                (new SimdVector(result, t)
+                (new SimdVector(result, into + t)
                     + va * new SimdVector(values, at + t) + vb * new SimdVector(values, at + n + t)
-                    + vc * new SimdVector(values, at + 2 * n + t) + vd * new SimdVector(values, at + 3 * n + t)).CopyTo(result, t);
+                    + vc * new SimdVector(values, at + 2 * n + t) + vd * new SimdVector(values, at + 3 * n + t)).CopyTo(result, into + t);
             }
 
             for (; t < end; t++)
             {
-                result[t] = result[t] + a * values[at + t] + b * values[at + n + t]
+                result[into + t] = result[into + t] + a * values[at + t] + b * values[at + n + t]
                     + c * values[at + 2 * n + t] + d * values[at + 3 * n + t];
             }
         }
@@ -202,12 +211,13 @@ internal sealed class KernelMap
             double a = left[j];
             var va = new SimdVector(a);
             int at = j * n, t = start;
-            for (; t <= end - width; t += width) (new SimdVector(result, t) + va * new SimdVector(values, at + t)).CopyTo(result, t);
-            for (; t < end; t++) result[t] += a * values[at + t];
+            for (; t <= end - width; t += width) (new SimdVector(result, into + t) + va * new SimdVector(values, at + t)).CopyTo(result, into + t);
+            for (; t < end; t++) result[into + t] += a * values[at + t];
         }
     }
 
-    private static void AddSquaredDistances(double[] left, KernelPoints points, double[] result, int start, int end)
+    [MethodImpl(OptimizedAtOnce)]
+    private static void AddSquaredDistances(double[] left, KernelPoints points, double[] result, int into, int start, int end)
     {
         double[] values = points.Values;
         int n = points.Count, width = SimdVector.Count, j = 0;
@@ -222,14 +232,14 @@ internal sealed class KernelMap
                 var q = vb - new SimdVector(values, at + n + t);
                 var r = vc - new SimdVector(values, at + 2 * n + t);
                 var s = vd - new SimdVector(values, at + 3 * n + t);
-                (new SimdVector(result, t) + p * p + q * q + r * r + s * s).CopyTo(result, t);
+                (new SimdVector(result, into + t) + p * p + q * q + r * r + s * s).CopyTo(result, into + t);
             }
 
             for (; t < end; t++)
             {
                 double p = a - values[at + t], q = b - values[at + n + t];
                 double r = c - values[at + 2 * n + t], s = d - values[at + 3 * n + t];
-                result[t] = result[t] + p * p + q * q + r * r + s * s;
+                result[into + t] = result[into + t] + p * p + q * q + r * r + s * s;
             }
         }
 
@@ -241,14 +251,15 @@ internal sealed class KernelMap
             for (; t <= end - width; t += width)
             {
                 var p = va - new SimdVector(values, at + t);
-                (new SimdVector(result, t) + p * p).CopyTo(result, t);
+                (new SimdVector(result, into + t) + p * p).CopyTo(result, into + t);
             }
 
-            for (; t < end; t++) result[t] += (a - values[at + t]) * (a - values[at + t]);
+            for (; t < end; t++) result[into + t] += (a - values[at + t]) * (a - values[at + t]);
         }
     }
 
-    private static void AddDistances(double[] left, KernelPoints points, double[] result, int start, int end)
+    [MethodImpl(OptimizedAtOnce)]
+    private static void AddDistances(double[] left, KernelPoints points, double[] result, int into, int start, int end)
     {
         double[] values = points.Values;
         int n = points.Count, width = SimdVector.Count;
@@ -259,10 +270,10 @@ internal sealed class KernelMap
             int at = j * n, t = start;
             for (; t <= end - width; t += width)
             {
-                (new SimdVector(result, t) + System.Numerics.Vector.Abs(va - new SimdVector(values, at + t))).CopyTo(result, t);
+                (new SimdVector(result, into + t) + System.Numerics.Vector.Abs(va - new SimdVector(values, at + t))).CopyTo(result, into + t);
             }
 
-            for (; t < end; t++) result[t] += Math.Abs(a - values[at + t]);
+            for (; t < end; t++) result[into + t] += Math.Abs(a - values[at + t]);
         }
     }
 }
