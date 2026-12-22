@@ -1,4 +1,5 @@
-# Starts one of the two clock tasks that Install-ClockTasks.ps1 registered, waits for it and exits with its result.
+# Starts the lock or reset task that Install-ClockTasks.ps1 registered, waits for it and exits with its result.
+# A lock is refused unless the watchdog that releases it is running.
 param([Parameter(Mandatory)] [string] $Name, [Parameter(Mandatory)] [string] $Expected)
 $ErrorActionPreference = 'Stop'
 $service = New-Object -ComObject Schedule.Service
@@ -6,6 +7,13 @@ $service.Connect()
 $task = $service.GetFolder('\').GetTask($Name)
 $arguments = $task.Definition.Actions.Item(1).Arguments
 if ($arguments -cne $Expected) { Write-Output "The task $Name runs '$arguments', not '$Expected'."; exit 1 }
+if ($Name -cmatch 'Lock$') {
+    $watchdog = $service.GetFolder('\').GetTask(($Name -creplace 'Lock$', 'Watchdog'))
+    [void] $watchdog.Run($null)
+    Start-Sleep -Seconds 2
+    # 4: running, so it is waiting to release the clock.
+    if ($watchdog.State -ne 4) { Write-Output "The watchdog of $Name did not start."; exit 1 }
+}
 $before = $task.LastRunTime
 [void] $task.Run($null)
 $deadline = [DateTime]::UtcNow.AddSeconds(30)

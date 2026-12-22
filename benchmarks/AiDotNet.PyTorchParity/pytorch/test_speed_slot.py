@@ -22,8 +22,12 @@ GAT = "AiDotNet.NeuralNetworks.GraphAttentionNetwork`1"
 SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 
-def smi(*lines, returncode=0):
-    return lambda *a, **k: SimpleNamespace(returncode=returncode, stdout="\n".join(lines), stderr="")
+def smi(*lines, returncode=0, other_card=1):
+    """nvidia-smi with these process LINES on the benchmark card, and another card at this load."""
+    def run(command, **_):
+        output = ["GPU-1, 0", f"GPU-2, {other_card}"] if any("utilization" in part for part in command) else lines
+        return SimpleNamespace(returncode=returncode, stdout="\n".join(output), stderr="")
+    return run
 
 
 class GuardTests(unittest.TestCase):
@@ -51,6 +55,11 @@ class GuardTests(unittest.TestCase):
         reason = self.reason("12, D:\\private\\secret.exe")
         self.assertIn("1 other program(s)", reason)
         self.assertNotIn("secret", reason)
+
+    def test_work_on_the_other_card_closes_the_slot(self):
+        self.assertIn("another card", self.reason(other_card=80))
+        with mock.patch.object(slot_guard.subprocess, "run", smi(other_card=80)), self.assertRaises(SlotClosed):
+            self.guard.run(SLEEP)
 
     def test_an_unreadable_process_list_a_busy_processor_a_hold_file_and_the_end_close_the_slot(self):
         self.assertIn("could not list", self.reason(returncode=9))

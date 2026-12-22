@@ -11,6 +11,7 @@ import psutil
 # Desktop utilities that hold a GPU context without computing.
 IDLE_PROGRAMS = {"icue.exe"}
 BUSY_CPU_PERCENT = 20.0
+BUSY_GPU_PERCENT = 10
 POLL_SECONDS = 2.0
 
 
@@ -35,6 +36,14 @@ class SlotGuard:
                 count += 1
         return count
 
+    def other_gpus_busy(self):
+        """Whether another card computes. Desktop programs keep a context there, so its load decides, not its process list."""
+        done = subprocess.run(["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"], text=True, capture_output=True)
+        if done.returncode != 0:
+            raise SlotClosed("nvidia-smi could not read the load of the other cards")
+        loads = [line.split(",") for line in done.stdout.splitlines() if "," in line]
+        return any(uuid.strip() != self.gpu_id and not (load.strip().isdigit() and int(load) <= BUSY_GPU_PERCENT) for uuid, load in loads)
+
     def closed(self):
         if self.hold_file.exists():
             return "the hold file exists"
@@ -44,7 +53,7 @@ class SlotGuard:
         return f"{others} other program(s) use the GPU" if others else None
 
     def require_free(self):
-        reason = self.closed()
+        reason = self.closed() or ("another card is busy" if self.other_gpus_busy() else None)
         if reason is None and (busy := psutil.cpu_percent(interval=2.0)) > BUSY_CPU_PERCENT:
             reason = f"the processor is {busy:.0f}% busy"
         if reason:
@@ -75,9 +84,9 @@ class SlotGuard:
                 others = 100 * (busy - (current[2] - previous[2])) / elapsed
                 previous = current
                 # Two samples in a row: a single one can be a short background task.
-                busy_samples = busy_samples + 1 if others > BUSY_CPU_PERCENT else 0
+                busy_samples = busy_samples + 1 if others > BUSY_CPU_PERCENT or self.other_gpus_busy() else 0
                 if reason is None and busy_samples >= 2:
-                    reason = f"other programs use {others:.0f}% of the processor"
+                    reason = f"other programs use {others:.0f}% of the processor, or another card"
                 if reason:
                     raise SlotClosed(reason)
         finally:

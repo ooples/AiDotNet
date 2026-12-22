@@ -44,7 +44,13 @@ entry to add.
 The owner accepts an exemption by approving the pull request: that file has a code owner, and `master` requires a code owner's
 review. Accounts with write access cannot bypass that rule. The admin role and two GitHub Apps can.
 
+The known failing tests in `.github/ci-test-baseline.json` follow the same rule. That file is only the fallback: CI normally
+compares a run with the results of the last merged pull request.
+
 ## What a reviewer still has to check
+
+The checks compare models with fixed weights. They do not show that a new model starts from the same weight distribution as
+the official code.
 
 CI cannot tell whether a test asks the right question, whether the reference is the right version of the official code, or
 whether a change to the test harness weakens it (`tests/AiDotNet.Tests/ModelDone/`).
