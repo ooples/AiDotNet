@@ -44,11 +44,11 @@ public class DistillationOptionTechniqueTests
         public Tensor<double> GetLogits(Tensor<double> input) => Repeat(_logits, input.Rank > 1 ? input.Shape[0] : 1);
     }
 
-    private static Tensor<double> Repeat(double[] row, int rows)
+    private static Tensor<double> Repeat(double[] row, int rows, int[]? shape = null)
     {
         var values = new double[rows * row.Length];
         for (int i = 0; i < rows; i++) Array.Copy(row, 0, values, i * row.Length, row.Length);
-        return new Tensor<double>(values, new[] { rows, row.Length });
+        return new Tensor<double>(values, new[] { rows }.Concat(shape ?? new[] { row.Length }).ToArray());
     }
 
     private static KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Options(double alpha) => new()
@@ -68,26 +68,30 @@ public class DistillationOptionTechniqueTests
         return run.Losses.ToArray();
     }
 
-    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(double[] label) => new(
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(
+        double[] label, double[] row, int[] shape) => new(
         sampleCount: Rows,
         sampleReader: (_, _) => Task.FromResult((
-            new Tensor<double>((double[])Row.Clone(), new[] { InDim }),
+            new Tensor<double>((double[])row.Clone(), shape),
             new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
         batchSize: Rows,
         prefetchCount: 1,
         numWorkers: 1);
 
     /// <summary>
-    /// Distills a fresh, identically initialized student: each epoch is one optimizer step. Returns every epoch's loss
+    /// Distills a fresh, identically initialized student (or the given one, on the given sample): each epoch is one
+    /// optimizer step. Returns every epoch's loss
     /// and the weights it ended with, and the weights the build left in the student.
     /// </summary>
     private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
-        bool validate = false)
+        bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null)
     {
+        var row = sample ?? Row;
+        var shape = sampleShape ?? new[] { row.Length };
         var losses = new List<double>();
         var weights = new List<double[]>();
-        var student = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+        var student = given ?? new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputSize: InDim, outputSize: Classes,
             layers: new List<ILayer<double>>
@@ -119,9 +123,9 @@ public class DistillationOptionTechniqueTests
         if (streaming)
         {
             await builder
-                .ConfigureDataLoader(Loader(label), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                .ConfigureDataLoader(Loader(label, row, shape), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
                 {
-                    ValidationLoader = validate ? Loader(label) : null,
+                    ValidationLoader = validate ? Loader(label, row, shape) : null,
                     ValidateEveryNSteps = validate ? 1 : 0,
                 })
                 .BuildAsync();
@@ -130,11 +134,11 @@ public class DistillationOptionTechniqueTests
         {
             if (validate)
             {
-                kd.ValidationInputs = new[] { Repeat(Row, 2) };
+                kd.ValidationInputs = new[] { Repeat(row, 2, shape) };
                 kd.ValidationLabels = new[] { Repeat(label, 2) };
             }
 
-            await builder.BuildAsync(Repeat(Row, Rows), Repeat(label, Rows));
+            await builder.BuildAsync(Repeat(row, Rows, shape), Repeat(label, Rows));
         }
 
         return (losses, weights, student.GetParameters().ToArray());
@@ -296,5 +300,88 @@ public class DistillationOptionTechniqueTests
         // keeps the first step's weights, whose validation loss never improves, though training goes on improving.
         Assert.Equal(Epochs, await EpochsRun(decay: 0.0));
         Assert.Equal(1 + patience, await EpochsRun(decay: 1.0));
+    }
+
+    private const int Side = 4;
+    private static readonly int[] ImageShape = { 1, Side, Side };
+    private static readonly double[] Image =
+        Enumerable.Range(0, Side * Side).Select(i => Math.Sin(1.7 * i) + 0.3 * i / Side).ToArray();
+
+    private static readonly string ConvolutionName = $"Layer_0_{typeof(ConvolutionalLayer<double>).Name}";
+
+    private static ConvolutionalNeuralNetwork<double> Convolutional(int channels, int seed) => new(
+        new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: Side, inputWidth: Side, inputDepth: 1, outputSize: Classes,
+            layers: new List<ILayer<double>>
+            {
+                new ConvolutionalLayer<double>(outputDepth: channels, kernelSize: 3, stride: 1, padding: 1,
+                    activationFunction: new IdentityActivation<double>()),
+                new FlattenLayer<double>(),
+                new DenseLayer<double>(Classes, (IActivationFunction<double>)new IdentityActivation<double>()),
+            })
+        {
+            RandomSeed = seed,
+        });
+
+    /// <summary>The first sample's attention map of the convolution, computed from the paper: squares summed over the
+    /// channels, scaled to unit length.</summary>
+    private static double[] AttentionMap(NeuralNetworkBase<double> network)
+    {
+        var output = network.GetNamedLayerActivations(Repeat(Image, 1, ImageShape))[ConvolutionName];
+        int positions = Side * Side, channels = output.Length / positions;
+        var values = output.ToArray();
+        var map = Enumerable.Range(0, positions)
+            .Select(p => Enumerable.Range(0, channels).Sum(c => values[c * positions + p] * values[c * positions + p]))
+            .ToArray();
+        double norm = Math.Sqrt(map.Sum(q => q * q));
+        return map.Select(q => q / norm).ToArray();
+    }
+
+    private static double MapDistance(double[] a, double[] b) => a.Zip(b, (x, y) => (x - y) * (x - y)).Sum();
+
+    private static KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> AttentionOptions(
+        NeuralNetworkBase<double> teacher, string layer, double weight)
+    {
+        var kd = Options(alpha: 0.0);
+        kd.TeacherModel = teacher;
+        kd.AttentionLayers = new Vector<string>(new[] { layer });
+        kd.AttentionWeight = weight;
+        return kd;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionLayers_PullTheStudentsAttentionMapsTowardTheTeachers(bool streaming)
+    {
+        await Task.Yield();
+        // The two convolutions have different channel counts, which attention maps do not depend on.
+        var teacher = Convolutional(channels: 6, seed: 3);
+        var student = Convolutional(channels: 4, seed: 8);
+        var wanted = AttentionMap(teacher);
+        double before = MapDistance(AttentionMap(student), wanted);
+
+        var run = await Distill(streaming, AttentionOptions(teacher, ConvolutionName, weight: 1.0), OneHot,
+            given: student, sample: Image, sampleShape: ImageShape);
+
+        // With all the weight on the attention maps, the first step's loss is their distance.
+        Assert.Equal(before, run.Losses[0], 6);
+        double after = MapDistance(AttentionMap(student), wanted);
+        Assert.True(after < 0.9 * before, $"The attention-map distance went from {before} to {after}.");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionLayers_NeedAKnownLayerWithPositions(bool streaming)
+    {
+        await Task.Yield();
+
+        Task Run(string layer) => Distill(streaming, AttentionOptions(Convolutional(6, 3), layer, weight: 0.5), OneHot,
+            given: Convolutional(4, 8), sample: Image, sampleShape: ImageShape);
+
+        await Assert.ThrowsAnyAsync<NotSupportedException>(() => Run($"Layer_2_{typeof(DenseLayer<double>).Name}"));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Run("no_such_layer"));
     }
 }

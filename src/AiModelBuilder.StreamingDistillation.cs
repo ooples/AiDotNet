@@ -52,31 +52,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// The feature distillation objective <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/>
-    /// asks for, or <c>null</c> when no pairs are set. Shared by the in-memory and streaming distillation loops; the
+    /// The objective <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/> and
+    /// <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.AttentionLayers"/> ask for, or <c>null</c> when neither
+    /// is set. Shared by the in-memory and streaming distillation loops; the
     /// student's <see cref="NeuralNetworks.NeuralNetworkBase{T}"/> distillation step runs it on every step.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> is outside [0, 1].</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is outside [0, 1].</exception>
     /// <exception cref="NotSupportedException">The student or the teacher cannot provide features.</exception>
     private static FeatureDistillationObjective<T>? AttachFeatureDistillation(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
         object student,
         bool tapeStepAvailable)
     {
-        if (kd.FeatureLayerPairs is not { Length: > 0 } pairs)
+        var pairs = kd.FeatureLayerPairs?.ToArray() ?? Array.Empty<string>();
+        var attentionLayers = kd.AttentionLayers?.ToArray() ?? Array.Empty<string>();
+        if (pairs.Length == 0 && attentionLayers.Length == 0)
             return null;
 
         if (student is not NeuralNetworks.NeuralNetworkBase<T> network || !tapeStepAvailable)
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs matches the student's intermediate features on its gradient "
-                + "tape, which needs a neural-network student and a gradient-based optimizer over Tensor<T>.");
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers match the student's intermediate features on "
+                + "its gradient tape, which needs a neural-network student and a gradient-based optimizer over Tensor<T>.");
         }
 
         if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>))
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs needs tensor-shaped training data (Tensor<T> inputs and outputs).");
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers need tensor-shaped training data (Tensor<T> inputs and outputs).");
         }
 
         // The same teacher the response loss reads (ResolveRawTeacherForward): TeacherForward, then TeacherModel, then
@@ -102,11 +105,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         else
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs needs one teacher to read features from: set TeacherModel, "
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers need one teacher to read features from: set TeacherModel, "
                 + "Teacher or TeacherForward (an ensemble of Teachers or a sparse teacher has no single set of features).");
         }
 
-        return new FeatureDistillationObjective<T>(network, teacher, teacherNetwork, pairs.ToArray(), kd.FeatureWeight);
+        return new FeatureDistillationObjective<T>(
+            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeight);
     }
 
     /// <summary>

@@ -365,20 +365,32 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double FeatureWeight { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets attention layer names (if using attention-based distillation).
+    /// Gets or sets the layers whose attention maps the student learns to match (attention transfer, Zagoruyko and
+    /// Komodakis 2017).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Attention-Based Distillation:</b> Specify attention layers to match.
-    /// Example: ["attention1", "attention2"]</para>
+    /// <para>
+    /// A layer's attention map is where it is active: the mean of its squared activations over the channels, one value per
+    /// position, scaled to unit length. Each step adds the squared distance between the student's and the teacher's maps,
+    /// averaged over the batch and the layers. This compares layer outputs, not a transformer's attention weights.
+    /// </para>
+    /// <para>
+    /// Name a layer as in <see cref="FeatureLayerPairs"/>: one name for both models, or <c>"teacher:student"</c> when they
+    /// differ. Its output is <c>[batch, positions, features]</c> or <c>[batch, channels, height, width]</c>; the two models may
+    /// have different channel counts but need the same positions. The student and teacher requirements are also those of
+    /// <see cref="FeatureLayerPairs"/>, and both options can be used together.
+    /// </para>
+    /// <para><b>For Beginners:</b> The student learns to look where the teacher looks, without having to copy what the
+    /// teacher computes there.</para>
     /// </remarks>
     public Vector<string>? AttentionLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets weight for attention loss (if using attention-based distillation).
+    /// Gets or sets the weight of the attention loss when <see cref="AttentionLayers"/> is set, in [0, 1] (default 0.3).
     /// </summary>
     /// <remarks>
-    /// <para>Controls how much to weight attention matching.
-    /// Typical values: 0.2-0.4</para>
+    /// <para>The step's loss is <c>(1 − AttentionWeight) · strategy loss + AttentionWeight · attention loss</c>, so 1 trains on
+    /// the attention maps alone.</para>
     /// </remarks>
     public double AttentionWeight { get; set; } = 0.3;
 

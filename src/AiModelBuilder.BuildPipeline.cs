@@ -639,6 +639,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "UseLabelSmoothing is not supported with a privileged teacher: its strategy owns the task loss.");
         if (kd.UseEMA)
             throw new NotSupportedException("UseEMA is not supported with a privileged teacher.");
+        if (kd.AttentionLayers is { Length: > 0 })
+            throw new NotSupportedException("AttentionLayers is not supported with a privileged teacher.");
         if (privileged.Shape[0] != observable.Shape[0])
             throw new InvalidOperationException(
                 $"{privileged.Shape[0]} privileged rows do not match {observable.Shape[0]} training rows.");
