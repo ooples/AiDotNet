@@ -711,7 +711,7 @@ internal static class MaskSetPredictionLoss
                 engine.TensorMultiplyScalar(WideRowSums(engine.TensorMultiply(predicted, truth)), ops.FromDouble(2.0)),
                 ops.FromDouble(smoothing));
             var denominator = engine.TensorAddScalar(
-                engine.TensorAdd(WideRowSums(predicted), TruthAreas(truth)), ops.FromDouble(smoothing));
+                engine.TensorAdd(WideRowSums(predicted), WideRowSums(truth)), ops.FromDouble(smoothing));
             return engine.TensorDivide(numerator, engine.TensorClampMin(denominator, ops.FromDouble(epsilon)));
         }
 
@@ -791,14 +791,6 @@ internal static class MaskSetPredictionLoss
 
     /// <summary>A count as a one-element tensor <c>[1]</c> of T, the divisor of a summed loss term.</summary>
     private static Tensor<T> Count<T>(int count) => new Tensor<int>(new[] { count }, new[] { 1 }).Cast<T>();
-
-    /// <summary>
-    /// The pixel count <c>[M]</c> of each binary ground-truth mask row, counted in int and converted to T once: summed
-    /// in T, Half stops counting at 2048, so a 4096-pixel segment would count as 2048. The masks are constants of the
-    /// loss, so no gradient flows through the count.
-    /// </summary>
-    private static Tensor<T> TruthAreas<T>(Tensor<T> truth)
-        => AiDotNetEngine.Current.ReduceSum(truth.Cast<int>(), new[] { 1 }, false).Cast<T>();
 
     /// <summary>Masks <c>[R, height * width]</c> sampled at one shared set of points: <c>[R, points]</c> (no gradient).</summary>
     private static Tensor<T> SampledAt<T>(Tensor<T> masks, int height, int width, double[] shared, int points)
