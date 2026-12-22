@@ -108,7 +108,7 @@ public class DistillationOptionTechniqueTests
     private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
         bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null,
-        string? checkpoints = null, long? maxSteps = null, bool resume = false)
+        string? checkpoints = null, long? maxSteps = null, bool resume = false, ILoRAConfiguration<double>? lora = null)
     {
         var row = sample ?? Row;
         var shape = sampleShape ?? new[] { row.Length };
@@ -131,6 +131,8 @@ public class DistillationOptionTechniqueTests
                     UseAdaptiveLearningRate = false,
                 }))
             .ConfigureKnowledgeDistillation(kd);
+
+        if (lora is not null) builder.ConfigureLoRA(lora);
 
         if (checkpoints is not null)
         {
@@ -490,12 +492,47 @@ public class DistillationOptionTechniqueTests
         Assert.Equal(2 * (1 + patience), (await Distill(streaming, kd, OneHot)).Losses.Count);
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task Generations_WithLoRA_RedrawTheAdaptersOnThePretrainedWeights(bool streaming, bool frozen)
+    {
+        await Task.Yield();
+        var student = Student();
+        var row = Repeat(Row, 1);
+        _ = student.Predict(row);
+        var pretrained = student.GetParameters().ToArray();
+        // Labels only, so that both generations measure the same loss.
+        var kd = Options(alpha: 1.0);
+        kd.SelfDistillationGenerations = 2;
+
+        var run = await Distill(streaming, kd, OneHot, given: student,
+            lora: new DefaultLoRAConfiguration<double>(rank: 2, freezeBaseLayer: frozen));
+
+        // A new adapter changes nothing until it is trained, so the second generation starts at the pretrained model's loss.
+        Assert.Equal(2 * Epochs, run.Losses.Count);
+        Assert.True(run.Losses[Epochs - 1] < run.Losses[0]);
+        Assert.Equal(run.Losses[0], run.Losses[Epochs], 9);
+        // One Adam step moves a weight by at most the learning rate: a larger difference is a new draw.
+        Assert.True(run.Weights[0].Zip(run.Weights[Epochs], (a, b) => Math.Abs(a - b)).Max() > 0.1);
+
+        var adapters = student.Layers.Select(layer => Assert.IsAssignableFrom<ILoRAAdapter<double>>(layer)).ToArray();
+        var bases = adapters.SelectMany(adapter => adapter.BaseLayer.GetParameters().ToArray()).ToArray();
+        double moved = pretrained.Zip(bases, (a, b) => Math.Abs(a - b)).Max();
+        if (frozen) Assert.Equal(0.0, moved);
+        else Assert.InRange(moved, 1e-3, 0.02 * Epochs * 1.5);
+    }
+
     // Stops inside the first generation, at the end of it, and inside the second.
     [Theory(Timeout = 180000)]
-    [InlineData(3)]
-    [InlineData(Epochs)]
-    [InlineData(Epochs + 2)]
-    public async Task ResumedRun_ContinuesTheAverageAndTheGeneration(int stopAt)
+    [InlineData(3, false)]
+    [InlineData(Epochs, false)]
+    [InlineData(Epochs + 2, false)]
+    [InlineData(3, true)]
+    [InlineData(Epochs + 2, true)]
+    public async Task ResumedRun_ContinuesTheAverageAndTheGeneration(int stopAt, bool withLoRA)
     {
         await Task.Yield();
         string root = Path.Combine(Path.GetTempPath(), "kd-resume-" + Guid.NewGuid().ToString("N"));
@@ -508,7 +545,8 @@ public class DistillationOptionTechniqueTests
                 kd.SelfDistillationGenerations = 2;
                 kd.UseEMA = true;
                 kd.EMADecay = 0.6;
-                return Distill(streaming: true, kd, OneHot, checkpoints: Path.Combine(root, folder), maxSteps: steps, resume: resume);
+                return Distill(streaming: true, kd, OneHot, checkpoints: Path.Combine(root, folder), maxSteps: steps, resume: resume,
+                    lora: withLoRA ? new DefaultLoRAConfiguration<double>(rank: 2) : null);
             }
 
             var straight = await Run("straight", 2 * Epochs, resume: false);

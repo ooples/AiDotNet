@@ -444,8 +444,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// student layer from both models, since the teacher is then a copy of the student.
     /// </para>
     /// <para>
-    /// More than one generation needs a neural-network student without LoRA. It is not supported with a privileged teacher,
-    /// with structured pruning, or with a streaming run that is distributed or quantization-aware. A streaming run's
+    /// With LoRA, a generation draws only the adapters again: every one starts from the pretrained weights the student
+    /// had before training, whether or not the adapters freeze them.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student. It is not supported with a privileged teacher, with
+    /// structured pruning, or with a streaming run that is distributed or quantization-aware. A streaming run's
     /// checkpoints hold the current teacher, so it can be resumed in any generation.
     /// </para>
     /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or

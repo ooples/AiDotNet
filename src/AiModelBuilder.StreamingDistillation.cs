@@ -159,25 +159,54 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + "weights would undo the pruning, whose schedule runs once.");
         }
 
-        if (_loraConfiguration is not null)
-        {
-            throw new NotSupportedException(
-                "SelfDistillationGenerations above 1 is not supported with LoRA: each generation starts from newly drawn "
-                + "weights, which would discard the base model the adapters extend.");
-        }
-
         return network;
     }
 
     /// <summary>
-    /// Copies the trained student as the next generation's teacher, then draws the student's weights again and starts the
-    /// optimizer over. Returns the teacher.
+    /// The weights a LoRA student has before its first training step, which every generation returns to; null without
+    /// LoRA, where a generation draws all weights again.
     /// </summary>
-    private static IFullModel<T, TInput, TOutput> BeginNextGeneration(
-        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput, int generation)
+    private NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? CaptureGenerationStart(
+        NeuralNetworks.NeuralNetworkBase<T> student, Tensor<T> sampleInput)
+    {
+        if (_loraConfiguration is null) return null;
+        // Layers without an adapter may still be waiting for their first input.
+        using (new NoGradScope<T>())
+            _ = student.Predict(sampleInput);
+        // Multi-token heads may be attached already; they belong to one generation, not to its start.
+        var copy = (NeuralNetworks.NeuralNetworkBase<T>)student.DeepCopy();
+        try
+        {
+            copy.DetachAuxiliaryTrainingHeads();
+            return copy.CaptureWeights();
+        }
+        finally
+        {
+            (copy as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Copies the trained student as the next generation's teacher, then draws the student's weights again (under LoRA
+    /// only its adapters, on the pretrained weights) and starts the optimizer over. Returns the teacher.
+    /// </summary>
+    private IFullModel<T, TInput, TOutput> BeginNextGeneration(
+        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput,
+        NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? start, int generation)
     {
         var teacher = (IFullModel<T, TInput, TOutput>)(object)student.DeepCopy();
-        student.ReinitializeParameters(sampleInput, generation);
+        if (_loraConfiguration is { } lora)
+        {
+            student.ReinitializeAdapters(
+                lora,
+                start ?? throw new InvalidOperationException("The weights the LoRA student started from were not kept."),
+                generation);
+        }
+        else
+        {
+            student.ReinitializeParameters(sampleInput, generation);
+        }
+
         optimizer?.Reset();
         return teacher;
     }
@@ -189,6 +218,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private int _distillationGeneration;
     private IFullModel<T, TInput, TOutput>? _generationTeacher;
     private Tensor<T>? _generationSample;
+    private NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? _generationStart;
 
     private const int DistillationStateVersion = 1;
 
@@ -199,7 +229,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         internal long AverageUpdates { get; set; }
         internal int? Generation { get; set; }
         internal Tensor<T>? Sample { get; set; }
-        internal Vector<T>? Teacher { get; set; }
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Start { get; set; }
+        internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Teacher { get; set; }
+    }
+
+    private static void WriteWeights(BinaryWriter writer, NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? weights)
+    {
+        writer.Write(weights is not null);
+        if (weights is null) return;
+        SerializationHelper<T>.SerializeVector(writer, weights.Parameters);
+        writer.Write(weights.LayerExtras.Length);
+        foreach (var extras in weights.LayerExtras) SerializationHelper<T>.SerializeVector(writer, extras);
+    }
+
+    private static NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? ReadWeights(BinaryReader reader)
+    {
+        if (!reader.ReadBoolean()) return null;
+        var parameters = SerializationHelper<T>.DeserializeVector(reader);
+        var extras = new Vector<T>[reader.ReadInt32()];
+        for (int i = 0; i < extras.Length; i++) extras[i] = SerializationHelper<T>.DeserializeVector(reader);
+        return new NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot(parameters, extras);
     }
 
     /// <summary>Writes the averaged weights, their step count, and the current generation with its teacher.</summary>
@@ -227,9 +276,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
         }
 
-        writer.Write(_generationTeacher is not null);
-        if (_generationTeacher is { } teacher)
-            SerializationHelper<T>.SerializeVector(writer, InterfaceGuard.Parameterizable(teacher).GetParameters());
+        WriteWeights(writer, _generationStart);
+        WriteWeights(writer, (_generationTeacher as NeuralNetworks.NeuralNetworkBase<T>)?.CaptureWeights());
     }
 
     /// <summary>Reads what <see cref="WriteDistillationState"/> wrote with the resumed checkpoint.</summary>
@@ -262,7 +310,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     state.Sample = new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
                 }
 
-                if (reader.ReadBoolean()) state.Teacher = SerializationHelper<T>.DeserializeVector(reader);
+                state.Start = ReadWeights(reader);
+                state.Teacher = ReadWeights(reader);
             }
         }
 
@@ -270,7 +319,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException(
                 $"Cannot resume from checkpoint '{checkpoint}' with UseEMA: it holds no averaged student weights. It was "
                 + "written without UseEMA, or by a version that did not save them. Restart the run, or turn UseEMA off.");
-        if (needsGeneration && (state.Generation is not { } generation || state.Sample is null || (generation > 0 && state.Teacher is null)))
+        if (needsGeneration && (state.Generation is not { } generation || state.Sample is null || (generation > 0 && state.Teacher is null)
+            || (_loraConfiguration is not null && state.Start is null)))
             throw new InvalidOperationException(
                 $"Cannot resume from checkpoint '{checkpoint}' with SelfDistillationGenerations above 1: it does not hold the "
                 + "generation in progress and its teacher. It was written by a run with one generation, or by a version that "

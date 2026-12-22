@@ -752,15 +752,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var network = GenerationStudent(student);
         var options = kd.ForFirstGeneration(
             ((IFullModel<T, TInput, TOutput>)(object)network).Predict);
+        var inputs = xTrain as Tensor<T> ?? throw new NotSupportedException(
+            "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs).");
+        var sample = SliceLeadingBatch(AiDotNetEngine.Current, inputs, 0, 1);
+        var start = CaptureGenerationStart(network, sample);
         for (int generation = 0; generation < generations; generation++)
         {
             if (generation > 0)
-            {
-                var inputs = xTrain as Tensor<T> ?? throw new NotSupportedException(
-                    "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs).");
-                options = kd.ForNextGeneration(BeginNextGeneration(
-                    network, optimizer, SliceLeadingBatch(AiDotNetEngine.Current, inputs, 0, 1), generation));
-            }
+                options = kd.ForNextGeneration(BeginNextGeneration(network, optimizer, sample, start, generation));
 
             if (!RunDistillationGeneration(
                 options, generation, generations, ref optimizerSteps, student, xTrain, yTrain, optimizer, epochBridge, monitorSessionId))
@@ -3787,6 +3786,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _distillationGeneration = 0;
                 _generationTeacher = null;
                 _generationSample = null;
+                _generationStart = null;
                 if (distillationGenerations > 1 && _knowledgeDistillationOptions is { } generationKd)
                 {
                     if (distBackend is not null || streamingQat is not null)
@@ -3809,12 +3809,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         _distillationGeneration = savedGeneration;
                         _generationSample = resumed.Sample;
+                        _generationStart = resumed.Start;
                         if (resumed.Teacher is { } teacherWeights)
                         {
                             var teacher = _model.DeepCopy();
                             // The restored student may carry multi-token heads; its teacher was saved without them.
-                            (teacher as NeuralNetworks.NeuralNetworkBase<T>)?.DetachAuxiliaryTrainingHeads();
-                            InterfaceGuard.Parameterizable(teacher).SetParameters(teacherWeights);
+                            var teacherNetwork = GenerationStudent(teacher);
+                            teacherNetwork.DetachAuxiliaryTrainingHeads();
+                            teacherNetwork.RestoreWeights(teacherWeights);
                             _generationTeacher = teacher;
                         }
                     }
@@ -3872,7 +3874,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         endStreamingDistillationSession = null;
                         generationStudent.DetachAuxiliaryTrainingHeads();
                         _distillationGeneration = epoch / generationEpochs;
-                        var teacher = BeginNextGeneration(generationStudent, _optimizer, generationSample, _distillationGeneration);
+                        var teacher = BeginNextGeneration(
+                            generationStudent, _optimizer, generationSample, _generationStart, _distillationGeneration);
                         _generationTeacher = teacher;
                         distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
                     }
@@ -3998,6 +4001,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             && TryStackTensorBatch(new[] { firstInput }, out var sampleBatch))
                         {
                             _generationSample = sampleBatch;
+                            _generationStart = CaptureGenerationStart(generationStudent, sampleBatch);
                         }
 
                         // Neural network path: stack the batch into [B, …] tensors
@@ -4625,6 +4629,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _studentWeightAverage = null;
             _generationTeacher = null;
             _generationSample = null;
+            _generationStart = null;
             _resumedCheckpointId = null;
             if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> finishedManager)
                 finishedManager.TrainingStateWriter = null;
