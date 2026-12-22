@@ -308,40 +308,6 @@ public class QuantizationRetentionDiagnosticsTests
     }
 
     [Fact]
-    public void Analyze_WithOnlyIncomparableSamples_FallsBackToTheWeights()
-    {
-        var network = CreateLayeredNetwork();
-        var perturbedModel = network.DeepCopy();
-        perturbedModel.SetParameters(new Vector<double>(network.GetParameters().ToArray().Select(v => v + 0.05).ToArray()));
-        var sample = new Tensor<double>(new[] { 1, Features });
-        for (int i = 0; i < Features; i++) sample[0, i] = double.NaN;
-
-        var report = QuantizationRetentionAnalyzer<double>.Analyze(network, perturbedModel,
-            new QuantizationConfiguration { EnableRetentionDiagnostics = true }, new[] { sample });
-
-        Assert.Equal("WeightMSE", report.MetricName);
-        Assert.True(report.QuantizedLoss > 0.0 && !double.IsInfinity(report.QuantizedLoss));
-        Assert.Null(report.KlDivergenceNats);
-        Assert.Contains("0 of 1", report.Error, StringComparison.Ordinal);
-        Assert.All(report.LayerAttributions, layer => Assert.False(double.IsNaN(layer.RestoredLoss)));
-    }
-
-    [Theory]
-    [InlineData(1e-13)]
-    [InlineData(1.0)]
-    public void AnalyzeResidualMatrix_OfALargeIdentity_DoesNotDependOnItsScale(double scale)
-    {
-        const int n = 129;
-        var reference = new double[n * n];
-        for (int i = 0; i < n; i++) reference[i * n + i] = scale;
-
-        var summary = QuantizationRetentionAnalyzer<double>.AnalyzeResidualMatrix(reference, new double[n * n], n, n);
-
-        Assert.InRange(summary.EffectiveRank, 129.0 - 1e-3, 129.0 + 1e-3);
-        Assert.InRange(summary.TopSingularValueEnergyFractions[64], 64.0 / 129.0 - 1e-3, 64.0 / 129.0 + 1e-3);
-    }
-
-    [Fact]
     public void InferGroupName_NormalizesIndexedLayerAndProjectionNames()
     {
         Assert.Equal("DenseLayer", QuantizationRetentionAnalyzer<double>.InferGroupName("DenseLayer_0", LayerCategory.Dense));

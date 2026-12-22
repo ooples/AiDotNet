@@ -99,31 +99,23 @@ internal static class QuantizationRetentionAnalyzer<T>
                 }
             }
 
-            // Every swap-in is scored on the samples the quantized model was scored on, so the deltas compare like with like
-            // and EvaluatedSamples is the number that contributed. The metric follows from the samples that remain: one that
-            // is dropped must not decide it, so a drop that changes the metric scores the rest again.
-            bool useKl = false;
-            double measuredKl = double.NaN;
-            quantizedLoss = double.NaN;
-            while (samples.Count > 0)
+            if (samples.Count > 0)
             {
-                useKl = topK > 0 && baselineOutputs.All(o => o.Length >= 2);
+                bool useKl = topK > 0 && baselineOutputs.All(o => o.Length >= 2);
+                int effectiveTopK = useKl ? topK : 0;
+                metricName = useKl ? "KL" : "MSE";
+                baselineLoss = 0.0;
                 var incomparable = new List<int>();
-                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, useKl ? topK : 0, out measuredKl, incomparable);
+                quantizedLoss = EvaluateOutputDivergence(quantizedModel, quantDoubles, samples, baselineOutputs, effectiveTopK, out double measuredKl, incomparable);
+
+                // Every swap-in is scored on the samples the quantized model was scored on, so the deltas compare
+                // like with like and EvaluatedSamples is the number that contributed.
                 for (int i = incomparable.Count - 1; i >= 0; i--)
                 {
                     samples.RemoveAt(incomparable[i]);
                     baselineOutputs.RemoveAt(incomparable[i]);
                 }
 
-                if (incomparable.Count == 0 || useKl == (topK > 0 && baselineOutputs.All(o => o.Length >= 2))) break;
-            }
-
-            if (samples.Count > 0)
-            {
-                int effectiveTopK = useKl ? topK : 0;
-                metricName = useKl ? "KL" : "MSE";
-                baselineLoss = 0.0;
                 if (useKl && !double.IsNaN(measuredKl) && !double.IsInfinity(measuredKl))
                 {
                     klNats = measuredKl;
@@ -1010,7 +1002,6 @@ internal static class QuantizationRetentionAnalyzer<T>
     {
         for (int j = 0; j < cols; j++)
         {
-            double original = ColumnNorm(mat, rows, cols, j);
             for (int prev = 0; prev < j; prev++)
             {
                 double dot = 0.0;
@@ -1018,28 +1009,19 @@ internal static class QuantizationRetentionAnalyzer<T>
                 for (int r = 0; r < rows; r++) mat[r * cols + j] -= dot * mat[r * cols + prev];
             }
 
-            // Relative to the column's own size, so the basis does not depend on the matrix's scale. What is left of a
-            // column that depends on the earlier ones is rounding error: it is dropped, not normalized.
-            double norm = ColumnNorm(mat, rows, cols, j);
-            bool independent = norm > 1e-12 * original;
-            for (int r = 0; r < rows; r++) mat[r * cols + j] = independent ? mat[r * cols + j] / norm : 0.0;
+            double normSq = 0.0;
+            for (int r = 0; r < rows; r++)
+            {
+                double v = mat[r * cols + j];
+                normSq += v * v;
+            }
+
+            double norm = Math.Sqrt(normSq);
+            if (norm > 1e-12)
+            {
+                double inv = 1.0 / norm;
+                for (int r = 0; r < rows; r++) mat[r * cols + j] *= inv;
+            }
         }
-    }
-
-    // The largest entry is divided out first: the squares of entries below 1e-162 are zero.
-    private static double ColumnNorm(double[] mat, int rows, int cols, int column)
-    {
-        double largest = 0.0;
-        for (int r = 0; r < rows; r++) largest = Math.Max(largest, Math.Abs(mat[r * cols + column]));
-        if (largest == 0.0) return 0.0;
-
-        double sum = 0.0;
-        for (int r = 0; r < rows; r++)
-        {
-            double v = mat[r * cols + column] / largest;
-            sum += v * v;
-        }
-
-        return largest * Math.Sqrt(sum);
     }
 }

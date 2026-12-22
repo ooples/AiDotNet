@@ -277,11 +277,6 @@ public sealed class ResidualSpectralSummary
     public double RelativeHessianError { get; init; }
 
     /// <summary>Gets the Roy-Vetterli spectral effective rank <c>exp(-sum_i p_i ln p_i)</c> of the weighted residual.</summary>
-    /// <remarks>
-    /// Exact when every singular value is computed. A matrix too large for that has only its leading singular values
-    /// computed; the energy of the others is then taken as spread evenly over the remaining dimensions. That is the
-    /// largest effective rank the computed values allow, so for such a matrix this is an estimate from above.
-    /// </remarks>
     public double EffectiveRank { get; init; }
 
     /// <summary>
