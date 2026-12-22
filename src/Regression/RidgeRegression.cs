@@ -135,11 +135,20 @@ public class RidgeRegression<T> : RegressionBase<T>
     /// optimization is needed, making training fast and deterministic.
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         var (l1, l2) = GetPenalty();
         SetLeastSquaresFit(PenalizedLeastSquares.Fit(
-            x, y, Options.UseIntercept, l1, Options.Alpha + l2, ridgeSolver: RidgeSolver()));
+            x, y, Options.UseIntercept, l1, Options.Alpha + l2, sampleWeights, ridgeSolver: RidgeSolver()));
     }
 
     /// <summary>The solver <see cref="RidgeRegressionOptions{T}.DecompositionType"/> asks for; null is Cholesky.</summary>

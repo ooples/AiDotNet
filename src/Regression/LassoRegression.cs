@@ -127,18 +127,29 @@ public partial class LassoRegression<T> : RegressionBase<T>
     /// the only way to get exact zero coefficients for feature selection.
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The weights are scaled to average 1, as in scikit-learn, so only their ratios matter and <c>Alpha</c> keeps its
+    /// meaning.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         // Alpha multiplies the penalty next to a mean squared error over 2, as in scikit-learn; the solver's data term
-        // is the sum over the rows.
-        double alpha = Options.Alpha * x.Rows;
+        // is the weighted sum over the rows.
+        double alpha = Options.Alpha
+            * (sampleWeights is null ? x.Rows : sampleWeights.AsTensor().Cast<double>().ToArray().Sum());
         var (l1, l2) = GetPenalty();
         double[]? start = Options.WarmStart && Coefficients.Length > 0 && Coefficients.Length == x.Columns
             ? Coefficients.Select(NumOps.ToDouble).ToArray()
             : null;
         var fit = PenalizedLeastSquares.Fit(
             x, y, Options.UseIntercept, alpha + l1, l2,
-            maxIterations: Options.MaxIterations, tolerance: Options.Tolerance, start: start);
+            sampleWeights, maxIterations: Options.MaxIterations, tolerance: Options.Tolerance, start: start);
         _iterationsUsed = fit.Iterations;
         SetLeastSquaresFit(fit);
     }

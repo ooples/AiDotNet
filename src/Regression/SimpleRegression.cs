@@ -129,7 +129,16 @@ public class SimpleRegression<T> : RegressionBase<T>
     /// This means a house has a base price of $100,000 plus $100 for each square foot.
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         if (x.Columns != 1)
         {
@@ -139,6 +148,6 @@ public class SimpleRegression<T> : RegressionBase<T>
         }
 
         TrainingFeatureCount = x.Columns;
-        FitLeastSquares(x, y);
+        FitLeastSquares(x, y, sampleWeights);
     }
 }

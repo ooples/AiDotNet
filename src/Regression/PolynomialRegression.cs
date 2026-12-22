@@ -77,10 +77,19 @@ public partial class PolynomialRegression<T> : RegressionBase<T>
     /// The algorithm creates additional features by raising your original features to different powers,
     /// then finds the best combination of these features to predict your target values.
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         TrainingFeatureCount = x.Columns;
-        FitLeastSquares(CreatePolynomialFeatures(x), y);
+        FitLeastSquares(CreatePolynomialFeatures(x), y, sampleWeights);
     }
 
     /// <summary>
