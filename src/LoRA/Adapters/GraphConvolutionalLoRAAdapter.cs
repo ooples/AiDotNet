@@ -53,7 +53,7 @@ namespace AiDotNet.LoRA.Adapters;
 /// </para>
 /// </remarks>
 [AutoParameters]
-public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGraphConvolutionLayer<T>, ICompiledBindingSource, IDirectedGraphLayer
+public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGraphConvolutionLayer<T>, ICompiledBindingSource, IGraphPreparingLayer<T>
 {
     /// <summary>
     /// The graph-aware base layer being adapted.
@@ -148,6 +148,11 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
         => _graphBaseLayer is IDirectedGraphLayer directed
             ? directed.AggregationDirection
             : AiDotNet.Enums.GraphAggregationDirection.EdgeTargets;
+
+    object IGraphPreparingLayer<T>.PreparationKey => GraphNeighborhood<T>.PreparationKey(_graphBaseLayer);
+
+    Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)
+        => GraphNeighborhood<T>.Prepare(_graphBaseLayer, graph, isDirected);
 
     /// <inheritdoc/>
     int ICompiledBindingSource.CompiledBindingVersion

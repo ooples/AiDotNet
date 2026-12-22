@@ -505,8 +505,8 @@ public class LayerHelperIntegrationTests
         // Should contain graph convolution layers
         Assert.Contains(layers, l => l is GraphConvolutionalLayer<double>);
 
-        // GNN ends with ActivationLayer for task-specific activation
-        Assert.Contains(layers, l => l is ActivationLayer<double>);
+        // The authors' model ends with scores, so nothing follows the last graph convolution.
+        Assert.IsType<GraphConvolutionalLayer<double>>(layers[^1]);
     }
 
     #endregion

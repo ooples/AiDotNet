@@ -40,11 +40,18 @@ internal static class GraphModelGraph<T>
 
     /// <summary>The caller's graph held by the layers of a copied network, or null when they hold none.</summary>
     internal static Tensor<T>? HeldByLayers(IEnumerable<ILayer<T>> layers, Tensor<T>? automaticGraph)
+        => HeldByLayers(layers, automaticGraph, IsFullyConnected);
+
+    /// <summary>The caller's graph held by the layers of a copied network, or null when they hold none.</summary>
+    /// <param name="layers">The network's layers.</param>
+    /// <param name="automaticGraph">The graph the network itself installs when the caller set none.</param>
+    /// <param name="standsForNone">Whether a graph equals the one that network would install.</param>
+    internal static Tensor<T>? HeldByLayers(IEnumerable<ILayer<T>> layers, Tensor<T>? automaticGraph, Func<Tensor<T>, bool> standsForNone)
     {
         foreach (var layer in layers)
         {
             if (layer is IGraphConvolutionLayer<T> graphLayer && graphLayer.GetAdjacencyMatrix() is { } held)
-                return ReferenceEquals(held, automaticGraph) || IsFullyConnected(held) ? null : held;
+                return ReferenceEquals(held, automaticGraph) || standsForNone(held) ? null : held;
         }
 
         return null;
@@ -193,6 +200,30 @@ internal static class GraphModelGraph<T>
         var graph = new Tensor<T>([numNodes, numNodes]);
         graph.Fill(NumOps.One);
         return graph;
+    }
+
+    /// <summary>A graph in which each node sees itself only, with or without the self-loops that the layers add.</summary>
+    internal static Tensor<T> Unconnected(int numNodes, bool layersAddSelfLoops)
+    {
+        if (!layersAddSelfLoops) return AiDotNetEngine.Current.TensorEye<T>(numNodes);
+        var graph = new Tensor<T>([numNodes, numNodes]);
+        graph.Fill(NumOps.Zero);
+        return graph;
+    }
+
+    /// <summary>Whether a graph is the one <see cref="Unconnected"/> returns.</summary>
+    internal static bool IsUnconnected(Tensor<T> graph, bool layersAddSelfLoops)
+    {
+        if (graph.Rank != 2 || graph.Shape[0] != graph.Shape[1]) return false;
+        int nodes = graph.Shape[0];
+        var values = graph.ToVector().ToArray();
+        T zero = NumOps.Zero, diagonal = layersAddSelfLoops ? zero : NumOps.One;
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!EqualityComparer<T>.Default.Equals(values[i], i % (nodes + 1) == 0 ? diagonal : zero)) return false;
+        }
+
+        return true;
     }
 
     private static bool IsFullyConnected(Tensor<T> graph)

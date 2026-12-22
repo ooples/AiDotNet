@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Initialization;
 using AiDotNet.Tensors.Engines;
@@ -48,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>, IGraphPreparingLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -344,6 +345,45 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </remarks>
     public override bool SupportsTraining => true;
 
+    // What the layer does to the caller's graph. Only the internal constructor sets these.
+    private readonly bool _addSelfLoops;
+    private readonly GraphNormalization _normalization = GraphNormalization.None;
+    private readonly double _diagonalEnhancement;
+    private readonly GraphAggregationDirection _aggregationDirection = GraphAggregationDirection.EdgeTargets;
+    private readonly GraphPreparationCache<T> _preparedGraph = new();
+    private IGraphNormalization<T>? _suppliedNormalization;
+    private int _suppliedNormalizationVersion;
+
+    private GraphPreparation Preparation => new(_aggregationDirection, _addSelfLoops, _normalization, _diagonalEnhancement);
+
+    /// <summary>How the layer scales the graph.</summary>
+    internal GraphNormalization Normalization => _normalization;
+
+    /// <summary>Whether the layer adds a self-loop to every node.</summary>
+    internal bool AddsSelfLoops => _addSelfLoops;
+
+    /// <summary>Sets the object that <see cref="GraphNormalization.Custom"/> uses.</summary>
+    internal void UseNormalization(IGraphNormalization<T>? normalization)
+    {
+        if (ReferenceEquals(normalization, _suppliedNormalization)) return;
+        _suppliedNormalization = normalization;
+        // Part of CompiledBindingVersion: an inference plan holds the graph this object scaled.
+        _suppliedNormalizationVersion++;
+    }
+
+    GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
+
+    object IGraphPreparingLayer<T>.PreparationKey => Preparation;
+
+    Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)
+        => _preparedGraph.Prepare(graph, isDirected, Preparation, _suppliedNormalization);
+
+    // The network prepares the graphs of a training step before it runs.
+    private Tensor<T>? GraphInUse()
+        => _adjacencyMatrix is null || GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
+            ? _adjacencyMatrix
+            : _preparedGraph.Prepare(_adjacencyMatrix, isDirected: false, Preparation, _suppliedNormalization);
+
     /// <summary>
     /// Gets whether this layer includes a trainable bias vector.
     /// </summary>
@@ -390,12 +430,41 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// Initializes a graph convolution with explicit bias and initialization settings.
     /// </summary>
     public GraphConvolutionalLayer(
+        int inputFeatures,
+        int outputFeatures,
+        IActivationFunction<T>? activationFunction,
+        bool implicitIdentityWhenUnset,
+        bool useBias,
+        IInitializationStrategy<T>? initializationStrategy = null)
+        : this(
+            inputFeatures,
+            outputFeatures,
+            activationFunction,
+            implicitIdentityWhenUnset,
+            useBias,
+            addSelfLoops: false,
+            GraphNormalization.None,
+            diagonalEnhancement: 0.0,
+            GraphAggregationDirection.EdgeTargets,
+            initializationStrategy)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a graph convolution that prepares the graph it is given: direction, self-loops, scaling and diagonal
+    /// enhancement, in that order. The other constructors use the graph as it is.
+    /// </summary>
+    internal GraphConvolutionalLayer(
         [LayerState] int inputFeatures,
         [LayerState] int outputFeatures,
         IActivationFunction<T>? activationFunction,
         [LayerState] bool implicitIdentityWhenUnset,
         [LayerState] bool useBias,
-        IInitializationStrategy<T>? initializationStrategy = null)
+        [LayerState] bool addSelfLoops,
+        [LayerState] GraphNormalization normalization,
+        [LayerState] double diagonalEnhancement,
+        [LayerState] GraphAggregationDirection aggregationDirection,
+        IInitializationStrategy<T>? initializationStrategy)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
     {
         if (inputFeatures <= 0)
@@ -410,6 +479,10 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
         _implicitIdentityWhenUnset = implicitIdentityWhenUnset;
         _useBias = useBias;
+        _addSelfLoops = addSelfLoops;
+        _normalization = normalization;
+        _diagonalEnhancement = diagonalEnhancement;
+        _aggregationDirection = aggregationDirection;
         InitializationStrategy = initializationStrategy;
         InputFeatures = inputFeatures;
         OutputFeatures = outputFeatures;
@@ -674,6 +747,12 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         if (targetIndices == null)
             throw new ArgumentNullException(nameof(targetIndices));
 
+        if (!Preparation.KeepsWeights || _aggregationDirection != GraphAggregationDirection.EdgeTargets)
+        {
+            throw new NotSupportedException(
+                "An edge list carries no weights, so this layer cannot turn or scale it. Use SetAdjacencyMatrix.");
+        }
+
         if (sourceIndices.Length != targetIndices.Length)
             throw new ArgumentException($"Source and target index tensors must have the same length. Got {sourceIndices.Length} and {targetIndices.Length}.");
 
@@ -832,14 +911,15 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
+        var graph = _useSparseAggregation ? null : GraphInUse();
 
-        if (!_useSparseAggregation && rank == 2 && _adjacencyMatrix != null && _adjacencyMatrix.Shape.Length == 2)
+        if (!_useSparseAggregation && rank == 2 && graph != null && graph.Shape.Length == 2)
         {
             int nodes2d = input.Shape[0];
             int outFeatures2d = _weights.Shape[1];
-            KeepResident(ref _residentTiledAdjacency, _adjacencyMatrix);
+            KeepResident(ref _residentTiledAdjacency, graph);
             var xw2d = Engine.TensorMatMul(input, EffectiveWeights);
-            var prop2d = Engine.TensorMatMul(_adjacencyMatrix, xw2d);
+            var prop2d = Engine.TensorMatMul(graph, xw2d);
             var biased2d = _useBias
                 ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, [1, outFeatures2d]))
                 : prop2d;
@@ -911,7 +991,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         else
         {
             // Dense aggregation using adjacency matrix multiplication
-            if (_adjacencyMatrix == null)
+            if (graph == null)
             {
                 throw new InvalidOperationException(
                     "Adjacency matrix is required for dense aggregation. " +
@@ -921,17 +1001,17 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             // Ensure adjacency matrix has matching rank for batch operation
             // If adjacency is 2D, broadcast adjacency to 3D
             Tensor<T> adjForBatch;
-            if (_adjacencyMatrix.Shape.Length == 2)
+            if (graph.Shape.Length == 2)
             {
                 // The graph is a constant (no gradient flows to it), so its [batchSize, nodes, nodes] broadcast is built
                 // once per (adjacency, batch size), kept device-resident, and reused, rather than re-tiled (or, for one
                 // graph, re-uploaded) on every forward. A reshaped view of the caller's matrix is not used even for one
                 // graph: the caller owns that matrix, and its view is re-uploaded on every GPU forward.
-                adjForBatch = TiledAdjacency(_adjacencyMatrix, batchSize, numNodes);
+                adjForBatch = TiledAdjacency(graph, batchSize, numNodes);
             }
             else
             {
-                adjForBatch = _adjacencyMatrix;
+                adjForBatch = graph;
             }
 
             // A (X W): the weight multiply first, then propagation over the graph. (A X) W with a fused linear epilogue
@@ -1055,7 +1135,8 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
     /// <inheritdoc/>
     int ICompiledBindingSource.CompiledBindingVersion
-        => _bindingTracker.Observe(_adjacencyMatrix, _edgeSourceIndices, _edgeTargetIndices, _useSparseAggregation);
+        => _bindingTracker.Observe(_adjacencyMatrix, _edgeSourceIndices, _edgeTargetIndices, _useSparseAggregation)
+            + _suppliedNormalizationVersion;
 
     /// <summary>
     /// Performs batched matrix multiplication between a 3D tensor and a 2D weight matrix.

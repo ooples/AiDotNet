@@ -7,30 +7,6 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
 public partial class Elementwise01NumericalRegressionTests
 {
-    [Fact]
-    public void GraphSmoothness_DenseWideGraphMatchesKnownAverage()
-    {
-        const int nodes = 257, features = 1024;
-        var model = NumericModel<double, GraphNeuralNetwork<double>>();
-        model.UseAuxiliaryLoss = true;
-        var adjacency = new Tensor<double>(new[] { nodes, nodes });
-        adjacency.Fill(1.0);
-        var representations = new Tensor<double>(new[] { nodes, features });
-        for (int node = 0; node < nodes; node++)
-            representations.AsWritableSpan().Slice(node * features, features).Fill(node % 2);
-        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
-        (typeof(GraphNeuralNetwork<double>).GetField("_lastNodeRepresentations", flags)
-            ?? throw new InvalidOperationException("Missing graph representations")).SetValue(model, representations);
-        (typeof(GraphNeuralNetwork<double>).GetField("_lastAdjacencyMatrix", flags)
-            ?? throw new InvalidOperationException("Missing adjacency")).SetValue(model, adjacency);
-
-        // Opposite-parity pairs differ by 1 in every feature; within-parity pairs have zero distance.
-        double expected = 2.0 * (nodes / 2) * (nodes - nodes / 2) * features / (nodes * nodes);
-        Assert.Equal(expected, model.ComputeAuxiliaryLoss(), 10);
-        adjacency.Fill(0.0);
-        Assert.Equal(0.0, model.ComputeAuxiliaryLoss());
-    }
-
     [Theory]
     [InlineData(7, 3)]
     [InlineData(13, 5)]

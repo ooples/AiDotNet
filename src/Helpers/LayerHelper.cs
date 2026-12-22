@@ -2441,55 +2441,66 @@ public static partial class LayerHelper<T>
         int numLayers = 2,
         double dropoutRate = 0.5,
         bool useBias = false)
+        => CreateDefaultGNNLayers(architecture, new AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions
+        {
+            HiddenSize = hiddenSize,
+            NumLayers = numLayers,
+            DropoutRate = dropoutRate,
+            UseBias = useBias,
+        });
+
+    /// <summary>
+    /// Creates the layers of the graph convolutional network (Kipf and Welling 2017): dropout on the input of every graph
+    /// layer, an activation after all but the last, and scores at the end.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.NeuralNetworks.Options.GraphNeuralNetworkOptions options,
+        IActivationFunction<T>? hiddenActivation = null,
+        IActivationFunction<T>? outputActivation = null)
     {
-        // Check if we have the minimum required network dimensions
+        options.RequireValid();
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
-        {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
-        }
-        if (hiddenSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(hiddenSize), "Hidden size must be positive.");
-        if (numLayers < 2)
-            throw new ArgumentOutOfRangeException(nameof(numLayers), "A GCN requires at least two graph-convolutional layers.");
-        if (dropoutRate < 0.0 || dropoutRate >= 1.0)
-            throw new ArgumentOutOfRangeException(nameof(dropoutRate), "Dropout rate must be in [0, 1).");
 
-        int inputSize = architecture.CalculatedInputSize;
-        int outputSize = architecture.OutputSize;
-
-        // Kipf & Welling apply dropout to each graph-convolution input.
-        for (int layerIndex = 0; layerIndex < numLayers - 1; layerIndex++)
+        int inputWidth = architecture.CalculatedInputSize;
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            yield return new DropoutLayer<T>(dropoutRate);
+            bool isLast = i == options.NumLayers - 1;
+            int width = isLast ? architecture.OutputSize : options.HiddenSize;
+            var supplied = isLast ? outputActivation : hiddenActivation;
+            var chosen = isLast ? options.OutputActivation : options.HiddenActivation;
+            var scalar = supplied is not null
+                ? SuppliedParts.IsRestored(supplied.GetType()) ? supplied : null
+                : chosen == ActivationFunction.Softmax ? null : ActivationFunctionFactory<T>.CreateActivationFunction(chosen);
+
+            if (options.DropoutRate > 0.0)
+                yield return new DropoutLayer<T>(options.DropoutRate);
             yield return new GraphConvolutionalLayer<T>(
-                inputFeatures: layerIndex == 0 ? inputSize : hiddenSize,
-                outputFeatures: hiddenSize,
-                activationFunction: new ReLUActivation<T>(),
+                inputWidth,
+                width,
+                scalar ?? new IdentityActivation<T>(),
                 implicitIdentityWhenUnset: false,
-                useBias: useBias);
-        }
+                useBias: options.UseBias,
+                addSelfLoops: options.AddSelfLoops,
+                normalization: options.AdjacencyNormalization,
+                diagonalEnhancement: options.DiagonalEnhancement,
+                aggregationDirection: AiDotNet.Models.Options.GraphEncoderOptions.DirectionOfLayer(
+                    options.LayerAggregationDirections, options.AggregationDirection, i, options.NumLayers),
+                initializationStrategy: null);
 
-        yield return new DropoutLayer<T>(dropoutRate);
-        yield return new GraphConvolutionalLayer<T>(
-            inputFeatures: hiddenSize,
-            outputFeatures: outputSize,
-            activationFunction: new IdentityActivation<T>(),
-            implicitIdentityWhenUnset: false,
-            useBias: useBias);
+            if (scalar is null && supplied is null)
+            {
+                yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
+            }
+            else if (scalar is null && supplied is not null)
+            {
+                var layer = new SuppliedActivationLayer<T>(SuppliedParts.NameOf(supplied), isLast);
+                layer.Use(supplied);
+                yield return layer;
+            }
 
-        // Add final activation based on task type
-        if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
-        {
-            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else
-        {
-            // For regression tasks
-            yield return new ActivationLayer<T>(new IdentityActivation<T>() as IVectorActivationFunction<T>);
+            inputWidth = width;
         }
     }
 

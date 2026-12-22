@@ -1948,8 +1948,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputSize: 16,
             outputSize: 4);
 
-        var gnn = new GraphNeuralNetwork<float>(architecture, lossFunction: new CrossEntropyLoss<float>(),
-            graphConvolutionalActivation: null, activationLayerActivation: null);
+        var gnn = new GraphNeuralNetwork<float>(architecture, lossFunction: new CrossEntropyLoss<float>());
         var input = CreateRandomTensor([8, 16]); // 8 nodes, 16 features each
 
         // Act
@@ -1972,8 +1971,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
             inputSize: 16,
             outputSize: 4);
 
-        var gnn = new GraphNeuralNetwork<float>(architecture, lossFunction: new CrossEntropyLoss<float>(),
-            graphConvolutionalActivation: null, activationLayerActivation: null);
+        var gnn = new GraphNeuralNetwork<float>(architecture, lossFunction: new CrossEntropyLoss<float>());
 
         // Act
         int parameterCount = (int)gnn.ParameterCount;

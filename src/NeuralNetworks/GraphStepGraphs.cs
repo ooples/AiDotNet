@@ -5,14 +5,14 @@ using AiDotNet.NeuralNetworks.Layers;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// The graphs of one training step as step data: one for each direction the graph layers use, turned before the step, so
+/// The graphs of one training step as step data: one for each way the graph layers prepare it, computed before the step, so
 /// that a compiled step reads each step's own.
 /// </summary>
 /// <typeparam name="T">The numeric type of the graphs.</typeparam>
 internal sealed class GraphStepGraphs<T>
 {
     private readonly IReadOnlyList<ILayer<T>> _layers;
-    private readonly List<GraphAggregationDirection> _directions;
+    private readonly List<object> _preparations = [];
     private readonly int _first;
 
     /// <summary>Appends the graphs to the step's data.</summary>
@@ -24,11 +24,15 @@ internal sealed class GraphStepGraphs<T>
     {
         _layers = layers;
         _first = data.Count;
-        _directions = isDirected
-            ? []
-            : layers.OfType<IGraphConvolutionLayer<T>>().Select(DirectionOf).Distinct().ToList();
-        if (_directions.Count == 0) data.Add(graph);
-        foreach (var direction in _directions) data.Add(GraphNeighborhood<T>.Directed(graph, direction));
+        foreach (var layer in layers.OfType<IGraphConvolutionLayer<T>>())
+        {
+            var preparation = GraphNeighborhood<T>.PreparationKey(layer);
+            if (_preparations.Contains(preparation)) continue;
+            _preparations.Add(preparation);
+            data.Add(GraphNeighborhood<T>.Prepare(layer, graph, isDirected));
+        }
+
+        if (_preparations.Count == 0) data.Add(graph);
     }
 
     internal static GraphAggregationDirection DirectionOf(IGraphConvolutionLayer<T> layer)
@@ -37,9 +41,9 @@ internal sealed class GraphStepGraphs<T>
     /// <summary>Gives each graph layer its graph of this step, until the returned scope is disposed.</summary>
     internal GraphStepAdjacency<T>.Scope Install(IReadOnlyList<Tensor<T>> step)
     {
-        var graphs = Enumerable.Range(_first, Math.Max(1, _directions.Count)).Select(index => step[index]).ToArray();
+        var graphs = Enumerable.Range(_first, Math.Max(1, _preparations.Count)).Select(index => step[index]).ToArray();
         foreach (var layer in _layers.OfType<IGraphConvolutionLayer<T>>())
-            layer.SetAdjacencyMatrix(graphs[Math.Max(0, _directions.IndexOf(DirectionOf(layer)))]);
+            layer.SetAdjacencyMatrix(graphs[_preparations.IndexOf(GraphNeighborhood<T>.PreparationKey(layer))]);
         return GraphStepAdjacency<T>.Enter(graphs);
     }
 }

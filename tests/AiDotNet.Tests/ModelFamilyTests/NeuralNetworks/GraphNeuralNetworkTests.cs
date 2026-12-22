@@ -45,7 +45,6 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
         Assert.Equal(0.01, options.LearningRate);
         Assert.Equal(5e-4, options.L2Regularization);
         Assert.False(options.UseBias);
-        Assert.False(options.UseAuxiliaryLoss);
 
         using var model = new GraphNeuralNetwork<float>(options);
         Assert.Equal(1433L * 16L + 16L * 7L, model.ParameterCount);
@@ -64,8 +63,6 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
             LearningRate = 0.02,
             L2Regularization = 0.001,
             UseBias = true,
-            UseAuxiliaryLoss = true,
-            AuxiliaryLossWeight = 0.07,
             Seed = 42
         };
 
@@ -92,8 +89,6 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
             });
         Assert.All(graphLayers, layer => Assert.True(layer.UseBias));
         Assert.Equal(139L, model.ParameterCount);
-        Assert.True(model.UseAuxiliaryLoss);
-        Assert.Equal(0.07f, model.AuxiliaryLossWeight, precision: 6);
 
         using var cloned = Assert.IsType<GraphNeuralNetwork<float>>(model.Clone());
         var clonedOptions = Assert.IsType<GraphNeuralNetworkOptions>(cloned.GetOptions());
@@ -112,17 +107,16 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
             layer => Assert.True(layer.UseBias));
     }
 
-    // A 4-node path 0-1-2-3, Kipf-Welling normalized: D^-1/2 (A + I) D^-1/2 with degrees 2, 3, 3, 2.
-    private static Tensor<float> NormalizedPathGraph()
+    // A 4-node path 0-1-2-3. The network adds the self-loops and the scaling.
+    private static Tensor<float> PathGraph()
     {
-        int[] degree = [2, 3, 3, 2];
         var adjacency = new Tensor<float>([4, 4]);
         for (int i = 0; i < 4; i++)
         {
             for (int j = 0; j < 4; j++)
             {
-                if (Math.Abs(i - j) <= 1)
-                    adjacency[i, j] = (float)(1.0 / Math.Sqrt(degree[i] * degree[j]));
+                if (Math.Abs(i - j) == 1)
+                    adjacency[i, j] = 1.0f;
             }
         }
 
@@ -151,7 +145,7 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
     {
         using var model = SmallNetwork();
         var features = NodeFeatures();
-        var graph = NormalizedPathGraph();
+        var graph = PathGraph();
 
         var isolated = model.Predict(features).ToVector().ToArray();
         model.SetAdjacencyMatrix(graph);
@@ -182,7 +176,7 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
 
         using var isolated = SmallNetwork();
         using var connected = SmallNetwork();
-        connected.SetAdjacencyMatrix(NormalizedPathGraph());
+        connected.SetAdjacencyMatrix(PathGraph());
         var start = isolated.GetParameters().ToArray();
         Assert.Equal(start, connected.GetParameters().ToArray());
 
@@ -200,7 +194,7 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
     public void Clone_KeepsTheGraphSetThroughSetAdjacencyMatrix()
     {
         using var model = SmallNetwork();
-        model.SetAdjacencyMatrix(NormalizedPathGraph());
+        model.SetAdjacencyMatrix(PathGraph());
         var features = NodeFeatures();
 
         using var clone = Assert.IsType<GraphNeuralNetwork<float>>(model.Clone());
@@ -218,7 +212,7 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
 
         Assert.Throws<ArgumentException>(() => model.SetAdjacencyMatrix(new Tensor<float>([4, 3])));
 
-        model.SetAdjacencyMatrix(NormalizedPathGraph());
+        model.SetAdjacencyMatrix(PathGraph());
         Assert.Throws<ArgumentException>(() => model.Predict(new Tensor<float>([5, 3])));
     }
 
@@ -229,7 +223,7 @@ public class GraphNeuralNetworkTests : GraphNNModelTestBase<float>
         // stored only each layer's vector and extras, so a loaded copy, and every clone that fell back to the same
         // round trip, came back with an all-zero adjacency and predicted a uniform distribution.
         using var model = SmallNetwork();
-        model.SetAdjacencyMatrix(NormalizedPathGraph());
+        model.SetAdjacencyMatrix(PathGraph());
         var features = NodeFeatures();
         var bytes = model.Serialize();
 

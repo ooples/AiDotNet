@@ -84,8 +84,12 @@ public abstract class GraphEncoderOptions : ModelHyperparameterOptions, IRemembe
     /// <param name="layer">The layer, from 0.</param>
     /// <param name="layerCount">How many graph layers the network has.</param>
     internal GraphAggregationDirection DirectionOfLayer(int layer, int layerCount)
+        => DirectionOfLayer(LayerAggregationDirections, AggregationDirection, layer, layerCount);
+
+    internal static GraphAggregationDirection DirectionOfLayer(
+        IReadOnlyList<GraphAggregationDirection>? directions, GraphAggregationDirection common, int layer, int layerCount)
     {
-        if (LayerAggregationDirections is not { } directions) return AggregationDirection;
+        if (directions is null) return common;
         if (directions.Count != layerCount)
         {
             throw new ArgumentException(
