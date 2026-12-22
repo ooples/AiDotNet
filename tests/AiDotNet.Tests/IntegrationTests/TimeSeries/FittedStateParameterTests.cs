@@ -37,7 +37,9 @@ public class FittedStateParameterTests
             { DifferenceOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear }),
         "DynamicRegression" => new DynamicRegressionWithARIMAErrors<double>(
             new DynamicRegressionWithARIMAErrorsOptions<double> { DifferenceOrder = 1 }),
-        "GARCH" => new GARCHModel<double>(),
+        // The default mean model, ARIMA, still keeps its training series among its own parameters.
+        "GARCH" => new GARCHModel<double>(new GARCHModelOptions<double>
+            { MeanModel = new ARModel<double>(new ARModelOptions<double> { AROrder = 2, AutoDetectSeasonality = false }) }),
         "Intervention" => new InterventionAnalysisModel<double>(),
         "NeuralNetworkARIMA" => new NeuralNetworkARIMAModel<double>(new NeuralNetworkARIMAOptions<double> { TrainingEpochs = 2 }),
         "STL" => new STLDecomposition<double>(new STLDecompositionOptions<double> { SeasonalPeriod = 7 }),
@@ -269,10 +271,11 @@ public class FittedStateParameterTests
         var training = Column(0, Length, t => t);
         double[] before = model.Predict(training).ToArray();
         var parameters = model.GetParameters();
-        parameters[0] = (parameters[0] * 100.0) + 1.0;
+        parameters[1] = (parameters[1] * 100.0) + 1.0;
         model.SetParameters(parameters);
 
-        // A larger irregular variance leaves a smoother signal; it used to stay the one of the old variances.
+        // With a larger level variance the signal follows the series more closely; it used to stay the one of the old
+        // variances. The irregular variance would not show it: beside a level that never moves it changes nothing.
         Assert.Contains(model.Predict(training).ToArray().Zip(before, (a, b) => Math.Abs(a - b)), gap => gap > 1e-3);
     }
 
