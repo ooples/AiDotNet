@@ -74,6 +74,9 @@ public class FoldResult<T, TInput, TOutput>
     /// </remarks>
     public IFullModel<T, TInput, TOutput>? Model { get; }
 
+    /// <summary>What the fold learned to prepare its rows with. <see cref="Model"/> expects features prepared by it.</summary>
+    internal AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput>? Preparation { get; set; }
+
     /// <summary>
     /// Gets the clustering quality metrics for this fold, if applicable.
     /// </summary>
