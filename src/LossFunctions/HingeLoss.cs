@@ -74,7 +74,7 @@ public class HingeLoss<T> : LossFunctionBase<T>
         var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
         var backend = engine?.GetBackend();
 
-        if (backend == null)
+        if (backend is null || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
             return base.CalculateLossAndGradientGpu(predicted, actual);
         }

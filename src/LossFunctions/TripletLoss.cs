@@ -119,38 +119,10 @@ public class TripletLoss<T> : LossFunctionBase<T>
     public (T Loss, Tensor<T> AnchorGradient, Tensor<T> PositiveGradient, Tensor<T> NegativeGradient) CalculateLossAndGradientGpu(
         Tensor<T> anchor, Tensor<T> positive, Tensor<T> negative)
     {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
-
-        if (backend == null)
-        {
-            // Fall back to CPU implementation
-            throw new NotSupportedException("GPU backend not available for TripletLoss GPU computation.");
-        }
-
-        int batchSize = anchor.Shape[0];
-        int embeddingSize = anchor.Length / batchSize;
-        float margin = Convert.ToSingle(NumOps.ToDouble(_margin));
-
-        // Compute loss on GPU
-        float lossValue = backend.TripletLoss(anchor.Buffer, positive.Buffer, negative.Buffer, batchSize, embeddingSize, margin);
-
-        // Allocate gradient buffers
-        var anchorGradBuffer = backend.AllocateBuffer(anchor.Length);
-        var positiveGradBuffer = backend.AllocateBuffer(positive.Length);
-        var negativeGradBuffer = backend.AllocateBuffer(negative.Length);
-
-        // Compute gradients on GPU
-        backend.TripletLossBackward(anchor.Buffer, positive.Buffer, negative.Buffer,
-            anchorGradBuffer, positiveGradBuffer, negativeGradBuffer,
-            batchSize, embeddingSize, margin);
-
-        // Create gradient tensors
-        var anchorGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, anchorGradBuffer, anchor._shape, GpuTensorRole.Gradient);
-        var positiveGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, positiveGradBuffer, positive._shape, GpuTensorRole.Gradient);
-        var negativeGradTensor = GpuTensorHelper.UploadToGpu<T>(backend, negativeGradBuffer, negative._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), anchorGradTensor, positiveGradTensor, negativeGradTensor);
+        // The tape loss runs on the current engine, so float stays on the GPU and double is computed in double. The
+        // backends' triplet kernels are not used: they take squared distances, a different loss from CalculateLoss.
+        var (loss, gradients) = DifferentiateTapeLoss(() => ComputeTapeLoss(anchor, positive, negative), anchor, positive, negative);
+        return (loss, gradients[0], gradients[1], gradients[2]);
     }
 
     /// <inheritdoc />

@@ -106,9 +106,9 @@ public class HuberLoss<T> : LossFunctionBase<T>
         var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
         var backend = engine?.GetBackend();
 
-        if (backend == null)
+        if (backend is null || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
-            // Fall back to CPU if GPU backend not available
+            // Fall back to the base, which keeps double in double precision (these kernels compute in float).
             return base.CalculateLossAndGradientGpu(predicted, actual);
         }
 
