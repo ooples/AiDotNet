@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -82,6 +88,16 @@ public class SMOTEFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var engine = Engine;
 
         var random = _randomState.HasValue
@@ -259,7 +275,348 @@ public class SMOTEFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         if (_selectedIndices is null)
             throw new InvalidOperationException("SMOTEFeatureSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (p == 0)
+        {
+            _featureScores = new Vector<T>(0);
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        bool isDouble = typeof(T) == typeof(double);
+        int[] c0Idx = ArrayPool<int>.Shared.Rent(Math.Max(1, n));
+        int[] c1Idx = ArrayPool<int>.Shared.Rent(Math.Max(1, n));
+        double[] meanMaj = ArrayPool<double>.Shared.Rent(p);
+        double[] meanMin = ArrayPool<double>.Shared.Rent(p);
+        double[] varMaj = ArrayPool<double>.Shared.Rent(p);
+        double[] varMin = ArrayPool<double>.Shared.Rent(p);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            int n0 = 0;
+            int n1 = 0;
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    if (ySpan[i] < 0.5) c0Idx[n0++] = i;
+                    else c1Idx[n1++] = i;
+                }
+            }
+            else
+            {
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    if (ySpan[i] < 0.5f) c0Idx[n0++] = i;
+                    else c1Idx[n1++] = i;
+                }
+            }
+
+            int[] minIdx;
+            int[] majIdx;
+            int nMin;
+            int nMaj;
+            if (n0 < n1)
+            {
+                minIdx = c0Idx; nMin = n0;
+                majIdx = c1Idx; nMaj = n1;
+            }
+            else
+            {
+                minIdx = c1Idx; nMin = n1;
+                majIdx = c0Idx; nMaj = n0;
+            }
+
+            if (nMaj == 0 || nMin == 0)
+            {
+                _featureScores = new Vector<T>(p);
+                int numSel = Math.Min(_nFeaturesToSelect, p);
+                var sel = new int[numSel];
+                for (int k = 0; k < numSel; k++) sel[k] = k;
+                _selectedIndices = sel;
+                IsFitted = true;
+                return;
+            }
+
+            int nSynthetic = (int)((nMaj - nMin) * _samplingRatio);
+            bool doSmote = nSynthetic > 0 && nMin >= _nNeighbors && nMin > 1;
+            int totalMin = doSmote ? nMin + nSynthetic : nMin;
+
+            double[] minRows = ArrayPool<double>.Shared.Rent(totalMin * p);
+            try
+            {
+                ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+                ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+                ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+                ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+                double largest = 0.0;
+                for (int i = 0; i < nMin; i++)
+                {
+                    int srcRow = minIdx[i] * p;
+                    int dstRow = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = isDouble ? Unsafe.Add(ref xRefD, srcRow + j) : Unsafe.Add(ref xRefF, srcRow + j);
+                        minRows[dstRow + j] = v;
+                        double av = Math.Abs(v);
+                        if (av > largest) largest = av;
+                    }
+                }
+
+                if (doSmote)
+                {
+                    int kCount = Math.Min(_nNeighbors, nMin - 1);
+                    double invScale = largest > 0.0 ? 1.0 / largest : 1.0;
+                    double[] unitMin = ArrayPool<double>.Shared.Rent(nMin * p);
+                    int[] neighbors = ArrayPool<int>.Shared.Rent(nMin * kCount);
+                    double[] topD = ArrayPool<double>.Shared.Rent(kCount);
+                    int[] topI = ArrayPool<int>.Shared.Rent(kCount);
+                    try
+                    {
+                        for (int i = 0; i < nMin * p; i++)
+                            unitMin[i] = minRows[i] * invScale;
+
+                        for (int i = 0; i < nMin; i++)
+                        {
+                            int rowI = i * p;
+                            int found = 0;
+                            for (int m = 0; m < nMin; m++)
+                            {
+                                if (m == i) continue;
+                                int rowM = m * p;
+                                double distSq = 0.0;
+                                for (int j = 0; j < p; j++)
+                                {
+                                    double d = unitMin[rowI + j] - unitMin[rowM + j];
+                                    distSq += d * d;
+                                }
+
+                                if (found < kCount)
+                                {
+                                    int pos = found++;
+                                    while (pos > 0 && (distSq < topD[pos - 1] || (distSq == topD[pos - 1] && m < topI[pos - 1])))
+                                    {
+                                        topD[pos] = topD[pos - 1];
+                                        topI[pos] = topI[pos - 1];
+                                        pos--;
+                                    }
+                                    topD[pos] = distSq;
+                                    topI[pos] = m;
+                                }
+                                else if (distSq < topD[kCount - 1] || (distSq == topD[kCount - 1] && m < topI[kCount - 1]))
+                                {
+                                    int pos = kCount - 1;
+                                    while (pos > 0 && (distSq < topD[pos - 1] || (distSq == topD[pos - 1] && m < topI[pos - 1])))
+                                    {
+                                        topD[pos] = topD[pos - 1];
+                                        topI[pos] = topI[pos - 1];
+                                        pos--;
+                                    }
+                                    topD[pos] = distSq;
+                                    topI[pos] = m;
+                                }
+                            }
+
+                            int nbOff = i * kCount;
+                            for (int t = 0; t < kCount; t++)
+                                neighbors[nbOff + t] = topI[t];
+                        }
+
+                        for (int s = 0; s < nSynthetic; s++)
+                        {
+                            int baseRow = random.Next(nMin);
+                            int nbrRow = neighbors[baseRow * kCount + random.Next(kCount)];
+                            double lambda = random.NextDouble();
+                            int bOff = baseRow * p;
+                            int nOff = nbrRow * p;
+                            int dOff = (nMin + s) * p;
+                            for (int j = 0; j < p; j++)
+                            {
+                                double bv = minRows[bOff + j];
+                                minRows[dOff + j] = bv + lambda * (minRows[nOff + j] - bv);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<double>.Shared.Return(unitMin);
+                        ArrayPool<int>.Shared.Return(neighbors);
+                        ArrayPool<double>.Shared.Return(topD);
+                        ArrayPool<int>.Shared.Return(topI);
+                    }
+                }
+
+                // Fisher scores between majority and minorityAll
+                Array.Clear(meanMaj, 0, p);
+                Array.Clear(meanMin, 0, p);
+                Array.Clear(varMaj, 0, p);
+                Array.Clear(varMin, 0, p);
+
+                for (int i = 0; i < nMaj; i++)
+                {
+                    int row = majIdx[i] * p;
+                    for (int j = 0; j < p; j++)
+                        meanMaj[j] += isDouble ? Unsafe.Add(ref xRefD, row + j) : Unsafe.Add(ref xRefF, row + j);
+                }
+                for (int i = 0; i < totalMin; i++)
+                {
+                    int row = i * p;
+                    for (int j = 0; j < p; j++)
+                        meanMin[j] += minRows[row + j];
+                }
+
+                double invMaj = 1.0 / nMaj;
+                double invMin = 1.0 / totalMin;
+                for (int j = 0; j < p; j++)
+                {
+                    meanMaj[j] *= invMaj;
+                    meanMin[j] *= invMin;
+                }
+
+                for (int i = 0; i < nMaj; i++)
+                {
+                    int row = majIdx[i] * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double v = isDouble ? Unsafe.Add(ref xRefD, row + j) : Unsafe.Add(ref xRefF, row + j);
+                        double d = v - meanMaj[j];
+                        varMaj[j] += d * d;
+                    }
+                }
+                for (int i = 0; i < totalMin; i++)
+                {
+                    int row = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = minRows[row + j] - meanMin[j];
+                        varMin[j] += d * d;
+                    }
+                }
+
+                const double eps = 1e-10;
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    double denom = varMaj[j] * invMaj + varMin[j] * invMin;
+                    if (denom > eps)
+                    {
+                        double gap = meanMaj[j] - meanMin[j];
+                        scores[j] = (gap * gap) / denom;
+                    }
+                    else
+                    {
+                        scores[j] = 0.0;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(minRows);
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> dst = Unsafe.As<Vector<double>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = scores[j];
+            }
+            else
+            {
+                Span<float> dst = Unsafe.As<Vector<float>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = (float)scores[j];
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = scores[i2].CompareTo(scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int take = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[take];
+            for (int k = 0; k < take; k++) selected[k] = order[k];
+            Array.Sort(selected);
+
+            _featureScores = scoreVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(c0Idx);
+            ArrayPool<int>.Shared.Return(c1Idx);
+            ArrayPool<double>.Shared.Return(meanMaj);
+            ArrayPool<double>.Shared.Return(meanMin);
+            ArrayPool<double>.Shared.Return(varMaj);
+            ArrayPool<double>.Shared.Return(varMin);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

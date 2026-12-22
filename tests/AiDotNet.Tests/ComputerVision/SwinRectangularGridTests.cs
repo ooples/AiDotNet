@@ -73,8 +73,13 @@ public class SwinRectangularGridTests
         var y = block.Forward(x);
         var expected = fixture.GetProperty("output").EnumerateArray().Select(e => e.GetDouble()).ToArray();
         Assert.Equal(expected.Length, y.Length);
+        // The fixture is float64 except for one step: transformers' eager attention takes its softmax in float32
+        // (softmax(..., dtype=torch.float32).to(query.dtype)), so every recorded value carries float32 rounding of the
+        // attention weights. An independent float64 implementation of SwinLayer on the same weights reads
+        // -2.8731054432212946 at [0], as this block does (-2.873105443221296), and differs from the fixture by up to
+        // 8.2e-7 over the 768 values; the same implementation with a float32 softmax comes within 1e-9 at [0].
         for (int i = 0; i < expected.Length; i++)
-            Assert.True(Math.Abs(expected[i] - y[i]) < 1e-9, $"[{i}]: {expected[i]} vs {y[i]}");
+            Assert.True(Math.Abs(expected[i] - y[i]) < 1e-6, $"[{i}]: {expected[i]} vs {y[i]}");
     }
 
     [Fact]

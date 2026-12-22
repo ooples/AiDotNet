@@ -2,6 +2,13 @@
 
 The worker exports little-endian FP32 weights and batches before timing. Pass the
 same run's fixture directory and AiDotNet JSON ledger. CPU is an explicit mode.
+
+The ledger's float64 parity arms (both transports, both batch splits) are gated on every
+step against a float64 replay of the same data-parallel update. Float32 runs of this model
+can't be gated that way: Adam divides gradients near zero by eps=1e-8, so one rounding
+difference flips a ReLU and the run follows a second trajectory 1e-5..7e-5 away. PyTorch's
+own float32 runs do this on some seeds, and AiDotNet's do on others. The float32 runs of
+both frameworks are measured for throughput; their drift from float64 is reported only.
 """
 import argparse
 from datetime import timedelta
@@ -28,6 +35,10 @@ PARAMETERS = 12_590_080
 LOSS_RTOL, LOSS_ATOL = 1.3e-6, 1e-5
 
 
+def loss_close(want, got):
+    return math.isfinite(want) and abs(want - got) <= LOSS_ATOL + LOSS_RTOL * abs(want)
+
+
 def load_model(fixtures, seed, device):
     values = np.fromfile(fixtures / f"weights-{seed}.f32", dtype="<f4")
     if values.size != PARAMETERS:
@@ -46,6 +57,30 @@ def load_model(fixtures, seed, device):
             if index < len(WIDTHS) - 2:
                 layers.append(nn.ReLU())
     return nn.Sequential(*layers).to(device)
+
+
+def reference_losses(fixtures, seed, batch, steps):
+    """Replay one arm in float64 on the CPU: the update DDP performs with two ranks.
+
+    Each step minimizes the sample-weighted mean of the ranks' MSE losses, which is the
+    gradient DDP averages across ranks after the 2 * batch / global_batch rescale.
+    """
+    model = load_model(fixtures, seed, torch.device("cpu")).to(torch.float64)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001, betas=(0.9, 0.999),
+                                 eps=1e-8, weight_decay=0, foreach=False, fused=False)
+    data = [load_batches(fixtures, seed, rank, size, steps, torch.device("cpu")) for rank, size in enumerate(batch)]
+    losses = []
+    for step in range(steps):
+        optimizer.zero_grad(set_to_none=True)
+        loss = sum(nn.functional.mse_loss(model(x.to(torch.float64)), y.to(torch.float64)) * (size / sum(batch))
+                   for size, (x, y) in zip(batch, (ranks[step] for ranks in data)))
+        loss.backward()
+        optimizer.step()
+        value = loss.item()
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite float64 reference loss at seed {seed}, step {step}")
+        losses.append(value)
+    return losses
 
 
 def load_batches(fixtures, seed, rank, batch, steps, device):
@@ -109,6 +144,7 @@ def benchmark_seed(config, rank, case, seed, device):
     intervals = []
     ddp.register_comm_hook(intervals, average_bucket)
     timings = []
+    losses = []
     for index, (features, target) in enumerate(batches):
         intervals.clear()
         sync_device(device)
@@ -121,6 +157,7 @@ def benchmark_seed(config, rank, case, seed, device):
         optimizer.step()
         sync_device(device)
         stop = time.perf_counter_ns()
+        losses.append(local_loss.item())
         if index >= config["warmup"]:
             if not intervals:
                 raise RuntimeError("No Gloo gradient bucket completed")
@@ -129,7 +166,7 @@ def benchmark_seed(config, rank, case, seed, device):
             # Last bucket launch marks all local gradients ready. Distinguish this
             # tail from cumulative collective duration, which can overlap backward.
             tail = (max(b for _, b in intervals) - max(a for a, _ in intervals)) / 1e6
-            loss = local_loss.item()
+            loss = losses[-1]
             if not math.isfinite(loss):
                 raise ValueError(f"Non-finite loss at seed {seed}, rank {rank}, step {index}")
             timings.append({"start_ns": start, "stop_ns": stop, "step_ms": step,
@@ -140,7 +177,7 @@ def benchmark_seed(config, rank, case, seed, device):
     digest = hashlib.sha256()
     for parameter in model.parameters():
         digest.update(parameter.detach().cpu().contiguous().numpy())
-    return {"seed": seed, "rank": rank, "local_batch": batch, "steps": timings,
+    return {"seed": seed, "rank": rank, "local_batch": batch, "steps": timings, "losses": losses,
             "final_parameter_sha256": digest.hexdigest()}
 
 
@@ -172,9 +209,54 @@ def summarize(values):
             "sd": statistics.stdev(values) if len(values) > 1 else 0.0}
 
 
-def compare_case(case, a, b):
+def loss_check(rank, seed, endpoint, want, got):
+    return {"rank": rank, "seed": seed, "endpoint": endpoint, "pytorch_float64": want, "aidotnet": got,
+            "absolute_error": abs(want - got), "passed": loss_close(want, got)}
+
+
+def ledger_losses(run, s, rank, seed, steps):
+    """The AiDotNet record of one seed and rank, checked against the protocol."""
+    batch = run["batch_per_rank"]
+    record = run[f"raw_rank{rank}"][s]
+    if (record["Seed"] != seed or record["Rank"] != rank or record["LocalBatchSize"] != batch[rank]
+            or record["ParamCount"] != PARAMETERS or record["GlobalBatchSize"] != sum(batch)):
+        raise ValueError(f"The AiDotNet seed, rank, batch or parameter count does not match in {run['label']}")
+    losses = record.get("Losses")
+    if not isinstance(losses, list) or len(losses) != steps:
+        raise ValueError(f"The AiDotNet ledger must record {steps} per-step losses for "
+                         f"{run['label']}, seed {seed}, rank {rank}")
+    return record, losses
+
+
+def check_parity_run(run, seeds, float64_losses, warmup):
+    """Gate one float64 AiDotNet arm: every step, both ranks, against the float64 replay."""
+    if run.get("precision") != "float64":
+        raise ValueError(f"Parity arm {run['label']} is not float64")
+    if len(run["raw_rank0"]) != len(seeds) or len(run["raw_rank1"]) != len(seeds):
+        raise ValueError(f"Parity arm {run['label']} does not cover every seed")
+    checks = []
+    for s, seed in enumerate(seeds):
+        want_all = float64_losses[s]
+        for rank in range(2):
+            record, got_all = ledger_losses(run, s, rank, seed, len(want_all))
+            for endpoint, index in (("FirstLoss", warmup), ("LastLoss", -1)):
+                checks.append(loss_check(rank, seed, endpoint, want_all[index], record[endpoint]))
+            steps = [loss_check(rank, seed, step, want, got) for step, (want, got) in enumerate(zip(want_all, got_all))]
+            failed = [check for check in steps if not check["passed"]]
+            checks.append({"rank": rank, "seed": seed, "endpoint": "Losses", "steps_compared": len(steps),
+                           "max_absolute_error": max(check["absolute_error"] for check in steps),
+                           "first_divergent_step": failed[0] if failed else None, "passed": not failed})
+    return {"label": run["label"], "backend": run["backend"], "batch_per_rank": run["batch_per_rank"],
+            "loss_tolerance": {"rtol": LOSS_RTOL, "atol": LOSS_ATOL}, "paired_loss": checks}
+
+
+def float32_drift(float64_losses, losses):
+    return max(abs(want - got) for want, got in zip(float64_losses, losses, strict=True))
+
+
+def compare_case(case, a, b, float64_losses):
     batch = case["batch_per_rank"]
-    steps, throughput, reference_steps, reference_throughput, loss_checks = [], [], [], [], []
+    steps, throughput, reference_steps, reference_throughput, drift = [], [], [], [], []
     for s, (r0, r1) in enumerate(zip(a, b, strict=True)):
         if r0["final_parameter_sha256"] != r1["final_parameter_sha256"]:
             raise ValueError(f"DDP ranks diverged for {case['label']}, seed {r0['seed']}")
@@ -187,19 +269,12 @@ def compare_case(case, a, b):
                 raise ValueError("Invalid reference step timing")
             reference_steps.append(max(u, v))
             reference_throughput.append(sum(batch) * 1000 / max(u, v))
-        for rank, record in enumerate((r0, r1)):
-            reference = case[f"raw_rank{rank}"][s]
-            if (reference["Seed"] != record["seed"] or reference["Rank"] != rank
-                    or reference["LocalBatchSize"] != batch[rank] or reference["ParamCount"] != PARAMETERS
-                    or reference["GlobalBatchSize"] != sum(batch)):
-                raise ValueError("The AiDotNet seed, rank, batch or parameter count does not match")
-            for endpoint, index in (("FirstLoss", 0), ("LastLoss", -1)):
-                # The worker records the global sample-weighted loss on both ranks.
-                got = (r0["steps"][index]["loss"] * batch[0] + r1["steps"][index]["loss"] * batch[1]) / sum(batch)
-                want = reference[endpoint]
-                loss_checks.append({"rank": rank, "seed": record["seed"], "endpoint": endpoint,
-                                    "aidotnet": want, "pytorch": got, "absolute_error": abs(want - got),
-                                    "passed": math.isfinite(want) and abs(want - got) <= LOSS_ATOL + LOSS_RTOL * abs(want)})
+        _, aidotnet = ledger_losses(case, s, 0, r0["seed"], len(float64_losses[s]))
+        ledger_losses(case, s, 1, r0["seed"], len(float64_losses[s]))
+        # Reported, not gated: both float32 runs' global losses against the float64 replay.
+        mine = [(x * batch[0] + y * batch[1]) / sum(batch) for x, y in zip(r0["losses"], r1["losses"], strict=True)]
+        drift.append({"seed": r0["seed"], "aidotnet_float32": float32_drift(float64_losses[s], aidotnet),
+                      "pytorch_float32": float32_drift(float64_losses[s], mine)})
     comm = [t["comm_ms"] for r in a for t in r["steps"]]
     tail = [t["tail_ms"] for r in a for t in r["steps"]]
     share = [t["comm_share"] for r in a for t in r["steps"]]
@@ -209,7 +284,7 @@ def compare_case(case, a, b):
             "aidotnet_throughput_samples_per_sec": summarize(reference_throughput),
             "throughput_samples_per_sec": summarize(throughput), "rank0_comm_ms": summarize(comm),
             "rank0_post_last_bucket_ms": summarize(tail), "rank0_comm_share": summarize(share),
-            "paired_loss": loss_checks}
+            "float32_max_loss_drift_from_float64": drift}
 
 
 def main():
@@ -239,6 +314,11 @@ def main():
         cases = [c for c in reference["runs"] if c["backend"] == "GlooTcp"]
         if not cases or any(len(c["batch_per_rank"]) != 2 or min(c["batch_per_rank"]) < 1 for c in cases):
             raise ValueError("The AiDotNet ledger must contain two-rank GlooTcp arms")
+        parity = reference.get("parity_runs") or []
+        covered = {(run["backend"], tuple(run["batch_per_rank"])) for run in parity}
+        required = {(backend, tuple(case["batch_per_rank"])) for backend in ("SharedMemory", "GlooTcp") for case in cases}
+        if not required <= covered:
+            raise ValueError(f"The AiDotNet ledger lacks float64 parity arms for {sorted(required - covered)}")
         config = {"fixtures": args.fixtures.resolve(), "device": args.device, "cases": cases,
                   "warmup": protocol["warmup_steps"], "timed": protocol["timed_steps_per_seed"],
                   "seeds": protocol["seeds"]}
@@ -250,15 +330,31 @@ def main():
             ranks = [json.loads((directory / f"rank-{i}.json").read_text()) for i in range(2)]
         report["protocol"] = protocol
         report["status"] = "failed"
-        report["loss_tolerance"] = {"rtol": LOSS_RTOL, "atol": LOSS_ATOL}
+        report["loss_tolerance"] = {"rtol": LOSS_RTOL, "atol": LOSS_ATOL,
+                                    "gated": "AiDotNet float64 parity arms against the float64 replay, every step"}
         report["devices"] = [r["device"] for r in ranks]
         if args.device == "cuda" and ranks[0]["device"]["uuid"] == ranks[1]["device"]["uuid"]:
             raise RuntimeError("Both ranks selected the same physical GPU")
-        report["runs"] = [compare_case(case, ranks[0]["cases"][i], ranks[1]["cases"][i])
+        steps = config["warmup"] + config["timed"]
+        replays = {}
+
+        def replay(seed, batch):
+            key = (seed, tuple(batch))
+            if key not in replays:
+                replays[key] = reference_losses(config["fixtures"], seed, batch, steps)
+            return replays[key]
+
+        report["runs"] = [compare_case(case, ranks[0]["cases"][i], ranks[1]["cases"][i],
+                                       [replay(seed, case["batch_per_rank"]) for seed in config["seeds"]])
                           for i, case in enumerate(cases)]
-        for run in report["runs"]:
-            if not all(check["passed"] for check in run["paired_loss"]):
-                raise ValueError(f"Loss endpoints differ for {run['label']}. Inspect paired_loss in {args.out}")
+        report["parity"] = [check_parity_run(run, config["seeds"],
+                                             [replay(seed, run["batch_per_rank"]) for seed in config["seeds"]],
+                                             config["warmup"])
+                            for run in parity]
+        failed = [(run["label"], check) for run in report["parity"] for check in run["paired_loss"] if not check["passed"]]
+        if failed:
+            raise ValueError(f"AiDotNet float64 losses differ from the float64 replay: {json.dumps(failed[:4])}. "
+                             f"Inspect parity in {args.out}")
         for run in report["runs"]:
             run["throughput_ratio_pytorch_over_aidotnet"] = (
                 run["throughput_samples_per_sec"]["median"] / run["aidotnet_throughput_samples_per_sec"]["median"])

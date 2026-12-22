@@ -76,8 +76,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         // A data-parallel result wraps its network: the same channels go from the network inside, and the wrapper is
         // returned as trained.
-        if (PrunableNetwork(best) is { } snapshot && PrunableNetwork(trained) is { } network && !ReferenceEquals(snapshot, network))
-            return schedule.Complete(network, snapshot) is null ? trained : best!;
+        if (best is { } bestModel && PrunableNetwork(bestModel) is { } snapshot && PrunableNetwork(trained) is { } network
+            && !ReferenceEquals(snapshot, network))
+            return schedule.Complete(network, snapshot) is null ? trained : bestModel;
         CompleteConfiguredPruning(schedule, trained);
         return trained;
     }

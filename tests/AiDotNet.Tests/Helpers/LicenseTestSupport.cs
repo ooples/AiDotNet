@@ -88,7 +88,8 @@ internal static class LicenseTestSupport
         string? jti = null,
         string[]? caps = null,
         string? mach = null,
-        string? scope = null)
+        string? scope = null,
+        string? mk = null)
     {
         var claims = new LicenseClaims
         {
@@ -102,7 +103,8 @@ internal static class LicenseTestSupport
             Jti = jti,
             Caps = caps,
             Mach = mach,
-            Scope = scope
+            Scope = scope,
+            Mk = mk
         };
 
         byte[] claimsBytes = Encoding.UTF8.GetBytes(claims.ToCanonicalJson());
@@ -115,6 +117,24 @@ internal static class LicenseTestSupport
                Base64UrlHelper.Encode(claimsBytes) + "." +
                Base64UrlHelper.Encode(sig);
     }
+
+    /// <summary>
+    /// Every capability a paid license grants. Offline results with no capabilities grant nothing, so a
+    /// test that needs "a valid license" must carry the capabilities it exercises.
+    /// </summary>
+    internal static readonly string[] AllCapabilities =
+    {
+        LicenseCapabilities.TensorsSave, LicenseCapabilities.TensorsLoad,
+        LicenseCapabilities.ModelSave, LicenseCapabilities.ModelLoad,
+    };
+
+    /// <summary>
+    /// A valid offline license: an enterprise aidn2 token for license <paramref name="id"/> with every
+    /// paid capability, signed by the test key. Replaces the legacy HMAC <see cref="SignedKey"/> wherever a
+    /// test needs a license that validates offline (HMAC keys are no longer accepted offline).
+    /// </summary>
+    internal static string ValidOfflineKey(string id) =>
+        SignedKeyV2(sub: id, tier: "enterprise", caps: AllCapabilities);
 
     /// <summary>
     /// Produces a signed revocation list (CRL) in the format <see cref="AiDotNet.Helpers.LicenseRevocationProvider"/>
@@ -165,6 +185,48 @@ internal static class LicenseTestSupport
     /// restoring the previous set on dispose. Pass <see langword="null"/> to simulate a dev/fork build with
     /// NO embedded public key and assert fail-closed behaviour.
     /// </summary>
+    /// <summary>
+    /// Points the license cache (offline tokens, revocation list, recorded revocations) at a fresh temporary
+    /// directory for the scope. A revocation is recorded durably by token id, so a test that revokes a jti
+    /// keeps that record from reaching other tests that reuse the id.
+    /// </summary>
+    internal static TempLicenseCache WithTempLicenseCache() => new TempLicenseCache();
+
+    internal sealed class TempLicenseCache : IDisposable
+    {
+        private readonly string _dir = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(), "aidotnet-license-cache-" + System.Guid.NewGuid().ToString("N"));
+        private readonly IDisposable _scope;
+
+        public TempLicenseCache() => _scope = OnlineLicenseServices.OverrideCacheDirForTesting(_dir);
+
+        /// <summary>The temporary cache directory this scope points the license cache at.</summary>
+        public string Directory => _dir;
+
+        public void Dispose()
+        {
+            // A background revocation-list refresh reads the cache directory when it writes, so it must finish
+            // while this scope is still in force: otherwise it would write into the restored (real) cache.
+            if (!OnlineLicenseServices.LastBackgroundRefreshForTesting.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException("A background revocation-list refresh did not finish within 30 seconds.");
+            }
+
+            _scope.Dispose();
+            for (int attempt = 0; attempt < 20 && System.IO.Directory.Exists(_dir); attempt++)
+            {
+                try
+                {
+                    System.IO.Directory.Delete(_dir, recursive: true);
+                }
+                catch (System.IO.IOException) when (attempt < 19)
+                {
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
+        }
+    }
+
     internal static IDisposable WithLicensePublicKeys(IReadOnlyDictionary<string, byte[]>? keys)
     {
         var previous = LicensePublicKeyProvider.CurrentSnapshot();
@@ -232,16 +294,32 @@ public sealed class LicenseBuildKeyFixture : IDisposable
     private readonly IReadOnlyDictionary<string, byte[]>? _previousPublicKeys =
         LicensePublicKeyProvider.CurrentSnapshot();
 
+    // Revocations recorded by these tests (a revoked token is recorded durably) go to a throwaway cache
+    // directory, never the developer's ~/.aidotnet.
+    private readonly string _cacheDir =
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet-license-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly IDisposable _cacheScope;
+
     public LicenseBuildKeyFixture()
     {
         BuildKeyProvider.OverrideForTesting(LicenseTestSupport.TestBuildKey);
         LicensePublicKeyProvider.OverrideForTesting(LicenseTestSupport.DefaultTestKeySet());
+        _cacheScope = OnlineLicenseServices.OverrideCacheDirForTesting(_cacheDir);
     }
 
     public void Dispose()
     {
         BuildKeyProvider.OverrideForTesting(_previousKey);
         LicensePublicKeyProvider.OverrideForTesting(_previousPublicKeys);
+        _cacheScope.Dispose();
+        try
+        {
+            if (System.IO.Directory.Exists(_cacheDir)) System.IO.Directory.Delete(_cacheDir, recursive: true);
+        }
+        catch (System.IO.IOException)
+        {
+            // A temp directory that is still in use is left for the OS to clean up.
+        }
     }
 }
 

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -150,6 +156,23 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _ordinalCategories, _sortedCategories, _sortedOrdinals, GetColumnsToProcess(numColumns), _handleUnknown, _unknownValue);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _ordinalCategories, _sortedCategories, _sortedOrdinals, GetColumnsToProcess(numColumns), _handleUnknown, (float)_unknownValue);
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var unknown = PreprocessingTensorOps.Filled(new[] { numRows }, NumOps.FromDouble(_unknownValue));
         var columns = new List<Tensor<T>>(numColumns);
@@ -192,6 +215,23 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return InverseTransformCoreDouble(data, _ordinalCategories, GetColumnsToProcess(numColumns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return InverseTransformCoreFloat(data, _ordinalCategories, GetColumnsToProcess(numColumns));
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var columns = new List<Tensor<T>>(numColumns);
 
@@ -209,6 +249,268 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
     }
+
+    private static Matrix<T> TransformCoreDouble(
+        Matrix<T> data,
+        List<Tensor<T>> ordinalCategories,
+        List<Tensor<T>> sortedCategories,
+        List<Tensor<T>> sortedOrdinals,
+        int[] selectedCols,
+        UnknownValueHandling handleUnknown,
+        double unknownValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] encoded = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(encoded, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int c = selectedCols[i];
+                if (ordinalCategories[c].Length > 0) encoded[c] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!encoded[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var sCat = sortedCategories[c];
+                int nCat = sCat.Length;
+                ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sCat.AsSpan()));
+                ref double ords = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sortedOrdinals[c].AsSpan()));
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    double v = Unsafe.Add(ref src, idx);
+                    int pos = LowerBoundMatchDouble(ref cats, nCat, v);
+                    if (pos < 0)
+                    {
+                        if (handleUnknown == UnknownValueHandling.Error)
+                        {
+                            throw new ArgumentException($"Unknown category value: {v} in column {c}");
+                        }
+                        Unsafe.Add(ref dst, idx) = unknownValue;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref ords, pos);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(encoded);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(
+        Matrix<T> data,
+        List<Tensor<T>> ordinalCategories,
+        List<Tensor<T>> sortedCategories,
+        List<Tensor<T>> sortedOrdinals,
+        int[] selectedCols,
+        UnknownValueHandling handleUnknown,
+        float unknownValue)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] encoded = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(encoded, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int c = selectedCols[i];
+                if (ordinalCategories[c].Length > 0) encoded[c] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!encoded[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var sCat = sortedCategories[c];
+                int nCat = sCat.Length;
+                ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sCat.AsSpan()));
+                ref float ords = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sortedOrdinals[c].AsSpan()));
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    float v = Unsafe.Add(ref src, idx);
+                    int pos = LowerBoundMatchFloat(ref cats, nCat, v);
+                    if (pos < 0)
+                    {
+                        if (handleUnknown == UnknownValueHandling.Error)
+                        {
+                            throw new ArgumentException($"Unknown category value: {v} in column {c}");
+                        }
+                        Unsafe.Add(ref dst, idx) = unknownValue;
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref ords, pos);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(encoded);
+        }
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, List<Tensor<T>> ordinalCategories, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] encoded = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(encoded, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int c = selectedCols[i];
+                if (ordinalCategories[c].Length > 0) encoded[c] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!encoded[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var catT = ordinalCategories[c];
+                int nCat = catT.Length;
+                ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catT.AsSpan()));
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    double v = Unsafe.Add(ref src, idx);
+                    if (!double.IsNaN(v))
+                    {
+                        double tr = Math.Truncate(v);
+                        if (tr >= 0.0 && tr < nCat)
+                        {
+                            Unsafe.Add(ref dst, idx) = Unsafe.Add(ref cats, (int)tr);
+                            continue;
+                        }
+                    }
+                    Unsafe.Add(ref dst, idx) = v;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(encoded);
+        }
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, List<Tensor<T>> ordinalCategories, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] encoded = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(encoded, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int c = selectedCols[i];
+                if (ordinalCategories[c].Length > 0) encoded[c] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!encoded[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var catT = ordinalCategories[c];
+                int nCat = catT.Length;
+                ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catT.AsSpan()));
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    float v = Unsafe.Add(ref src, idx);
+                    if (!float.IsNaN(v))
+                    {
+                        double tr = Math.Truncate(v);
+                        if (tr >= 0.0 && tr < nCat)
+                        {
+                            Unsafe.Add(ref dst, idx) = Unsafe.Add(ref cats, (int)tr);
+                            continue;
+                        }
+                    }
+                    Unsafe.Add(ref dst, idx) = v;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(encoded);
+        }
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int LowerBoundMatchDouble(ref double sorted, int len, double target)
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int LowerBoundMatchFloat(ref float sorted, int len, float target)
+        => SortedCategorySearch.IndexOf(ref sorted, len, target);
 
     /// <summary>
     /// Gets the output feature names after transformation.

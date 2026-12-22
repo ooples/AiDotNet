@@ -55,6 +55,10 @@ public class PIDNetOptions : SegmentationModelOptions
     /// </remarks>
     public PIDNetModelSize ModelSize { get; set; }
 
+    /// <inheritdoc/>
+    /// <remarks>PIDNet's objective is computed on class labels (Cityscapes ignores label 255).</remarks>
+    private protected override bool SupportsIgnoreIndex => true;
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>

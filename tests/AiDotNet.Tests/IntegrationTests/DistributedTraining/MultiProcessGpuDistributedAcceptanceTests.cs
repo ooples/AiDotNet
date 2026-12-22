@@ -191,6 +191,8 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         public int TimedSteps { get; set; } = 30;
         public int[] BenchmarkSeeds { get; set; } = new[] { 101, 202, 303 };
         public bool DisableFusedSession { get; set; } = false;
+        // Runs Benchmark4LayerMlp in double (the parity arm) from the same FP32 weights and batches widened exactly.
+        public bool Float64 { get; set; }
         // A CUDA_VISIBLE_DEVICES value (a GPU UUID) for the worker in place of PhysicalGpuIndex.
         public string? CudaVisibleDevicesOverride { get; set; }
         // Runs the DDP optimizer update inside the compiled plan (DataParallelUpdateInCompiledPlan in the worker).
@@ -216,6 +218,9 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         public double[] ThroughputSamplesPerSec { get; set; } = Array.Empty<double>();
         public double FirstLoss { get; set; }
         public double LastLoss { get; set; }
+
+        // Global loss of every step, warmup included, so a parity mismatch can be traced to its first step.
+        public double[] Losses { get; set; } = Array.Empty<double>();
     }
 
     public sealed class WorkerResult
@@ -276,6 +281,10 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 if (spec.Mode == "Benchmark4LayerMlp")
                 {
                     AiDotNetEngine.SetDeterministicMode(false);
+                    // The PyTorch DDP baseline (bench_pytorch_ddp_gloo.py) runs strict FP32 GEMMs (allow_tf32=False), so the
+                    // FP32 arms are timed on the same arithmetic. TF32 GEMMs, on by default on Ampere+, round each product
+                    // to a 10-bit mantissa. cuBLAS reads the switch when the backend is created, so set it before that.
+                    AiDotNet.Tensors.Engines.DirectGpu.CudaBackendOptions.AllowTf32 = false;
                     AiDotNet.Tensors.Helpers.CpuParallelSettings.MaxDegreeOfParallelism =
                         Math.Max(1, Environment.ProcessorCount / Math.Max(1, spec.WorldSize));
                 }
@@ -283,7 +292,14 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
 
             if (spec.Mode == "Benchmark4LayerMlp")
             {
-                RunFourLayerMlpBenchmarkWorker(spec, result);
+                if (spec.Float64)
+                {
+                    RunFourLayerMlpBenchmarkWorker<double>(spec, result);
+                }
+                else
+                {
+                    RunFourLayerMlpBenchmarkWorker<float>(spec, result);
+                }
             }
             else
             {
@@ -348,7 +364,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         File.Move(tmp, path);
     }
 
-    private static ICommunicationBackend<float>? CreateWorkerBackend(WorkerSpec spec)
+    private static ICommunicationBackend<T>? CreateWorkerBackend<T>(WorkerSpec spec)
     {
         if (spec.BackendKind == "SingleProcess" || spec.WorldSize <= 1)
         {
@@ -357,10 +373,10 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
 
         if (spec.BackendKind == "GlooTcp")
         {
-            return new GlooCommunicationBackend<float>(spec.Rank, spec.WorldSize) { MasterAddress = "127.0.0.1", MasterPort = spec.MasterPort };
+            return new GlooCommunicationBackend<T>(spec.Rank, spec.WorldSize) { MasterAddress = "127.0.0.1", MasterPort = spec.MasterPort };
         }
 
-        return new SharedMemoryCommunicationBackend<float>(
+        return new SharedMemoryCommunicationBackend<T>(
             spec.Rank,
             spec.WorldSize,
             spec.SessionName,
@@ -472,7 +488,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
             prefetchCount: 1,
             numWorkers: 1);
 
-        var backend = CreateWorkerBackend(spec);
+        var backend = CreateWorkerBackend<float>(spec);
         try
         {
             var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
@@ -563,7 +579,10 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         return File.Create(Path.Combine(directory, name));
     }
 
-    private static void RunFourLayerMlpBenchmarkWorker(WorkerSpec spec, WorkerResult result)
+    private static T[] Widen<T>(float[] values) =>
+        typeof(T) == typeof(double) ? (T[])(object)Array.ConvertAll(values, v => (double)v) : (T[])(object)values;
+
+    private static void RunFourLayerMlpBenchmarkWorker<T>(WorkerSpec spec, WorkerResult result)
     {
         // Exact same 4-layer architecture as bench_pytorch_ddp_gloo.py:
         // 1024 -> 2048 (ReLU) -> 2048 (ReLU) -> 2048 (ReLU) -> 1024 (Identity) = 12,590,080 FP32 params (50.36 MB)
@@ -583,7 +602,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
         result.EngineName = AiDotNetEngine.Current.Name;
         result.SupportsGpu = AiDotNetEngine.Current.SupportsGpu;
 
-        var backend = CreateWorkerBackend(spec)
+        var backend = CreateWorkerBackend<T>(spec)
             ?? throw new InvalidOperationException("Distributed benchmark worker requires a communication backend.");
         backend.Initialize();
 
@@ -595,7 +614,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
 
             foreach (int seed in spec.BenchmarkSeeds)
             {
-                var optOpts = new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                var optOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = 1e-3,
                     MaxIterations = 1000,
@@ -603,26 +622,26 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     UseEarlyStopping = false,
                     Tolerance = 0.0,
                     EnableGradientClipping = false,
-                    FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
+                    FitnessCalculator = new MeanSquaredErrorFitnessCalculator<T, Tensor<T>, Tensor<T>>(),
                 };
-                var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, optOpts);
+                var optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, optOpts);
 
-                var layers = new List<ILayer<float>>
+                var layers = new List<ILayer<T>>
                 {
-                    new InputLayer<float>(inputDim),
-                    new DenseLayer<float>(outputSize: hiddenDim, activationFunction: new ReLUActivation<float>()),
-                    new DenseLayer<float>(outputSize: hiddenDim, activationFunction: new ReLUActivation<float>()),
-                    new DenseLayer<float>(outputSize: hiddenDim, activationFunction: new ReLUActivation<float>()),
-                    new DenseLayer<float>(outputSize: outputDim, activationFunction: new IdentityActivation<float>()),
+                    new InputLayer<T>(inputDim),
+                    new DenseLayer<T>(outputSize: hiddenDim, activationFunction: new ReLUActivation<T>()),
+                    new DenseLayer<T>(outputSize: hiddenDim, activationFunction: new ReLUActivation<T>()),
+                    new DenseLayer<T>(outputSize: hiddenDim, activationFunction: new ReLUActivation<T>()),
+                    new DenseLayer<T>(outputSize: outputDim, activationFunction: new IdentityActivation<T>()),
                 };
-                var arch = new NeuralNetworkArchitecture<float>(
+                var arch = new NeuralNetworkArchitecture<T>(
                     inputType: InputType.OneDimensional,
                     taskType: NeuralNetworkTaskType.Regression,
                     inputSize: inputDim,
                     outputSize: outputDim,
                     layers: layers);
-                var model = new FeedForwardNeuralNetwork<float>(arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>());
-                _ = model.Predict(new Tensor<float>(new[] { 1, inputDim }));
+                var model = new FeedForwardNeuralNetwork<T>(arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<T>());
+                _ = model.Predict(new Tensor<T>(new[] { 1, inputDim }));
 
                 var initRng = RandomHelper.CreateSeededRandom(seed);
                 int paramCount = model.GetParameters().Length;
@@ -633,34 +652,34 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     initArr[i] = (float)(initRng.NextDouble() * 2.0 - 1.0) * scale;
                 }
 
-                if (spec.Rank == 0)
+                if (spec.Rank == 0 && !spec.Float64)
                 {
                     using var weights = OpenBenchmarkFixture($"weights-{seed}.f32");
                     weights?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(initArr.AsSpan()));
                 }
 
-                model.SetParameters(new Vector<float>(initArr));
+                model.SetParameters(new Vector<T>(Widen<T>(initArr)));
                 model.SetBaseTrainOptimizer(optimizer);
                 model.FusedSession.IsDisabled = spec.DisableFusedSession; // Set after Predict/SetParameters so InvalidateParameterCountCache cannot reset it
 
-                var shardingCfg = new ShardingConfiguration<float>(backend)
+                var shardingCfg = new ShardingConfiguration<T>(backend)
                 {
                     OverlapCommunication = spec.OverlapCommunication,
                     GradientBucketSizeBytes = spec.GradientBucketSizeBytes,
                 };
-                using var coordinator = new DistributedTapeCoordinator<float>(backend, DistributedStrategy.DDP, shardingCfg);
+                using var coordinator = new DistributedTapeCoordinator<T>(backend, DistributedStrategy.DDP, shardingCfg);
                 model.DistributedCoordinator = coordinator;
 
-                var trainableParams = model.Layers.OfType<ITrainableLayer<float>>().SelectMany(l => l.GetTrainableParameters()).ToList();
+                var trainableParams = model.Layers.OfType<ITrainableLayer<T>>().SelectMany(l => l.GetTrainableParameters()).ToList();
                 coordinator.EnsureInitialParametersSynchronized(
                     trainableParams,
                     () => (AiDotNetEngine.Current as DirectGpuTensorEngine)?.InvalidateAllWeightCaches());
 
                 // Pre-generate deterministic input/target batches outside timed region (zero target leakage)
                 var dataRng = RandomHelper.CreateSeededRandom(seed * 1000 + spec.Rank * 97 + 17);
-                var xBatches = new Tensor<float>[totalIters];
-                var yBatches = new Tensor<float>[totalIters];
-                using var inputs = OpenBenchmarkFixture($"batches-{seed}-{spec.Rank}-{localBs}.f32");
+                var xBatches = new Tensor<T>[totalIters];
+                var yBatches = new Tensor<T>[totalIters];
+                using var inputs = spec.Float64 ? null : OpenBenchmarkFixture($"batches-{seed}-{spec.Rank}-{localBs}.f32");
                 for (int s = 0; s < totalIters; s++)
                 {
                     var xArr = new float[localBs * inputDim];
@@ -677,8 +696,8 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
 
                     inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(xArr.AsSpan()));
                     inputs?.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(yArr.AsSpan()));
-                    xBatches[s] = new Tensor<float>(new[] { localBs, inputDim }, new Vector<float>(xArr));
-                    yBatches[s] = new Tensor<float>(new[] { localBs, outputDim }, new Vector<float>(yArr));
+                    xBatches[s] = new Tensor<T>(new[] { localBs, inputDim }, new Vector<T>(Widen<T>(xArr)));
+                    yBatches[s] = new Tensor<T>(new[] { localBs, outputDim }, new Vector<T>(Widen<T>(yArr)));
                 }
 
                 inputs?.Flush();
@@ -690,8 +709,9 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                 var tput = new double[spec.TimedSteps];
                 double firstLoss = 0.0;
                 double lastLoss = 0.0;
+                var losses = new double[totalIters];
 
-                var asyncBackend = backend as IAsyncCommunicationBackend<float>;
+                var asyncBackend = backend as IAsyncCommunicationBackend<T>;
                 backend.Barrier();
 
                 for (int stepIdx = 0; stepIdx < totalIters; stepIdx++)
@@ -712,6 +732,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     double rawExposedMs = coordinator.LastStepExposedCommunicationMilliseconds;
                     double share = rawStepMs > 0.0 ? rawCommMs / rawStepMs : double.NaN;
                     double samplesPerSec = rawStepMs > 0.0 ? globalBs / (rawStepMs / 1000.0) : double.NaN;
+                    losses[stepIdx] = Convert.ToDouble(model.GetLastLoss());
 
                     if (stepIdx >= spec.WarmupSteps)
                     {
@@ -721,7 +742,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                         exposedMs[recIdx] = rawExposedMs;
                         commShare[recIdx] = share;
                         tput[recIdx] = samplesPerSec;
-                        double lossVal = Convert.ToDouble(model.GetLastLoss());
+                        double lossVal = losses[stepIdx];
                         if (recIdx == 0)
                         {
                             firstLoss = lossVal;
@@ -747,6 +768,7 @@ public sealed partial class MultiProcessGpuDistributedAcceptanceTests : IDisposa
                     ThroughputSamplesPerSec = tput,
                     FirstLoss = firstLoss,
                     LastLoss = lastLoss,
+                    Losses = losses,
                 });
             }
         }
@@ -2162,6 +2184,80 @@ public static class Program
 
     #region (d) 2-Process 2-GPU Benchmark (SharedMemory + Gloo TCP) vs PyTorch DDP (gloo)
 
+    private async Task<(WorkerResult Rank0, WorkerResult Rank1)> RunBenchmarkArmAsync(
+        string label, string backendKind, int b0, int b1, int bucketBytes, int warmup, int timed, int[] seeds,
+        bool disableFused, bool float64)
+    {
+        (int ExitCode, WorkerResult? Result, string Stdout, string Stderr) f0 = default;
+        (int ExitCode, WorkerResult? Result, string Stdout, string Stderr) f1 = default;
+
+        int maxAttempts = backendKind == "GlooTcp" ? 3 : 1;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            string sessionName = "bench_" + Guid.NewGuid().ToString("N");
+            int basePort = backendKind == "GlooTcp" ? FindFreePortPair() : 29500;
+
+            using var w0 = StartWorkerProcess(new WorkerSpec
+            {
+                Mode = "Benchmark4LayerMlp",
+                BackendKind = backendKind,
+                Rank = 0,
+                WorldSize = 2,
+                SessionName = sessionName,
+                MasterPort = basePort,
+                UseGpu = true,
+                PhysicalGpuIndex = 0, // RTX 3080
+                LocalBatchSize = b0,
+                GlobalBatchSizeForBenchmark = b0 + b1,
+                GradientBucketSizeBytes = bucketBytes,
+                OverlapCommunication = true,
+                WarmupSteps = warmup,
+                TimedSteps = timed,
+                BenchmarkSeeds = seeds,
+                DisableFusedSession = disableFused,
+                Float64 = float64,
+            });
+            using var w1 = StartWorkerProcess(new WorkerSpec
+            {
+                Mode = "Benchmark4LayerMlp",
+                BackendKind = backendKind,
+                Rank = 1,
+                WorldSize = 2,
+                SessionName = sessionName,
+                MasterPort = basePort,
+                UseGpu = true,
+                PhysicalGpuIndex = 1, // RTX 3090
+                LocalBatchSize = b1,
+                GlobalBatchSizeForBenchmark = b0 + b1,
+                GradientBucketSizeBytes = bucketBytes,
+                OverlapCommunication = true,
+                WarmupSteps = warmup,
+                TimedSteps = timed,
+                BenchmarkSeeds = seeds,
+                DisableFusedSession = disableFused,
+                Float64 = float64,
+            });
+
+            (f0, f1) = await WaitForWorkerPairAsync(w0, w1, TimeSpan.FromSeconds(180));
+            if (f0.ExitCode == 0 && f0.Result is { Succeeded: true } &&
+                f1.ExitCode == 0 && f1.Result is { Succeeded: true })
+            {
+                break;
+            }
+
+            string combinedErr = $"{f0.Result?.ExceptionChainTypes} {f0.Result?.ExceptionMessage} {f1.Result?.ExceptionChainTypes} {f1.Result?.ExceptionMessage}";
+            if (attempt < maxAttempts && combinedErr.IndexOf("SocketException", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                _output.WriteLine($"[Retry {attempt}/{maxAttempts}] {label} transient TCP port collision on {basePort}; retrying with fresh port pair.");
+                continue;
+            }
+
+            break;
+        }
+
+        return (RequireSucceededResult(f0, $"{label} Rank 0"), RequireSucceededResult(f1, $"{label} Rank 1"));
+    }
+
     [SkippableFact(Timeout = 600000)]
     public async Task Benchmark_TwoProcessTwoGpu_SharedMemoryAndGlooTcp_OutputsRawStopwatchMetrics()
     {
@@ -2196,73 +2292,8 @@ public static class Program
         foreach (var arm in cases)
         {
             int globalBs = arm.B0 + arm.B1;
-            (int ExitCode, WorkerResult? Result, string Stdout, string Stderr) f0 = default;
-            (int ExitCode, WorkerResult? Result, string Stdout, string Stderr) f1 = default;
-
-            int maxAttempts = arm.BackendKind == "GlooTcp" ? 3 : 1;
-            for (int attempt = 1; attempt <= maxAttempts; attempt++)
-            {
-                string sessionName = "bench_" + Guid.NewGuid().ToString("N");
-                int basePort = arm.BackendKind == "GlooTcp" ? FindFreePortPair() : 29500;
-
-                using var w0 = StartWorkerProcess(new WorkerSpec
-                {
-                    Mode = "Benchmark4LayerMlp",
-                    BackendKind = arm.BackendKind,
-                    Rank = 0,
-                    WorldSize = 2,
-                    SessionName = sessionName,
-                    MasterPort = basePort,
-                    UseGpu = true,
-                    PhysicalGpuIndex = 0, // RTX 3080
-                    LocalBatchSize = arm.B0,
-                    GlobalBatchSizeForBenchmark = globalBs,
-                    GradientBucketSizeBytes = arm.BucketBytes,
-                    OverlapCommunication = true,
-                    WarmupSteps = warmupSteps,
-                    TimedSteps = timedSteps,
-                    BenchmarkSeeds = benchSeeds,
-                    DisableFusedSession = disableFused,
-                });
-                using var w1 = StartWorkerProcess(new WorkerSpec
-                {
-                    Mode = "Benchmark4LayerMlp",
-                    BackendKind = arm.BackendKind,
-                    Rank = 1,
-                    WorldSize = 2,
-                    SessionName = sessionName,
-                    MasterPort = basePort,
-                    UseGpu = true,
-                    PhysicalGpuIndex = 1, // RTX 3090
-                    LocalBatchSize = arm.B1,
-                    GlobalBatchSizeForBenchmark = globalBs,
-                    GradientBucketSizeBytes = arm.BucketBytes,
-                    OverlapCommunication = true,
-                    WarmupSteps = warmupSteps,
-                    TimedSteps = timedSteps,
-                    BenchmarkSeeds = benchSeeds,
-                    DisableFusedSession = disableFused,
-                });
-
-                (f0, f1) = await WaitForWorkerPairAsync(w0, w1, TimeSpan.FromSeconds(180));
-                if (f0.ExitCode == 0 && f0.Result is { Succeeded: true } &&
-                    f1.ExitCode == 0 && f1.Result is { Succeeded: true })
-                {
-                    break;
-                }
-
-                string combinedErr = $"{f0.Result?.ExceptionChainTypes} {f0.Result?.ExceptionMessage} {f1.Result?.ExceptionChainTypes} {f1.Result?.ExceptionMessage}";
-                if (attempt < maxAttempts && combinedErr.IndexOf("SocketException", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    _output.WriteLine($"[Retry {attempt}/{maxAttempts}] {arm.Label} transient TCP port collision on {basePort}; retrying with fresh port pair.");
-                    continue;
-                }
-
-                break;
-            }
-
-            var r0 = RequireSucceededResult(f0, $"{arm.Label} Rank 0");
-            var r1 = RequireSucceededResult(f1, $"{arm.Label} Rank 1");
+            var (r0, r1) = await RunBenchmarkArmAsync(
+                arm.Label, arm.BackendKind, arm.B0, arm.B1, arm.BucketBytes, warmupSteps, timedSteps, benchSeeds, disableFused, float64: false);
             Assert.True(r0.SupportsGpu && r1.SupportsGpu);
             Assert.Equal(benchSeeds.Length, r0.BenchmarkRecords.Count);
             Assert.Equal(benchSeeds.Length, r1.BenchmarkRecords.Count);
@@ -2332,6 +2363,40 @@ public static class Program
             });
         }
 
+        // Parity arms: the same DDP run in double, compared by bench_pytorch_ddp_gloo.py with a float64 PyTorch replay at
+        // the FP32 tolerance on every step. FP32 runs of this model can't be gated that way: Adam divides gradients near
+        // zero by eps, so one rounding difference flips a ReLU and sends the run along a second trajectory 1e-5..7e-5 away
+        // (PyTorch's own FP32 runs do this on some seeds). The FP32 arms above measure throughput; their losses are reported.
+        var parityArms = new (string Label, string BackendKind, int B0, int B1)[]
+        {
+            ("Float64Parity_SharedMemory_Homogeneous_32_32", "SharedMemory", 32, 32),
+            ("Float64Parity_SharedMemory_Heterogeneous_16_48", "SharedMemory", 16, 48),
+            ("Float64Parity_GlooTcp_Homogeneous_32_32", "GlooTcp", 32, 32),
+            ("Float64Parity_GlooTcp_Heterogeneous_16_48", "GlooTcp", 16, 48),
+        };
+        var paritySummaries = new List<Dictionary<string, object>>();
+        foreach (var arm in parityArms)
+        {
+            var (r0, r1) = await RunBenchmarkArmAsync(
+                arm.Label, arm.BackendKind, arm.B0, arm.B1, 25 * 1024 * 1024, warmupSteps, timedSteps, benchSeeds, disableFused, float64: true);
+            Assert.Equal(benchSeeds.Length, r0.BenchmarkRecords.Count);
+            Assert.Equal(benchSeeds.Length, r1.BenchmarkRecords.Count);
+            Assert.Equal(12_590_080, r0.BenchmarkRecords[0].ParamCount);
+            _output.WriteLine($"[AiDotNet 2-GPU {arm.Label}] last losses: " +
+                string.Join(", ", r0.BenchmarkRecords.Select(r => r.LastLoss.ToString("R", CultureInfo.InvariantCulture))));
+            paritySummaries.Add(new Dictionary<string, object>
+            {
+                ["label"] = arm.Label,
+                ["backend"] = arm.BackendKind,
+                ["precision"] = "float64",
+                ["batch_per_rank"] = new[] { arm.B0, arm.B1 },
+                ["global_batch_size"] = arm.B0 + arm.B1,
+                ["bucket_size_bytes"] = 25 * 1024 * 1024,
+                ["raw_rank0"] = r0.BenchmarkRecords,
+                ["raw_rank1"] = r1.BenchmarkRecords,
+            });
+        }
+
         var ledger = new Dictionary<string, object>
         {
             ["benchmark"] = "AiDotNet 2-Process 2-GPU Distributed Benchmark (RTX 3080 + RTX 3090)",
@@ -2350,6 +2415,7 @@ public static class Program
                 ["ParamBytesFp32"] = 50_360_320,
                 ["Optimizer"] = "AdamOptimizer(lr=1e-3, beta1=0.9, beta2=0.999, eps=1e-8)",
                 ["Loss"] = "MeanSquaredErrorLoss(sample-weighted across ranks)",
+                ["Tf32"] = false,
             },
             ["protocol"] = new Dictionary<string, object>
             {
@@ -2364,6 +2430,7 @@ public static class Program
                 ["timing_method"] = "DirectGpuTensorEngine.GetBackend().Synchronize() + raw Stopwatch.GetTimestamp()",
             },
             ["runs"] = armSummaries,
+            ["parity_runs"] = paritySummaries,
         };
 
         string outJson = JsonConvert.SerializeObject(ledger, Formatting.Indented);

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -80,6 +86,16 @@ public class GradientBoostingImportance<T> : TransformerBase<T, Matrix<T>, Matri
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -212,7 +228,293 @@ public class GradientBoostingImportance<T> : TransformerBase<T, Matrix<T>, Matri
         if (_selectedIndices is null)
             throw new InvalidOperationException("GradientBoostingImportance has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        var random = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        double[] xCols = ArrayPool<double>.Shared.Rent(p * n);
+        double[] yVals = ArrayPool<double>.Shared.Rent(n);
+        double[] preds = ArrayPool<double>.Shared.Rent(n);
+        double[] residuals = ArrayPool<double>.Shared.Rent(n);
+        double[] treePreds = ArrayPool<double>.Shared.Rent(n);
+        double[] importances = ArrayPool<double>.Shared.Rent(p);
+        double[] treeImp = ArrayPool<double>.Shared.Rent(p);
+        int[] rootIndices = ArrayPool<int>.Shared.Rent(n);
+        int[] sortBuf = ArrayPool<int>.Shared.Rent(n);
+        int[] randKeys = ArrayPool<int>.Shared.Rent(p);
+        int[] featOrder = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double ySum = 0.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) { double yv = Unsafe.Add(ref tRef, r); yVals[r] = yv; ySum += yv; }
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++) xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int r = 0; r < n; r++) { double yv = Unsafe.Add(ref tRef, r); yVals[r] = yv; ySum += yv; }
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int r = 0; r < n; r++) xCols[colOff + r] = Unsafe.Add(ref dRef, r * p + j);
+                }
+            }
+
+            double yMean = ySum / n;
+            for (int r = 0; r < n; r++) { preds[r] = yMean; rootIndices[r] = r; }
+            Array.Clear(importances, 0, p);
+
+            int nFeaturesToTry = Math.Max(1, (int)Math.Sqrt(p));
+            for (int round = 0; round < _nEstimators; round++)
+            {
+                for (int r = 0; r < n; r++) residuals[r] = yVals[r] - preds[r];
+                Array.Clear(treeImp, 0, p);
+
+                BuildNodeCpuFast(xCols, residuals, rootIndices, 0, n, n, p, nFeaturesToTry, 0,
+                    treePreds, treeImp, sortBuf, randKeys, featOrder, random);
+
+                for (int r = 0; r < n; r++)
+                    preds[r] += treePreds[r] * _learningRate;
+
+                double totalImp = 0.0;
+                for (int j = 0; j < p; j++) totalImp += treeImp[j];
+                if (totalImp > 1e-10)
+                {
+                    double invTot = 1.0 / totalImp;
+                    for (int j = 0; j < p; j++) importances[j] += treeImp[j] * invTot;
+                }
+            }
+
+            double total = 0.0;
+            for (int j = 0; j < p; j++) total += importances[j];
+            if (total > 1e-10)
+            {
+                double invTot = 1.0 / total;
+                for (int j = 0; j < p; j++) importances[j] *= invTot;
+            }
+
+            var impVec = new Vector<T>(p);
+            var impSpan = impVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double iRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref iRef, j) = importances[j];
+            }
+            else
+            {
+                ref float iRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref iRef, j) = (float)importances[j];
+            }
+            _importances = impVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) featOrder[j] = j;
+            Array.Sort(featOrder, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = importances[b].CompareTo(importances[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[numToSelect];
+            Array.Copy(featOrder, selected, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(preds);
+            ArrayPool<double>.Shared.Return(residuals);
+            ArrayPool<double>.Shared.Return(treePreds);
+            ArrayPool<double>.Shared.Return(importances);
+            ArrayPool<double>.Shared.Return(treeImp);
+            ArrayPool<int>.Shared.Return(rootIndices);
+            ArrayPool<int>.Shared.Return(sortBuf);
+            ArrayPool<int>.Shared.Return(randKeys);
+            ArrayPool<int>.Shared.Return(featOrder);
+        }
+    }
+
+    private void BuildNodeCpuFast(
+        double[] xCols, double[] residuals, int[] indices, int start, int count, int n, int p, int nFeaturesToTry,
+        int depth, double[] treePreds, double[] treeImp, int[] sortBuf, int[] randKeys, int[] featOrder, Random random)
+    {
+        double sumR = 0.0;
+        for (int i = 0; i < count; i++) sumR += residuals[indices[start + i]];
+        double meanR = sumR / count;
+
+        if (depth >= _maxDepth || count < 4)
+        {
+            for (int i = 0; i < count; i++) treePreds[indices[start + i]] = meanR;
+            return;
+        }
+
+        double parentVar = 0.0;
+        double totalSq = 0.0;
+        for (int i = 0; i < count; i++)
+        {
+            double rv = residuals[indices[start + i]];
+            double dr = rv - meanR;
+            parentVar += dr * dr;
+            totalSq += rv * rv;
+        }
+
+        for (int j = 0; j < p; j++) { randKeys[j] = random.Next(); featOrder[j] = j; }
+        Array.Sort(featOrder, 0, p, Comparer<int>.Create((a, b) =>
+        {
+            int cmp = randKeys[a].CompareTo(randKeys[b]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        }));
+
+        int bestFeat = -1;
+        double bestGain = 0.0;
+        double bestThreshold = 0.0;
+        int splits = count - 1;
+
+        for (int fc = 0; fc < nFeaturesToTry; fc++)
+        {
+            int feat = featOrder[fc];
+            int colOff = feat * n;
+            for (int i = 0; i < count; i++) sortBuf[i] = i;
+            Array.Sort(sortBuf, 0, count, Comparer<int>.Create((a, b) =>
+            {
+                double va = xCols[colOff + indices[start + a]];
+                double vb = xCols[colOff + indices[start + b]];
+                int cmp = va.CompareTo(vb);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            double leftSum = 0.0;
+            double leftSq = 0.0;
+            for (int pos = 0; pos < splits; pos++)
+            {
+                int rowA = indices[start + sortBuf[pos]];
+                double rv = residuals[rowA];
+                leftSum += rv;
+                leftSq += rv * rv;
+
+                int leftSize = pos + 1;
+                int rightSize = count - leftSize;
+                if (leftSize < 2 || rightSize < 2) continue;
+
+                double valA = xCols[colOff + rowA];
+                double valB = xCols[colOff + indices[start + sortBuf[pos + 1]]];
+                if (!(valB > valA)) continue;
+
+                double rightSum = sumR - leftSum;
+                double rightSq = totalSq - leftSq;
+                double leftSse = leftSq - (leftSum * leftSum) / leftSize;
+                double rightSse = rightSq - (rightSum * rightSum) / rightSize;
+                double gain = parentVar - (leftSse + rightSse);
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestFeat = feat;
+                    bestThreshold = (valA + valB) * 0.5;
+                }
+            }
+        }
+
+        if (bestFeat < 0)
+        {
+            for (int i = 0; i < count; i++) treePreds[indices[start + i]] = meanR;
+            return;
+        }
+
+        treeImp[bestFeat] += bestGain;
+
+        // Partition preserving node order
+        int bestColOff = bestFeat * n;
+        int leftCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int row = indices[start + i];
+            if (!(xCols[bestColOff + row] > bestThreshold))
+                sortBuf[leftCount++] = row;
+        }
+        int rightPos = leftCount;
+        for (int i = 0; i < count; i++)
+        {
+            int row = indices[start + i];
+            if (xCols[bestColOff + row] > bestThreshold)
+                sortBuf[rightPos++] = row;
+        }
+        Array.Copy(sortBuf, 0, indices, start, count);
+
+        BuildNodeCpuFast(xCols, residuals, indices, start, leftCount, n, p, nFeaturesToTry, depth + 1,
+            treePreds, treeImp, sortBuf, randKeys, featOrder, random);
+        BuildNodeCpuFast(xCols, residuals, indices, start + leftCount, count - leftCount, n, p, nFeaturesToTry, depth + 1,
+            treePreds, treeImp, sortBuf, randKeys, featOrder, random);
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

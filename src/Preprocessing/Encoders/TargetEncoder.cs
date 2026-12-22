@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -106,6 +112,22 @@ public class TargetEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
 
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && data.Rows > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitDouble(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitFloat(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+        }
+
         _encodingMaps = new Dictionary<int, CategoryValueMap<T>>();
         var globalMeans = new bool[_nInputFeatures];
 
@@ -182,6 +204,14 @@ public class TargetEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numRows = data.Rows;
         int numColumns = data.Columns;
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            var gMeans = _globalMeans;
+            return CategoryValueMap<T>.EncodeColumns(data, processSet, _encodingMaps, j => gMeans.GetFlat(j),
+                _handleUnknown == TargetEncoderHandleUnknown.Error);
+        }
+
         var columns = new List<Tensor<T>>(numColumns);
 
         for (int j = 0; j < numColumns; j++)
@@ -216,6 +246,173 @@ public class TargetEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private void FitDouble(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        ref double ySrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        double ySum = 0.0;
+        for (int r = 0; r < rows; r++) ySum += Unsafe.Add(ref ySrc, r);
+        double globalMean = ySum / rows;
+
+        _encodingMaps = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+        var gmTensor = new Tensor<T>(new[] { cols });
+        ref double gmDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gmTensor.AsWritableSpan()));
+
+        ref double xSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        double[] keys = ArrayPool<double>.Shared.Rent(rows);
+        double[] vals = ArrayPool<double>.Shared.Rent(rows);
+        try
+        {
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                Unsafe.Add(ref gmDst, col) = globalMean;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref xSrc, r * cols + col);
+                    vals[r] = Unsafe.Add(ref ySrc, r);
+                }
+                Array.Sort(keys, vals, 0, rows);
+
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (keys[r] != keys[r - 1] && !(double.IsNaN(keys[r]) && double.IsNaN(keys[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var encVec = new Vector<T>(unique);
+                ref double cDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref double eDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(encVec.AsWritableSpan()));
+
+                int u = 0;
+                int runStart = 0;
+                double runSum = vals[0];
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (keys[r] != keys[r - 1] && !(double.IsNaN(keys[r]) && double.IsNaN(keys[r - 1]))))
+                    {
+                        int cnt = r - runStart;
+                        double enc = cnt >= _minSamplesLeaf
+                            ? (runSum + _smoothing * globalMean) / (cnt + _smoothing)
+                            : globalMean;
+                        Unsafe.Add(ref cDst, u) = keys[runStart];
+                        Unsafe.Add(ref eDst, u) = enc;
+                        u++;
+                        if (r < rows)
+                        {
+                            runStart = r;
+                            runSum = vals[r];
+                        }
+                    }
+                    else
+                    {
+                        runSum += vals[r];
+                    }
+                }
+
+                _encodingMaps[col] = new CategoryValueMap<T>(catVec, encVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<double>.Shared.Return(vals);
+        }
+
+        _globalMeans = gmTensor;
+    }
+
+    private void FitFloat(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        ref float ySrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        double ySum = 0.0;
+        for (int r = 0; r < rows; r++) ySum += Unsafe.Add(ref ySrc, r);
+        float globalMean = (float)(ySum / rows);
+
+        _encodingMaps = new Dictionary<int, CategoryValueMap<T>>(columnsToProcess.Length);
+        var gmTensor = new Tensor<T>(new[] { cols });
+        ref float gmDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gmTensor.AsWritableSpan()));
+
+        ref float xSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        float[] keys = ArrayPool<float>.Shared.Rent(rows);
+        float[] vals = ArrayPool<float>.Shared.Rent(rows);
+        float smoothF = (float)_smoothing;
+        // The tensor fit compares float counts with the threshold rounded to float (NumOps.FromDouble).
+        float minLeafF = (float)_minSamplesLeaf;
+        try
+        {
+            for (int ci = 0; ci < columnsToProcess.Length; ci++)
+            {
+                int col = columnsToProcess[ci];
+                Unsafe.Add(ref gmDst, col) = globalMean;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref xSrc, r * cols + col);
+                    vals[r] = Unsafe.Add(ref ySrc, r);
+                }
+                Array.Sort(keys, vals, 0, rows);
+
+                int unique = 1;
+                for (int r = 1; r < rows; r++)
+                {
+                    if (keys[r] != keys[r - 1] && !(float.IsNaN(keys[r]) && float.IsNaN(keys[r - 1])))
+                    {
+                        unique++;
+                    }
+                }
+
+                var catVec = new Vector<T>(unique);
+                var encVec = new Vector<T>(unique);
+                ref float cDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catVec.AsWritableSpan()));
+                ref float eDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(encVec.AsWritableSpan()));
+
+                int u = 0;
+                int runStart = 0;
+                double runSum = vals[0];
+                for (int r = 1; r <= rows; r++)
+                {
+                    if (r == rows || (keys[r] != keys[r - 1] && !(float.IsNaN(keys[r]) && float.IsNaN(keys[r - 1]))))
+                    {
+                        int cnt = r - runStart;
+                        float enc = cnt >= minLeafF
+                            ? (float)((runSum + smoothF * globalMean) / (cnt + smoothF))
+                            : globalMean;
+                        Unsafe.Add(ref cDst, u) = keys[runStart];
+                        Unsafe.Add(ref eDst, u) = enc;
+                        u++;
+                        if (r < rows)
+                        {
+                            runStart = r;
+                            runSum = vals[r];
+                        }
+                    }
+                    else
+                    {
+                        runSum += vals[r];
+                    }
+                }
+
+                _encodingMaps[col] = new CategoryValueMap<T>(catVec, encVec);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(keys);
+            ArrayPool<float>.Shared.Return(vals);
+        }
+
+        _globalMeans = gmTensor;
     }
 
     /// <summary>

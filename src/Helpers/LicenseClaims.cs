@@ -80,6 +80,14 @@ internal sealed class LicenseClaims
     public string? Scope { get; set; }
 
     /// <summary>
+    /// Optional model-key secret: a random 256-bit value (base64url) issued once per license and repeated
+    /// in every renewed token for it. Model files are encrypted under a key derived from it, so they keep
+    /// opening after renewal, and the key cannot be derived from public information such as the license id.
+    /// </summary>
+    [JsonProperty("mk")]
+    public string? Mk { get; set; }
+
+    /// <summary>
     /// Serializes the claims to the canonical compact JSON that gets signed. Callers MUST sign/verify
     /// over the exact bytes that appear in the token's middle segment; this helper is used by the
     /// (server/test) signer. The verifier verifies over the raw decoded segment bytes as received.

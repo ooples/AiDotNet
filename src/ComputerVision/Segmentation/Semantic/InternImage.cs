@@ -89,6 +89,20 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
     private readonly int[] _depths;
     private readonly double _dropRate;
 
+    // The UPerNet decode head (Xiao et al. 2018) the paper segments with, fed the four stage outputs. Null when the
+    // caller supplies its own layers or in ONNX mode.
+    private UPerNetHead<T>? _head;
+
+    // The index of the last encoder layer of each of the four stages (its closing LayerNorm).
+    private int[] _stageEnds = [];
+
+    // Draws the decode head's channel-dropout masks while training.
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
+
+    // mmsegmentation's UPerHead settings in every InternImage segmentation config.
+    private static readonly int[] UPerNetPoolScales = [1, 2, 3, 6];
+    private const double UPerNetDropout = 0.1;
+
     #endregion
 
     #region Properties
@@ -241,6 +255,26 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         if (!hasBatch) input = AddBatchDimension(input);
 
         var features = input;
+        if (_head is not null)
+        {
+            // UPerNet reads every stage: the encoder's output at the end of each of its four stages.
+            var stages = new List<Tensor<T>>(_stageEnds.Length);
+            int next = 0;
+            for (int i = 0; i < _encoderLayerEnd; i++)
+            {
+                features = Layers[i].Forward(features);
+                if (next < _stageEnds.Length && i == _stageEnds[next])
+                {
+                    stages.Add(features);
+                    next++;
+                }
+            }
+
+            features = _head.Forward(stages, IsTrainingMode, _trainingRandom);
+            if (!hasBatch) features = RemoveBatchDimension(features);
+            return features;
+        }
+
         for (int i = 0; i < _encoderLayerEnd; i++)
             features = Layers[i].Forward(features);
 
@@ -250,6 +284,11 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
         if (!hasBatch) features = RemoveBatchDimension(features);
         return features;
     }
+
+    /// <inheritdoc />
+    /// <remarks>The decode head reads all four stages, so training runs the same branching forward as prediction
+    /// rather than a straight walk of <c>Layers</c>.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => _head is null ? base.ForwardForTraining(input) : Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -311,19 +350,33 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
 
-            int[] patchKernels = [7, 3, 3, 3];
-            int[] patchStrides = [4, 2, 2, 2];
-            int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height, featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
+            _stageEnds = FindStageEnds(encoderLayers);
 
-            Layers.AddRange(LayerHelper<T>.CreateInternImageDecoderLayers(
-                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW));
+            var headLayers = new List<LayerBase<T>>();
+            _head = new UPerNetHead<T>(Engine, headLayers, _channelDims, _decoderDim, _numClasses,
+                UPerNetPoolScales, UPerNetDropout);
+            int seed = _options.Seed ?? 42;
+            _head.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+            Layers.AddRange(headLayers);
         }
+    }
+
+    // A stage is a run of InternImage blocks closed by its LayerNorm, which LayerHelper emits as three layers
+    // (to channels-last, LayerNorm, back to channels-first); the stage output is the last of those three.
+    private static int[] FindStageEnds(IReadOnlyList<ILayer<T>> encoderLayers)
+    {
+        var ends = new List<int>();
+        for (int i = 0; i < encoderLayers.Count; i++)
+        {
+            bool blockRunEnds = encoderLayers[i] is InternImageBlockLayer<T>
+                && (i + 1 == encoderLayers.Count || encoderLayers[i + 1] is not InternImageBlockLayer<T>);
+            if (blockRunEnds) ends.Add(i + 3);
+        }
+
+        if (ends.Count != 4 || ends[^1] != encoderLayers.Count - 1)
+            throw new InvalidOperationException("The InternImage encoder must close each of its four stages with a LayerNorm.");
+        return ends.ToArray();
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

@@ -228,6 +228,11 @@ public class ModelParameterGenerator : IIncrementalGenerator
                         // Sub-networks are conventionally exposed as properties (GAN's Generator and
                         // Discriminator, StyleGAN's MappingNetwork). Fields alone would miss them.
                         if (tp.IsStatic || tp.IsImplicitlyDeclared || tp.GetMethod is null) continue;
+                        // A lazy accessor (`X => _x ??= Create()`) is a view of its backing field, which the
+                        // field walk already covers. Reading it from a generated surface BUILDS the component:
+                        // DocBank's token classifier, a 112 M parameter LayoutLM, was built and counted by
+                        // GetParameterCount on a model that never used it (#3075).
+                        if (IsLazyFieldAccessor(tp)) continue;
                         var classification = ParameterMemberSemanticModel.Classify(tp);
                         var trainableCopier = TrainableTensorCopierFor(tp, elem, classification.Kind);
                         if (IsNonOptimizerPersistentState(classification.Kind) && hasRegistry)
@@ -346,6 +351,7 @@ public class ModelParameterGenerator : IIncrementalGenerator
                 // so an ensemble, a mixture of experts or a stacked model needs no adapter, only
                 // discovery. The collection form is re-read on each access rather than snapshotted,
                 // because members are routinely added after the one lazy registration has run.
+                if (member is IPropertySymbol lazyAccessor && IsLazyFieldAccessor(lazyAccessor)) continue;
                 var classification = ParameterMemberSemanticModel.Classify(member);
                 if (manualRegistrations.ContainsKey(member.Name))
                 {
@@ -833,6 +839,46 @@ public class ModelParameterGenerator : IIncrementalGenerator
     /// before this, which is the same override in a different name -- an author writing the next one
     /// still has to know, and still forgets.
     /// </remarks>
+    private static bool IsLazyFieldAccessor(IPropertySymbol property)
+    {
+        if (property.SetMethod is not null) return false;
+        foreach (var reference in property.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax() is not PropertyDeclarationSyntax declaration) continue;
+            var body = declaration.ExpressionBody?.Expression;
+            if (body is null && declaration.AccessorList is { } accessors)
+            {
+                foreach (var accessor in accessors.Accessors)
+                {
+                    if (accessor.Keyword.Text != "get") continue;
+                    body = accessor.ExpressionBody?.Expression
+                        ?? (accessor.Body?.Statements.Count == 1 && accessor.Body.Statements[0] is ReturnStatementSyntax ret
+                            ? ret.Expression
+                            : null);
+                }
+            }
+
+            while (body is ParenthesizedExpressionSyntax parenthesized) body = parenthesized.Expression;
+            if (body is not AssignmentExpressionSyntax assignment
+                || Microsoft.CodeAnalysis.CSharp.CSharpExtensions.Kind(assignment) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.CoalesceAssignmentExpression)
+                continue;
+
+            string? target = assignment.Left switch
+            {
+                IdentifierNameSyntax identifier => identifier.Identifier.Text,
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } access => access.Name.Identifier.Text,
+                _ => null,
+            };
+            if (target is null) continue;
+            foreach (var candidate in property.ContainingType.GetMembers(target))
+            {
+                if (candidate is IFieldSymbol { IsStatic: false }) return true;
+            }
+        }
+
+        return false;
+    }
+
     private static string? LayerAccessorFor(ITypeSymbol type, string name, string elem)
     {
         var bare = type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);

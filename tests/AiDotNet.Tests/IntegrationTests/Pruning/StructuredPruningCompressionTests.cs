@@ -800,7 +800,8 @@ public class StructuredPruningCompressionTests
         var schedule = NeuronPruning(taylor: false).CreateSchedule();
         schedule.Attach(network);
         var finish = typeof(AiModelBuilder<float, Tensor<float>, Tensor<float>>).GetMethod("FinishConfiguredPruning",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The builder finishes a configured pruning.");
         var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => finish.Invoke(
             new AiModelBuilder<float, Tensor<float>, Tensor<float>>(), new object?[] { schedule, network, best.Solution, optimizer }));
         var failure = Assert.IsType<InvalidOperationException>(error.InnerException);

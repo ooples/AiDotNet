@@ -141,4 +141,24 @@ public class TabularAgentInputTests
         Assert.Equal(2.0, restored.StateValue(V(1)), 10);
         Assert.Equal((9.0 + 0.9 * 2.0) / 3.0, restored.StateValue(V(0)), 10);
     }
+
+    /// <summary>
+    /// SARSA(lambda) and Watkins's Q(lambda) key their Q-tables by the state's values, so a state of another width than
+    /// StateSize used to open a separate table entry silently; like Q(lambda), they reject it.
+    /// </summary>
+    [Fact]
+    public void EligibilityTraceAgents_RejectAStateOfAnotherWidthThanStateSize()
+    {
+        var sarsa = new SARSALambdaAgent<double>(new SARSALambdaOptions<double> { StateSize = 3, ActionSize = 2, Seed = 1 });
+        var watkins = new WatkinsQLambdaAgent<double>(new WatkinsQLambdaOptions<double> { StateSize = 3, ActionSize = 2, Seed = 1 });
+        var narrow = new Vector<double>(2);
+        var action = new Vector<double>(new[] { 1.0, 0.0 });
+
+        Assert.Throws<ArgumentException>(() => sarsa.SelectAction(narrow));
+        Assert.Throws<ArgumentException>(() => sarsa.StoreExperience(narrow, action, 1.0, narrow, true));
+        Assert.Throws<ArgumentException>(() => watkins.SelectAction(narrow));
+        Assert.Throws<ArgumentException>(() => watkins.StoreExperience(narrow, action, 1.0, narrow, true));
+        Assert.Equal(2, sarsa.SelectAction(new Vector<double>(3)).Length);
+        Assert.Equal(2, watkins.SelectAction(new Vector<double>(3)).Length);
+    }
 }

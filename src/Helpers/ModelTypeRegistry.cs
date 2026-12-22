@@ -214,6 +214,19 @@ internal static class ModelTypeRegistry
         return null;
     }
 
+    // The value an omitted optional argument takes: its declared default, or default(T) when the default is
+    // not representable in metadata (DBNull/Missing), which C# only allows for null / default(struct).
+    private static object? OptionalArgument(ParameterInfo parameter)
+    {
+        object? value = parameter.DefaultValue;
+        if (value is DBNull || value == Type.Missing)
+        {
+            return parameter.ParameterType.IsValueType ? Activator.CreateInstance(parameter.ParameterType) : null;
+        }
+
+        return value;
+    }
+
     /// <summary>
     /// Creates an instance of the given model type, closing the generic with the specified numeric type T.
     /// </summary>
@@ -249,6 +262,15 @@ internal static class ModelTypeRegistry
         else
         {
             closedType = openGenericType;
+        }
+
+        // Only model types are ever constructed: the type name comes from a model file header, and a
+        // constructor of an arbitrary type must not run for it.
+        if (!typeof(IModelSerializer).IsAssignableFrom(closedType))
+        {
+            throw new InvalidOperationException(
+                $"Type '{closedType.FullName}' does not implement IModelSerializer. " +
+                "Ensure the type is a valid AiDotNet model.");
         }
 
         // Strategy 1: Try registered factory
@@ -288,6 +310,33 @@ internal static class ModelTypeRegistry
             if (instance is IModelSerializer serializer)
             {
                 return serializer;
+            }
+        }
+
+        // Strategy 2b: a constructor whose parameters are ALL optional (e.g. RidgeRegression(options = null,
+        // regularization = null)). GetConstructor(Type.EmptyTypes) does not match it, and skipping it falls
+        // through to an uninitialized object whose field initializers never ran (a null state registry, so
+        // Deserialize throws). Prefer the constructor with the fewest parameters.
+        ConstructorInfo? optionalCtor = null;
+        foreach (var candidate in closedType.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            var parameters = candidate.GetParameters();
+            if (parameters.Length == 0 || !Array.TrueForAll(parameters, p => p.IsOptional)) continue;
+            if (optionalCtor is null || parameters.Length < optionalCtor.GetParameters().Length) optionalCtor = candidate;
+        }
+
+        if (optionalCtor is not null)
+        {
+            var parameters = optionalCtor.GetParameters();
+            var args = new object?[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                args[i] = OptionalArgument(parameters[i]);
+            }
+
+            if (optionalCtor.Invoke(args) is IModelSerializer optionalSerializer)
+            {
+                return optionalSerializer;
             }
         }
 

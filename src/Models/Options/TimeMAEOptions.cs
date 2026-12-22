@@ -44,19 +44,23 @@ public class TimeMAEOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>Number of time steps in each patch the series is split into.</summary>
     public int PatchLength { get; set; } = 16;
     /// <summary>Width of the model's hidden representations.</summary>
-    public int HiddenDimension { get; set; } = 256;
+    /// <value>Defaults to the paper's embedding size, 64 (Cheng et al., Sec. 4.1.4).</value>
+    public int HiddenDimension { get; set; } = 64;
     /// <summary>Number of encoder layers.</summary>
     public int NumEncoderLayers { get; set; } = 6;
     /// <summary>Number of decoder layers.</summary>
     public int NumDecoderLayers { get; set; } = 2;
     /// <summary>Number of attention heads.</summary>
-    public int NumHeads { get; set; } = 8;
+    /// <value>Defaults to the paper's 4 (Sec. 4.1.4).</value>
+    public int NumHeads { get; set; } = 4;
     /// <summary>Fraction of patches masked in each training series.</summary>
-    public double MaskRatio { get; set; } = 0.75;
+    /// <value>Defaults to the paper's 60% (Sec. 4.1.4).</value>
+    public double MaskRatio { get; set; } = 0.6;
     /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
+    /// <value>Defaults to the paper's 0.2 (Sec. 4.1.4).</value>
+    public double DropoutRate { get; set; } = 0.2;
 
     /// <summary>Gets or sets the Adam learning rate used for native training.</summary>
-    /// <value>Defaults to 0.0001.</value>
-    public double LearningRate { get; set; } = 1e-4;
+    /// <value>Defaults to the paper's 0.001, "without any additional tricky settings" (Sec. 4.1.4).</value>
+    public double LearningRate { get; set; } = 1e-3;
 }

@@ -63,6 +63,12 @@ public sealed class DPMSolverSDEScheduler<T> : NoiseSchedulerBase<T>, INoiseSche
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         ComputeSigmas();
         _previousDenoised = null;
         _previousH = double.NaN;

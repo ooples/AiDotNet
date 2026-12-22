@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -231,6 +237,25 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _binEdges, GetColumnsToProcess(numColumns), _nBins, _encode);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _binEdges, GetColumnsToProcess(numColumns), _nBins, _encode);
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var columns = new List<Tensor<T>>(numColumns);
 
@@ -308,6 +333,28 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         int numRows = data.Rows;
         int numColumns = data.Columns;
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(numColumns);
+        if (numRows == 0 || numColumns == 0)
+        {
+            return new Matrix<T>(numRows, numColumns);
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int[] selectedCols = GetColumnsToProcess(numColumns);
+            // The typed inverses read edges[lo] unchecked with lo clamped only to nBins - 1. Fitted edges always
+            // have nBins + 1 entries, but BinEdges is a public mutable list: a shortened non-empty array takes
+            // the reference path, which reports the bad index through its managed checks.
+            if (EdgesCoverBins(_binEdges, selectedCols, _nBins))
+            {
+                return typeof(T) == typeof(double)
+                    ? InverseTransformCoreDouble(data, _binEdges, selectedCols, _nBins, _encode)
+                    : InverseTransformCoreFloat(data, _binEdges, selectedCols, _nBins, _encode);
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         var columns = new List<Tensor<T>>(numColumns);
         T bins = NumOps.FromDouble(_nBins - 1);
@@ -343,6 +390,306 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                if (binEdges[col].Length > 0) active[col] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            double invDenom = encode == EncodeMode.Normalized ? 1.0 / (nBins - 1) : 1.0;
+            int maxBin = nBins - 1;
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!active[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var edgeArr = binEdges[c];
+                ref double edges = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(edgeArr.AsSpan()));
+                int edgeCount = edgeArr.Length;
+                int firstNum = 1;
+                while (firstNum < edgeCount && double.IsNaN(Unsafe.Add(ref edges, firstNum))) firstNum++;
+                int nanEdges = firstNum - 1;
+                int numCount = edgeCount - firstNum;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    double v = Unsafe.Add(ref src, idx);
+                    int bin;
+                    if (double.IsNaN(v))
+                    {
+                        bin = 0;
+                    }
+                    else if (numCount == 0)
+                    {
+                        bin = nanEdges < maxBin ? nanEdges : maxBin;
+                    }
+                    else
+                    {
+                        int lo = 0;
+                        int hi = numCount;
+                        while (lo < hi)
+                        {
+                            int mid = lo + ((hi - lo) >> 1);
+                            if (Unsafe.Add(ref edges, firstNum + mid) < v)
+                            {
+                                lo = mid + 1;
+                            }
+                            else
+                            {
+                                hi = mid;
+                            }
+                        }
+                        int b = lo + nanEdges;
+                        bin = b < maxBin ? b : maxBin;
+                    }
+                    Unsafe.Add(ref dst, idx) = encode == EncodeMode.Normalized ? bin * invDenom : bin;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                if (binEdges[col].Length > 0) active[col] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            float invDenom = encode == EncodeMode.Normalized ? 1f / (nBins - 1) : 1f;
+            int maxBin = nBins - 1;
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!active[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var edgeArr = binEdges[c];
+                ref float edges = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(edgeArr.AsSpan()));
+                int edgeCount = edgeArr.Length;
+                int firstNum = 1;
+                while (firstNum < edgeCount && float.IsNaN(Unsafe.Add(ref edges, firstNum))) firstNum++;
+                int nanEdges = firstNum - 1;
+                int numCount = edgeCount - firstNum;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    float v = Unsafe.Add(ref src, idx);
+                    int bin;
+                    if (float.IsNaN(v))
+                    {
+                        bin = 0;
+                    }
+                    else if (numCount == 0)
+                    {
+                        bin = nanEdges < maxBin ? nanEdges : maxBin;
+                    }
+                    else
+                    {
+                        int lo = 0;
+                        int hi = numCount;
+                        while (lo < hi)
+                        {
+                            int mid = lo + ((hi - lo) >> 1);
+                            if (Unsafe.Add(ref edges, firstNum + mid) < v)
+                            {
+                                lo = mid + 1;
+                            }
+                            else
+                            {
+                                hi = mid;
+                            }
+                        }
+                        int b = lo + nanEdges;
+                        bin = b < maxBin ? b : maxBin;
+                    }
+                    Unsafe.Add(ref dst, idx) = encode == EncodeMode.Normalized ? bin * invDenom : bin;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// True when every selected column's edge array is empty (pass-through) or long enough for every bin code the
+    /// typed inverse can produce (0..nBins - 1).
+    /// </summary>
+    private static bool EdgesCoverBins(List<T[]> binEdges, int[] selectedCols, int nBins)
+    {
+        for (int i = 0; i < selectedCols.Length; i++)
+        {
+            int col = selectedCols[i];
+            if ((uint)col >= (uint)binEdges.Count)
+            {
+                return false;
+            }
+
+            var edges = binEdges[col];
+            if (edges is null || (edges.Length > 0 && edges.Length < nBins))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static Matrix<T> InverseTransformCoreDouble(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                if (binEdges[col].Length > 0) active[col] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            int maxBin = nBins - 1;
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!active[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var edgeArr = binEdges[c];
+                ref double edges = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(edgeArr.AsSpan()));
+                int maxEdge = edgeArr.Length - 1;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    double v = Unsafe.Add(ref src, idx);
+                    double bVal = encode == EncodeMode.Ordinal ? Math.Truncate(v) : Math.Round(v * maxBin);
+                    // Clamp in double before the cast, as the reference TensorClamp does: an out-of-range code
+                    // (e.g. +Infinity) converts to int.MinValue before .NET 9 and would select bin 0.
+                    int lo = double.IsNaN(bVal) || bVal <= 0.0 ? 0 : bVal >= maxBin ? maxBin : (int)bVal;
+                    int hi = lo + 1 <= maxEdge ? lo + 1 : maxEdge;
+                    Unsafe.Add(ref dst, idx) = 0.5 * (Unsafe.Add(ref edges, lo) + Unsafe.Add(ref edges, hi));
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+        return result;
+    }
+
+    private static Matrix<T> InverseTransformCoreFloat(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                int col = selectedCols[i];
+                if (binEdges[col].Length > 0) active[col] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            int maxBin = nBins - 1;
+
+            for (int c = 0; c < cols; c++)
+            {
+                if (!active[c])
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int idx = r * cols + c;
+                        Unsafe.Add(ref dst, idx) = Unsafe.Add(ref src, idx);
+                    }
+                    continue;
+                }
+
+                var edgeArr = binEdges[c];
+                ref float edges = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(edgeArr.AsSpan()));
+                int maxEdge = edgeArr.Length - 1;
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int idx = r * cols + c;
+                    float v = Unsafe.Add(ref src, idx);
+                    double bVal = encode == EncodeMode.Ordinal ? Math.Truncate(v) : Math.Round(v * maxBin);
+                    // Clamp in double before the cast, as the reference TensorClamp does: an out-of-range code
+                    // (e.g. +Infinity) converts to int.MinValue before .NET 9 and would select bin 0.
+                    int lo = double.IsNaN(bVal) || bVal <= 0.0 ? 0 : bVal >= maxBin ? maxBin : (int)bVal;
+                    int hi = lo + 1 <= maxEdge ? lo + 1 : maxEdge;
+                    Unsafe.Add(ref dst, idx) = 0.5f * (Unsafe.Add(ref edges, lo) + Unsafe.Add(ref edges, hi));
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+        return result;
     }
 
     /// <summary>

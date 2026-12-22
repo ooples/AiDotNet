@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -73,6 +79,16 @@ public class MarkovBlanketSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Discretize data (one-hot bins per feature) and the target
         var engine = Engine;
@@ -203,7 +219,374 @@ public class MarkovBlanketSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (_selectedIndices is null)
             throw new InvalidOperationException("MarkovBlanketSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        int b = _nBins;
+        int b2 = b * b;
+        int b3 = b2 * b;
+        int[] xBins = ArrayPool<int>.Shared.Rent(p * n);
+        int[] yBins = ArrayPool<int>.Shared.Rent(n);
+        int[] joint2 = ArrayPool<int>.Shared.Rent(b2);
+        int[] xCnt = ArrayPool<int>.Shared.Rent(b);
+        int[] yCnt = ArrayPool<int>.Shared.Rent(b);
+        int[] joint3 = ArrayPool<int>.Shared.Rent(b3);
+        int[] gCnt = ArrayPool<int>.Shared.Rent(b);
+        int[] gxCnt = ArrayPool<int>.Shared.Rent(b2);
+        int[] gyCnt = ArrayPool<int>.Shared.Rent(b2);
+        double[] relevance = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double scaleBins = b - 1.0;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+
+                double yMin = double.PositiveInfinity, yMax = double.NegativeInfinity;
+                for (int r = 0; r < n; r++)
+                {
+                    double v = Unsafe.Add(ref tRef, r);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                }
+                double yRange = yMax - yMin;
+                if (yRange > 1e-10)
+                {
+                    for (int r = 0; r < n; r++)
+                    {
+                        int idx = (int)Math.Floor((Unsafe.Add(ref tRef, r) - yMin) / yRange * scaleBins);
+                        yBins[r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
+                    }
+                }
+                else
+                {
+                    Array.Clear(yBins, 0, n);
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        double v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < xMin) xMin = v;
+                        if (v > xMax) xMax = v;
+                    }
+                    int colOff = j * n;
+                    double xRange = xMax - xMin;
+                    if (xRange > 1e-10)
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            int idx = (int)Math.Floor((Unsafe.Add(ref dRef, r * p + j) - xMin) / xRange * scaleBins);
+                            xBins[colOff + r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(xBins, colOff, n);
+                    }
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+                float yMin = float.PositiveInfinity, yMax = float.NegativeInfinity;
+                for (int r = 0; r < n; r++)
+                {
+                    float v = Unsafe.Add(ref tRef, r);
+                    if (v < yMin) yMin = v;
+                    if (v > yMax) yMax = v;
+                }
+                float yRange = yMax - yMin;
+                float scaleBinsF = (float)scaleBins;
+                if (yRange > 1e-10f)
+                {
+                    for (int r = 0; r < n; r++)
+                    {
+                        float scaled = (Unsafe.Add(ref tRef, r) - yMin) / yRange * scaleBinsF;
+                        int idx = (int)Math.Floor(scaled);
+                        yBins[r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
+                    }
+                }
+                else
+                {
+                    Array.Clear(yBins, 0, n);
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    float xMin = float.PositiveInfinity, xMax = float.NegativeInfinity;
+                    for (int r = 0; r < n; r++)
+                    {
+                        float v = Unsafe.Add(ref dRef, r * p + j);
+                        if (v < xMin) xMin = v;
+                        if (v > xMax) xMax = v;
+                    }
+                    int colOff = j * n;
+                    float xRange = xMax - xMin;
+                    if (xRange > 1e-10f)
+                    {
+                        for (int r = 0; r < n; r++)
+                        {
+                            float scaled = (Unsafe.Add(ref dRef, r * p + j) - xMin) / xRange * scaleBinsF;
+                            int idx = (int)Math.Floor(scaled);
+                            xBins[colOff + r] = idx < 0 ? 0 : (idx >= b ? b - 1 : idx);
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(xBins, colOff, n);
+                    }
+                }
+            }
+
+            Array.Clear(yCnt, 0, b);
+            for (int r = 0; r < n; r++) yCnt[yBins[r]]++;
+            double invN = 1.0 / n;
+
+            for (int j = 0; j < p; j++)
+            {
+                Array.Clear(joint2, 0, b2);
+                Array.Clear(xCnt, 0, b);
+                int colOff = j * n;
+                for (int r = 0; r < n; r++)
+                {
+                    int xb = xBins[colOff + r];
+                    int yb = yBins[r];
+                    xCnt[xb]++;
+                    joint2[xb * b + yb]++;
+                }
+                double mi = 0.0;
+                for (int xb = 0; xb < b; xb++)
+                {
+                    if (xCnt[xb] == 0) continue;
+                    double px = xCnt[xb] * invN;
+                    int rowOff = xb * b;
+                    for (int yb = 0; yb < b; yb++)
+                    {
+                        int cnt = joint2[rowOff + yb];
+                        if (cnt > 0)
+                        {
+                            double pxy = cnt * invN;
+                            double py = yCnt[yb] * invN;
+                            mi += pxy * Math.Log(pxy / (px * py));
+                        }
+                    }
+                }
+                relevance[j] = mi;
+                order[j] = j;
+            }
+
+            var relVec = new Vector<T>(p);
+            var relSpan = relVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(relSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref rRef, j) = relevance[j];
+            }
+            else
+            {
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(relSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref rRef, j) = (float)relevance[j];
+            }
+            _relevanceScores = relVec;
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((a, bb) =>
+            {
+                int cmp = relevance[bb].CompareTo(relevance[a]);
+                return cmp != 0 ? cmp : a.CompareTo(bb);
+            }));
+
+            var blanket = new List<int>();
+            // Growing phase
+            for (int ci = 0; ci < p; ci++)
+            {
+                if (blanket.Count >= _maxFeatures) break;
+                int cand = order[ci];
+                double cmi = ComputeConditionalMICpuFast(
+                    xBins, yBins, cand, blanket, -1, n, b, relevance[cand], joint3, gCnt, gxCnt, gyCnt);
+                if (cmi > _threshold)
+                    blanket.Add(cand);
+            }
+
+            // Shrinking phase
+            for (int i = blanket.Count - 1; i >= 0; i--)
+            {
+                int feat = blanket[i];
+                double cmi = ComputeConditionalMICpuFast(
+                    xBins, yBins, feat, blanket, feat, n, b, relevance[feat], joint3, gCnt, gxCnt, gyCnt);
+                if (!(cmi > _threshold))
+                    blanket.RemoveAt(i);
+            }
+
+            if (blanket.Count > 0)
+            {
+                var selected = blanket.ToArray();
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                int take = Math.Min(Math.Min(5, p), _maxFeatures);
+                var selected = new int[take];
+                Array.Copy(order, selected, take);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(xBins);
+            ArrayPool<int>.Shared.Return(yBins);
+            ArrayPool<int>.Shared.Return(joint2);
+            ArrayPool<int>.Shared.Return(xCnt);
+            ArrayPool<int>.Shared.Return(yCnt);
+            ArrayPool<int>.Shared.Return(joint3);
+            ArrayPool<int>.Shared.Return(gCnt);
+            ArrayPool<int>.Shared.Return(gxCnt);
+            ArrayPool<int>.Shared.Return(gyCnt);
+            ArrayPool<double>.Shared.Return(relevance);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static double ComputeConditionalMICpuFast(
+        int[] xBins, int[] yBins, int feature, List<int> blanket, int skipFeature, int n, int b, double uncondMi,
+        int[] joint3, int[] gCnt, int[] gxCnt, int[] gyCnt)
+    {
+        int condUsed = 0;
+        double total = 0.0;
+        int b2 = b * b;
+        int b3 = b2 * b;
+        int fOff = feature * n;
+        double invN = 1.0 / n;
+
+        for (int ci = 0; ci < blanket.Count; ci++)
+        {
+            int condFeat = blanket[ci];
+            if (condFeat == skipFeature) continue;
+
+            Array.Clear(joint3, 0, b3);
+            Array.Clear(gCnt, 0, b);
+            Array.Clear(gxCnt, 0, b2);
+            Array.Clear(gyCnt, 0, b2);
+
+            int gOff = condFeat * n;
+            for (int r = 0; r < n; r++)
+            {
+                int gb = xBins[gOff + r];
+                int xb = xBins[fOff + r];
+                int yb = yBins[r];
+                gCnt[gb]++;
+                gxCnt[gb * b + xb]++;
+                gyCnt[gb * b + yb]++;
+                joint3[(gb * b + xb) * b + yb]++;
+            }
+
+            bool anyGroup = false;
+            double weightedSum = 0.0;
+            for (int gb = 0; gb < b; gb++)
+            {
+                int gs = gCnt[gb];
+                if (gs <= 5) continue;
+                anyGroup = true;
+                double invGs = 1.0 / gs;
+                double miG = 0.0;
+                int gBase = gb * b;
+                for (int xb = 0; xb < b; xb++)
+                {
+                    int xc = gxCnt[gBase + xb];
+                    if (xc == 0) continue;
+                    double px = xc * invGs;
+                    int gxBase = (gBase + xb) * b;
+                    for (int yb = 0; yb < b; yb++)
+                    {
+                        int c = joint3[gxBase + yb];
+                        if (c > 0)
+                        {
+                            double pxy = c * invGs;
+                            double py = gyCnt[gBase + yb] * invGs;
+                            miG += pxy * Math.Log(pxy / (px * py));
+                        }
+                    }
+                }
+                weightedSum += miG * (gs * invN);
+            }
+
+            if (anyGroup)
+            {
+                total += weightedSum;
+                condUsed++;
+            }
+        }
+
+        return condUsed == 0 ? uncondMi : total / condUsed;
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

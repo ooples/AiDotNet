@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -72,6 +78,17 @@ public class SPEAIISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (data.Rows > 0 && p > 0
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, p);
+            return;
+        }
+
         var engine = Engine;
 
         var rand = RandomHelper.CreateSecureRandom();
@@ -255,7 +272,539 @@ public class SPEAIISelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupe
         if (_selectedIndices is null)
             throw new InvalidOperationException("SPEAIISelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int p)
+    {
+        int n = data.Rows;
+        int pop = _populationSize;
+        int archCap = _archiveSize;
+        int maxComb = pop + archCap;
+        var rand = RandomHelper.CreateSecureRandom();
+
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        byte[] population = ArrayPool<byte>.Shared.Rent(pop * p);
+        byte[] archive = ArrayPool<byte>.Shared.Rent(Math.Max(archCap, pop) * p);
+        byte[] combined = ArrayPool<byte>.Shared.Rent(maxComb * p);
+        double[] acc = ArrayPool<double>.Shared.Rent(maxComb);
+        double[] featCnt = ArrayPool<double>.Shared.Rent(maxComb);
+        int[] strength = ArrayPool<int>.Shared.Rent(maxComb);
+        double[] fitness = ArrayPool<double>.Shared.Rent(maxComb);
+        double[] archiveFitness = ArrayPool<double>.Shared.Rent(Math.Max(archCap, pop));
+        double[] distMat = ArrayPool<double>.Shared.Rent(maxComb * maxComb);
+        double[] rowSortBuf = ArrayPool<double>.Shared.Rent(maxComb);
+        int[] orderBuf = ArrayPool<int>.Shared.Rent(maxComb);
+        int[] membersBuf = ArrayPool<int>.Shared.Rent(maxComb);
+        double[] subSorted = ArrayPool<double>.Shared.Rent(maxComb * maxComb);
+        bool[] candMask = ArrayPool<bool>.Shared.Rent(maxComb);
+        double[] importances = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            ComputeAbsTargetCorrelationsCpuFast(data, target, n, p, scores);
+
+            Array.Clear(population, 0, pop * p);
+            int maxK = Math.Min(_nFeaturesToSelect, p);
+            for (int i = 0; i < pop; i++)
+            {
+                int k = rand.Next(1, maxK + 1);
+                int rowOff = i * p;
+                int chosen = 0;
+                while (chosen < k)
+                {
+                    int idx = rand.Next(p);
+                    if (population[rowOff + idx] == 0)
+                    {
+                        population[rowOff + idx] = 1;
+                        chosen++;
+                    }
+                }
+            }
+
+            int archLen = 0;
+            for (int gen = 0; gen < _nGenerations; gen++)
+            {
+                int combLen = pop + archLen;
+                Buffer.BlockCopy(population, 0, combined, 0, pop * p);
+                if (archLen > 0)
+                    Buffer.BlockCopy(archive, 0, combined, pop * p, archLen * p);
+
+                EvaluateObjectivesCpuFast(combined, combLen, p, scores, acc, featCnt);
+                ComputeFitnessCpuFast(acc, featCnt, combLen, strength, fitness, distMat, rowSortBuf);
+
+                int nextArchLen = EnvironmentalSelectionCpuFast(
+                    fitness, distMat, combLen, archCap, orderBuf, membersBuf, subSorted, candMask);
+                for (int i = 0; i < nextArchLen; i++)
+                {
+                    int srcIdx = membersBuf[i];
+                    Buffer.BlockCopy(combined, srcIdx * p, archive, i * p, p);
+                    archiveFitness[i] = fitness[srcIdx];
+                }
+                archLen = nextArchLen;
+
+                for (int c = 0; c < pop; c++)
+                {
+                    int p1 = TournamentSelectCpuFast(archiveFitness, archLen, rand);
+                    int p2 = TournamentSelectCpuFast(archiveFitness, archLen, rand);
+                    int cOff = c * p;
+                    int p1Off = p1 * p;
+                    int p2Off = p2 * p;
+
+                    int ones = 0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        byte v = rand.NextDouble() < 0.5 ? archive[p1Off + j] : archive[p2Off + j];
+                        population[cOff + j] = v;
+                        ones += v;
+                    }
+                    if (ones == 0)
+                        population[cOff + rand.Next(p)] = 1;
+
+                    ones = 0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (rand.NextDouble() < 0.05)
+                            population[cOff + j] = (byte)(1 - population[cOff + j]);
+                        ones += population[cOff + j];
+                    }
+                    if (ones == 0)
+                        population[cOff + rand.Next(p)] = 1;
+                }
+            }
+
+            if (archLen == 0)
+            {
+                Buffer.BlockCopy(population, 0, archive, 0, pop * p);
+                archLen = pop;
+            }
+
+            EvaluateObjectivesCpuFast(archive, archLen, p, scores, acc, featCnt);
+
+            Array.Clear(importances, 0, p);
+            for (int i = 0; i < archLen; i++)
+            {
+                double ai = acc[i];
+                int rowOff = i * p;
+                for (int j = 0; j < p; j++)
+                    if (archive[rowOff + j] != 0) importances[j] += ai;
+            }
+
+            var impVec = new Vector<T>(p);
+            var impSpan = impVec.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double iRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref iRef, j) = importances[j];
+            }
+            else
+            {
+                ref float iRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(impSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref iRef, j) = (float)importances[j];
+            }
+            _featureImportances = impVec;
+
+            double penaltyScale = 0.1 / p;
+            int bestIdx = 0;
+            double bestTrade = acc[0] - featCnt[0] * penaltyScale;
+            for (int i = 1; i < archLen; i++)
+            {
+                double tr = acc[i] - featCnt[i] * penaltyScale;
+                if (tr > bestTrade)
+                {
+                    bestTrade = tr;
+                    bestIdx = i;
+                }
+            }
+
+            int bestOff = bestIdx * p;
+            int selCount = 0;
+            for (int j = 0; j < p && selCount < _nFeaturesToSelect; j++)
+                if (archive[bestOff + j] != 0) selCount++;
+
+            var selected = new int[selCount];
+            int pos = 0;
+            for (int j = 0; j < p && pos < selCount; j++)
+                if (archive[bestOff + j] != 0) selected[pos++] = j;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<byte>.Shared.Return(population);
+            ArrayPool<byte>.Shared.Return(archive);
+            ArrayPool<byte>.Shared.Return(combined);
+            ArrayPool<double>.Shared.Return(acc);
+            ArrayPool<double>.Shared.Return(featCnt);
+            ArrayPool<int>.Shared.Return(strength);
+            ArrayPool<double>.Shared.Return(fitness);
+            ArrayPool<double>.Shared.Return(archiveFitness);
+            ArrayPool<double>.Shared.Return(distMat);
+            ArrayPool<double>.Shared.Return(rowSortBuf);
+            ArrayPool<int>.Shared.Return(orderBuf);
+            ArrayPool<int>.Shared.Return(membersBuf);
+            ArrayPool<double>.Shared.Return(subSorted);
+            ArrayPool<bool>.Shared.Return(candMask);
+            ArrayPool<double>.Shared.Return(importances);
+        }
+    }
+
+    private static void EvaluateObjectivesCpuFast(
+        byte[] masks, int m, int p, double[] scores, double[] acc, double[] featCnt)
+    {
+        for (int i = 0; i < m; i++)
+        {
+            int rowOff = i * p;
+            int cnt = 0;
+            double sum = 0.0;
+            for (int j = 0; j < p; j++)
+            {
+                if (masks[rowOff + j] != 0)
+                {
+                    cnt++;
+                    sum += scores[j];
+                }
+            }
+            acc[i] = cnt > 0 ? sum / cnt : 0.0;
+            featCnt[i] = cnt > 0 ? cnt : p;
+        }
+    }
+
+    private static void ComputeFitnessCpuFast(
+        double[] acc, double[] featCnt, int m, int[] strength, double[] fitness, double[] distMat, double[] rowSortBuf)
+    {
+        Array.Clear(strength, 0, m);
+        for (int i = 0; i < m; i++)
+        {
+            double ai = acc[i];
+            double fi = featCnt[i];
+            int s = 0;
+            for (int j = 0; j < m; j++)
+            {
+                if (i != j && ai >= acc[j] && fi <= featCnt[j] && (ai > acc[j] || fi < featCnt[j]))
+                    s++;
+            }
+            strength[i] = s;
+        }
+
+        for (int i = 0; i < m; i++)
+        {
+            double ai = acc[i];
+            double fi = featCnt[i];
+            double raw = 0.0;
+            for (int j = 0; j < m; j++)
+            {
+                if (i != j && acc[j] >= ai && featCnt[j] <= fi && (acc[j] > ai || featCnt[j] < fi))
+                    raw += strength[j];
+            }
+            fitness[i] = raw;
+        }
+
+        for (int i = 0; i < m; i++)
+        {
+            distMat[i * m + i] = 0.0;
+            double ai = acc[i];
+            double fi = featCnt[i];
+            for (int j = i + 1; j < m; j++)
+            {
+                double da = ai - acc[j];
+                double df = fi - featCnt[j];
+                double d = Math.Sqrt(da * da + df * df);
+                distMat[i * m + j] = d;
+                distMat[j * m + i] = d;
+            }
+        }
+
+        int k = Math.Min((int)Math.Sqrt(m), m - 1);
+        for (int i = 0; i < m; i++)
+        {
+            Array.Copy(distMat, i * m, rowSortBuf, 0, m);
+            Array.Sort(rowSortBuf, 0, m);
+            fitness[i] += 1.0 / (rowSortBuf[k] + 2.0);
+        }
+    }
+
+    private static int EnvironmentalSelectionCpuFast(
+        double[] fitness, double[] distMat, int m, int archiveSize,
+        int[] orderBuf, int[] membersBuf, double[] subSorted, bool[] candMask)
+    {
+        int ndCount = 0;
+        for (int i = 0; i < m; i++)
+            if (fitness[i] < 1.0) membersBuf[ndCount++] = i;
+
+        if (ndCount <= archiveSize)
+        {
+            for (int i = 0; i < m; i++) orderBuf[i] = i;
+            Array.Sort(orderBuf, 0, m, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = fitness[a].CompareTo(fitness[b]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            int take = Math.Min(archiveSize, m);
+            Array.Copy(orderBuf, 0, membersBuf, 0, take);
+            return take;
+        }
+
+        int curCount = ndCount;
+        while (curCount > archiveSize)
+        {
+            for (int r = 0; r < curCount; r++)
+            {
+                int srcR = membersBuf[r];
+                int dstOff = r * curCount;
+                for (int c = 0; c < curCount; c++)
+                    subSorted[dstOff + c] = distMat[srcR * m + membersBuf[c]];
+                Array.Sort(subSorted, dstOff, curCount);
+                candMask[r] = true;
+            }
+
+            int remaining = curCount;
+            for (int c = 1; c < curCount && remaining > 1; c++)
+            {
+                double minVal = double.PositiveInfinity;
+                for (int r = 0; r < curCount; r++)
+                {
+                    if (candMask[r])
+                    {
+                        double v = subSorted[r * curCount + c];
+                        if (v < minVal) minVal = v;
+                    }
+                }
+                remaining = 0;
+                for (int r = 0; r < curCount; r++)
+                {
+                    if (candMask[r])
+                    {
+                        if (subSorted[r * curCount + c] == minVal) remaining++;
+                        else candMask[r] = false;
+                    }
+                }
+            }
+
+            int removeAt = 0;
+            for (int r = 0; r < curCount; r++)
+            {
+                if (candMask[r]) { removeAt = r; break; }
+            }
+
+            for (int r = removeAt + 1; r < curCount; r++)
+                membersBuf[r - 1] = membersBuf[r];
+            curCount--;
+        }
+
+        return curCount;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TournamentSelectCpuFast(double[] fitness, int len, Random rand)
+    {
+        int a = rand.Next(len);
+        int b = rand.Next(len);
+        return fitness[b] > fitness[a] ? a : b;
+    }
+
+    private static void ComputeAbsTargetCorrelationsCpuFast(
+        Matrix<T> data, Vector<T> target, int n, int p, double[] scores)
+    {
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+
+                double xVar = 0.0, xMaxAbs = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
+                }
+
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0))
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+            }
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+            double yMean = 0.0;
+            for (int r = 0; r < n; r++)
+                yMean += Unsafe.Add(ref tRef, r);
+            yMean /= n;
+            double yVar = 0.0, yMaxAbs = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double dy = Unsafe.Add(ref tRef, r) - yMean;
+                yVar += dy * dy;
+                double ady = Math.Abs(dy);
+                if (ady > yMaxAbs) yMaxAbs = ady;
+            }
+
+            if (!(yVar > 1e-10) || !(yMaxAbs > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            double syyScaled = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                syyScaled += ys * ys;
+            }
+            double yNorm = Math.Sqrt(syyScaled);
+            if (!(yNorm > 0.0))
+            {
+                Array.Clear(scores, 0, p);
+                return;
+            }
+
+            for (int j = 0; j < p; j++)
+            {
+                double xMean = 0.0;
+                for (int r = 0; r < n; r++)
+                    xMean += Unsafe.Add(ref dRef, r * p + j);
+                xMean /= n;
+
+                double xVar = 0.0, xMaxAbs = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double dx = Unsafe.Add(ref dRef, r * p + j) - xMean;
+                    xVar += dx * dx;
+                    double adx = Math.Abs(dx);
+                    if (adx > xMaxAbs) xMaxAbs = adx;
+                }
+
+                if (!(xVar > 1e-10) || !(xMaxAbs > 0.0))
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double sxxScaled = 0.0, sxyScaled = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double xs = (Unsafe.Add(ref dRef, r * p + j) - xMean) / xMaxAbs;
+                    double ys = (Unsafe.Add(ref tRef, r) - yMean) / yMaxAbs;
+                    sxxScaled += xs * xs;
+                    sxyScaled += xs * ys;
+                }
+
+                double denom = Math.Sqrt(sxxScaled) * yNorm;
+                scores[j] = denom > 0.0 ? Math.Abs(sxyScaled / denom) : 0.0;
+            }
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

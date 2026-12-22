@@ -192,7 +192,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         => ArimaMaximumLikelihood.FitRegressionWithOrders(
             y, columns, _arimaOptions.SeasonalPeriod, _arimaOptions.AutoDetectSeasonality, _arimaOptions.D, _arimaOptions.SeasonalD,
             _arimaOptions.P, _arimaOptions.Q, _arimaOptions.SeasonalP, _arimaOptions.SeasonalQ, _arimaOptions.FitIntercept,
-            _arimaOptions.MaxIterations, _arimaOptions.Tolerance);
+            _arimaOptions.MaxIterations, _arimaOptions.Tolerance,
+            levelOnly: _arimaOptions.Trend == AutoRegressiveTrend.Constant);
 
     private double[] DifferencingPolynomial() => ArimaEstimation.DifferencingPolynomial(_fitD, _fitSeasonalD, _fitPeriod);
 

@@ -60,7 +60,7 @@ public class Bucket5_LifecycleTests : ConfigureMethodTestBase
         // any such key would need to be checked in and would either be
         // an actual offline-license credential or another placeholder
         // that has the same property).
-        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("test"))
+        var key = new AiDotNetLicenseKey(LicenseTestSupport.ValidOfflineKey("test"))
         {
             ServerUrl = "", // offline-only mode
             Environment = "test",
