@@ -248,8 +248,13 @@ public sealed class ChatMlChatTemplate : IServingChatTemplate
         sb.Append("<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>");
     }
 
-    internal static void AppendToolCallTag(StringBuilder sb, ToolCall tc)
+    internal static void AppendToolCallTag(StringBuilder sb, ToolCall? tc)
     {
+        if (tc is null)
+        {
+            return;
+        }
+
         var payload = new JObject
         {
             ["name"] = tc.Function?.Name ?? string.Empty,

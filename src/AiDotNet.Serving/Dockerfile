@@ -4,8 +4,11 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 # Copy solution/project metadata first for optimal layer caching
-COPY Directory.Build.props Directory.Packages.props global.json ./
+COPY Directory.Packages.props global.json ./
+COPY src/Directory.Build.props src/
 COPY src/AiDotNet.csproj src/
+COPY src/AiDotNet.Generators/AiDotNet.Generators.csproj src/AiDotNet.Generators/
+COPY src/AiDotNet.Resources/AiDotNet.Resources.csproj src/AiDotNet.Resources/
 COPY src/AiDotNet.Serving/AiDotNet.Serving.csproj src/AiDotNet.Serving/
 COPY src/AiDotNet.CodeAnalysis.TreeSitter/AiDotNet.CodeAnalysis.TreeSitter.csproj src/AiDotNet.CodeAnalysis.TreeSitter/
 
@@ -21,8 +24,12 @@ RUN dotnet publish src/AiDotNet.Serving/AiDotNet.Serving.csproj \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
-# Create a dedicated non-root user
-RUN adduser --disabled-password --gecos "" --uid 10001 appuser \
+# Install curl for container HEALTHCHECK and create a dedicated non-root user
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser \
     && mkdir -p /app/models \
     && chown -R appuser:appuser /app
 

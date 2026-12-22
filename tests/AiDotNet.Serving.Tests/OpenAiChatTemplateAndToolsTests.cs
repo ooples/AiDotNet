@@ -239,6 +239,19 @@ public sealed class OpenAiChatTemplateAndToolsTests
         Assert.Contains("data: [DONE]", sse);
     }
 
+    [Fact]
+    public async Task OpenAiController_NullToolCallsEntry_Returns400InsteadOf500()
+    {
+        var (controller, _, _) = CreateTestController("ok");
+        var req = Newtonsoft.Json.JsonConvert.DeserializeObject<ChatCompletionRequest>(
+            "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[null]}]}");
+        Assert.NotNull(req);
+
+        var result = await controller.ChatCompletions(req, CancellationToken.None);
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status400BadRequest, obj.StatusCode);
+    }
+
     private static (OpenAiController Controller, StubTextGenerationService TextGen, DefaultHttpContext HttpContext)
         CreateTestController(string modelOutput)
     {
@@ -366,12 +379,12 @@ public sealed class OpenAiChatTemplateAndToolsTests
             SpeculativeDecodingRequest request,
             CancellationToken cancellationToken = default)
         {
-            LastPrompt = _tokenizer.Decode(request.PromptTokenIds, skipSpecialTokens: false);
+            LastPrompt = _tokenizer.Decode((request.InputTokens ?? Array.Empty<int>()).ToList(), skipSpecialTokens: false);
             var outIds = _tokenizer.Encode(OutputText).TokenIds;
             return new SpeculativeDecodingResponse
             {
-                Tokens = outIds,
-                GeneratedCount = outIds.Count
+                GeneratedTokens = outIds.ToArray(),
+                NumGenerated = outIds.Count
             };
         }
 
@@ -388,7 +401,7 @@ public sealed class OpenAiChatTemplateAndToolsTests
             SpeculativeDecodingRequest request,
             CancellationToken cancellationToken = default)
         {
-            LastPrompt = _tokenizer.Decode(request.PromptTokenIds, skipSpecialTokens: false);
+            LastPrompt = _tokenizer.Decode((request.InputTokens ?? Array.Empty<int>()).ToList(), skipSpecialTokens: false);
             return _tokenizer.Encode(OutputText).TokenIds;
         }
     }

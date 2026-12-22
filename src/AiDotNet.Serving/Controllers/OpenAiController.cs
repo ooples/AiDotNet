@@ -116,6 +116,18 @@ public sealed class OpenAiController : ControllerBase
         if (request == null || request.Messages == null || request.Messages.Count == 0)
             return OpenAiError(StatusCodes.Status400BadRequest, "'messages' is required and cannot be empty.");
 
+        foreach (var msg in request.Messages)
+        {
+            if (msg is null)
+            {
+                return OpenAiError(StatusCodes.Status400BadRequest, "'messages' must not contain null entries.");
+            }
+            if (msg.ToolCalls is not null && msg.ToolCalls.Any(tc => tc is null))
+            {
+                return OpenAiError(StatusCodes.Status400BadRequest, "'tool_calls' must not contain null entries.");
+            }
+        }
+
         var sw = Stopwatch.StartNew();
 
         // Multi-LoRA: the model field may be "baseModel@adapter" to serve a shared base with a per-request
@@ -133,7 +145,7 @@ public sealed class OpenAiController : ControllerBase
         if (!TryPrepare(baseModel, out var ctx, out var error))
             return error;
 
-        var chatTemplate = _chatTemplates.GetForModel(baseModel);
+        var chatTemplate = _chatTemplates.GetForModel(ctx.ModelName);
         bool includeToolsInPrompt = request.Tools is { Count: > 0 } &&
             !(request.ToolChoice is { Type: JTokenType.String } tcStr &&
               string.Equals(tcStr.ToString(), "none", StringComparison.Ordinal));
@@ -261,20 +273,33 @@ public sealed class OpenAiController : ControllerBase
         }
 
         // Streaming (SSE).
-        BeginSse();
-        // First chunk announces the assistant role.
-        await WriteChunkAsync(new ChatCompletionChunk
-        {
-            Id = id,
-            Created = created,
-            Model = request.Model,
-            Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Role = "assistant", Content = toolMode ? null : string.Empty } } }
-        }, ct);
-
         if (toolMode)
         {
-            var (toolText, toolGenCount, toolFinish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+            // Collect constrained tool generation BEFORE committing HTTP 200 SSE so any GenerationFailedException
+            // maps cleanly to an OpenAI 500 JSON error instead of an interrupted stream.
+            string toolText;
+            int toolGenCount;
+            string toolFinish;
+            try
+            {
+                (toolText, toolGenCount, toolFinish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+            }
+            catch (GenerationFailedException gfe)
+            {
+                ServingMetrics.RecordRequest(success: false, promptTokens: ctx.PromptTokenCount, generationTokens: 0, durationSeconds: sw.Elapsed.TotalSeconds);
+                return OpenAiError(StatusCodes.Status500InternalServerError, gfe.Message, "server_error");
+            }
+
             double ttftTool = sw.Elapsed.TotalSeconds;
+            BeginSse();
+            await WriteChunkAsync(new ChatCompletionChunk
+            {
+                Id = id,
+                Created = created,
+                Model = request.Model,
+                Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Role = "assistant", Content = null } } }
+            }, ct);
+
             var parsedCalls = ToolConstraintFactory.TryParseToolCalls(toolText, request.Tools);
             if (parsedCalls is { Count: > 0 })
             {
@@ -321,6 +346,16 @@ public sealed class OpenAiController : ControllerBase
             RecordStreamMetrics(ctx.PromptTokenCount, toolGenCount, sw.Elapsed.TotalSeconds, ttftTool);
             return new EmptyResult();
         }
+
+        BeginSse();
+        // First chunk announces the assistant role.
+        await WriteChunkAsync(new ChatCompletionChunk
+        {
+            Id = id,
+            Created = created,
+            Model = request.Model,
+            Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Role = "assistant", Content = string.Empty } } }
+        }, ct);
 
         var ids = new List<int>();
         string prev = string.Empty;

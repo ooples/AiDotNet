@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Serving.StructuredOutput;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -142,22 +143,33 @@ public class JsonSchemaConstraintTests
     }
 
     [Fact]
-    public void UnenforceableKeywords_AreRejected_WhileHintKeywordsAreAccepted()
+    public void UnenforceableKeywords_AreRejected_WhileEnforcedStringLengthsWork()
     {
-        // Truly structural unsupported keywords and boolean `false` schema are still rejected.
+        // Numeric range/step keywords cannot be enforced by a finite regex over decimal encodings; fail closed.
+        Assert.Throws<ArgumentException>(() =>
+            JsonSchemaConstraint.FromSchema(@"{""type"":""integer"",""minimum"":5}", Vocab.TokenText, Vocab.Eos));
         Assert.Throws<ArgumentException>(() =>
             JsonSchemaConstraint.FromSchema(@"{""type"":""number"",""multipleOf"":2}", Vocab.TokenText, Vocab.Eos));
+        // Boolean `false` schema permits no value.
         Assert.Throws<ArgumentException>(() =>
             JsonSchemaConstraint.FromSchema("false", Vocab.TokenText, Vocab.Eos));
+        // Undeclared required property must fail closed.
+        Assert.Throws<ArgumentException>(() =>
+            JsonSchemaConstraint.FromSchema(@"{""type"":""object"",""properties"":{""a"":{""type"":""integer""}},""required"":[""a"",""missing""]}", Vocab.TokenText, Vocab.Eos));
+        // additionalProperties:true combined with declared properties must fail closed (prevents duplicate-key type bypass).
+        Assert.Throws<ArgumentException>(() =>
+            JsonSchemaConstraint.FromSchema(@"{""type"":""object"",""properties"":{""a"":{""type"":""integer""}},""required"":[""a""],""additionalProperties"":true}", Vocab.TokenText, Vocab.Eos));
 
-        // Non-structural validation hints (minimum, maximum, minLength, maxLength, format, description, title, default)
-        // are accepted gracefully so real-world OpenAI tool schemas compile without throwing 400.
-        const string hintedSchema = @"{""type"":""object"",""properties"":{""name"":{""type"":""string"",""minLength"":1,""maxLength"":50,""format"":""text"",""description"":""User name""},""age"":{""type"":""integer"",""minimum"":0,""maximum"":150,""default"":25}},""required"":[""name"",""age""]}";
-        Assert.True(AcceptsJson(hintedSchema, @"{""name"":""bob"",""age"":42}"));
+        // minLength/maxLength on string ARE enforced via bounded regex repetition.
+        const string boundedString = @"{""type"":""string"",""minLength"":2,""maxLength"":3}";
+        Assert.False(AcceptsJson(boundedString, @"""a"""));
+        Assert.True(AcceptsJson(boundedString, @"""ab"""));
+        Assert.True(AcceptsJson(boundedString, @"""abc"""));
+        Assert.False(AcceptsJson(boundedString, @"""abcd"""));
     }
 
     [Fact]
-    public void OptionalProperties_AdditionalPropertiesTrue_AndNullableTypes_AreSupported()
+    public void OptionalProperties_FreeFormAdditionalProperties_AndNullableUnionTypes_AreSupported()
     {
         // Partial `required` list (optional properties before and after required property)
         const string optionalSchema = @"{""type"":""object"",""properties"":{""prefix"":{""type"":""string""},""a"":{""type"":""integer""},""b"":{""type"":""integer""}},""required"":[""a""]}";
@@ -175,16 +187,21 @@ public class JsonSchemaConstraintTests
         Assert.True(AcceptsJson(allOptional, @"{""b"":""hi""}"));
         Assert.True(AcceptsJson(allOptional, @"{""a"":1,""b"":""hi""}"));
 
-        // additionalProperties: true
-        const string extraProps = @"{""type"":""object"",""properties"":{""a"":{""type"":""integer""}},""required"":[""a""],""additionalProperties"":true}";
-        Assert.True(AcceptsJson(extraProps, @"{""a"":1}"));
-        Assert.True(AcceptsJson(extraProps, @"{""a"":1,""extra"":""ok""}"));
+        // Zero required properties above limit fails closed instead of weakening to any-object
+        var manyProps = string.Join(",", Enumerable.Range(0, 13).Select(i => $"\"p{i}\":{{\"type\":\"integer\"}}"));
+        Assert.Throws<ArgumentException>(() =>
+            JsonSchemaConstraint.FromSchema($"{{\"type\":\"object\",\"properties\":{{{manyProps}}},\"required\":[]}}", Vocab.TokenText, Vocab.Eos));
 
-        // Nullable union type ["string", "null"]
-        const string nullableSchema = @"{""type"":""object"",""properties"":{""note"":{""type"":[""string"",""null""]}},""required"":[""note""]}";
-        Assert.True(AcceptsJson(nullableSchema, @"{""note"":""hello""}"));
-        Assert.True(AcceptsJson(nullableSchema, @"{""note"":null}"));
-        Assert.False(AcceptsJson(nullableSchema, @"{""note"":123}"));
+        // Free-form object with additionalProperties: true or typed schema (no declared properties)
+        const string mapSchema = @"{""type"":""object"",""additionalProperties"":{""type"":""integer""}}";
+        Assert.True(AcceptsJson(mapSchema, @"{""a"":1,""b"":2}"));
+        Assert.False(AcceptsJson(mapSchema, @"{""a"":""bad""}"));
+
+        // Nullable union types including ["object", "null"] and ["array", "null"]
+        const string nullableSchema = @"{""type"":""object"",""properties"":{""note"":{""type"":[""string"",""null""]},""meta"":{""type"":[""object"",""null""],""properties"":{""k"":{""type"":""integer""}},""required"":[""k""]},""tags"":{""type"":[""array"",""null""],""items"":{""type"":""string""}}},""required"":[""note"",""meta"",""tags""]}";
+        Assert.True(AcceptsJson(nullableSchema, @"{""note"":""hi"",""meta"":{""k"":1},""tags"":[""a""]}"));
+        Assert.True(AcceptsJson(nullableSchema, @"{""note"":null,""meta"":null,""tags"":null}"));
+        Assert.False(AcceptsJson(nullableSchema, @"{""note"":123,""meta"":null,""tags"":null}"));
     }
 
     [Fact]

@@ -62,12 +62,13 @@ public static class JsonSchemaConstraint
         return new RegexTokenConstraint(obj, tokenText, eosTokenId);
     }
 
-    // Keywords that are pure metadata or non-structural validation hints (range/length/format); allowed without throwing 400.
+    // Pure annotation keywords that carry no validation constraint; always allowed.
     private static readonly HashSet<string> MetadataKeywords = new(StringComparer.Ordinal)
     {
-        "type", "title", "description", "$schema", "$id", "$comment", "default", "examples", "enum", "const",
-        "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "format"
+        "type", "title", "description", "$schema", "$id", "$comment", "default", "examples", "enum", "const"
     };
+
+    private const int MaxAllOptionalProperties = 12;
 
     /// <summary>Compiles a JSON Schema token to a regex matching its compact JSON serialization.</summary>
     /// <remarks>
@@ -107,14 +108,22 @@ public static class JsonSchemaConstraint
             return Alternation(enumArr.Select(JsonLiteralRegex));
         }
 
-        // Nullable / union JSON Schema types: e.g. "type": ["string", "null"]
+        // Nullable / union JSON Schema types: e.g. "type": ["string", "null"], ["object", "null"], ["array", "null"]
         if (obj["type"] is JArray typeArr && typeArr.Count > 0)
         {
             var alternatives = new List<string>(typeArr.Count);
             foreach (var item in typeArr)
             {
+                string itemType = item.ToString();
+                if (string.Equals(itemType, "null", StringComparison.Ordinal))
+                {
+                    // Structural keywords (properties, items, pattern, etc.) apply only to non-null branches.
+                    alternatives.Add("null");
+                    continue;
+                }
+
                 var sub = (JObject)obj.DeepClone();
-                sub["type"] = item.ToString();
+                sub["type"] = itemType;
                 alternatives.Add("(?:" + CompileToRegex(sub) + ")");
             }
             return Alternation(alternatives);
@@ -195,16 +204,35 @@ public static class JsonSchemaConstraint
             return ObjectOfAnyRegex(additionalValueRegex ?? JsonValueRegex(2));
         }
 
+        // Reject additionalProperties != false when combined with declared properties: a finite regex without
+        // lookahead cannot exclude declared property names from extra members, which would allow duplicate keys
+        // with wrong types (e.g. {"a":1,"a":"bad"}).
+        if (allowAdditional)
+        {
+            throw new ArgumentException(
+                "JSON Schema 'additionalProperties' other than false cannot be combined with declared 'properties' " +
+                "in the guided-decoding compiler (declared keys cannot be excluded from extra members).", nameof(obj));
+        }
+
         var propList = props.Properties().ToList();
+        var declaredNames = new HashSet<string>(propList.Select(p => p.Name), StringComparer.Ordinal);
         HashSet<string> requiredSet;
         if (obj["required"] is JArray req)
         {
             requiredSet = new HashSet<string>(req.Select(t => t.ToString()), StringComparer.Ordinal);
+            foreach (var reqName in requiredSet)
+            {
+                if (!declaredNames.Contains(reqName))
+                {
+                    throw new ArgumentException(
+                        $"JSON Schema 'required' names undeclared property '{reqName}'.", nameof(obj));
+                }
+            }
         }
         else
         {
             // Backward-compatible default when `required` is omitted: all declared properties are required.
-            requiredSet = new HashSet<string>(propList.Select(p => p.Name), StringComparer.Ordinal);
+            requiredSet = declaredNames;
         }
 
         string comma = Escape(",");
@@ -222,10 +250,6 @@ public static class JsonSchemaConstraint
                 firstReqIdx = i;
             }
         }
-
-        string? extraMember = allowAdditional
-            ? JsonStringRegex + colon + "(?:" + (additionalValueRegex ?? JsonValueRegex(2)) + ")"
-            : null;
 
         var sb = new StringBuilder();
         sb.Append(Escape("{"));
@@ -252,42 +276,29 @@ public static class JsonSchemaConstraint
                     sb.Append("(?:").Append(comma).Append(memberRegexes[i]).Append(")?");
                 }
             }
-
-            if (extraMember is not null)
-            {
-                sb.Append("(?:").Append(comma).Append(extraMember).Append(")*");
-            }
         }
         else
         {
-            // Zero required properties: match {} or any non-empty ordered subset of optional properties (+ extras).
-            if (propList.Count <= 12)
+            // Zero required properties: fail closed above MaxAllOptionalProperties instead of weakening the schema.
+            if (propList.Count > MaxAllOptionalProperties)
             {
-                var branches = new List<string>(propList.Count + (extraMember is not null ? 1 : 0));
-                for (int k = 0; k < propList.Count; k++)
-                {
-                    var branch = new StringBuilder();
-                    branch.Append(memberRegexes[k]);
-                    for (int j = k + 1; j < propList.Count; j++)
-                    {
-                        branch.Append("(?:").Append(comma).Append(memberRegexes[j]).Append(")?");
-                    }
-                    if (extraMember is not null)
-                    {
-                        branch.Append("(?:").Append(comma).Append(extraMember).Append(")*");
-                    }
-                    branches.Add("(?:" + branch + ")");
-                }
-                if (extraMember is not null)
-                {
-                    branches.Add("(?:" + extraMember + "(?:" + comma + extraMember + ")*)");
-                }
-                sb.Append("(?:").Append(Alternation(branches)).Append(")?");
+                throw new ArgumentException(
+                    $"JSON Schema object with zero required properties exceeds the maximum of {MaxAllOptionalProperties} " +
+                    $"optional properties ({propList.Count} declared).", nameof(obj));
             }
-            else
+
+            var branches = new List<string>(propList.Count);
+            for (int k = 0; k < propList.Count; k++)
             {
-                return ObjectOfAnyRegex(additionalValueRegex ?? JsonValueRegex(2));
+                var branch = new StringBuilder();
+                branch.Append(memberRegexes[k]);
+                for (int j = k + 1; j < propList.Count; j++)
+                {
+                    branch.Append("(?:").Append(comma).Append(memberRegexes[j]).Append(")?");
+                }
+                branches.Add("(?:" + branch + ")");
             }
+            sb.Append("(?:").Append(Alternation(branches)).Append(")?");
         }
 
         sb.Append(Escape("}"));
@@ -339,10 +350,17 @@ public static class JsonSchemaConstraint
             // Embed the user pattern inside JSON quotes. The pattern constrains the string CONTENT.
             return "\"(?:" + pattern + ")\"";
         }
-        // minLength/maxLength/format are not enforced by this compiler; reject them rather than silently emit
-        // strings that violate them (callers can express bounds via `pattern` instead).
-        EnsureNoUnsupportedKeywords(obj, "string", "pattern");
-        return JsonStringRegex;
+        EnsureNoUnsupportedKeywords(obj, "string", "pattern", "minLength", "maxLength");
+        int minLen = obj["minLength"] is JToken minTok ? minTok.Value<int>() : 0;
+        int? maxLen = obj["maxLength"] is JToken maxTok ? maxTok.Value<int>() : (int?)null;
+        if (minLen < 0) throw new ArgumentException("JSON Schema 'minLength' must be >= 0.", nameof(obj));
+        if (maxLen is { } mx && mx < minLen) throw new ArgumentException("JSON Schema 'maxLength' must be >= 'minLength'.", nameof(obj));
+        if (minLen == 0 && maxLen is null)
+        {
+            return JsonStringRegex;
+        }
+        string maxStr = maxLen is { } m ? m.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty;
+        return "\"(?:" + JsonStringCharRegex + "){" + minLen.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + maxStr + "}\"";
     }
 
     // ---- primitive JSON regexes (compact form) ----
@@ -350,7 +368,8 @@ public static class JsonSchemaConstraint
     // U+0000-U+001F; escapes are exactly \" \\ \/ \b \f \n \r \t or \uXXXX (4 hex). The previous
     // "[^"\\]|\\." wrongly accepted raw control characters and invalid escapes like \q. The U+0000 and
     // U+001F literals below are the class range endpoints (this engine has no \u escape).
-    private const string JsonStringRegex = "\"(?:[^\"\\\\\u0000-\u001f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"";
+    private const string JsonStringCharRegex = "[^\"\\\\\u0000-\u001f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4})";
+    private const string JsonStringRegex = "\"(?:" + JsonStringCharRegex + ")*\"";
     private const string IntegerRegex = "-?(?:0|[1-9][0-9]*)";
     private const string NumberRegex = "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?";
     private const string BooleanRegex = "(?:true|false)";

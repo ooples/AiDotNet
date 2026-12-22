@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -22,7 +23,7 @@ internal static class ToolConstraintFactory
     private const int MaxCachedPrototypes = 128;
 
     private static readonly ConcurrentDictionary<string, RegexTokenConstraint> ConstraintCache = new(StringComparer.Ordinal);
-    private static readonly ConcurrentDictionary<ITokenizer, string> VocabHashCache = new();
+    private static readonly ConditionalWeakTable<ITokenizer, string> VocabHashCache = new();
     private static readonly Regex ToolCallTagPattern = new(
         @"<tool_call>\s*(\{[\s\S]*?\}|\[[\s\S]*?\])\s*</tool_call>",
         RegexOptions.Compiled,
@@ -277,7 +278,7 @@ internal static class ToolConstraintFactory
 
     private static string ComputeCacheKey(string regex, ITokenizer tokenizer, IReadOnlyList<string> vocab, int eosTokenId)
     {
-        string vocabHash = VocabHashCache.GetOrAdd(tokenizer, _ =>
+        string vocabHash = VocabHashCache.GetValue(tokenizer, _ =>
         {
             using var sha = SHA256.Create();
             var sb = new StringBuilder(vocab.Count * 8);
