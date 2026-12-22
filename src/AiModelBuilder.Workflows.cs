@@ -2069,6 +2069,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="optimizer">The hyperparameter optimizer implementation to use.</param>
     /// <param name="searchSpace">The hyperparameter search space defining parameter ranges. If null, hyperparameter optimization is disabled.</param>
     /// <param name="nTrials">Number of trials to run. Default is 10.</param>
+    /// <param name="options">How trials are scored. If null, the validation rows are scored with root mean squared error
+    /// for numeric targets and accuracy for class labels.</param>
     /// <returns>The builder instance for method chaining.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Hyperparameter optimization automatically finds the best settings
@@ -2077,8 +2079,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureHyperparameterOptimizer(
         IHyperparameterOptimizer<T, TInput, TOutput> optimizer,
         HyperparameterSearchSpace? searchSpace = null,
-        int nTrials = 10)
+        int nTrials = 10,
+        HyperparameterSearchOptions<T, TInput, TOutput>? options = null)
     {
+        _hyperparameterSearchOptions = options;
         _hyperparameterOptimizer = optimizer;
         _hyperparameterSearchSpace = searchSpace;
         _hyperparameterTrials = nTrials;

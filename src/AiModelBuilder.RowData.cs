@@ -103,7 +103,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_continualLearningEnabled) refused.Add(nameof(ConfigureContinualLearning));
         if (_dataPreparationPipeline is { Count: > 0 })
             refused.Add($"{nameof(ConfigureDataPreparation)}, which adds and removes rows");
-        if (_hyperparameterOptimizer is not null) refused.Add(nameof(ConfigureHyperparameterOptimizer));
         if (_uncertaintyQuantificationOptions is { Enabled: true, Method: UncertaintyQuantificationMethod.DeepEnsemble })
             refused.Add("deep ensembles");
         if (ActiveRobustnessConfiguration is { Options.EnableAdversarialTraining: true }) refused.Add("adversarial training");

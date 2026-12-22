@@ -453,14 +453,15 @@ namespace AiDotNet.AutoML
             return ExtractMetricFromEvaluation(EvaluatePredictionsDirectly(model, inputs, targets, predictions));
         }
 
-        private ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
+        private static ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
             IFullModel<T, TInput, TOutput> model,
             TInput inputs,
             TOutput targets,
-            TOutput predictions)
+            TOutput predictions,
+            PredictionType? task = null)
         {
             var inputSize = InputHelper<T, TInput>.GetInputSize(inputs);
-            var predictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
+            var predictionType = task ?? PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
 
             if (!TryGetAlignedVectors(targets, predictions, predictionType, out var actual, out var predicted))
             {
@@ -1088,36 +1089,56 @@ namespace AiDotNet.AutoML
         /// </summary>
         protected virtual double ExtractMetricFromEvaluation(ModelEvaluationData<T, TInput, TOutput> evaluationData)
         {
+            return ReadMetric(evaluationData, _optimizationMetric)
+                ?? (_maximize ? double.NegativeInfinity : double.PositiveInfinity);
+        }
+
+        /// <summary>
+        /// Scores predictions with a metric, or returns <c>null</c> when it cannot be computed from them.
+        /// </summary>
+        internal static double? ScorePredictions(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions,
+            PredictionType predictionType,
+            MetricType metric)
+            => TryGetAlignedVectors(targets, predictions, predictionType, out _, out _)
+                ? ReadMetric(EvaluatePredictionsDirectly(model, inputs, targets, predictions, predictionType), metric)
+                : null;
+
+        private static double? ReadMetric(ModelEvaluationData<T, TInput, TOutput> evaluationData, MetricType metric)
+        {
             var validationStats = evaluationData.ValidationSet;
 
             var numOps = MathHelper.GetNumericOperations<T>();
 
-            if (evaluationData.ModelStats.HasMetric(_optimizationMetric))
+            if (evaluationData.ModelStats.HasMetric(metric))
             {
-                return numOps.ToDouble(evaluationData.ModelStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(evaluationData.ModelStats.GetMetric(metric));
             }
 
-            if (validationStats.ErrorStats.HasMetric(_optimizationMetric))
+            if (validationStats.ErrorStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.ErrorStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.ErrorStats.GetMetric(metric));
             }
 
-            if (validationStats.PredictionStats.HasMetric(_optimizationMetric))
+            if (validationStats.PredictionStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.PredictionStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.PredictionStats.GetMetric(metric));
             }
 
-            if (validationStats.ActualBasicStats.HasMetric(_optimizationMetric))
+            if (validationStats.ActualBasicStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.ActualBasicStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.ActualBasicStats.GetMetric(metric));
             }
 
-            if (validationStats.PredictedBasicStats.HasMetric(_optimizationMetric))
+            if (validationStats.PredictedBasicStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.PredictedBasicStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.PredictedBasicStats.GetMetric(metric));
             }
 
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return null;
         }
 
         /// <summary>

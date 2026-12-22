@@ -2299,13 +2299,18 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// - Early stopping of unpromising trials
     /// </para>
     /// <para>
+    /// Every trial trains a fresh model, and the final model is trained with the winning trial's values. A name in the
+    /// search space is the name of an option of the model or of its optimizer; letter case, <c>_</c> and <c>-</c> do not
+    /// matter. Write <c>model.</c> or <c>optimizer.</c> in front of a name that both of them have. A name that matches
+    /// nothing, or a value that does not convert, is an error before the first trial.
+    /// </para>
+    /// <para>
     /// Example:
     /// <code>
     /// var searchSpace = new HyperparameterSearchSpace();
-    /// searchSpace.AddContinuous("learning_rate", 0.0001, 0.1, logScale: true);
-    /// searchSpace.AddInteger("hidden_units", 32, 256);
+    /// searchSpace.AddContinuous("model.Alpha", 0.0001, 10, logScale: true);
     ///
-    /// var optimizer = new RandomSearchOptimizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;(maximize: false);
+    /// var optimizer = new RandomSearchOptimizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;();
     /// var result = builder
     ///     .ConfigureModel(model)
     ///     .ConfigureHyperparameterOptimizer(optimizer, searchSpace, nTrials: 20)
@@ -2316,11 +2321,14 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="optimizer">The hyperparameter optimizer implementation to use.</param>
     /// <param name="searchSpace">The hyperparameter search space defining parameter ranges. If null, hyperparameter optimization is disabled.</param>
     /// <param name="nTrials">Number of trials to run. Default is 10.</param>
+    /// <param name="options">How trials are scored. If null, the validation rows are scored with root mean squared error
+    /// for numeric targets and accuracy for class labels.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureHyperparameterOptimizer(
         IHyperparameterOptimizer<T, TInput, TOutput> optimizer,
         HyperparameterSearchSpace? searchSpace = null,
-        int nTrials = 10);
+        int nTrials = 10,
+        HyperparameterSearchOptions<T, TInput, TOutput>? options = null);
 
     /// <summary>
     /// Configures data augmentation for training and inference.

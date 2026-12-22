@@ -30389,3 +30389,22 @@ override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> boo
 override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*readonly AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.Maximize -> bool
+AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.Maximize.get -> bool
+AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>.Maximize.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.HyperparameterSearchOptions() -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossValidator.get -> AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossValidator.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.get -> AiDotNet.Enums.MetricType?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.get -> System.Func<TOutput, TOutput, double>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ScorerGreaterIsBetter.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ScorerGreaterIsBetter.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ThrowOnTrialFailure.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ThrowOnTrialFailure.set -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!

@@ -29,9 +29,9 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     protected readonly List<HyperparameterTrial<T>> Trials;
 
     /// <summary>
-    /// Whether to maximize (true) or minimize (false) the objective function.
+    /// Whether the search looks for the highest (true) or the lowest (false) objective value.
     /// </summary>
-    protected readonly bool Maximize;
+    public bool Maximize { get; }
 
     /// <summary>
     /// The search space being optimized.

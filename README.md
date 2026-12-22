@@ -333,17 +333,17 @@ Console.WriteLine($"Accuracy: {result.CrossValidationResult?.MeanAccuracy:P2}");
 
 **Example:**
 ```csharp
-var result = await new AiModelBuilder<double, double[], double>()
+var searchSpace = new HyperparameterSearchSpace();
+searchSpace.AddContinuous("LearningRate", 0.01, 0.3);
+searchSpace.AddInteger("MaxDepth", 3, 10);
+
+var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
     .ConfigureModel(new GradientBoostingRegression<double>(
-        nEstimators: 200,
-        maxDepth: 5,
-        learningRate: 0.1))
+        new GradientBoostingRegressionOptions { NumberOfTrees = 200, MaxDepth = 5, LearningRate = 0.1 }))
     .ConfigureHyperparameterOptimizer(
-        new BayesianOptimizer<double>(),
-        searchSpace: new HyperparameterSearchSpace()
-            .AddContinuous("learning_rate", 0.01, 0.3)
-            .AddInteger("max_depth", 3, 10),
-        trials: 50)
+        new BayesianOptimizer<double, Matrix<double>, Vector<double>>(),
+        searchSpace,
+        nTrials: 50)
     .BuildAsync(features, targets);
 ```
 

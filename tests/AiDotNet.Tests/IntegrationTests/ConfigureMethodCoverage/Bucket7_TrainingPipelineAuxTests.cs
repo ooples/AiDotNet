@@ -176,22 +176,7 @@ public class Bucket7_TrainingPipelineAuxTests : ConfigureMethodTestBase
             int nTrials)
         {
             OptimizeCalls++;
-            // Short-circuit with a structurally-valid empty result so
-            // the test only validates the wiring proof (OptimizeCalls > 0)
-            // without the extra training round-trip that base.Optimize
-            // would trigger via objectiveFunction. Calling base.Optimize
-            // here would invoke the user's training loop nTrials times
-            // for what should be a pure wiring assertion — adds flakiness
-            // sources unrelated to the wiring claim.
-            return new HyperparameterOptimizationResult<TNum>
-            {
-                BestParameters = new System.Collections.Generic.Dictionary<string, object>(),
-                AllTrials = new System.Collections.Generic.List<HyperparameterTrial<TNum>>(),
-                SearchSpace = searchSpace,
-                TotalTrials = nTrials,
-                CompletedTrials = 0,
-                TotalTime = System.TimeSpan.Zero,
-            };
+            return base.Optimize(objectiveFunction, searchSpace, nTrials);
         }
     }
 }

@@ -6457,115 +6457,60 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         HyperparameterOptimizationResult<T>? hyperparameterOptimizationResult = null;
         int? bestHyperparameterTrialId = null;
-        Dictionary<string, object>? bestHyperparameters = null;
 
         if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
         {
-            var numOps = MathHelper.GetNumericOperations<T>();
+            if (_trainingMonitor is not null && monitorSessionId is not null)
+            {
+                _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
+            }
 
+#pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
+            var searchData = new SearchData(
+                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(XTrain, yTrain, XVal, yVal, XTest, yTest),
+                trainRowData);
+#pragma warning restore CS8604
             try
             {
-                // Log hyperparameter optimization start
-                if (_trainingMonitor is not null && monitorSessionId is not null)
-                {
-                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
-                }
-
-                // Create objective function that trains the model and returns validation loss
-                T ObjectiveFunction(Dictionary<string, object> trialHyperparameters)
-                {
-                    // Apply trial hyperparameters first so Reset() initializes adaptive state from them
-                    var optimizerOptions = finalOptimizer.GetOptions();
-                    ApplyTrialHyperparameters(optimizerOptions, trialHyperparameters);
-
-                    // Reset optimizer state to reinitialize adaptive parameters from new hyperparameters
-                    finalOptimizer.Reset();
-
-                    // Ensure the optimizer has a model set (required if optimizer was constructed without one)
-                    finalOptimizer.SetModel(model);
-
-                    // Log hyperparameters for this trial to experiment tracker
-                    if (experimentRun is not null)
+                // The winner is a fresh model and optimizer with the winning values; the rest of the build trains it.
+                (hyperparameterOptimizationResult, model, finalOptimizer) = SearchHyperparameters(
+                    _hyperparameterOptimizer, _hyperparameterSearchSpace, model, finalOptimizer, searchData,
+                    trialValues =>
                     {
-                        foreach (var kvp in trialHyperparameters)
-                        {
-                            experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
-                        }
-                    }
-
-                    // Train with current hyperparameters
-#pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
-                    OptimizationResult<T, TInput, TOutput> trialResult;
-                    // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
-                    using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
-                    {
-                        trialResult = finalOptimizer.Optimize(
-                            OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                XTrain, yTrain, XVal, yVal, XTest, yTest));
-                    }
-#pragma warning restore CS8604
-
-                    // Return validation MSE as objective (minimizing)
-                    if (trialResult.ValidationResult.ErrorStats is not null)
-                    {
-                        return trialResult.ValidationResult.ErrorStats.MSE;
-                    }
-
-                    // Fallback to training loss if validation unavailable
-                    if (trialResult.TrainingResult.ErrorStats is not null)
-                    {
-                        return trialResult.TrainingResult.ErrorStats.MSE;
-                    }
-
-                    // Return maximum value for failed trials to penalize them heavily
-                    // when minimizing (zero would incorrectly indicate perfect performance)
-                    return numOps.MaxValue;
-                }
-
-                // Run hyperparameter optimization
-                // No arena scope here (#1804): the HPO sampler runs no tensor ops of its own;
-                // all actual training happens inside ObjectiveFunction -> finalOptimizer.Optimize,
-                // which is already arena-scoped above. An outer arena here would only redundantly
-                // enclose the per-trial arena.
-                hyperparameterOptimizationResult = _hyperparameterOptimizer.Optimize(
-                    ObjectiveFunction,
-                    _hyperparameterSearchSpace,
-                    _hyperparameterTrials);
-
-                // Extract best trial information
-                if (hyperparameterOptimizationResult.BestTrial is not null)
-                {
-                    bestHyperparameterTrialId = hyperparameterOptimizationResult.BestTrial.TrialNumber;
-                    bestHyperparameters = hyperparameterOptimizationResult.BestParameters;
-
-                    // Log best hyperparameters to experiment tracker
-                    if (experimentRun is not null && bestHyperparameters is not null)
-                    {
-                        foreach (var kvp in bestHyperparameters)
-                        {
-                            experimentRun.LogParameter($"best_{kvp.Key}", kvp.Value);
-                        }
-
-                        var bestValue = hyperparameterOptimizationResult.BestTrial.ObjectiveValue ?? numOps.Zero;
-                        experimentRun.LogMetric("best_trial_objective", bestValue);
-                    }
-
-                    if (_trainingMonitor is not null && monitorSessionId is not null)
-                    {
-                        _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info,
-                            $"HPO complete: best trial={bestHyperparameterTrialId}, completed={hyperparameterOptimizationResult.CompletedTrials}");
-                    }
-                }
-
-                // Reset optimizer for final training
-                finalOptimizer.Reset();
+                        if (experimentRun is null) return;
+                        foreach (var kvp in trialValues) experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                    },
+                    cancellationToken);
             }
             catch (Exception ex)
             {
-                // Hyperparameter optimization is optional - log warning and continue
                 if (_trainingMonitor is not null && monitorSessionId is not null)
                 {
-                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Warning, $"HPO failed: {ex.Message}");
+                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Error, $"Hyperparameter search failed: {ex.Message}");
+                    _trainingMonitor.EndSession(monitorSessionId);
+                }
+
+                throw;
+            }
+
+            optimizer = finalOptimizer;
+            if (hyperparameterOptimizationResult.BestTrial is { } bestTrial)
+            {
+                bestHyperparameterTrialId = bestTrial.TrialNumber;
+                if (experimentRun is not null)
+                {
+                    foreach (var kvp in hyperparameterOptimizationResult.BestParameters)
+                    {
+                        experimentRun.LogParameter($"best_{kvp.Key}", kvp.Value);
+                    }
+
+                    if (bestTrial.ObjectiveValue is { } bestScore) experimentRun.LogMetric("best_trial_objective", bestScore);
+                }
+
+                if (_trainingMonitor is not null && monitorSessionId is not null)
+                {
+                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info,
+                        $"HPO complete: best trial={bestHyperparameterTrialId}, completed={hyperparameterOptimizationResult.CompletedTrials}");
                 }
             }
         }

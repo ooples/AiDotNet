@@ -1590,6 +1590,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 ReleaseModelOptimizer();
+                RestoreConfigurationAfterSearch();
             }
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
