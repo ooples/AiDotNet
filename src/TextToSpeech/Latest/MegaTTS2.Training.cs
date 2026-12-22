@@ -42,7 +42,7 @@ public partial class MegaTTS2<T>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
-        throw new NotSupportedException($"{GetType().Name} trains on phoneme durations from a forced aligner: use Train(TtsTrainingSample) with Durations set.");
+        throw new NotSupportedException($"{GetType().Name} trains on phoneme durations from a forced aligner: use Train(TtsTrainingSample) with Durations set, or give AiModelBuilder.BuildAsync a list of such samples.");
     }
 
     /// <inheritdoc />
