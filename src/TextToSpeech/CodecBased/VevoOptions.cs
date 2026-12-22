@@ -233,6 +233,8 @@ public class VevoOptions : TtsModelOptions
     public double FlowLearningRate { get; set; } = 7.5e-5;
 
     /// <summary>Warm-up steps of the inverse-square-root schedule (32,000).</summary>
+    /// <remarks>As in the official code, the rate rises from zero: the first update moves nothing. Set 0 to start at the
+    /// full rate.</remarks>
     public int WarmupSteps { get; set; } = 32000;
 
     /// <summary>AdamW's β1 (0.9).</summary>

@@ -8504,12 +8504,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // the 32 kHz codec, at CI-smoke widths. Its input is T5 token ids (the text encoder's embedding comes
                 // first), and Predict generates DurationSeconds = 0.1 s (five frames) seeded by Seed. The paper's 4000-step
                 // linear warm-up holds the rate under 2.5 % of its value through any probe here (the memorization probe moved
-                // 3.3695 -> 3.3689 in 100 steps), so the fixture warms up for one step through the public option.
+                // 3.3695 -> 3.3689 in 100 steps), so the fixture turns the warm-up off through the public option.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, inputSize: 8, outputSize: 3200), " +
                     "new AiDotNet.Audio.MusicGen.MusicGenOptions { ModelSize = AiDotNet.Audio.MusicGen.MusicGenModelSize.Small, " +
-                    "WarmupSteps = 1, ModelDim = 16, NumHeads = 2, NumLayers = 2, TextVocabularySize = 64, TextModelDim = 8, TextLayers = 2, " +
+                    "WarmupSteps = 0, ModelDim = 16, NumHeads = 2, NumLayers = 2, TextVocabularySize = 64, TextModelDim = 8, TextLayers = 2, " +
                     "TextHeads = 2, TextKeyValueDim = 4, TextFeedForwardDim = 16, DurationSeconds = 0.1, Seed = 42, " +
                     "Codec = new AiDotNet.Audio.Generation.EnCodecOptions { SampleRate = 32000, Filters = 4, Ratios = new[] { 8, 5, 4, 4 }, " +
                     "Dimension = 8, ResidualKernelSizes = new[] { 3, 1 }, TrueSkip = true, Causal = false, ReflectPadding = false, " +
@@ -11215,7 +11215,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // file). Training reads the harness's codec tokens, as the release trains on extracted codes (an untrained
                 // Firefly-GAN saturates every frame to one code, measured). Decoding keeps to speech, stops after eight frames
                 // and samples at temperature 0.1 (an untrained model's logits are nearly uniform, so at the release's 0.7 the
-                // same seeded draws pick the same codes for any text); the warm-up is one step and the rate 1e-3 so fifteen
+                // same seeded draws pick the same codes for any text); there is no warm-up and the rate is 1e-3 so fifteen
                 // steps descend.
                 bool v15 = model.ClassName == "FishSpeechV15";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
@@ -11229,7 +11229,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "CodecEncoderDims = new[] { 8, 8, 8, 16 }, CodecLevels = new[] { 15 }, " +
                     "CodecDownsampleFactors = new[] { 2, 2 }, CodecUpsampleRates = new[] { 2, 2, 2, 2 }, CodecUpsampleKernels = new[] { 4, 4, 4, 4 }, " +
                     "CodecResBlockKernels = new[] { 3, 7 }, CodecResBlockDilations = new[] { new[] { 1, 3, 5 }, new[] { 1, 3, 5 } }, " +
-                    "CodecChannels = 16, MaxNewTokens = 8, ConstrainToSemanticTokens = true, Temperature = 0.1, WarmupSteps = 1, LearningRate = 1e-3 })";
+                    "CodecChannels = 16, MaxNewTokens = 8, ConstrainToSemanticTokens = true, Temperature = 0.1, WarmupSteps = 0, LearningRate = 1e-3 })";
             }
             else if (model.ClassName == "UniAudio" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -11291,8 +11291,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // 30-block Vocos; keep every one at width 4-16 with one or two layers: HuBERT's three-layer feature encoder hops 20
                 // samples at 16 kHz and the mel 30 at 24 kHz (both 800 frames a second), 16 content-style and 4 content tokens.
                 // Decoding is restricted to content-style tokens (the untrained model would emit others) and stops at 900
-                // positions (the harness's one-second voice is 799 tokens of prompt); the flow takes two steps. The schedule's warm-up is one step and the rates 1e-3 so fifteen steps
-                // of the objective descend.
+                // positions (the harness's one-second voice is 799 tokens of prompt); the flow takes two steps. There is no warm-up and
+                // the rates are 1e-3 so fifteen steps of the objective descend.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
@@ -11305,7 +11305,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ContentCodes = 4, ContentCodecChannels = 16, TextArHidden = 16, TextArIntermediate = 32, TextArLayers = 1, TextArHeads = 2, " +
                     "VoiceArHidden = 16, VoiceArIntermediate = 32, VoiceArLayers = 1, VoiceArHeads = 2, FlowLayers = 1, FlowHeads = 2, FlowSteps = 2, " +
                     "VocoderDim = 16, VocoderIntermediate = 32, VocoderLayers = 1, MinNewTokens = 2, MaxLength = 900, " +
-                    "ConstrainToContentStyleTokens = true, WarmupSteps = 1, LearningRate = 1e-3, FlowLearningRate = 1e-3 })";
+                    "ConstrainToContentStyleTokens = true, WarmupSteps = 0, LearningRate = 1e-3, FlowLearningRate = 1e-3 })";
             }
             else if (model.ClassName == "IndexTTS" && model.TypeParameterCount == 1)
             {
