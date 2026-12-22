@@ -766,7 +766,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.SystemPrompt",
         };
 
-    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1253 entries, keyed by type.</summary>
+    /// <summary>ADNOPT002: options classes of paper-citing models with no [PaperDefault], 1250 entries, keyed by type.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> OptionsWithoutPaperDefaults =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -961,14 +961,11 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions",
             "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAMOptions",
             "AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions",
-            "AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.SigLIP2TextConditionerOptions",
             "AiDotNet.Diffusion.Conditioning.SigLIPTextConditionerOptions",
-            "AiDotNet.Diffusion.Conditioning.T5TextConditionerOptions",
             "AiDotNet.Document.Options.ABINetOptions",
             "AiDotNet.Document.Options.DessurtOptions",
             "AiDotNet.Document.Options.DiTOptions",

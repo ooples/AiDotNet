@@ -3,6 +3,7 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.Validation;
@@ -12,8 +13,7 @@ namespace AiDotNet.Diffusion.Conditioning;
 /// <summary>
 /// T5 text encoder conditioning module (Raffel et al., JMLR 2020).
 /// Used as the conditioning encoder for Stable Diffusion 3, FLUX.1, and
-/// Imagen pipelines. Pre-LN RMSNorm stack with learned relative position
-/// bias (paper-shared across all encoder layers).
+/// Imagen pipelines. The default sizes are T5 v1.1's (<c>google/t5-v1_1-*</c>), which those pipelines use.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ComponentType(ComponentType.Encoder)]
@@ -30,129 +30,81 @@ namespace AiDotNet.Diffusion.Conditioning;
     Authors = "Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee, Sharan Narang, Michael Matena, Yanqi Zhou, Wei Li, Peter J. Liu")]
 public class T5TextConditioner<T> : TextConditioningBase<T>
 {
-    private readonly T5Variant _variant;
-    /// <summary>Explicit transformer dimensions; null means the variant's paper value.</summary>
-    private readonly int? _hiddenSizeOverride;
-    private readonly int? _numLayersOverride;
-    private readonly int? _numHeadsOverride;
+    /// <summary>The sizes the encoder is built with: the variant's published ones or the checkpoint's, then the options'.</summary>
+    private readonly T5TextConfiguration _configuration;
 
     /// <inheritdoc />
     public override bool ProducesPooledOutput => false;
 
-    /// <param name="options">The variant and optional transformer dimensions; each unset dimension
-    /// keeps the variant's paper value, and the embedding dimension follows the hidden size.</param>
-    public T5TextConditioner(ITokenizer tokenizer,
+    /// <summary>Creates the encoder, with random weights unless the options name a <c>Pretrained</c> checkpoint.</summary>
+    /// <param name="tokenizer">The encoder's tokenizer. Null reads the one published with the <c>Pretrained</c> checkpoint.</param>
+    /// <param name="architecture">Optional architecture; its <see cref="NeuralNetworkArchitecture{T}.Layers"/> replace the
+    /// default encoder.</param>
+    /// <param name="options">The variant, the checkpoint and the sizes to change. The conditioner keeps its own copy.</param>
+    /// <exception cref="ArgumentNullException">There is neither a tokenizer nor a checkpoint to read one from.</exception>
+    /// <exception cref="FileNotFoundException">The checkpoint has no configuration, weights or tokenizer.</exception>
+    /// <exception cref="InvalidDataException">The checkpoint lacks a tensor of the encoder, or stores another shape.</exception>
+    public T5TextConditioner(ITokenizer? tokenizer = null,
         NeuralNetworkArchitecture<T>? architecture = null,
         T5TextConditionerOptions? options = null)
         : base(
-            architecture: architecture ?? BuildDefaultArchitecture((options ??= new T5TextConditionerOptions()).Variant),
-            tokenizer: tokenizer,
-            maxSequenceLength: 512,
-            embeddingDimension: (options ??= new T5TextConditionerOptions()).HiddenSize ?? GetEmbeddingDim(options.Variant),
+            architecture: architecture ?? BuildDefaultArchitecture(),
+            tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
+            maxSequenceLength: options.MaxSequenceLength,
+            embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
-        Guard.NotNull(tokenizer);
-        options.Validate();
-        _variant = options.Variant;
-        int? hiddenSize = options.HiddenSize;
-        int? numLayers = options.NumLayers;
-        int? numHeads = options.NumHeads;
-        int effectiveHidden = hiddenSize ?? GetHiddenSize(_variant);
-        int effectiveHeads = numHeads ?? GetNumHeads(_variant);
-        if (effectiveHidden % effectiveHeads != 0)
-            throw new ArgumentException(
-                $"hiddenSize ({effectiveHidden}) must be divisible by numHeads ({effectiveHeads}).",
-                nameof(options));
-        _hiddenSizeOverride = hiddenSize;
-        _numLayersOverride = numLayers;
-        _numHeadsOverride = numHeads;
-
-        // Build the layer stack here, where this subclass's own fields are set. The base cannot do
-        // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
-        // call from the base constructor would run before those fields exist - which is why the
-        // stack was previously deferred to the first forward instead.
-        //
-        // Deferring it made ParameterCount, GetParameters, named activations, serialization and
-        // clone all see a model with no layers at all until someone ran a forward (#2151). The
-        // saving that deferral was protecting is unaffected: AiDotNet's layers are weight-lazy
-        // (InputShape[0] = -1 until resolved), so constructing the layer OBJECTS allocates no
-        // weights, and a T5-XXL variant still pays for its parameters only at first forward.
+        _configuration = ResolveConfiguration(options, tokenizer);
+        // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
+        // first used, so a large variant costs nothing yet.
         InitializeLayers();
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name == SharedTable || name.StartsWith("encoder.", StringComparison.Ordinal));
+        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
     }
 
-    /// <summary>
-    /// Loads a paper-canonical T5 conditioner with its real pretrained
-    /// SentencePiece tokenizer from HuggingFace. Default
-    /// <paramref name="huggingFaceModelName"/> is variant-aware:
-    /// <c>google/t5-v1_1-base</c> for Base, <c>google/t5-v1_1-xxl</c> for XXL, etc.
-    /// </summary>
-    public static T5TextConditioner<T> FromPretrained(
-        T5Variant variant = T5Variant.Base,
-        string? huggingFaceModelName = null,
-        string? cacheDir = null)
+    private const string SharedTable = "shared.weight";
+
+    /// <summary>Loads the encoder of a Hugging Face T5 state dict (<c>T5EncoderModel</c> or a whole T5).</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        string modelName = huggingFaceModelName ?? variant switch
-        {
-            T5Variant.Small => "google/t5-v1_1-small",
-            T5Variant.Base => "google/t5-v1_1-base",
-            T5Variant.Large => "google/t5-v1_1-large",
-            T5Variant.XL => "google/t5-v1_1-xl",
-            T5Variant.XXL => "google/t5-v1_1-xxl",
-            _ => "google/t5-v1_1-base",
-        };
-        var tokenizer = AutoTokenizer.FromPretrained(modelName, cacheDir);
-        return new T5TextConditioner<T>(tokenizer, options: new T5TextConditionerOptions { Variant = variant });
+        Encoder("A published T5 checkpoint").LoadTorchWeights(
+            source, source.Contains(SharedTable) ? SharedTable : "encoder.embed_tokens.weight");
+        InvalidateConditionerCompiledPlans();
+    }
+
+    private static T5TextConfiguration ResolveConfiguration(T5TextConditionerOptions options, ITokenizer tokenizer)
+    {
+        options.Validate();
+        var published = options.CheckpointConfig is { } config
+            ? T5TextConfiguration.FromJson(config)
+            : T5TextConfiguration.Published(options.Variant);
+        return published.With(options, tokenizer);
     }
 
     /// <inheritdoc />
-    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() =>
-        LayerHelper<T>.CreateDefaultT5TextLayers(
-            vocabSize: VocabSize,
-            hiddenSize: _hiddenSizeOverride ?? GetHiddenSize(_variant),
-            numLayers: _numLayersOverride ?? GetNumLayers(_variant),
-            numHeads: _numHeadsOverride ?? GetNumHeads(_variant));
+    protected override IEnumerable<ILayer<T>> CreateDefaultLayers()
+    {
+        yield return _configuration.CreateLayer<T>();
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        Encoder("An attention mask").Encode(tokenIds, attentionMask);
+
+    private T5TextEncoderLayer<T> Encoder(string use) => Layers.Count == 1 && Layers[0] is T5TextEncoderLayer<T> encoder
+        ? encoder
+        : throw new NotSupportedException($"{use} needs the default encoder; this conditioner runs a custom layer list.");
 
     /// <summary>
-    /// T5 pools by mean over non-pad tokens. With fixed-length padding (the
-    /// SD3/FLUX/Imagen convention) the base class's <see cref="TextConditioningBase{T}.MeanPool"/>
-    /// is paper-faithful.
+    /// The mean over every position, padding included; T5 itself defines no pooled output.
     /// </summary>
     public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings) =>
         MeanPool(sequenceEmbeddings);
 
-    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture(T5Variant variant) =>
+    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture() =>
         new NeuralNetworkArchitecture<T>(
             inputType: InputType.TwoDimensional,
             taskType: NeuralNetworkTaskType.Custom,
             complexity: NetworkComplexity.Deep,
             inputSize: 1);
-
-    private static int GetEmbeddingDim(T5Variant variant) => variant switch
-    {
-        T5Variant.Small => 512,
-        T5Variant.Base => 768,
-        T5Variant.Large => 1024,
-        T5Variant.XL => 2048,
-        T5Variant.XXL => 4096,
-        _ => 768,
-    };
-    private static int GetHiddenSize(T5Variant variant) => GetEmbeddingDim(variant);
-    private static int GetNumLayers(T5Variant variant) => variant switch
-    {
-        T5Variant.Small => 6,
-        T5Variant.Base => 12,
-        T5Variant.Large => 24,
-        T5Variant.XL => 24,
-        T5Variant.XXL => 24,
-        _ => 12,
-    };
-    private static int GetNumHeads(T5Variant variant) => variant switch
-    {
-        T5Variant.Small => 8,
-        T5Variant.Base => 12,
-        T5Variant.Large => 16,
-        T5Variant.XL => 32,
-        T5Variant.XXL => 64,
-        _ => 12,
-    };
 }
