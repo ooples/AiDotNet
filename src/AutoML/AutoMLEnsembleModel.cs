@@ -338,9 +338,15 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
     /// <inheritdoc />
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
+        if (Members.Count == 0)
+        {
+            throw new InvalidOperationException("The ensemble has no members to select features for.");
+        }
+
+        int[] selection = InputFeatureSelection.Validate(featureIndices, 0);
         foreach (var member in Members)
         {
-            InterfaceGuard.FeatureAware(member).SetActiveFeatureIndices(featureIndices);
+            InterfaceGuard.FeatureAware(member).SetActiveFeatureIndices(selection);
         }
     }
 

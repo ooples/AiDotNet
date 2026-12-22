@@ -56,6 +56,8 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     // restores them, so a model loads into an instance constructed with a different width and takes the saved one;
     // as readonly fields the constructed width survived the load beside the saved weights.
     private int _inputDim;
+    // The columns in use, in the order given, or null for all of them.
+    private int[]? _activeFeatures;
     private int _embeddingDim;
     private double _learningRate;
 
@@ -100,9 +102,17 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     private Tensor<double> Weights()
         => Tensor<double>.FromVector(_parameters.GetSubVector(0, _embeddingDim * _inputDim)).Reshape(_embeddingDim, _inputDim);
 
-    /// <summary>The model's <c>_inputDim</c> feature columns of <paramref name="input"/>.</summary>
+    /// <summary>The columns of W for the features in use.</summary>
+    private Tensor<double> ActiveWeights()
+        => _activeFeatures is { } active ? InputFeatureSelection.Columns(Weights(), active) : Weights();
+
+    /// <summary>The feature columns in use of <paramref name="input"/>.</summary>
     private Tensor<double> Features(Matrix<double> input)
-        => AiDotNetEngine.Current.TensorNarrow(Tensor<double>.FromMatrix(input), 1, 0, _inputDim);
+    {
+        var samples = Tensor<double>.FromMatrix(input);
+        if (_activeFeatures is not { } active) return AiDotNetEngine.Current.TensorNarrow(samples, 1, 0, _inputDim);
+        return input.Columns == active.Length ? samples : InputFeatureSelection.Columns(samples, active);
+    }
 
     /// <summary>Gets the width of each example's embedding.</summary>
     public int EmbeddingDimension => _embeddingDim;
@@ -111,7 +121,7 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     public override Tensor<double> Predict(Matrix<double> input)
     {
         Guard.NotNull(input);
-        if (input.Columns < _inputDim)
+        if (input.Columns < _inputDim && input.Columns != _activeFeatures?.Length)
             throw new ArgumentException(
                 $"Input has {input.Columns} columns but model expects at least {_inputDim}.", nameof(input));
 
@@ -121,7 +131,7 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         var engine = AiDotNetEngine.Current;
         var bias = Tensor<double>.FromVector(_parameters.GetSubVector(_embeddingDim * _inputDim, _embeddingDim))
             .Reshape(1, _embeddingDim);
-        var linear = engine.TensorMatMul(Features(input), engine.TensorTranspose(Weights()));
+        var linear = engine.TensorMatMul(Features(input), engine.TensorTranspose(ActiveWeights()));
         return engine.TensorAdd(linear, engine.TensorBroadcastTo(bias, new[] { input.Rows, _embeddingDim }));
     }
 
@@ -145,6 +155,7 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     {
         var model = new LinearEmbeddingModel(_inputDim, _embeddingDim, _learningRate);
         model.SetParameters(parameters);
+        model._activeFeatures = (int[]?)_activeFeatures?.Clone();
         return model;
     }
 
@@ -179,6 +190,12 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         var engine = AiDotNetEngine.Current;
         var g = outputGradient.Reshape(input.Rows, _embeddingDim);
         var weightGradient = engine.TensorMatMul(engine.TensorTranspose(g), Features(input));
+        if (_activeFeatures is { } active)
+        {
+            weightGradient = new Tensor<double>(
+                InputFeatureSelection.Spread(weightGradient.ToArray(), active, _inputDim), new[] { _embeddingDim, _inputDim });
+        }
+
         var biasGradient = engine.ReduceSum(g, new[] { 0 }, false);
         return engine.Concat(new[]
         {
@@ -248,16 +265,29 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         DeserializeParameters(reader.ReadToEnd());
     }
 
-    /// <inheritdoc/>
-    public override IEnumerable<int> GetActiveFeatureIndices() => Enumerable.Range(0, _inputDim);
+    /// <summary>
+    /// Gets the input columns that the model uses, in the order of the selection.
+    /// </summary>
+    public override IEnumerable<int> GetActiveFeatureIndices() => InputFeatureSelection.Active(_activeFeatures, _inputDim);
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Restricts the model to some of its features: training and prediction then ignore the other columns.
+    /// </summary>
+    /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
+    /// <remarks>
+    /// The parameters keep their number and their values. Those of the features left out have no effect and a gradient of
+    /// zero, so they come back unchanged when the feature is selected again. Methods accept data with all columns, or with
+    /// just the selected ones in this order. The selection is saved and copied with the model.
+    /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
+        int[] selection = InputFeatureSelection.Validate(featureIndices, _inputDim);
+        if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputDim)) return;
+        _activeFeatures = selection.Length == _inputDim ? null : selection;
     }
 
     /// <inheritdoc/>
-    public override bool IsFeatureUsed(int featureIndex) => featureIndex >= 0 && featureIndex < _inputDim;
+    public override bool IsFeatureUsed(int featureIndex) => GetActiveFeatureIndices().Contains(featureIndex);
 
     /// <inheritdoc/>
     public override Dictionary<string, double> GetFeatureImportance()
@@ -270,7 +300,7 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
             .ToVector().ToArray();
         for (int c = 0; c < columnNorms.Length; c++)
         {
-            importance[$"feature_{c}"] = columnNorms[c];
+            importance[$"feature_{c}"] = IsFeatureUsed(c) ? columnNorms[c] : 0.0;
         }
 
         return importance;
@@ -278,16 +308,32 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
 
     // The text form: a format tag, the input and embedding widths, then the embeddingDim x inputDim weights and the
     // embeddingDim biases. The widths travel with the values because the value count alone does not determine them:
-    // twelve values are (inputDim 5, embeddingDim 2) as readily as (inputDim 2, embeddingDim 4).
+    // twelve values are (inputDim 5, embeddingDim 2) as readily as (inputDim 2, embeddingDim 4). A model restricted to some
+    // features adds a last section with their numbers.
     private const string TextFormatTag = "LinearEmbeddingModel/1";
 
     private string SerializeParameters()
     {
-        return string.Join(";",
+        string text = string.Join(";",
             TextFormatTag,
             _inputDim.ToString(CultureInfo.InvariantCulture),
             _embeddingDim.ToString(CultureInfo.InvariantCulture),
             string.Join(",", _parameters.Select(p => p.ToString("R", CultureInfo.InvariantCulture))));
+        return _activeFeatures is null ? text : text + ";" + string.Join(",", _activeFeatures);
+    }
+
+    // The selected columns as text. A model that uses every column writes none, so its text is what it always was.
+    private static int[] ParseSelection(string text, int inputDim)
+    {
+        try
+        {
+            return InputFeatureSelection.Validate(
+                text.Split(',').Select(part => int.Parse(part, NumberStyles.None, CultureInfo.InvariantCulture)), inputDim);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidDataException($"The saved selection of features '{text}' does not fit {inputDim} features.", ex);
+        }
     }
 
     private void DeserializeParameters(string content)
@@ -295,13 +341,14 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
         if (string.IsNullOrWhiteSpace(content))
         {
             _parameters = new Vector<double>(_parameters.Length);
+            _activeFeatures = null;
             return;
         }
 
         var sections = content.Trim().Split(';');
-        if (sections.Length != 4 || !string.Equals(sections[0], TextFormatTag, StringComparison.Ordinal))
+        if (sections.Length is not (4 or 5) || !string.Equals(sections[0], TextFormatTag, StringComparison.Ordinal))
             throw new InvalidDataException(
-                $"The parameter text is not in the {TextFormatTag} format (tag;inputDim;embeddingDim;values).");
+                $"The parameter text is not in the {TextFormatTag} format (tag;inputDim;embeddingDim;values, then the selected features if any).");
         if (!int.TryParse(sections[1], NumberStyles.None, CultureInfo.InvariantCulture, out int savedInputDim)
             || !int.TryParse(sections[2], NumberStyles.None, CultureInfo.InvariantCulture, out int savedEmbeddingDim)
             || savedInputDim <= 0 || savedEmbeddingDim <= 0)
@@ -331,6 +378,7 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
                 throw new InvalidDataException($"Parameter value {k} ('{parts[k]}') is not a number.");
         }
 
+        _activeFeatures = sections.Length == 5 ? ParseSelection(sections[4], savedInputDim) : null;
         _parameters = new Vector<double>(values);
         _inputDim = savedInputDim;
         _embeddingDim = savedEmbeddingDim;

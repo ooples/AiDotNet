@@ -368,7 +368,7 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
 
     /// <inheritdoc/>
     public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
-        => InterfaceGuard.TryFeatureAware(BaseModel)?.SetActiveFeatureIndices(featureIndices);
+        => InterfaceGuard.FeatureAware(BaseModel).SetActiveFeatureIndices(featureIndices);
 
     /// <inheritdoc/>
     public virtual bool IsFeatureUsed(int featureIndex)

@@ -218,6 +218,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public Vector<T>? GetOutlierWeights()
     {
+        EnsureFitIsCurrent();
         if (_weights is null) return null;
 
         return _weights.Clone();
@@ -239,6 +240,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public int[] GetOutlierIndices(double threshold = 0.5)
     {
+        EnsureFitIsCurrent();
         if (_weights is null)
             throw new InvalidOperationException("Model must be trained before identifying outliers.");
 
@@ -266,7 +268,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// EP cannot form a proper posterior or cannot reach the configured fixed-point tolerance
     /// within the iteration budget. A failed fit is not available for prediction.
     /// </exception>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         if (X is null) throw new ArgumentNullException(nameof(X));
         if (y is null) throw new ArgumentNullException(nameof(y));
@@ -611,12 +613,12 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// The prediction is robust to outliers in the training data.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         // Convert single point to matrix
         var XNew = Tensor<T>.FromVector(x).Reshape(new[] { 1, x.Length }).ToMatrix();
 
-        var (means, variances) = PredictBatch(XNew);
+        var (means, variances) = PredictBatchCore(XNew);
         return (means[0], variances[0]);
     }
 
@@ -652,6 +654,9 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     public (Vector<T> Mean, Vector<T> Variance) PredictBatch(Matrix<T> XNew)
+        => PredictBatchCore(SelectInput(XNew));
+
+    private (Vector<T> Mean, Vector<T> Variance) PredictBatchCore(Matrix<T> XNew)
     {
         if (!_isTrained)
             throw new InvalidOperationException("Model must be trained before prediction.");

@@ -164,7 +164,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// when you have several output values to predict at once.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         // IFullModel compliance: a single target vector is the one-output case, fitted through the
         // same multi-output path - exactly how MultiTaskGaussianProcess.Fit(Matrix, Vector) treats it.
@@ -172,7 +172,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
         if (y is null)
             throw new ArgumentNullException(nameof(y));
         var yMatrix = Tensor<T>.FromVector(y).Reshape(new[] { y.Length, 1 }).ToMatrix();
-        FitMultiOutput(X, yMatrix);
+        FitMultiOutputCore(X, yMatrix);
     }
 
     /// <summary>
@@ -197,7 +197,9 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// 4. Stores the results for later use when making predictions
     /// </para>
     /// </remarks>
-    public void FitMultiOutput(Matrix<T> X, Matrix<T> Y)
+    public void FitMultiOutput(Matrix<T> X, Matrix<T> Y) => FitSelected(X, selected => FitMultiOutputCore(selected, Y));
+
+    private void FitMultiOutputCore(Matrix<T> X, Matrix<T> Y)
     {
         _X = X;
         _Y = Y;
@@ -256,7 +258,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// you fitted several outputs at once, use PredictMultiOutput to get all of them.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (_Y.IsEmpty)
         {
@@ -269,7 +271,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
                 $"This model was fitted with {_Y.Columns} outputs and Predict returns one; use PredictMultiOutput.");
         }
 
-        var (means, covariance) = PredictMultiOutput(x);
+        var (means, covariance) = PredictMultiOutputCore(x);
         return (means[0], covariance[0, 0]);
     }
 
@@ -299,6 +301,9 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     public (Vector<T> means, Matrix<T> covariance) PredictMultiOutput(Vector<T> x)
+        => PredictMultiOutputCore(SelectInput(x));
+
+    private (Vector<T> means, Matrix<T> covariance) PredictMultiOutputCore(Vector<T> x)
     {
         // The cross-covariance and the prior variance are the kernel scaled by the fitted signal variance.
         var engine = Engine;
@@ -335,9 +340,9 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         _kernel = kernel;
-        if (!_X.IsEmpty && !_Y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_Y.IsEmpty)
         {
-            FitMultiOutput(_X, _Y);
+            FitMultiOutputCore(_X, _Y);
         }
     }
 

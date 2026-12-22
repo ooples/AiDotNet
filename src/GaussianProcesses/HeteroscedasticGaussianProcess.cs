@@ -205,6 +205,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public Vector<T>? GetNoiseVariances()
     {
+        EnsureFitIsCurrent();
         return _noiseVariances?.Clone();
     }
 
@@ -225,7 +226,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// This continues until convergence or max iterations reached.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         if (X is null) throw new ArgumentNullException(nameof(X));
         if (y is null) throw new ArgumentNullException(nameof(y));
@@ -457,6 +458,9 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     public (Vector<T> Mean, Vector<T> PredictiveVariance, Vector<T> NoiseVariance) PredictWithUncertainty(Matrix<T> XNew)
+        => PredictWithUncertaintyCore(SelectInput(XNew));
+
+    private (Vector<T> Mean, Vector<T> PredictiveVariance, Vector<T> NoiseVariance) PredictWithUncertaintyCore(Matrix<T> XNew)
     {
         if (!_isTrained)
             throw new InvalidOperationException("Model must be trained before prediction.");
@@ -541,12 +545,12 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
     /// is the total uncertainty (predictive + noise variance).
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         // Convert single point to matrix
         var XNew = Tensor<T>.FromVector(x).Reshape(new[] { 1, x.Length }).ToMatrix();
 
-        var (means, predVars, _) = PredictWithUncertainty(XNew);
+        var (means, predVars, _) = PredictWithUncertaintyCore(XNew);
         // Return PREDICTIVE (epistemic) variance only, not total variance.
         // The IGaussianProcess interface variance represents model uncertainty about the
         // function value, not observation noise. Epistemic variance should be low near

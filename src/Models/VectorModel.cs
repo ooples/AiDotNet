@@ -180,6 +180,21 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             _model._cachedFeatureImportance = null;
         }
     }
+    // The columns in use, in the order given, or null for all. The coefficients of the others are zero, and their columns
+    // are never read.
+    private int[]? _activeFeatures;
+
+    /// <summary>The coefficients of the columns in use.</summary>
+    private Vector<T> ActiveCoefficients => _activeFeatures is { } active ? Coefficients.GetElements(active) : Coefficients;
+
+    /// <summary>The columns in use of <paramref name="data"/>, which has all columns or already just those.</summary>
+    private Matrix<T> SelectInput(Matrix<T> data) => InputFeatureSelection.Cut(data, _activeFeatures, FeatureCount);
+
+    /// <summary>One value per feature, zero for a feature left out, from one value per column in use.</summary>
+    private Vector<T> PerFeature(Vector<T> values) => _activeFeatures is { } active
+        ? new Vector<T>(InputFeatureSelection.Spread(values.ToArray(), active, FeatureCount))
+        : values;
+
     /// <summary>
     /// Relative singular-value tolerance used by the rank-revealing SVD fallback.
     /// </summary>
@@ -370,7 +385,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
                 $"Feature index must be between 0 and {FeatureCount - 1}");
         }
 
-        return !NumOps.Equals(Coefficients[featureIndex], NumOps.Zero);
+        return (_activeFeatures is null || Array.IndexOf(_activeFeatures, featureIndex) >= 0)
+            && !NumOps.Equals(Coefficients[featureIndex], NumOps.Zero);
     }
 
     /// <summary>
@@ -406,7 +422,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentNullException(nameof(target));
         if (input.Rows != target.Length)
             throw new ArgumentException($"Input rows ({input.Rows}) must match target length ({target.Length})");
-        if (input.Columns != Coefficients.Length)
+        input = SelectInput(input);
+        if (_activeFeatures is null && input.Columns != Coefficients.Length)
             throw new ArgumentException($"Input columns ({input.Columns}) must match coefficient count ({Coefficients.Length})");
 
         var loss = lossFunction ?? DefaultLossFunction;
@@ -435,21 +452,29 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
                 Engine.TensorMatMul(
                     Engine.TensorTranspose(inputWide),
                     Engine.Reshape(gradientWide, new[] { input.Rows, 1 })),
-                new[] { Coefficients.Length });
+                new[] { input.Columns });
             var interceptWide = new Tensor<double>(new[] { 1 });
             Engine.TensorFill(interceptWide, Engine.TensorSum(gradientWide));
-            return Engine.TensorConcatenate(new[] { weightWide, interceptWide }, 0).Cast<T>().ToVector();
+            return GradientPerFeature(Engine.TensorConcatenate(new[] { weightWide, interceptWide }, 0).Cast<T>().ToVector());
         }
 
         var weightGradient = Engine.Reshape(
             Engine.TensorMatMul(
                 Engine.TensorTranspose(Tensor<T>.FromMatrix(input)),
                 Engine.Reshape(predictionGradient, new[] { input.Rows, 1 })),
-            new[] { Coefficients.Length });
+            new[] { input.Columns });
         var interceptGradient = new Tensor<T>(new[] { 1 });
         Engine.TensorFill(interceptGradient, Engine.TensorSum(predictionGradient));
-        return Engine.TensorConcatenate(new[] { weightGradient, interceptGradient }, 0).ToVector();
+        return GradientPerFeature(Engine.TensorConcatenate(new[] { weightGradient, interceptGradient }, 0).ToVector());
     }
+
+    /// <summary>
+    /// The gradient in the layout of the parameters: a feature left out has gradient zero, so a step leaves it alone.
+    /// </summary>
+    private Vector<T> GradientPerFeature(Vector<T> gradient) => _activeFeatures is { } active
+        ? Vector<T>.Concatenate(
+            PerFeature(gradient.GetSubVector(0, active.Length)), gradient.GetSubVector(active.Length, 1))
+        : gradient;
 
     /// <summary>
     /// Applies pre-computed gradients to update the model parameters (coefficients).
@@ -529,12 +554,13 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentNullException(nameof(input));
         }
 
-        if (input.Length != Coefficients.Length)
+        input = InputFeatureSelection.Cut(input, _activeFeatures, FeatureCount);
+        if (_activeFeatures is null && input.Length != Coefficients.Length)
         {
             throw new ArgumentException($"Input vector length ({input.Length}) must match coefficients length ({Coefficients.Length}).", nameof(input));
         }
 
-        return NumOps.Add(Engine.DotProduct(Coefficients, input), Intercept);
+        return NumOps.Add(Engine.DotProduct(ActiveCoefficients, input), Intercept);
     }
 
     /// <summary>
@@ -588,7 +614,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentException($"Number of rows in X ({X.Rows}) must match the length of y ({y.Length}).");
         }
 
-        if (X.Columns != FeatureCount)
+        X = SelectInput(X);
+        if (_activeFeatures is null && X.Columns != FeatureCount)
         {
             throw new ArgumentException($"Number of columns in X ({X.Columns}) must match the FeatureCount ({FeatureCount}).");
         }
@@ -629,9 +656,9 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             }
 
             // Update the coefficients in place, then intercept = mean(y) - mean(X) · coefficients.
-            newCoefficients.AsSpan().Slice(0, FeatureCount).CopyTo(Coefficients.AsWritableSpan());
-            var means = Engine.Reshape(featureMeans, new[] { FeatureCount });
-            var slopes = Engine.TensorSlice(Tensor<T>.FromVector(newCoefficients), new[] { 0 }, new[] { FeatureCount });
+            PerFeature(newCoefficients).AsSpan().Slice(0, FeatureCount).CopyTo(Coefficients.AsWritableSpan());
+            var means = Engine.Reshape(featureMeans, new[] { X.Columns });
+            var slopes = Engine.TensorSlice(Tensor<T>.FromVector(newCoefficients), new[] { 0 }, new[] { X.Columns });
             Intercept = NumOps.Subtract(targetMean, Engine.TensorSum(Engine.TensorMultiply(means, slopes)));
 
             // Invalidate cached feature importance
@@ -715,7 +742,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentNullException(nameof(input));
         }
 
-        if (input.Columns != FeatureCount)
+        input = SelectInput(input);
+        if (_activeFeatures is null && input.Columns != FeatureCount)
         {
             throw new ArgumentException($"Input matrix has {input.Columns} columns, but the model expects {FeatureCount} features.", nameof(input));
         }
@@ -726,7 +754,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         }
 
         // prediction = X · coefficients + intercept, for every row at once.
-        var weights = Engine.Reshape(Tensor<T>.FromVector(Coefficients), new[] { FeatureCount, 1 });
+        var weights = Engine.Reshape(Tensor<T>.FromVector(ActiveCoefficients), new[] { input.Columns, 1 });
         var predictions = Engine.Reshape(Engine.TensorMatMul(Tensor<T>.FromMatrix(input), weights), new[] { input.Rows });
         return Engine.TensorAddScalar(predictions, Intercept).ToVector();
     }
@@ -1017,7 +1045,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
 
             return new VectorModel<T>(coefficients)
             {
-                Intercept = parameters[FeatureCount]
+                Intercept = parameters[FeatureCount],
+                _activeFeatures = (int[]?)_activeFeatures?.Clone()
             };
         }
 
@@ -1066,36 +1095,33 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             return Array.Empty<int>();
         }
 
-        return Engine.TensorNonzero(Tensor<T>.FromVector(Coefficients)).ToArray();
+        int[] nonZero = Engine.TensorNonzero(Tensor<T>.FromVector(Coefficients)).ToArray();
+        return _activeFeatures is { } active ? nonZero.Where(feature => Array.IndexOf(active, feature) >= 0).ToArray() : nonZero;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Restricts the model to some of its features: training and prediction then ignore the other columns.
+    /// </summary>
+    /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
+    /// <remarks>
+    /// <para>
+    /// <see cref="Coefficients"/> keeps one value per feature. Those of the features left out become 0 and stay 0 through
+    /// later training; the others keep their values until the model is trained again. Methods accept data with all columns,
+    /// or with just the selected ones in this order. The selection is saved and copied with the model.
+    /// </para>
+    /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
-        if (featureIndices == null)
-            throw new ArgumentNullException(nameof(featureIndices));
-
-        var indices = featureIndices.ToList();
-
-        // Validate indices
-        var active = new bool[FeatureCount];
-        foreach (var index in indices)
-        {
-            if (index < 0 || index >= FeatureCount)
-            {
-                throw new ArgumentOutOfRangeException(nameof(featureIndices),
-                    $"Feature index {index} is out of range. Must be between 0 and {FeatureCount - 1}.");
-            }
-
-            active[index] = true;
-        }
+        int[] selection = InputFeatureSelection.Validate(featureIndices, FeatureCount);
+        if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, FeatureCount)) return;
+        _activeFeatures = FeatureCount > 0 && selection.Length == FeatureCount ? null : selection;
 
         // Zero out the coefficients of inactive features, in place (the model owns this vector).
         if (FeatureCount > 0)
         {
-            var coefficients = Tensor<T>.FromVector(Coefficients);
-            var masked = Engine.TensorWhere(active, coefficients, Engine.TensorZerosLike(coefficients));
-            masked.ToVector().AsSpan().CopyTo(Coefficients.AsWritableSpan());
+            var kept = new Vector<T>(InputFeatureSelection.Spread(
+                Coefficients.GetElements(selection).ToArray(), selection, FeatureCount));
+            kept.AsSpan().CopyTo(Coefficients.AsWritableSpan());
         }
 
         // Invalidate cached feature importance

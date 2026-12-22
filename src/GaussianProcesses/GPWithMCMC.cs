@@ -254,6 +254,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </remarks>
     public List<double[]> GetSamples()
     {
+        EnsureFitIsCurrent();
         if (_samples is null)
             throw new InvalidOperationException("Model not trained.");
 
@@ -291,7 +292,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// Slice sampling automatically adapts step sizes, making it robust.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         Guard.NotNull(X);
         _X = X;
@@ -413,7 +414,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// This properly accounts for uncertainty in both the function AND hyperparameters.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (!_isTrained || _X is null || _y is null || _samples is null ||
             _choleskyFactors is null || _alphaVectors is null)
@@ -531,6 +532,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </remarks>
     public Dictionary<string, (double Mean, double Std)> GetPosteriorStatistics()
     {
+        EnsureFitIsCurrent();
         if (_samples is null || _samples.Count == 0)
             throw new InvalidOperationException("Model not trained.");
 

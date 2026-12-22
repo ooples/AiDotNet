@@ -738,7 +738,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // received flat per-sample indices (0..sequenceLength-1) as though they
         // were tabular columns. Keep the actual-input-rank decision consistent
         // for both model masking and data slicing.
-        if (!hasNonFlatInput)
+        // Selecting every feature asks nothing of the model, so a model that cannot select is only refused a real choice.
+        // A model still narrowed by an earlier step is told, so that it uses every feature again.
+        if (!hasNonFlatInput
+            && (!IsIdentitySelection(selectedFeaturesIndices, totalFeatures) || HasNarrowedFeatures(solution, totalFeatures)))
         {
             ApplyFeatureSelection(solution, selectedFeaturesIndices);
         }
@@ -831,6 +834,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
+    }
+
+    private static bool HasNarrowedFeatures(IFullModel<T, TInput, TOutput> model, int totalFeatures)
+    {
+        if (model is not IFeatureAware featureAware) return false;
+        int active = featureAware.GetActiveFeatureIndices().Count();
+        return active > 0 && active < totalFeatures;
     }
 
     private static bool IsIdentitySelection(List<int> selected, int totalFeatures)

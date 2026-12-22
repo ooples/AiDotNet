@@ -269,7 +269,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// which is done using Monte Carlo sampling.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         if (X == null) throw new ArgumentNullException(nameof(X));
         if (y == null) throw new ArgumentNullException(nameof(y));
@@ -407,7 +407,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     }
 
     /// <inheritdoc/>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         if (_X.IsEmpty || _y.IsEmpty)
         {
@@ -520,9 +520,9 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
             layer.UpdateKernel(kernel);
         }
 
-        if (!_X.IsEmpty && !_y.IsEmpty)
+        if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 

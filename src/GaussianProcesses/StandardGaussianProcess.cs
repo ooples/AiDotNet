@@ -112,7 +112,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// but it also means they can become slow with very large datasets.
     /// </para>
     /// </remarks>
-    public override void Fit(Matrix<T> X, Vector<T> y)
+    protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         _X = X;
         _y = y;
@@ -158,7 +158,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     /// compared to many other machine learning methods.
     /// </para>
     /// </remarks>
-    public override (T mean, T variance) Predict(Vector<T> x)
+    protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         var k = CalculateKernelVector(_X, x);
 
@@ -224,9 +224,9 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     {
         _kernel = kernel;
         // Fresh models hold empty training buffers; only refit an existing set of observations.
-        if (_X != null && _y != null && _X.Rows > 0)
+        if (TrainingDataIsCurrent && _X != null && _y != null && _X.Rows > 0)
         {
-            Fit(_X, _y);
+            FitCore(_X, _y);
         }
     }
 

@@ -413,16 +413,6 @@ public sealed class OnnxFullModelAdapter<T>
     // ---- feature importance: not meaningful for an opaque graph ----
 
     /// <inheritdoc/>
-    public IEnumerable<int> GetActiveFeatureIndices() => Enumerable.Empty<int>();
-
-    /// <inheritdoc/>
-    public void SetActiveFeatureIndices(IEnumerable<int> featureIndices) =>
-        throw new NotSupportedException("ONNX graphs do not expose selectable input features.");
-
-    /// <inheritdoc/>
-    public bool IsFeatureUsed(int featureIndex) => true;
-
-    /// <inheritdoc/>
     public Dictionary<string, T> GetFeatureImportance() => new();
 
     // ---- cloning ----
