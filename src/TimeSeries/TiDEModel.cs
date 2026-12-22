@@ -69,10 +69,11 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     // the dense encoder and restores its scale after decoding. This supervised
     // Matrix/Vector adaptation keeps equivalent training-set statistics so raw
     // time indices and large target offsets do not destabilize the MLP.
+    // Not readonly: a readonly tensor is not saved as named state.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private readonly Tensor<T> _inputMeans;
+    private Tensor<T> _inputMeans;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private readonly Tensor<T> _inputStds;
+    private Tensor<T> _inputStds;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private T _targetMean;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
