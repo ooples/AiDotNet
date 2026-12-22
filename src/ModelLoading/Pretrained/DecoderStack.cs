@@ -257,7 +257,7 @@ internal sealed class DecoderStack<T>
 
     // Reads a stored [rows, inputs] matrix whose consecutive rows belong to the given projections, and writes each row as
     // a column of its [inputs, outputs] weight. Rows maps a projection's stored rows to its columns.
-    [ScalarKernel("Scatters decoded checkpoint values into transposed, reordered weights once, at load.")]
+    [AiDotNet.Attributes.ScalarKernel("Scatters decoded checkpoint values into transposed, reordered weights once, at load.")]
     private static void Scatter(TorchTensorSource source, string name, int[] shape, int inputs, params (Tensor<T> Target, int[] Rows)[] parts)
     {
         source.ReadChunks(name, shape, (start, values) =>

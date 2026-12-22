@@ -142,7 +142,7 @@ internal sealed class TextEncoderReference : IDisposable
         if (IsDecoder)
         {
             // A decoder's output at padding is never read, and the fixture holds zeros there.
-            masked = engine.TensorBroadcastMultiply(masked, engine.Reshape(Mask, new[] { Mask.Shape[0], Mask.Shape[1], 1 }));
+            masked = engine.TensorMultiply(masked, engine.Reshape(Mask, new[] { Mask.Shape[0], Mask.Shape[1], 1 }));
         }
         Same(Values(Case, "masked"), masked, "masked output");
         bool pools = Case["pooled"] is not null;
