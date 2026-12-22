@@ -30310,6 +30310,7 @@ abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.FitCore(AiDotNet.Tens
 abstract AiDotNet.GaussianProcesses.GaussianProcessBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
 override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.GetActiveFeatureIndices() -> System.Collections.Generic.IEnumerable<int>!
 override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.IsFeatureUsed(int featureIndex) -> bool
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.FitCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.GaussianProcesses.DeepGaussianProcess<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Vector<T>! x) -> (T mean, T variance)
