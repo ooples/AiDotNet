@@ -183,6 +183,39 @@ public class SDXLAddEmbeddingTests
         UNetNoisePredictor<double>.ValidateAddedTimeEmbedding(new Tensor<double>(shape), 32, batch);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PoolTextEmbedding_ReadsTheEndOfTextToken(bool dual)
+    {
+        AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double> Clip() => new(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        var second = Clip();
+        var model = new SDXLModel<double>(
+            unet: SmallUNet(),
+            vae: new StandardVAE<double>(
+                inputChannels: 3, latentChannels: 4,
+                baseChannels: 32, channelMultipliers: [1, 2],
+                numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3),
+            conditioner1: dual ? Clip() : second,
+            conditioner2: dual ? second : null,
+            useDualEncoder: dual,
+            crossAttentionDim: dual ? 24 : 12,
+            seed: 3);
+
+        var pooled = model.PoolTextEmbedding(model.EncodeTextDual("a cat")).ToArray();
+
+        var ids = second.Tokenize("a cat");
+        var own = second.EncodeText(ids);
+        Assert.Equal(second.GetPooledEmbedding(own.Clone(), ids).ToArray(), pooled);
+        // The last position holds padding, which is what a slice of the dual encoding used to be pooled at.
+        Assert.NotEqual(second.GetPooledEmbedding(own.Clone()).ToArray(), pooled);
+    }
+
     [Fact]
     public void PoolTextEmbedding_ProjectedPooledWidthCanDifferFromSequenceWidth()
     {
