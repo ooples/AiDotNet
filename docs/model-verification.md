@@ -16,9 +16,9 @@ Console.WriteLine(result.GetModelMetadata().VerificationStatus);
 
 ## Where the status comes from
 
-Each model that is being verified has a record in `verification/`. The record says which of the seven points of the
+Each model that is being verified has a record in `verification/`. The record says which points of the
 [definition of done](https://github.com/ooples/AiDotNet/issues/3182) are proven, and by which tests. A model gets a status
-only when all seven are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
+only when all eight are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
 the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
 
 ## Speed
@@ -30,10 +30,11 @@ a file that defines the model changes, the receipt no longer counts and the mode
 
 No receipt exists yet, so every model still reports `NotYetVerified`.
 
-The workflow has no schedule. It never stops another program: it skips a model when the graphics card or the processor is
+The workflow has no schedule and measures only between 01:00 and 05:00 local time. It never stops another program: it skips a model when the graphics card or the processor is
 busy, throws a result away when another program starts during the measurement, and does nothing while `D:/gpu-slots/hold`
 exists. `benchmarks/AiDotNet.PyTorchParity/Install-ClockTasks.ps1` has to be run once as administrator, because the driver
-lets nobody else lock the clock.
+lets nobody else lock the clock. Start the workflow once with `clock_test` to prove that a cancelled job cannot leave the
+clock locked. That run ends as cancelled; the job `clock-released` holds the result.
 
 ## Known problems and exemptions
 
@@ -49,8 +50,9 @@ compares a run with the results of the last merged pull request.
 
 ## What a reviewer still has to check
 
-The checks compare models with fixed weights. They do not show that a new model starts from the same weight distribution as
-the official code.
+Point 8, the starting weights, has no check yet, and the records do not list it. The other checks compare models with equal
+weights, so they do not show that a new model starts training as the official one does. Until the check exists, a reviewer must
+not accept a model as done. A model whose official start is unknown will stay `NotYetVerified`, with the reason in its record.
 
 CI cannot tell whether a test asks the right question, whether the reference is the right version of the official code, or
 whether a change to the test harness weakens it (`tests/AiDotNet.Tests/ModelDone/`).

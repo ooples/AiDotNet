@@ -3,7 +3,7 @@
     Builds the "done" record of every recorded model from one test run, and fails when a committed record differs.
 
 .DESCRIPTION
-    verification/<model>.json says which of the seven points of the definition of done (issue #3182) are proven for a
+    verification/<model>.json says which of the first seven points of the definition of done (issue #3182) are proven for a
     model and by which test. Nobody writes one by hand: this script builds it from what a run left behind, so a record
     that claims more than the run shows differs from the rebuilt one and fails.
 

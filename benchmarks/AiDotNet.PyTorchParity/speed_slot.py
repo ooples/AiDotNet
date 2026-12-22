@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import run_matrix
-from slot_guard import SlotClosed, SlotGuard
+from slot_guard import SlotClosed, SlotGuard, window_end
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[1]
@@ -117,7 +117,11 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args(argv)
     gpu_id = run_matrix.sole_visible_gpu_id()
-    end = datetime.now(timezone.utc) + timedelta(minutes=arguments.minutes)
+    try:
+        end = min(window_end(timedelta(minutes=MODEL_MINUTES)), datetime.now(timezone.utc) + timedelta(minutes=arguments.minutes))
+    except SlotClosed as reason:
+        print(f"Nothing measured: {reason}", flush=True)
+        return 0
     guard = SlotGuard(gpu_id, arguments.hold_file, end - timedelta(minutes=MODEL_MINUTES))
     failed = False
     for model in arguments.models:

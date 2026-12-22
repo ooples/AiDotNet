@@ -3,7 +3,7 @@ process, as soon as anyone else needs the GPU or the processor."""
 import os
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psutil
@@ -17,6 +17,19 @@ POLL_SECONDS = 2.0
 
 class SlotClosed(Exception):
     """The machine is needed elsewhere, or the slot is over. Nothing measured so far may be used."""
+
+
+# The hours the owner of the machine gave to measurements, in its local time.
+WINDOW_HOURS = (1, 5)
+
+
+def window_end(needed=timedelta(0), now=None):
+    """When tonight's window ends. Raise SlotClosed outside it, or when less than NEEDED is left."""
+    now = now or datetime.now().astimezone()
+    end = now.replace(hour=WINDOW_HOURS[1], minute=0, second=0, microsecond=0)
+    if now.hour < WINDOW_HOURS[0] or now + needed >= end:
+        raise SlotClosed(f"measurements run from {WINDOW_HOURS[0]:02}:00 to {WINDOW_HOURS[1]:02}:00 local time and need {needed} here")
+    return end
 
 
 class SlotGuard:

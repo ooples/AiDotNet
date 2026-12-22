@@ -7,16 +7,28 @@ on:
     inputs:
       models:
         description: Full class names from benchmarks/AiDotNet.PyTorchParity/speed_slot.py, separated by spaces
-        required: true
+        required: false
+        default: ''
         type: string
       minutes:
         description: Length of the slot in minutes (at most 240)
         required: true
         default: 240
         type: number
+      clock_test:
+        description: Measure nothing; prove that a cancelled job cannot leave the graphics clock locked (about 90 minutes)
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
+
+env:
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  AIDOTNET_CLOCK_TASKS: AiDotNetGpuClock
+  HOLD_FILE: D:/gpu-slots/hold
+  SM_CLOCK_MHZ: 1800
 
 concurrency:
   group: speed-receipts
@@ -24,17 +36,12 @@ concurrency:
 
 jobs:
   measure:
-    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master'
+    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master' && !inputs.clock_test
     runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
     timeout-minutes: 300
     defaults:
       run:
         shell: pwsh
-    env:
-      CUDA_DEVICE_ORDER: PCI_BUS_ID
-      AIDOTNET_CLOCK_TASKS: AiDotNetGpuClock
-      HOLD_FILE: D:/gpu-slots/hold
-      SM_CLOCK_MHZ: 1800
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,15 +57,7 @@ jobs:
 
       - name: Install benchmark dependencies
         timeout-minutes: 45
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $venv = Join-Path $env:RUNNER_TEMP "speed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          python -m venv $venv
-          $python = Join-Path $venv 'Scripts/python.exe'
-          & $python -m pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu126
-          & $python -m pip install psutil==7.2.2 numpy==2.5.4 triton-windows==3.9.0.post30 transformers
-          "MATRIX_PYTHON=$python" >> $env:GITHUB_ENV
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
 
       - name: Measure while the machine is free
         env:
@@ -84,7 +83,7 @@ jobs:
 
   sign:
     needs: measure
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.clock_test }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -121,3 +120,74 @@ jobs:
         with:
           name: speed-receipts
           path: receipts/
+
+  clock-lock:
+    # Locks the clock and has itself cancelled, so nothing in this job releases it.
+    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master' && inputs.clock_test
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 150
+    permissions:
+      actions: write
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
+
+      - name: Lock the clock and start the watchdog twice
+        run: |
+          & $env:MATRIX_PYTHON benchmarks/AiDotNet.PyTorchParity/clock_test.py lock --clock $env:SM_CLOCK_MHZ --hold-file $env:HOLD_FILE
+          exit $LASTEXITCODE
+
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-RestMethod -Method Post -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/cancel"
+          Start-Sleep -Seconds 600
+          throw 'The run was not cancelled.'
+
+  clock-released:
+    # always(): this job has to run in the cancelled run.
+    if: ${{ always() && inputs.clock_test && needs.clock-lock.result != 'skipped' }}
+    needs: clock-lock
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
+
+      - name: Check that the watchdog released the clock
+        env:
+          LOCK_RESULT: ${{ needs.clock-lock.result }}
+        run: |
+          & $env:MATRIX_PYTHON benchmarks/AiDotNet.PyTorchParity/clock_test.py verify --clock $env:SM_CLOCK_MHZ --hold-file $env:HOLD_FILE --lock-result $env:LOCK_RESULT
+          exit $LASTEXITCODE
+
+      - name: Release the graphics clock
+        if: always()
+        run: schtasks.exe /run /tn "$($env:AIDOTNET_CLOCK_TASKS)Reset"

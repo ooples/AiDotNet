@@ -13,6 +13,7 @@ from unittest import mock
 import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clock_test  # noqa: E402
 import run_matrix as rm  # noqa: E402
 import slot_guard  # noqa: E402
 import speed_slot  # noqa: E402
@@ -158,6 +159,72 @@ class ReceiptTests(unittest.TestCase):
         for model, rows in speed_slot.ROWS.items():
             self.assertLessEqual(set(rows), set(rm.MODELS))
             self.assertTrue(speed_slot.sources(model), model)
+
+
+class WindowTests(unittest.TestCase):
+    def test_only_the_agreed_hours_count_and_enough_time_must_be_left(self):
+        def at(hour, minute=0, needed=30):
+            return slot_guard.window_end(timedelta(minutes=needed), datetime(2027, 1, 1, hour, minute, tzinfo=timezone.utc))
+        self.assertEqual(at(1).hour, 5)
+        for hour, minute in ((0, 59), (4, 30), (5, 0), (13, 0)):
+            self.assertRaises(SlotClosed, at, hour, minute)
+
+
+class ClockTestTests(unittest.TestCase):
+    """The clock test against a machine in memory, so that each way to fail is seen to fail."""
+
+    def setUp(self):
+        self.now = datetime(2027, 1, 1, 1, 30, tzinfo=timezone.utc)
+        self.starts = {"ClockLock": self.now, "ClockWatchdog": self.now + timedelta(minutes=10), "ClockReset": self.now - timedelta(days=1)}
+        self.release = self.now + timedelta(minutes=70)
+        self.guard = SimpleNamespace(require_free=lambda: None, closed=lambda: None)
+        self.started = []
+
+        def wait(moment, guard):
+            if reason := guard.closed():
+                raise SlotClosed(reason)
+            self.now = max(self.now, moment)
+        clock = mock.Mock(wraps=datetime)
+        clock.now.side_effect = lambda tz=None: self.now
+        for name, value in dict(wait_until=wait, last_start=self.starts.get, start_task=self.started.append, datetime=clock,
+                                clock_under_load=lambda guard: 1800 if self.now < self.release else 2025).items():
+            patch = mock.patch.object(clock_test, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def verify(self, result="cancelled"):
+        return clock_test.verify(self.guard, "Clock", 1800, result)
+
+    def test_a_watchdog_that_restarts_and_releases_passes(self):
+        self.assertIsNone(self.verify())
+
+    def test_every_other_outcome_fails(self):
+        start = self.now
+        self.assertIn("not cancelled", self.verify("success"))
+        self.release = start + timedelta(minutes=60)
+        self.assertIn("did not restart", self.verify())
+        self.now, self.release = start, start + timedelta(days=1)
+        self.assertIn("did not release", self.verify())
+        self.now = start + timedelta(minutes=71)
+        self.assertIn("too late", self.verify())
+        self.now, self.starts["ClockReset"] = start, start + timedelta(minutes=20)
+        self.assertIn("reset task ran", self.verify())
+        self.starts["ClockReset"], self.starts["ClockWatchdog"] = start - timedelta(days=1), start
+        self.assertIn("second time", self.verify())
+
+    def run_main(self, stage, **patches):
+        with mock.patch.dict(os.environ, {"AIDOTNET_CLOCK_TASKS": "Clock"}), mock.patch.object(rm, "GPU_ID", None), \
+                mock.patch.object(rm, "sole_visible_gpu_id", return_value="GPU-1"), mock.patch.object(clock_test, "SlotGuard", return_value=self.guard), \
+                mock.patch.multiple(clock_test, window_end=lambda needed: self.now, **patches), mock.patch("builtins.print"):
+            return clock_test.main([stage, "--clock", "1800", "--hold-file", "hold", "--lock-result", "cancelled"])
+
+    def test_only_a_passed_lock_stage_leaves_the_clock_locked(self):
+        self.assertEqual((self.run_main("lock", lock=lambda *a: None), self.started), (0, []))
+        self.assertEqual((self.run_main("lock", lock=lambda *a: "refused"), self.started), (1, ["ClockReset"]))
+
+    def test_the_clock_is_released_at_once_when_anyone_needs_the_card(self):
+        self.guard.closed = lambda: "1 other program(s) use the GPU"
+        self.assertEqual((self.run_main("verify"), self.started), (1, ["ClockReset"]))
 
 
 if __name__ == "__main__":
