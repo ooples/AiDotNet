@@ -137,7 +137,6 @@ public class FoldPreparationTests
 
         var result = await builder.BuildAsync(x, y);
 
-        Assert.Null(result.CrossValidationError);
         Assert.Equal(x.ToArray(), validator.X.ToArray());
         CheckFolds(validator);
 
@@ -191,7 +190,6 @@ public class FoldPreparationTests
 
         var result = await Builder().ConfigureCrossValidation(nested).BuildAsync(x, y);
 
-        Assert.Null(result.CrossValidationError);
         CheckFolds(outer);
         var folds = result.CrossValidationResult?.FoldResults ?? throw new InvalidOperationException("No folds.");
         for (int fold = 0; fold < 4; fold++)
@@ -203,18 +201,17 @@ public class FoldPreparationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task AValidatorThatCannotFitPerFold_IsReported()
+    public async Task AValidatorThatCannotFitPerFold_StopsTheBuild()
     {
         var (x, y) = Data();
-        var ignoring = await Builder().ConfigureCrossValidation(new RecordingValidator(usesTheBase: false)).BuildAsync(x, y);
-        Assert.IsType<NotSupportedException>(ignoring.CrossValidationError);
-        Assert.Null(ignoring.CrossValidationResult);
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => Builder()
+            .ConfigureCrossValidation(new RecordingValidator(usesTheBase: false)).BuildAsync(x, y));
+        Assert.Contains(nameof(RecordingValidator), refused.Message);
 
         // Without anything to fit, it is used as it is.
         var plain = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new RidgeRegression<double>())
             .ConfigureCrossValidation(new RecordingValidator(usesTheBase: false)).BuildAsync(x, y);
-        Assert.Null(plain.CrossValidationError);
         Assert.NotNull(plain.CrossValidationResult);
     }
 
@@ -246,7 +243,6 @@ public class FoldPreparationTests
                 new CrossValidationOptions { NumberOfFolds = 4 }))
             .BuildAsync();
 
-        Assert.Null(result.CrossValidationError);
         var folds = result.CrossValidationResult?.FoldResults ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(4, folds.Count);
         foreach (var fold in folds)

@@ -2701,16 +2701,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// than replacing it.
     /// </para>
     /// <para>
-    /// A cross-validator failing must not destroy a completed training run, so the failure is
-    /// surfaced and the result is left null — matching the documented "not performed" meaning.
+    /// A cross-validator that fails stops the build: its scores were asked for, and a missing result reads as "not
+    /// performed".
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Why a configured cross-validator failed, if it did. Kept so the failure is inspectable
-    /// rather than inferred from a null result.
-    /// </summary>
-    internal Exception? _crossValidationFailure;
-
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
         TInput x, TOutput y,
@@ -2722,25 +2716,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
-        {
-            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
-                _crossValidator, _model, x, y, optimizer, rowData, FoldPreparation());
-        }
-        catch (Exception ex)
-        {
-            // Surfaced, not swallowed silently: a caller who configured cross-validation and gets a
-            // null result would otherwise read it as "not performed" (per its own docs) with no clue
-            // that it ran and failed. The trained model is deliberately left intact.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Configured cross-validator '{_crossValidator.GetType().Name}' failed: {ex}. " +
-                "The trained model is unaffected; CrossValidationResult is left unset.");
-            _crossValidationFailure = ex;
-
-            // Surface the failure on the result so facade users can distinguish "ran and failed" from
-            // "never performed" (a null CrossValidationResult reads the same for both otherwise).
-            result.CrossValidationError = ex;
-        }
+        result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+            _crossValidator, _model, x, y, optimizer, rowData, FoldPreparation());
     }
 
     /// <summary>
