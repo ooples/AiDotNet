@@ -654,6 +654,11 @@ public partial class DeepQNetwork<T> : VectorModelLayoutBase<T>
         return true;
     }
 
+    /// <inheritdoc />
+    // Until the replay buffer holds a batch, the rule above is the standard step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => _replayBuffer.Count >= _batchSize;
+
     /// <summary>
     /// Samples a batch of experiences from the replay buffer.
     /// </summary>

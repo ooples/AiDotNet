@@ -526,6 +526,10 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         base.OnTrainingStepEnded(succeeded);
     }
 
+    /// <inheritdoc />
+    // The noise draw of the denoising objective.
+    private protected override bool StepHooksChangeTraining => true;
+
     /// <summary>
     /// Tape-aware training forward: builds x_t from the stored (target, noise, timestep) and runs
     /// the denoising network as an x0-predictor over the same [x_t | cond | guidance | t] pack

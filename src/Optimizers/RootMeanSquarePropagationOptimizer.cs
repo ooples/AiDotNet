@@ -155,6 +155,8 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         || (!_options.UseAdaptiveMomentum
             && Math.Abs(_options.InitialMomentum) == 0.0);
 
+    private protected override bool AppliesMomentumInLoop => !SupportsModelOwnStep;
+
     /// <summary>
     /// Performs the RMSProp optimization to find the best solution for the given input data.
     /// </summary>

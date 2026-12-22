@@ -425,6 +425,10 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
     }
 
     /// <inheritdoc />
+    // The adversarial step on a prepared utterance; a network built from given layers takes the standard step.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => HasPaperLayers || RequiredSupervision != TtsSupervision.None;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

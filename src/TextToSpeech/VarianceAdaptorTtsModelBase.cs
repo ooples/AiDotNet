@@ -72,6 +72,10 @@ public abstract class VarianceAdaptorTtsModelBase<T> : TtsModelBase<T>
         ThrowIfTokenMelTrainingUnsupported();
     }
 
+    /// <inheritdoc />
+    // These models train on durations, pitch and energy, which a token/mel pair does not carry.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => true;
+
     private bool _adaptorModelDisposed;
 
     /// <inheritdoc />

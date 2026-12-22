@@ -4398,6 +4398,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return nnResult;
     }
 
+    /// <summary>
+    /// Stops before training when a search optimizer would score a network that has a training objective of its own on its
+    /// plain predictions. Gradient-based optimizers check each step themselves. A fitness calculator the caller configured
+    /// is a chosen objective: it is used, and reported.
+    /// </summary>
+    private void RequireOptimizerTrainsObjective(
+        IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model, TInput xTrain, TOutput yTrain)
+    {
+        while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
+        if (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
+            || model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || xTrain is not Tensor<T> || yTrain is not Tensor<T>
+            || InputHelper<T, TInput>.GetBatch(xTrain, new[] { 0 }) is not Tensor<T> input
+            || InputHelper<T, TOutput>.GetBatch(yTrain, new[] { 0 }) is not Tensor<T> target
+            || network.DescribeIgnoredObjective(input, target,
+                $"{optimizer.GetType().Name} compares predictions and takes no training step") is not { } refusal)
+        {
+            return;
+        }
+
+        if (_trainingCore.FitnessCalculator is not { } chosen) throw new NotSupportedException(refusal);
+        System.Diagnostics.Trace.TraceWarning(
+            $"{network.GetType().Name} has a training objective of its own. {optimizer.GetType().Name} selects it by "
+            + $"{chosen.GetType().Name} instead, the configured fitness calculator.");
+    }
+
     private bool ShouldUseDirectSupervisedNeuralTraining(IFullModel<T, TInput, TOutput> model)
     {
         // Route a Transformer<T> to the DIRECT in-memory neural-training path
@@ -5903,6 +5929,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Train with current hyperparameters
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
                     OptimizationResult<T, TInput, TOutput> trialResult;
                     // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
@@ -6564,6 +6591,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // default training behaviour and timing are byte-for-byte unchanged.
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
                     epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
                     try
                     {
@@ -6578,6 +6606,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else
                 {
+                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
                     // Optimize the final model on the full training set
                     // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
                     using var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create();

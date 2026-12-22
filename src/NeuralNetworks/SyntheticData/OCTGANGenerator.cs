@@ -857,7 +857,7 @@ public partial class OCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                     var diff = Engine.TensorSubtract(flatOut, target);
                     return Engine.ReduceMean(Engine.TensorSquare(diff), new[] { 0 }, keepDims: false);
                 },
-                _generatorOptimizer);
+                ResolveCustomStepOptimizer(_generatorOptimizer));
         }
         finally
         {

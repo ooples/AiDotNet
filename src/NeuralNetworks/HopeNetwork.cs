@@ -529,6 +529,10 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         base.OnTrainingStepEnded(succeeded);
     }
 
+    /// <inheritdoc />
+    // Memory is consolidated every 100 steps.
+    private protected override bool StepHooksChangeTraining => true;
+
     /// <summary>
     /// Gets metadata about the model (required by NeuralNetworkBase).
     /// </summary>

@@ -184,10 +184,13 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
                 // Process batch and calculate gradient using the batch data directly
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-
-                // Update solution
-                var newSolution = UpdateSolution(currentSolution, gradient);
+                // The network's own objective, if it has one, changes the solution in place.
+                var newSolution = currentSolution;
+                if (!TryModelOwnStep(currentSolution, xBatch, yBatch))
+                {
+                    var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
+                    newSolution = UpdateSolution(currentSolution, gradient);
+                }
 
                 // Evaluate the solution
                 var currentStepData = EvaluateSolution(newSolution, inputData);
@@ -327,6 +330,8 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
         return $"{baseKey}_MiniBatchGD_{_options.BatchSize}_{_options.MaxEpochs}";
     }
+
+    private protected override bool CanStepOwnObjective => true;
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)

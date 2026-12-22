@@ -1569,6 +1569,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         List<(Tensor<T> Input, Tensor<T> Target)> microBatchBuffer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? gboTrain)
     {
+        // The accumulated step minimizes the plain prediction error of its micro-batches.
+        if (microBatchBuffer.Count > 0
+            && neuralNet.DescribeIgnoredObjective(microBatchBuffer[0].Input, microBatchBuffer[0].Target,
+                "gradient accumulation, or a distributed step without the compiled data-parallel update") is { } refusal)
+        {
+            throw new NotSupportedException(refusal);
+        }
+
         neuralNet.TrainWithTapeAccumulated(microBatchBuffer, optimizer: gboTrain);
         microBatchBuffer.Clear();
     }

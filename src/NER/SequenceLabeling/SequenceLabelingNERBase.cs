@@ -525,6 +525,10 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         ThrowIfCannotTrain();
         RunCrfAwareTrainStep(input, expectedOutput, useCrf, TrainingOptimizer ?? GetOrCreateBaseOptimizer());
     }
+
+    /// <inheritdoc />
+    // The CRF-aware step on tokens and labels aligned to the network.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => CrfTraining is not null;
     protected double RunCrfAwareTrainStep(
         Tensor<T> input,
         Tensor<T> expected,

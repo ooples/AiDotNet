@@ -227,6 +227,11 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesPaperLoss;
+
     /// <summary>SED's loss of one batch: the BCE of the prediction and of each auxiliary map, each resized to the
     /// target, summed.</summary>
     internal Tensor<T> PaperLoss(Tensor<T> input, Tensor<T> expected)

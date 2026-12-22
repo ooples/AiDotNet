@@ -230,6 +230,11 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesSetPredictionLoss;
+
     /// <summary>
     /// kMaX-DeepLab's training loss of one batch, recomputed from the input: for every decoder stage's prediction and
     /// the final one, <c>w_PQ * L_PQ + w_ID * L_maskID + w_insdis * L_insdis</c> (each matched on its own), plus

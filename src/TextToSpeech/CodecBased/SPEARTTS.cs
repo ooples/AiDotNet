@@ -412,6 +412,11 @@ public partial class SPEARTTS<T> : TtsModelBase<T>, ICodecTts<T>
         return false;
     }
 
+    /// <inheritdoc />
+    // Train refuses token/mel pairs when the model needs more supervision than they carry.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => RequiredSupervision != TtsSupervision.None;
+
     /// <summary>
     /// Copies the pretrained S1 into the backtranslation model (§4.2: "the same pretrained checkpoint P is finetuned
     /// for different purposes"). Call it after <see cref="SPEARTTSTrainingStage.Pretraining"/> and before training

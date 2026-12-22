@@ -824,7 +824,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 return LossFunction is LossFunctions.LossFunctionBase<T> tapeLoss
                     ? tapeLoss.ComputeTapeLoss(flatOut, target)
                     : ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(flatOut, target)));
-            }, _dataGenOptimizer);        }
+            }, ResolveCustomStepOptimizer(_dataGenOptimizer));        }
         finally
         {
             SetTrainingMode(false);

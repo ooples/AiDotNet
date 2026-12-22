@@ -300,6 +300,11 @@ public partial class MeloTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         return false;
     }
 
+    /// <inheritdoc />
+    // Train refuses token/mel pairs when the model needs more supervision than they carry.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => RequiredSupervision != TtsSupervision.None;
+
     private sealed record TrainingUtterance(Utterance Input, Tensor<T> Audio, Tensor<T> Spectrogram, Tensor<T> Mel, int Frames, int Speaker);
 
     private TrainingUtterance PrepareTraining(TtsTrainingSample<T> sample)

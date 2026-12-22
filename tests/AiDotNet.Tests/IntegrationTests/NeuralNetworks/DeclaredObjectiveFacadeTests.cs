@@ -6,8 +6,12 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Finance.Graph;
 using AiDotNet.Finance.Portfolio;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.NER.Options;
+using AiDotNet.NER.SequenceLabeling;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
@@ -67,12 +71,12 @@ public class DeclaredObjectiveFacadeTests
         }), new[] { 16, 1 }, new[] { 4 }),
         "TSDiff" => (new TSDiff<double>(Series(16, 4), new TSDiffOptions<double>
         {
-            SequenceLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1, NumAttentionHeads = 2,
+            SequenceLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumResidualBlocks = 1,
             NumDiffusionSteps = 10, NumSamples = 2, TrainingBatchSize = 4, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
         "TimeDiff" => (new TimeDiff<double>(Series(16, 4), new TimeDiffOptions<double>
         {
-            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, DiffusionSteps = 10,
+            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, DiffusionSteps = 10,
             TrainingBatchSize = 4, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
         "DeepAR" => (new DeepAR<double>(Series(1, 1), new DeepAROptions<double>
@@ -234,10 +238,517 @@ public class DeclaredObjectiveFacadeTests
             var start = built.GetParameters();
             direct.SetParameters(start);
 
-            Assert.True(built.TryTrainStepWithOptimizer(window, holding, Optimizer(built), out string? reason), reason);
+            built.TrainStepWithOptimizer(window, holding, Optimizer(built));
             direct.SetBaseTrainOptimizer(Optimizer(direct));
             direct.Train(window, holding);
             AssertSameTraining(start, direct, built);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previousEngine;
+        }
+    }
+
+    /// <summary>
+    /// Every class that overrides <c>Train</c> either only adds bookkeeping around the shared step, and is listed here, or
+    /// declares that its step is its own, so a setting that cannot take that step is refused instead of training something else.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task Every_overridden_Train_says_whether_its_step_is_its_own()
+    {
+        await Task.Yield();
+        // Checks, training mode and a loss history around the declared objective or the standard step.
+        var sharedStep = new[] { "FinancialModelBase" };
+        var own = NetworkTypes().Select(type => (Train: Declaring(type, "Train"), Own: Declaring(type, "TrainTakesOwnStep")))
+            .Where(pair => !IsBase(pair.Train)).Distinct().ToList();
+        Assert.True(own.Count >= 12, $"found only {own.Count} families that override Train");
+
+        var silent = own.Where(pair => pair.Own != pair.Train && !pair.Own.IsSubclassOf(pair.Train))
+            .Select(pair => pair.Train.Name.Split('`')[0]).Distinct().OrderBy(name => name, StringComparer.Ordinal);
+        Assert.Equal(sharedStep, silent);
+    }
+
+    private static System.Collections.Generic.IEnumerable<Type> NetworkTypes()
+        => typeof(NeuralNetworkBase<>).Assembly.GetTypes()
+            .Where(type => type.IsClass && !type.IsAbstract && type.IsGenericTypeDefinition && type.GetGenericArguments().Length == 1)
+            .Where(DerivesFromNetwork)
+            .Select(type => type.MakeGenericType(typeof(double)));
+
+    private static Type Declaring(Type type, string method)
+        // A private protected base method does not show on types derived in several steps, so the chain is walked.
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            var declared = current.GetMethod(method,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(Tensor<double>), typeof(Tensor<double>) }, null);
+            if (declared is not null) return current;
+        }
+
+        throw new InvalidOperationException($"{type} has no {method}(Tensor, Tensor).");
+    }
+
+    private static bool IsBase(Type type)
+        => type == typeof(NeuralNetworkBase<double>) || type == typeof(NeuralNetwork<double>);
+
+    // A learning rule, a family's own Train, a target Train rescales, and hooks that draw noise or feed the target back: the
+    // builder takes each model's own step, whatever Train does around the gradient.
+    [Theory(Timeout = 300000)]
+    [InlineData("RestrictedBoltzmannMachine")]
+    [InlineData("HopfieldNetwork")]
+    [InlineData("BiLSTMCRF")]
+    [InlineData("FastDVDNet")]
+    [InlineData("MGTSD")]
+    [InlineData("DCRNN")]
+    public async Task Builder_takes_the_models_own_step_in_memory(string name)
+    {
+        await Task.Yield();
+        await OnCpu(async () =>
+        {
+            const int rows = 3;
+            var (built, inputShape, targetShape) = CreateWithOwnStep(name);
+            var (direct, _, _) = CreateWithOwnStep(name);
+            var x = Example(name, 1, inputShape, input: true);
+            var y = Example(name, 1, targetShape, input: false);
+            built.Predict(x);
+            direct.Predict(x);
+            var start = built.GetParameters();
+            direct.SetParameters(start);
+
+            var optimizer = Optimizer(built);
+            await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(built)
+                .ConfigureOptimizer(optimizer)
+                .ConfigureDataLoader(DataLoaders.FromTensors(
+                    Example(name, rows, inputShape, input: true), Example(name, rows, targetShape, input: false)))
+                .BuildAsync();
+            Assert.True(optimizer.ModelOwnStepCount > 0, $"the model's own step was not taken: {optimizer.LastModelStepDeclineReason}");
+
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
+            AssertSameTraining(start, direct, built);
+        });
+    }
+
+    private static (NeuralNetworkBase<double> Model, int[] Input, int[] Target) CreateWithOwnStep(string name)
+    {
+        NeuralNetworkArchitecture<double> Seeded(NeuralNetworkArchitecture<double> architecture)
+        {
+            architecture.RandomSeed = 7;
+            return architecture;
+        }
+
+        switch (name)
+        {
+            case "RestrictedBoltzmannMachine":
+                return (new RestrictedBoltzmannMachine<double>(Seeded(Series(6, 4)), 6, 4, (IActivationFunction<double>?)null), new[] { 6 }, new[] { 6 });
+            case "HopfieldNetwork":
+                return (new HopfieldNetwork<double>(Seeded(Series(6, 6)), 6), new[] { 6 }, new[] { 6 });
+            case "BiLSTMCRF":
+                return (new BiLSTMCRF<double>(Seeded(Series(8, 4)), new BiLSTMCRFOptions
+                {
+                    EmbeddingDimension = 8, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 4, MaxSequenceLength = 6,
+                    LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" }, DropoutRate = 0.0,
+                }), new[] { 6, 8 }, new[] { 6 });
+            case "MGTSD":
+                return (new MGTSD<double>(Seeded(Series(168, 24))), new[] { 168, 1 }, new[] { 24 });
+            case "DCRNN":
+                return (new DCRNN<double>(Seeded(Series(4, 6)), new DCRNNOptions<double>
+                {
+                    SequenceLength = 2, ForecastHorizon = 3, NumNodes = 2, NumFeatures = 1, HiddenDimension = 4,
+                }), new[] { 2, 2, 1 }, new[] { 2, 3 });
+            default:
+                return (new FastDVDNet<double>(Seeded(Clip(5, 16))), new[] { 5, 3, 16, 16 }, new[] { 3, 16, 16 });
+        }
+    }
+
+    private static Tensor<double> Example(string name, int rows, int[] shape, bool input)
+    {
+        var data = Repeated(rows, shape, input ? 0.0 : 0.4);
+        if (name == "BiLSTMCRF" && !input)
+            for (int i = 0; i < data.Length; i++) data[i] = i % shape[0] % 4;
+        return data;
+    }
+
+    // Line searches and population searches evaluate a model many times per update, so they take no training step.
+    [Theory(Timeout = 120000)]
+    [InlineData("LBFGS", "LBFGSOptimizer")]
+    [InlineData("Genetic", "GeneticAlgorithmOptimizer")]
+    public async Task Builder_refuses_a_setting_that_ignores_the_declared_objective(string setting, string named)
+    {
+        await Task.Yield();
+        await OnCpu(async () =>
+        {
+            var (model, input, target) = Create("CCDM");
+            var error = await RefusedAsync(model, CreateOptimizer(model, setting), input, target);
+            Assert.Contains("CCDM", error.Message, StringComparison.Ordinal);
+            Assert.Contains(named, error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// A network whose declared objective is exactly the standard prediction error, so every optimizer must leave it where
+    /// the same optimizer leaves a plain network, with every setting: the two only take different paths.
+    /// </summary>
+    private sealed class DeclaredRegression : NeuralNetwork<double>
+    {
+        public DeclaredRegression(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        public int TrainCalls { get; private set; }
+        public int Nested { get; private set; }
+        public System.Collections.Generic.List<bool> TrainingDuringStep { get; } = new();
+        private int _depth;
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            TrainCalls++;
+            Nested = Math.Max(Nested, ++_depth);
+            try
+            {
+                base.Train(input, expectedOutput);
+            }
+            finally
+            {
+                _depth--;
+            }
+        }
+
+        protected override System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<double>>? DefineTrainingObjectives(
+            Tensor<double> input, Tensor<double> target)
+        {
+            TrainingDuringStep.Add(IsTrainingMode);
+            var loss = new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>();
+            return new[]
+            {
+                new AiDotNet.Training.TrainingObjective<double>(
+                    new[] { input, target }, data => loss.ComputeTapeLoss(ForwardForTraining(data[0]), data[1])),
+            };
+        }
+    }
+
+    private static (NeuralNetwork<double> Model, Vector<double> Start) Regression(bool declared, Vector<double>? start)
+    {
+        var architecture = Series(4, 2);
+        architecture.RandomSeed = 7;
+        var model = declared ? new DeclaredRegression(architecture) : new NeuralNetwork<double>(architecture);
+        model.Predict(Repeated(1, new[] { 4 }, 0.0));
+        if (start is not null) model.SetParameters(start);
+        return (model, model.GetParameters());
+    }
+
+    private static Tensor<double> Varied(int rows, int width, double phase)
+    {
+        var data = new Tensor<double>(new[] { rows, width });
+        for (int i = 0; i < data.Length; i++) data[i] = Math.Sin(1.3 * i + phase);
+        return data;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("Adam")]
+    [InlineData("L1")]
+    [InlineData("ByValue")]
+    [InlineData("ASGD")]
+    [InlineData("SGD")]
+    [InlineData("GradientDescent")]
+    [InlineData("MiniBatch")]
+    [InlineData("RMSProp")]
+    [InlineData("Nesterov")]
+    public async Task A_declared_standard_loss_trains_like_the_standard_loss(string setting)
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            Vector<double> Trained(bool declared, Vector<double>? start, out Vector<double> from)
+            {
+                (var model, from) = Regression(declared, start);
+                var x = Varied(8, 4, 0.0);
+                var y = Varied(8, 2, 0.4);
+                var result = CreateOptimizer(model, setting).Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+                {
+                    XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+                });
+                if (model is DeclaredRegression own) Assert.True(own.TrainCalls > 0, "the declared objective was not trained");
+                var best = result.BestSolution as NeuralNetworkBase<double>;
+                return (best ?? model).GetParameters();
+            }
+
+            var expected = Trained(false, null, out var start);
+            var actual = Trained(true, start, out _);
+            Assert.NotEqual(start.ToArray(), expected.ToArray());
+            double difference = Enumerable.Range(0, expected.Length).Max(i => Math.Abs(expected[i] - actual[i]));
+            Assert.True(difference <= 1e-9, $"{setting}: a weight differs by {difference:E2}");
+            return Task.CompletedTask;
+        });
+    }
+
+    // One call of Train and one optimizer step per batch, moments that carry over, and Train's own mode before and after.
+    [Fact(Timeout = 120000)]
+    public async Task An_optimizer_calls_Train_once_per_batch_and_keeps_its_state()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (built, start) = Regression(declared: true, null);
+            var (direct, _) = Regression(declared: true, start);
+            var x = Varied(2, 4, 0.0);
+            var y = Varied(2, 2, 0.4);
+            var outer = Optimizer(built);
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            for (int step = 1; step <= 4; step++)
+            {
+                built.TrainStepWithOptimizer(x, y, outer);
+                direct.Train(x, y);
+                // A step that ran twice, or moments that started over, would part the two from the second step on.
+                AssertSameTraining(start, direct, built);
+                var counted = Assert.IsType<DeclaredRegression>(built);
+                Assert.Equal(step, counted.TrainCalls);
+                Assert.Equal(1, counted.Nested);
+                Assert.Equal(direct.IsTrainingMode, built.IsTrainingMode);
+            }
+
+            Assert.All(Assert.IsType<DeclaredRegression>(built).TrainingDuringStep, Assert.True);
+            // The outer optimizer drives only its own steps: the network's own takes over again afterwards.
+            var trained = built.GetParameters();
+            built.SetBaseTrainOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(built,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-300 }));
+            built.Train(x, y);
+            Assert.Equal(trained.ToArray(), built.GetParameters().ToArray());
+            return Task.CompletedTask;
+        });
+    }
+
+    // A rule without gradients has no use for the configured optimizer, and says so.
+    [Fact(Timeout = 120000)]
+    public async Task A_rule_that_ignores_the_optimizer_is_reported()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var (model, input, target) = CreateWithOwnStep("HopfieldNetwork");
+            using var trace = new System.IO.StringWriter();
+            using var listener = new System.Diagnostics.TextWriterTraceListener(trace);
+            System.Diagnostics.Trace.Listeners.Add(listener);
+            try
+            {
+                for (int step = 0; step < 2; step++)
+                    model.TrainStepWithOptimizer(Repeated(1, input, 0.0), Repeated(1, target, 0.4), Optimizer(model));
+                listener.Flush();
+            }
+            finally
+            {
+                System.Diagnostics.Trace.Listeners.Remove(listener);
+            }
+
+            string text = trace.ToString();
+            int first = text.IndexOf("HopfieldNetwork`1 trains with a rule of its own", StringComparison.Ordinal);
+            Assert.True(first >= 0, $"no report in: {text}");
+            Assert.Equal(first, text.LastIndexOf("HopfieldNetwork`1 trains with a rule of its own", StringComparison.Ordinal));
+            return Task.CompletedTask;
+        });
+    }
+
+    // The same settings train a model whose loss is the plain prediction error.
+    [Theory(Timeout = 120000)]
+    [InlineData("ASGD")]
+    [InlineData("L1")]
+    [InlineData("ByValue")]
+    public async Task Builder_still_trains_a_model_without_its_own_objective(string setting)
+    {
+        await Task.Yield();
+        await OnCpu(async () =>
+        {
+            var model = new NeuralNetwork<double>(Series(4, 2));
+            model.Predict(Repeated(1, new[] { 4 }, 0.0));
+            var start = model.GetParameters();
+            await TrainAsync(model, CreateOptimizer(model, setting), new[] { 4 }, new[] { 2 });
+            Assert.NotEqual(start.ToArray(), model.GetParameters().ToArray());
+        });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Builder_trains_on_an_explicitly_chosen_loss_and_reports_it()
+    {
+        await Task.Yield();
+        await OnCpu(async () =>
+        {
+            var (model, input, target) = Create("CCDM");
+            model.Predict(Repeated(1, input, 0.0));
+            var start = model.GetParameters();
+            using var trace = new System.IO.StringWriter();
+            using var listener = new System.Diagnostics.TextWriterTraceListener(trace);
+            System.Diagnostics.Trace.Listeners.Add(listener);
+            try
+            {
+                await TrainAsync(model, CreateOptimizer(model, "Loss"), input, target);
+                listener.Flush();
+            }
+            finally
+            {
+                System.Diagnostics.Trace.Listeners.Remove(listener);
+            }
+
+            Assert.NotEqual(start.ToArray(), model.GetParameters().ToArray());
+            Assert.Contains("CCDM`1 has a training objective of its own. It is trained on MeanAbsoluteErrorLoss`1 instead",
+                trace.ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    // The accumulated streaming step minimizes the plain prediction error; without accumulation the loop calls Train.
+    [Fact(Timeout = 120000)]
+    public async Task Streaming_with_gradient_accumulation_refuses_a_declared_objective()
+    {
+        await Task.Yield();
+        await OnCpu(async () =>
+        {
+            async Task Stream(int accumulation)
+            {
+                var (model, input, target) = Create("CCDM");
+                var x = Repeated(1, input, 0.0);
+                var y = Repeated(1, target, 0.4);
+                await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(model)
+                    .ConfigureOptimizer(Optimizer(model))
+                    .ConfigureDataLoader(
+                        new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
+                            sampleCount: 4, sampleReader: (_, _) => Task.FromResult((x.Reshape(input), y.Reshape(target))),
+                            batchSize: 1, prefetchCount: 1, numWorkers: 1),
+                        new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                        {
+                            Seed = 3, MaxSteps = 2, GradientAccumulationSteps = accumulation,
+                        })
+                    .BuildAsync();
+            }
+
+            var error = await Assert.ThrowsAsync<NotSupportedException>(() => Stream(2));
+            Assert.Contains("gradient accumulation", error.Message, StringComparison.Ordinal);
+            await Stream(1);
+        });
+    }
+
+    // An autoencoder configured with epochs takes that many steps per batch; the optimizer's step takes as many.
+    [Fact(Timeout = 120000)]
+    public async Task An_optimizers_step_takes_the_autoencoders_configured_epochs()
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            Autoencoder<double> Create() => new(Series(8, 8), options: new AiDotNet.NeuralNetworks.Options.AutoencoderOptions { Epochs = 3 });
+            var built = Create();
+            var direct = Create();
+            var x = Repeated(1, new[] { 8 }, 0.0);
+            built.Predict(x);
+            direct.Predict(x);
+            var start = built.GetParameters();
+            direct.SetParameters(start);
+
+            built.TrainStepWithOptimizer(x, x, Optimizer(built));
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            direct.Train(x, x);
+            AssertSameTraining(start, direct, built);
+            return Task.CompletedTask;
+        });
+    }
+
+    // With weights that practically stand still, the loss of a repeated batch changes only through the dropped units.
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_recurrent_network_drops_other_units_at_every_training_step(bool gru)
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputHeight: 6, inputWidth: 4, outputSize: 2,
+                layers: new System.Collections.Generic.List<ILayer<double>>
+                {
+                    new AiDotNet.NeuralNetworks.Layers.GRULayer<double>(16, returnSequences: false,
+                        new AiDotNet.ActivationFunctions.TanhActivation<double>() as IActivationFunction<double>,
+                        new AiDotNet.ActivationFunctions.SigmoidActivation<double>()),
+                    new AiDotNet.NeuralNetworks.Layers.DropoutLayer<double>(0.5),
+                    new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(2,
+                        new AiDotNet.ActivationFunctions.IdentityActivation<double>() as IActivationFunction<double>),
+                }) { RandomSeed = 7 };
+            NeuralNetworkBase<double> model = gru
+                ? new GRUNeuralNetwork<double>(architecture) : new RecurrentNeuralNetwork<double>(architecture);
+            var x = Repeated(1, new[] { 6, 4 }, 0.0);
+            var y = Repeated(1, new[] { 2 }, 0.4);
+            model.Predict(x);
+            model.SetBaseTrainOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-14, Seed = 5 }));
+            var losses = Enumerable.Range(0, 6).Select(_ =>
+            {
+                model.Train(x, y);
+                return Math.Round(model.GetLastLoss(), 9);
+            }).ToList();
+            Assert.True(losses.Distinct().Count() > 3, $"the same units were dropped: {string.Join(", ", losses)}");
+            return Task.CompletedTask;
+        });
+    }
+
+    private static async Task<NotSupportedException> RefusedAsync(
+        NeuralNetworkBase<double> model, IOptimizer<double, Tensor<double>, Tensor<double>> optimizer, int[] input, int[] target)
+    {
+        model.Predict(Repeated(1, input, 0.0));
+        var start = model.GetParameters().ToArray();
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => TrainAsync(model, optimizer, input, target));
+        Assert.Equal(start, model.GetParameters().ToArray());
+        return error;
+    }
+
+    private static Task TrainAsync(
+        NeuralNetworkBase<double> model, IOptimizer<double, Tensor<double>, Tensor<double>> optimizer, int[] input, int[] target)
+        => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(DataLoaders.FromTensors(Repeated(3, input, 0.0), Repeated(3, target, 0.4)))
+            .BuildAsync();
+
+    private static IOptimizer<double, Tensor<double>, Tensor<double>> CreateOptimizer(NeuralNetworkBase<double> model, string setting)
+    {
+        if (setting == "ASGD")
+            return new ASGDOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new ASGDOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 1, BatchSize = 1, UseEarlyStopping = false });
+        if (setting == "SGD")
+            return new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 3, BatchSize = 2, UseEarlyStopping = false, Seed = 5 });
+        if (setting == "GradientDescent")
+            return new GradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new GradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 3, UseEarlyStopping = false, Seed = 5 });
+        if (setting == "MiniBatch")
+            return new MiniBatchGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new MiniBatchGradientDescentOptions<double, Tensor<double>, Tensor<double>> { UseEarlyStopping = false, BatchSize = 2, Seed = 5 });
+        if (setting == "RMSProp")
+            return new RootMeanSquarePropagationOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new RootMeanSquarePropagationOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 3, BatchSize = 2, UseEarlyStopping = false, Seed = 5 });
+        if (setting == "Nesterov")
+            return new NesterovAcceleratedGradientOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new NesterovAcceleratedGradientOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 3, BatchSize = 2, UseEarlyStopping = false, Seed = 5 });
+        if (setting == "LBFGS")
+            return new LBFGSOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new LBFGSOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 1, UseEarlyStopping = false });
+        if (setting == "Genetic")
+            return new GeneticAlgorithmOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new GeneticAlgorithmOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 1, UseEarlyStopping = false });
+
+        var options = new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            MaxIterations = 1, BatchSize = 1, UseEarlyStopping = false, InitialLearningRate = 1e-3, Seed = 5,
+        };
+        if (setting == "L1") options.Regularization = new AiDotNet.Regularization.L1Regularization<double, Tensor<double>, Tensor<double>>();
+        if (setting == "ByValue") options.EnableGradientClipping = true;
+        if (setting == "ByValue") options.GradientClippingMethod = GradientClippingMethod.ByValue;
+        if (setting == "Loss") options.LossFunction = new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<double>();
+        return new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, options);
+    }
+
+    private static async Task OnCpu(Func<Task> test)
+    {
+        var previousEngine = AiDotNetEngine.Current;
+        try
+        {
+            AiDotNetEngine.ResetToCpu();
+            await test();
         }
         finally
         {
