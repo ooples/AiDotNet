@@ -103,8 +103,9 @@ public class VideoLLaMA2Options : VideoLanguageOptions
     /// <summary>Gets or sets the Mistral decoder SwiGLU intermediate width.</summary>
     public int DecoderFfnDim { get; set; } = 14336;
 
-    /// <summary>Gets or sets the Mistral rotary-position base frequency.</summary>
-    public double RoPETheta { get; set; } = 10000.0;
+    /// <summary>Gets or sets the rotary-position base frequency. Mistral-7B-Instruct-v0.2 and the published model use 1,000,000.</summary>
+    [AiDotNet.Attributes.PaperDefault(1000000.0, Source = "DAMO-NLP-SG/VideoLLaMA2-7B config.json: rope_theta")]
+    public double RoPETheta { get; set; } = 1000000.0;
 
     /// <summary>Gets or sets the uniform temporal/spatial STC Conv3D kernel size.</summary>
     public int STCKernelSize { get; set; } = 2;
