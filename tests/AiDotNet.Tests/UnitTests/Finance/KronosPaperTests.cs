@@ -1,11 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -27,9 +30,9 @@ public class KronosPaperTests
     private static NeuralNetworkArchitecture<double> Architecture(int context, int horizon, int features) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: context * features, outputSize: horizon * features);
 
-    private static Kronos<double> Reference() => new(Architecture(5, 4, Features), new KronosOptions<double>
+    private static Kronos<double> Reference(int context = 5, int stride = 1) => new(Architecture(context, 4, Features), new KronosOptions<double>
     {
-        ContextLength = 5, ForecastHorizon = 4, NumCandlestickFeatures = Features, CoarseBits = 3, FineBits = 3,
+        ContextLength = context, ContextStride = stride, ForecastHorizon = 4, NumCandlestickFeatures = Features, CoarseBits = 3, FineBits = 3,
         TokenizerHiddenDimension = 8, TokenizerIntermediateSize = 12, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1,
         TokenizerDecoderLayers = 1, HiddenDimension = 8, IntermediateSize = 12, NumLayers = 1, NumHeads = 2,
         NumSamples = 2, Temperature = 1.0, TopK = 1, TopP = 1.0, DropoutRate = 0.0, Seed = 1,
@@ -111,10 +114,14 @@ public class KronosPaperTests
         var states = model.States(ids[0], ids[1], dates);
         Close(f.GetProperty("coarse_logits"), output.CoarseLogits(states), "coarse logits");
         Close(f.GetProperty("fine_logits"),
-            output.FineLogits(output.Condition(states, embedding.EmbedCoarse(ids[4]), queryLast: false)), "fine logits");
+            output.FineLogits(output.Condition(states, embedding.EmbedCoarse(ids[4]))), "fine logits");
         var next = DecoderReference.Tensor(new[] { ids[4][0, 0], ids[4][1, 0] }, 2, 1);
+        var dependency = new AttentionCache<double>();
+        output.Remember(states, dependency);
+        var last = DecoderReference.Tensor(
+            states.ToArray().Skip(4 * 8).Take(8).Concat(states.ToArray().Skip(9 * 8).Take(8)).ToArray(), 2, 1, 8);
         Close(f.GetProperty("next_fine_logits"),
-            output.FineLogits(output.Condition(states, embedding.EmbedCoarse(next), queryLast: true)), "next fine logits");
+            output.FineLogits(output.ConditionNext(last, embedding.EmbedCoarse(next), dependency)), "next fine logits");
 
         var data = new[] { ids[0], ids[1], ids[2], ids[3], ids[4], dates };
         var (before, after) = SgdStep(model.Layers.Skip(1), () => model.ForecasterLoss(data), 0.1);
@@ -122,12 +129,17 @@ public class KronosPaperTests
         Close(f.GetProperty("predictor_loss_after_sgd"), after, "forecaster loss after one step");
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task DatedForecast_LongerThanTheContext_MatchesTheReleasedCode()
+    // Seven candles and four ahead. A context of 5 drops a candle at every step, 9 fills up on the way, and 16 holds them all,
+    // so the cached steps are checked against the released code, which has no cache.
+    [Theory(Timeout = 120000)]
+    [InlineData(5, "forecast")]
+    [InlineData(9, "forecast_context_9")]
+    [InlineData(16, "forecast_context_16")]
+    public async Task DatedForecast_MatchesTheReleasedCode(int context, string expected)
     {
         await Task.Yield();
         var f = Fixture("kronos_reference.json");
-        var model = Reference();
+        var model = Reference(context);
         Load(model.Layers.Take(1), f.GetProperty("tokenizer"));
         Load(model.Layers.Skip(1), f.GetProperty("predictor"));
         var candles = DecoderReference.Tensor(f.GetProperty("candles"), 2, 7, Features);
@@ -140,7 +152,173 @@ public class KronosPaperTests
             input[row, t, column] = column >= Features ? stamps[row, t, column - Features] : t < 7 ? candles[row, t, column] : 0.0;
         var forecast = model.Forecast(input);
         Assert.Equal(new[] { 2, 4, Features }, forecast.Shape.ToArray());
-        Close(f.GetProperty("forecast"), forecast, "forecast");
+        Close(f.GetProperty(expected), forecast, expected);
+    }
+
+    // A larger stride equals reading the shortened window from scratch at every step, without a cache.
+    [Theory(Timeout = 120000)]
+    [InlineData(5, 3)]
+    [InlineData(8, 2)]
+    [InlineData(8, 7)]
+    public async Task ContextStride_EqualsRecomputingTheShortenedWindow(int context, int stride)
+    {
+        await Task.Yield();
+        const int horizon = 9;
+        var f = Fixture("kronos_reference.json");
+        var model = Reference(context, stride);
+        Load(model.Layers.Take(1), f.GetProperty("tokenizer"));
+        Load(model.Layers.Skip(1), f.GetProperty("predictor"));
+        var history = DecoderReference.Tensor(f.GetProperty("x"), 2, 6, Features);
+        var embedding = Assert.IsType<KronosTokenEmbeddingLayer<double>>(model.Layers[1]);
+        var output = Assert.IsType<KronosOutputLayer<double>>(model.Layers[model.Layers.Count - 1]);
+        var (firstCoarse, firstFine) = model.Tokenizer.Codes(model.Tokenizer.Encode(history));
+        var coarse = Rows(firstCoarse);
+        var fine = Rows(firstFine);
+        int start = Math.Max(0, 6 - context);
+        for (int step = 0; step < horizon; step++)
+        {
+            int length = 6 + step;
+            if (length - start > context) start += stride;
+            var states = model.States(Codes(coarse, start), Codes(fine, start), null);
+            var last = new Tensor<double>(new[] { 2, 1, 8 });
+            for (int row = 0; row < 2; row++)
+            for (int i = 0; i < 8; i++)
+                last[row, 0, i] = states[row, length - start - 1, i];
+            var dependency = new AttentionCache<double>();
+            output.Remember(states, dependency);
+            var next = Likeliest(output.CoarseLogits(last));
+            var nextFine = Likeliest(output.FineLogits(output.ConditionNext(
+                last, embedding.EmbedCoarse(DecoderReference.Tensor(next, 2, 1)), dependency)));
+            for (int row = 0; row < 2; row++)
+            {
+                coarse[row].Add(next[row]);
+                fine[row].Add(nextFine[row]);
+            }
+        }
+
+        int decoded = Math.Max(context, horizon), skipped = 6 + horizon - Math.Min(decoded, 6 + horizon);
+        var rebuilt = model.Tokenizer.Decode(model.Tokenizer.BitsOf(Codes(coarse, skipped), Codes(fine, skipped)));
+        var paths = model.SamplePaths(history, null, horizon);
+        for (int row = 0; row < 2; row++)
+        for (int sample = 0; sample < 2; sample++)
+        for (int step = 0; step < horizon; step++)
+        for (int feature = 0; feature < Features; feature++)
+        {
+            double expected = rebuilt[row, rebuilt.Shape[1] - horizon + step, feature];
+            Assert.True(Math.Abs(expected - paths[row, sample, step, feature]) <= 1e-9 * Math.Max(1.0, Math.Abs(expected)),
+                $"series {row}, path {sample}, step {step}, feature {feature}: {paths[row, sample, step, feature]:R}, expected {expected:R}");
+        }
+    }
+
+    private static List<double>[] Rows(Tensor<double> codes) => Enumerable.Range(0, codes.Shape[0])
+        .Select(row => codes.ToArray().Skip(row * codes.Shape[1]).Take(codes.Shape[1]).ToList()).ToArray();
+
+    private static Tensor<double> Codes(List<double>[] rows, int first) =>
+        DecoderReference.Tensor(rows.SelectMany(row => row.Skip(first)).ToArray(), rows.Length, rows[0].Count - first);
+
+    private static double[] Likeliest(Tensor<double> logits) => Enumerable.Range(0, logits.Shape[0])
+        .Select(row => (double)Enumerable.Range(0, logits.Shape[1]).OrderByDescending(code => logits[row, code]).First()).ToArray();
+
+    [Fact]
+    public void ContextStride_MustBeSmallerThanTheContext()
+    {
+        foreach (int stride in new[] { 0, -1, 512, 600 })
+            Assert.Throws<ArgumentOutOfRangeException>(() => new KronosOptions<double> { ContextStride = stride }.Validate());
+        new KronosOptions<double> { ContextStride = 511 }.Validate();
+        Assert.Equal(1, new KronosOptions<double>().ContextStride);
+    }
+
+    [Fact]
+    public void ReleasedCheckpointNames_LoadEveryWeight()
+    {
+        var model = Reference();
+        using var tokenizer = TorchCheckpointFile.Open(PathOf("kronos_tokenizer_reference.safetensors"), strictAxes: true);
+        using var forecaster = TorchCheckpointFile.Open(PathOf("kronos_forecaster_reference.safetensors"), strictAxes: true);
+        model.LoadPublishedWeights(tokenizer, forecaster);
+        tokenizer.RequireAllUsed("Kronos tokenizer", PublishedDecoderWeights.IsBuffer);
+        forecaster.RequireAllUsed("Kronos", PublishedDecoderWeights.IsBuffer);
+        var f = Fixture("kronos_reference.json");
+        AssertLoaded(model.Layers.Take(1), f.GetProperty("tokenizer"));
+        AssertLoaded(model.Layers.Skip(1), f.GetProperty("predictor"));
+    }
+
+    // Table 5, and the released fine-tuning code for the tokenizer. The mini size has no row and uses the small one's.
+    [Theory]
+    [InlineData(FoundationModelSize.Mini, 1e-3, 0.01, 0.2, 0.0)]
+    [InlineData(FoundationModelSize.Small, 1e-3, 0.01, 0.25, 0.1)]
+    [InlineData(FoundationModelSize.Base, 5e-4, 0.05, 0.2, 0.0)]
+    public void Recipe_FollowsTheModelSize(FoundationModelSize size, double rate, double decay, double dropout, double attentionDropout)
+    {
+        var options = Small(tokenizerSteps: null);
+        options.ModelSize = size;
+        var model = new Kronos<double>(Architecture(12, 2, Features), options);
+        var recipe = PaperOptimizerFactory.Find(model);
+        Assert.NotNull(recipe);
+        Assert.Equal((rate, decay, 15000, 3.0), (recipe.LearningRate, recipe.WeightDecay, recipe.WarmupSteps, recipe.MaxGradientNorm));
+        var tokenizer = PaperOptimizerFactory.Find(model, KronosRecipe.Tokenizer);
+        Assert.NotNull(tokenizer);
+        Assert.Equal((2e-4, 0.1, 2.0), (tokenizer.LearningRate, tokenizer.WeightDecay, tokenizer.MaxGradientNorm));
+
+        var defaults = new KronosOptions<double> { ModelSize = size };
+        Assert.Equal((dropout, attentionDropout, attentionDropout),
+            (defaults.DropoutRate, defaults.AttentionDropoutRate, defaults.TokenDropoutRate));
+        Assert.Equal(0.0, new KronosOptions<double>(new KronosOptions<double> { DropoutRate = 0.0, ModelSize = size }).DropoutRate);
+    }
+
+    // The published training, both stages, on candles whose distribution is known. Independent normal values: the 80 percent
+    // interval covers new values about as often as it says and is about as wide as it should be (2.56 deviations).
+    // Two values with odds of 4 to 1: the paths show the common one about four times in five.
+    [Fact(Timeout = 900000)]
+    public async Task TrainedIntervals_CoverNewValues()
+    {
+        await Task.Yield();
+        var random = new Random(31);
+        double Draw() => 10.0 + 2.0 * Normal(random);
+        var model = Trained(Draw);
+        var interval = model.Forecast(Block(100, 32, Draw), new[] { 0.1, 0.9 });
+        int covered = 0;
+        double width = 0.0;
+        for (int row = 0; row < 100; row++)
+        for (int step = 0; step < 4; step++)
+        {
+            double value = Draw();
+            if (value >= interval[row, step, 0, 0] && value <= interval[row, step, 0, 1]) covered++;
+            width += (interval[row, step, 0, 1] - interval[row, step, 0, 0]) / 2.0 / 400.0;
+        }
+
+        Assert.InRange(covered / 400.0, 0.65, 0.93);
+        Assert.InRange(width, 1.7, 3.6);
+    }
+
+    [Fact(Timeout = 900000)]
+    public async Task TrainedPaths_FollowTheOddsOfTwoValues()
+    {
+        await Task.Yield();
+        var random = new Random(37);
+        double Draw() => random.NextDouble() < 0.8 ? 14.0 : 10.0;
+        var model = Trained(Draw);
+        // The share of paths above a level is where the quantiles cross it: a fifth of them lie at the lower value.
+        var levels = Enumerable.Range(1, 19).Select(i => 0.05 * i).ToArray();
+        var quantiles = model.Forecast(Block(100, 32, Draw), levels).ToArray();
+        double common = quantiles.Count(value => value > 12.0) / (double)quantiles.Length;
+        Assert.InRange(common, 0.70, 0.90);
+    }
+
+    private static Tensor<double> Block(int rows, int length, Func<double> draw) =>
+        DecoderReference.Tensor(Enumerable.Range(0, rows * length).Select(_ => draw()).ToArray(), rows, length, 1);
+
+    private static Kronos<double> Trained(Func<double> draw)
+    {
+        const int stage = 400;
+        var model = new Kronos<double>(Architecture(32, 4, 1), new KronosOptions<double>
+        {
+            ContextLength = 40, ForecastHorizon = 4, NumCandlestickFeatures = 1, CoarseBits = 3, FineBits = 3,
+            TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1,
+            TokenizerDecoderLayers = 1, HiddenDimension = 16, IntermediateSize = 32, NumLayers = 1, NumHeads = 2,
+            NumSamples = 60, Temperature = 1.0, TopP = 1.0, DropoutRate = 0.0, Seed = 5, TokenizerTrainingSteps = stage,
+        }, Adam(1));
+        for (int step = 0; step < 2 * stage; step++) model.Train(Block(16, 32, draw), Block(16, 4, draw));
+        return model;
     }
 
     [Fact]
@@ -375,5 +553,31 @@ public class KronosPaperTests
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder(model, epochs: 2, streaming).BuildAsync());
         Assert.Contains(nameof(KronosOptions<double>.TokenizerTrainingSteps), refused.Message);
         Assert.Equal(before, Weights(model, tokenizer: true));
+    }
+
+    // 20 samples in batches of 5 are 4 steps per epoch for one process, but 2 for two ranks that share each step. Two epochs
+    // pass 5 tokenizer steps in the first case only.
+    [Fact(Timeout = 300000)]
+    public async Task Builder_RefusesADistributedRunThatEndsInTheTokenizerStage()
+    {
+        await Builder(SmallModel(tokenizerSteps: 5), epochs: 2, streaming: true).BuildAsync();
+
+        string session = "kronos_" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2).Select(rank => new InMemoryCommunicationBackend<double>(rank, 2, session)).ToArray();
+        try
+        {
+            var messages = await Task.WhenAll(backends.Select(backend => Task.Run(async () =>
+            {
+                var builder = Builder(SmallModel(tokenizerSteps: 5), epochs: 2, streaming: true)
+                    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP);
+                return (await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync())).Message;
+            })));
+            Assert.All(messages, message => Assert.Contains("plans 4 training steps", message));
+        }
+        finally
+        {
+            foreach (var backend in backends)
+                if (backend.IsInitialized) backend.Shutdown();
+        }
     }
 }

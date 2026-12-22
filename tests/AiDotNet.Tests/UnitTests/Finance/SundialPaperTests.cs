@@ -6,6 +6,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -105,6 +106,16 @@ public class SundialPaperTests
         var (before, after) = SgdStep(model.Layers, () => model.FlowLoss(data), 0.1);
         Close(f.GetProperty("loss"), before, "loss");
         Close(f.GetProperty("loss_after_sgd"), after, "loss after one step");
+    }
+
+    [Fact]
+    public void ReleasedCheckpointNames_LoadEveryWeight()
+    {
+        var model = Reference();
+        using var file = TorchCheckpointFile.Open(PathOf("sundial_reference.safetensors"), strictAxes: true);
+        model.LoadPublishedWeights(file);
+        file.RequireAllUsed("Sundial", PublishedDecoderWeights.IsBuffer);
+        AssertLoaded(model.Layers, Fixture("sundial_reference.json").GetProperty("parameters"));
     }
 
     [Fact]

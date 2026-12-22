@@ -9,13 +9,16 @@ The fixture holds the weights (in the order and orientation of the C# layers' Re
 - the logits of decode_s1 and decode_s2 as sampling calls them;
 - the sampling distribution of recorded logits for several temperatures, top-k and top-p;
 - a whole forecast, KronosPredictor.predict_batch's normalization and auto_regressive_inference with top-k = 1, whose history
-  is longer than the context.
+  is longer than the context, and again with contexts that hold part and all of it.
+Also writes the weights as kronos_{tokenizer,forecaster}_reference.safetensors, under the released names.
 Tensor.float is replaced by Tensor.double while the official code runs, which keeps its norms and codes in float64.
+The attention kernel is replaced by its formula: in float64 on the CPU, PyTorch 2.5.1 returns NaN or wrong values for it.
 
 Needs torch, einops, huggingface_hub, pandas and tqdm. Pass a Kronos checkout with --kronos. Default: verify; --write:
 regenerate tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/kronos_reference.json.
 """
 import argparse
+import math
 import os
 import sys
 
@@ -24,6 +27,8 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fixture import fixture_path, load, write_json  # noqa: E402
+
+CHECKPOINT = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/kronos_{}_reference.safetensors"
 
 FIXTURE = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/kronos_reference.json"
 FEATURES, BITS, CONTEXT, HORIZON = 3, 3, 5, 4
@@ -91,13 +96,24 @@ def step(model, loss, rate):
     return float(before), float(after)
 
 
-def compute(directory):
+def attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False):
+    """scaled_dot_product_attention as its documentation defines it, for the calls that Kronos makes without dropout."""
+    if attn_mask is not None or dropout_p:
+        raise ValueError("a mask or dropout is not expected here")
+    scores = query @ key.transpose(-1, -2) / math.sqrt(query.shape[-1])
+    if is_causal:
+        scores = scores.masked_fill(torch.ones(scores.shape[-2:], dtype=torch.bool).triu(1), -math.inf)
+    return torch.softmax(scores, dim=-1) @ value
+
+
+def compute(directory, write=False):
     torch.set_num_threads(1)
     torch.set_default_dtype(torch.float64)
     sys.path.insert(0, directory)
     from model import kronos as official
     to_float, multinomial = torch.Tensor.float, torch.multinomial
-    torch.Tensor.float = torch.Tensor.double
+    kernel = torch.nn.functional.scaled_dot_product_attention
+    torch.Tensor.float, torch.nn.functional.scaled_dot_product_attention = torch.Tensor.double, attention
     try:
         torch.manual_seed(11)
         tokenizer = official.KronosTokenizer(FEATURES, 8, 2, 12, 2, 2, 0.0, 0.0, 0.0, BITS, BITS, 0.05, 1.0, 1.1, 0.05, 3)
@@ -105,6 +121,13 @@ def compute(directory):
         randomize(tokenizer, 0.5)
         randomize(predictor, 0.5)
         out = {"tokenizer": tokenizer_parameters(tokenizer), "predictor": predictor_parameters(predictor)}
+
+        if write:  # the same weights as checkpoints with the released names
+            from safetensors.torch import save_file
+            os.makedirs(os.path.dirname(fixture_path(CHECKPOINT)), exist_ok=True)
+            for name, part in (("tokenizer", tokenizer), ("forecaster", predictor)):
+                save_file({key: (value.to(torch.float32) if value.is_floating_point() else value).contiguous()
+                           for key, value in part.state_dict().items()}, fixture_path(CHECKPOINT.format(name)))
 
         # A forecast first, before the steps below change the weights. Two series of 7 candles, a context of 5.
         t = torch.arange(7.0)
@@ -118,11 +141,15 @@ def compute(directory):
         normalized = torch.from_numpy((history - mean) / (deviation + 1e-5))
         predictor.eval()
         tokenizer.eval()
-        forecast = official.auto_regressive_inference(
-            tokenizer, predictor, normalized, stamps[:, :7], stamps[:, 7:], CONTEXT, HORIZON, clip=5, T=1.0, top_k=1, top_p=1.0,
-            sample_count=2)[:, -HORIZON:]
-        out.update(candles=values(candles), stamps=values(stamps.double()), forecast=values(
-            torch.from_numpy(forecast * (deviation + 1e-5) + mean)))
+        def forecast(context):
+            paths = official.auto_regressive_inference(
+                tokenizer, predictor, normalized, stamps[:, :7], stamps[:, 7:], context, HORIZON, clip=5, T=1.0, top_k=1,
+                top_p=1.0, sample_count=2)[:, -HORIZON:]
+            return values(torch.from_numpy(paths * (deviation + 1e-5) + mean))
+
+        # With a context of 5 every step drops a candle; with 9 the first steps fit and the last drops one; with 16 all fit.
+        out.update(candles=values(candles), stamps=values(stamps.double()), forecast=forecast(CONTEXT),
+                   forecast_context_9=forecast(9), forecast_context_16=forecast(16))
 
         # The codes of a sequence and the tokenizer's training loss.
         x = torch.clip(normalized[:, :6], -5, 5)
@@ -170,6 +197,7 @@ def compute(directory):
         return out
     finally:
         torch.Tensor.float, torch.multinomial = to_float, multinomial
+        torch.nn.functional.scaled_dot_product_attention = kernel
 
 
 def leaves(value):
@@ -183,7 +211,7 @@ def main():
     parser.add_argument("--kronos", required=True, help="a checkout of shiyu-coder/Kronos")
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
-    data = compute(os.path.abspath(args.kronos))
+    data = compute(os.path.abspath(args.kronos), args.write)
     if args.write:
         os.makedirs(os.path.dirname(fixture_path(FIXTURE)), exist_ok=True)
         write_json(fixture_path(FIXTURE), data)

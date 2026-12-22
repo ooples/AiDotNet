@@ -10,6 +10,8 @@ The fixture holds the weights (in the order and orientation of the C# layers' Re
 The official code pins float32 in a few places (the 1/k weights, the attention softmax, the frequencies). Those are run in
 float64 here, by replacing torch.float32 and Tensor.float while it runs.
 
+Also writes the weights as sundial_reference.safetensors, under the released names.
+
 Needs torch and transformers 4.40.1. Pass a directory with the official files with --sundial. Default: verify; --write:
 regenerate tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/sundial_reference.json.
 """
@@ -24,6 +26,8 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fixture import fixture_path, load, write_json  # noqa: E402
+
+CHECKPOINT = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/sundial_reference.safetensors"
 
 FIXTURE = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/sundial_reference.json"
 P, F, SAMPLES, MUL = 4, 8, 3, 2
@@ -78,7 +82,7 @@ def parameters(model):
     return [state[name].T if transposed else state[name] for name, transposed in names]
 
 
-def compute(directory):
+def compute(directory, write=False):
     torch.set_num_threads(1)
     torch.set_default_dtype(torch.float64)
     configuration, modeling = official(directory)
@@ -101,6 +105,11 @@ def compute(directory):
                 p.copy_((1.0 if name.endswith("weight") and ("norm" in name or "in_ln" in name) else 0.0) + 0.3 * randn(p.shape))
         out = {"parameters": [values(p.contiguous()) for p in parameters(model)],
                "built_weight_deviation": built}
+
+        if write:  # the same weights as a checkpoint with the released names
+            from safetensors.torch import save_file
+            os.makedirs(os.path.dirname(fixture_path(CHECKPOINT)), exist_ok=True)
+            save_file({name: p.detach().to(float32).contiguous() for name, p in model.state_dict().items()}, fixture_path(CHECKPOINT))
 
         # Sampling. The official noise is one row per (sample, series); every series gets the same rows here.
         t = torch.arange(14.0)
@@ -159,7 +168,7 @@ def main():
     parser.add_argument("--sundial", required=True, help="directory with the official Sundial files")
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
-    data = compute(os.path.abspath(args.sundial))
+    data = compute(os.path.abspath(args.sundial), args.write)
     if args.write:
         os.makedirs(os.path.dirname(fixture_path(FIXTURE)), exist_ok=True)
         write_json(fixture_path(FIXTURE), data)

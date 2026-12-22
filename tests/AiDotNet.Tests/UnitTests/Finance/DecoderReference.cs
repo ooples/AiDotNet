@@ -17,12 +17,29 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 internal static class DecoderReference
 {
     public static JsonElement Fixture(string name)
+        => JsonDocument.Parse(File.ReadAllText(PathOf(name))).RootElement;
+
+    public static string PathOf(string name)
     {
         string relative = Path.Combine("tests", "AiDotNet.Tests", "UnitTests", "Finance", "ReferenceData", name);
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, relative))) directory = directory.Parent;
-        string root = directory?.FullName ?? throw new FileNotFoundException(relative);
-        return JsonDocument.Parse(File.ReadAllText(Path.Combine(root, relative))).RootElement;
+        return Path.Combine(directory?.FullName ?? throw new FileNotFoundException(relative), relative);
+    }
+
+    /// <summary>The parameters equal the generator's float64 weights to the precision of a float32 checkpoint.</summary>
+    public static void AssertLoaded(IEnumerable<ILayer<double>> layers, JsonElement weights)
+    {
+        var parameters = layers.SelectMany(Parameters).ToArray();
+        var expected = weights.EnumerateArray().Select(Values).ToArray();
+        Assert.Equal(expected.Length, parameters.Length);
+        for (int p = 0; p < expected.Length; p++)
+        {
+            Assert.Equal(expected[p].Length, parameters[p].Length);
+            for (int i = 0; i < expected[p].Length; i++)
+                Assert.True(Math.Abs(expected[p][i] - parameters[p][i]) <= 1e-7 * Math.Max(1.0, Math.Abs(expected[p][i])),
+                    $"parameter {p}, value {i}: {parameters[p][i]:R}, the checkpoint holds {expected[p][i]:R}");
+        }
     }
 
     public static double[] Values(JsonElement array) => array.EnumerateArray().Select(value => value.GetDouble()).ToArray();
