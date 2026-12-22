@@ -571,7 +571,7 @@ internal static class AnomalyTensorOps
         // infinitely many deviations away, reported as the largest finite value so that scores stay comparable.
         var offConstant = MultiplyRow(engine.TensorGreaterThan(magnitude, numOps.Zero),
             engine.TensorEquals(stdTensor, numOps.Zero));
-        ratio = engine.TensorMaskedFill(ratio, offConstant, numOps.MaxValue);
+        ratio = engine.TensorAdd(ratio, engine.TensorMultiplyScalar(offConstant, numOps.MaxValue));
         ratio = engine.TensorMaskedFill(ratio, engine.TensorIsNan(ratio), numOps.Zero);
         return engine.ReduceMax(ratio, new[] { 1 }, false).ToVector();
     }
@@ -899,7 +899,7 @@ internal static class AnomalyTensorOps
         var safeScale = engine.TensorAdd(scale, engine.TensorEquals(scale, numOps.Zero));
         var score = MultiplyRow(DivideRow(outside, safeScale), engine.TensorNotEquals(scale, numOps.Zero));
         var offScale = MultiplyRow(engine.TensorGreaterThan(outside, numOps.Zero), engine.TensorEquals(scale, numOps.Zero));
-        score = engine.TensorMaskedFill(score, offScale, numOps.MaxValue);
+        score = engine.TensorAdd(score, engine.TensorMultiplyScalar(offScale, numOps.MaxValue));
         score = engine.TensorMaskedFill(score, engine.TensorIsNan(score), numOps.Zero);
         return engine.ReduceMax(score, new[] { 1 }, false).ToVector();
     }

@@ -231,7 +231,8 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                 sample[i] = rows[i];
             }
 
-            roots[t] = builder.AddTree(sample);
+            // scikit-learn turns a bootstrap sample into row weights, so a row drawn twice counts once in a tree's nodes
+            roots[t] = builder.AddTree(_bootstrap ? sample.Distinct().ToArray() : sample);
         }
 
         _treeRoots = roots;
@@ -416,8 +417,14 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                         split = low;
                     }
 
-                    // With a single present value the split separates the missing rows from the others
-                    bool missingLeft = missingCount > 0 && low < high && _random.Next(2) == 0;
+                    // With a single present value only "missing right" leaves a row on both sides; scikit-learn draws the
+                    // side all the same and stops at this node when it is the left
+                    bool missingLeft = missingCount > 0 && _random.Next(2) == 0;
+                    if (missingLeft && low == high)
+                    {
+                        break;
+                    }
+
                     int middle = Partition(rows, start, end, feature, split, missingLeft);
                     if (missingCount == 0)
                     {

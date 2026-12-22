@@ -153,7 +153,7 @@ def sos(x, q, perplexity, metric, squared, eps):
         use = off[i] & (affinity[i] > 1e-300)
         far, near = np.argmax(np.where(use, d[i], -1)), np.argmin(np.where(use, d[i], np.inf))
         beta[i] = np.log(affinity[i, near] / affinity[i, far]) / (d[i, far] - d[i, near])
-    a = np.exp(-beta[:, None] * distances(x, q, metric) ** power)
+    a = np.exp(-beta[:, None] * distances(q, x, metric).T ** power)
     return train, np.prod(1 - a / (affinity.sum(1)[:, None] + a), 0)
 
 
@@ -218,7 +218,7 @@ def inflo(x, q, k, metric):
         return density[keep & ((d <= own) | (d <= kd))].mean() * max(own, 1e-10)
     # The metric is symmetric; scipy's rounding is not always, so a row is compared with the fitted matrix
     return (np.array([score(x[i], dx[:, i]) for i in range(len(x))]),
-            np.array([score(row, d) for row, d in zip(q, distances(x, q, metric).T)]))
+            np.array([score(row, d) for row, d in zip(q, distances(q, x, metric))]))
 
 
 def loop(x, q, k, lam, metric):
