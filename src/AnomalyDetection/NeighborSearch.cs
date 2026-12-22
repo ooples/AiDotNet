@@ -10,7 +10,7 @@ namespace AiDotNet.AnomalyDetection;
 /// A k-d tree answers the queries in low dimension and a bounded linear scan in high dimension, where a tree
 /// cannot prune; both return the same neighbours. Ties in distance are broken by the lower row index, so the
 /// result does not depend on the method or on the number of threads. The box distance used for pruning is summed
-/// over the same dimensions in the same order as a point distance, and every operation is monotone under
+/// over the same dimensions in the same lanes and order as a point distance, and every operation is monotone under
 /// rounding, so it never exceeds the computed distance of a point inside the box and no neighbour is pruned.
 /// </remarks>
 internal sealed class NeighborSearch
@@ -148,6 +148,9 @@ internal sealed class NeighborSearch
             return distance < worst || (distance == worst && row < _rows[_offset + _k - 1]);
         }
 
+        // The largest distance that can still be kept.
+        public double Worst => _count < _k ? double.PositiveInfinity : _distances[_offset + _k - 1];
+
         public void Add(double distance, int row)
         {
             if (row == _excluded)
@@ -180,35 +183,9 @@ internal sealed class NeighborSearch
         for (int i = start; i < end; i++)
         {
             int offset = i * _d;
-            double sum = 0.0;
-            int j = 0;
-            if (_metric != DistanceMetricType.Euclidean)
-            {
-                sum = Distance(_metric, query, queryOffset, points, offset, _d);
-                j = _d;
-            }
-            else if (_d > MaxTreeDimensions)
-            {
-                // Only the linear scan reaches this many dimensions, so the lane-wise sum is never compared
-                // with a box distance.
-                int lanes = System.Numerics.Vector<double>.Count;
-                var total = System.Numerics.Vector<double>.Zero;
-                for (; j <= _d - lanes; j += lanes)
-                {
-                    var difference = new System.Numerics.Vector<double>(query, queryOffset + j)
-                        - new System.Numerics.Vector<double>(points, offset + j);
-                    total += difference * difference;
-                }
-
-                sum = System.Numerics.Vector.Dot(total, System.Numerics.Vector<double>.One);
-            }
-
-            for (; j < _d; j++)
-            {
-                double difference = query[queryOffset + j] - points[offset + j];
-                sum += difference * difference;
-            }
-
+            double sum = _metric != DistanceMetricType.Euclidean ? Distance(_metric, query, queryOffset, points, offset, _d)
+                : _d <= MaxTreeDimensions ? SquaredDistance(query, queryOffset, points, offset, _d)
+                : SquaredDistance(query, queryOffset, points, offset, _d, nearest.Worst);
             int row = _rows[i];
             if (nearest.Accepts(sum, row))
             {
@@ -219,6 +196,75 @@ internal sealed class NeighborSearch
                 return;
             }
         }
+    }
+
+    // Summed in the same lanes and order as BoxDistance, which keeps the pruning exact (see the remarks of the class).
+    private static double SquaredDistance(double[] a, int aOffset, double[] b, int bOffset, int d)
+    {
+        int lanes = System.Numerics.Vector<double>.Count;
+        int j = 0;
+        double sum = 0.0;
+        if (d >= lanes)
+        {
+            var total = System.Numerics.Vector<double>.Zero;
+            for (; j <= d - lanes; j += lanes)
+            {
+                var difference = new System.Numerics.Vector<double>(a, aOffset + j) - new System.Numerics.Vector<double>(b, bOffset + j);
+                total += difference * difference;
+            }
+
+            sum = System.Numerics.Vector.Dot(total, System.Numerics.Vector<double>.One);
+        }
+
+        for (; j < d; j++)
+        {
+            double difference = a[aOffset + j] - b[bOffset + j];
+            sum += difference * difference;
+        }
+
+        return sum;
+    }
+
+    // For many dimensions. Four sums at once keep the additions from waiting for each other, and a row is given up as soon
+    // as its partial sum exceeds the limit: adding squares never lowers a sum, so the full distance would exceed it too.
+    private static double SquaredDistance(double[] a, int aOffset, double[] b, int bOffset, int d, double limit)
+    {
+        int lanes = System.Numerics.Vector<double>.Count;
+        int step = 4 * lanes;
+        var one = System.Numerics.Vector<double>.One;
+        var first = System.Numerics.Vector<double>.Zero;
+        var second = first;
+        var third = first;
+        var fourth = first;
+        int j = 0;
+        for (int block = 0; j <= d - step; j += step, block++)
+        {
+            var d1 = new System.Numerics.Vector<double>(a, aOffset + j) - new System.Numerics.Vector<double>(b, bOffset + j);
+            var d2 = new System.Numerics.Vector<double>(a, aOffset + j + lanes)
+                - new System.Numerics.Vector<double>(b, bOffset + j + lanes);
+            var d3 = new System.Numerics.Vector<double>(a, aOffset + j + 2 * lanes)
+                - new System.Numerics.Vector<double>(b, bOffset + j + 2 * lanes);
+            var d4 = new System.Numerics.Vector<double>(a, aOffset + j + 3 * lanes)
+                - new System.Numerics.Vector<double>(b, bOffset + j + 3 * lanes);
+            first += d1 * d1;
+            second += d2 * d2;
+            third += d3 * d3;
+            fourth += d4 * d4;
+            if ((block & 1) == 1)
+            {
+                double partial = System.Numerics.Vector.Dot((first + second) + (third + fourth), one);
+                if (partial > limit) return partial;
+            }
+        }
+
+        double sum = System.Numerics.Vector.Dot((first + second) + (third + fourth), one);
+        for (; j < d; j++)
+        {
+            double difference = a[aOffset + j] - b[bOffset + j];
+            sum += difference * difference;
+        }
+
+        return sum;
     }
 
     /// <summary>
@@ -310,7 +356,25 @@ internal sealed class NeighborSearch
     {
         int offset = nodeIndex * 2 * _d;
         double sum = 0.0;
-        for (int j = 0; j < _d; j++)
+        int j = 0;
+        int lanes = System.Numerics.Vector<double>.Count;
+        if (_metric == DistanceMetricType.Euclidean && _d >= lanes)
+        {
+            var total = System.Numerics.Vector<double>.Zero;
+            for (; j <= _d - lanes; j += lanes)
+            {
+                var value = new System.Numerics.Vector<double>(query, queryOffset + j);
+                var below = new System.Numerics.Vector<double>(_boxes, offset + j) - value;
+                var above = value - new System.Numerics.Vector<double>(_boxes, offset + _d + j);
+                var difference = System.Numerics.Vector.Max(System.Numerics.Vector.Max(below, above),
+                    System.Numerics.Vector<double>.Zero);
+                total += difference * difference;
+            }
+
+            sum = System.Numerics.Vector.Dot(total, System.Numerics.Vector<double>.One);
+        }
+
+        for (; j < _d; j++)
         {
             double value = query[queryOffset + j];
             double low = _boxes[offset + j];

@@ -206,20 +206,20 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         });
     }
 
-    // Every training row's distances to all training rows, itself included, in ascending order.
+    // Every training row's distances to all training rows, itself included, in ascending order and ended by NaN.
     private static double[][] SortedDistances(RowDistances rows)
     {
         var sorted = new double[rows.Count][];
         ForEachRow(rows, rows.Fitted, (i, distances) =>
         {
             Array.Sort(distances);
-            sorted[i] = distances;
+            var ended = new double[distances.Length + 1];
+            Array.Copy(distances, ended, distances.Length);
+            ended[distances.Length] = double.NaN;
+            sorted[i] = ended;
         });
         return sorted;
     }
-
-    // PyOD leaves the points exactly at the counting radius out.
-    private bool Counts(double distance, double limit) => _allRadii ? distance <= limit : distance < limit;
 
     // The largest MDEF(p, r) / sigma_MDEF(p, r) over the radii where the neighbourhood of p or its count changes: the
     // distances d from p and d / alpha (Papadimitriou et al. 2003, section 4). With counts c over the N points within r
@@ -235,76 +235,75 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
         // The counting radius alpha * r is kept beside r, so that d / alpha counts exactly the points within d
         var radii = new double[2 * n];
-        var counting = new double[2 * n];
+        var limits = new double[2 * n + 1];
         for (int i = 0; i < n; i++)
         {
             radii[2 * i] = own[i];
-            counting[2 * i] = _alpha * own[i];
+            limits[2 * i] = _alpha * own[i];
             radii[2 * i + 1] = own[i] / _alpha;
-            counting[2 * i + 1] = own[i];
+            limits[2 * i + 1] = own[i];
         }
 
-        Array.Sort(radii, counting);
+        Array.Sort(radii, limits, 0, 2 * n);
+        int zeros = 0;
+        while (zeros < radii.Length && !(radii[zeros] > 0.0)) zeros++;
+        int events = radii.Length - zeros;
+        Array.Copy(radii, zeros, radii, 0, events);
+        Array.Copy(limits, zeros, limits, 0, events);
+        double limit = 0.0;
+        for (int e = 0; e < events; e++)
+        {
+            limit = Math.Max(limit, _allRadii ? limits[e] : radii[e] * _alpha);
+            // Leaving out the points at the limit is the same as counting up to the number just below it
+            limits[e] = _allRadii ? limit : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(limit) - 1);
+        }
+
+        limits[events] = double.PositiveInfinity;
+
+        // The sums over the neighbourhood per radius, collected point by point. Whole numbers this size are exact in double.
+        var sums = new double[events];
+        var squares = new double[events];
+        var firstCounts = new double[events + 1];
+        var secondCounts = new double[events + 1];
+        int enters = 0;
+        int counted = 0;
+        for (int point = 0; point < n; point += 2)
+        {
+            while (enters < events && radii[enters] < own[point]) enters++;
+            if (enters == events) break;
+            int second = point + 1 < n ? point + 1 : point;
+            CountBoth(sorted[order[point]], sorted[order[second]], limits, enters, events, firstCounts, secondCounts);
+            Collect(firstCounts, point);
+            if (second > point)
+            {
+                while (enters < events && radii[enters] < own[second]) enters++;
+                Collect(secondCounts, second);
+            }
+        }
+
+        void Collect(double[] counts, int point)
+        {
+            while (counted < events && limits[counted] < own[point]) counted++;
+            AddCounts(counts, enters, joins ? Math.Max(enters, counted) : events, 0.0, sums, squares);
+            if (joins) AddCounts(counts, Math.Max(enters, counted), events, 1.0, sums, squares);
+        }
+
         long joined = joins ? 1 : 0;
         long minimum = Math.Min(_minNeighbors, n);
-        // Per point of the neighbourhood: its count, and the next distance that raises it. Keeping those distances side by
-        // side lets one comparison skip several points, because few counts change from one radius to the next.
-        var counts = new int[n];
-        var passed = new int[n];
-        var next = new double[n];
-        long sum = 0;
-        long squares = 0;
-        int lanes = System.Numerics.Vector<double>.Count;
-
-        void Raise(int i, int by)
-        {
-            squares += (long)by * (2L * counts[i] + by);
-            sum += by;
-            counts[i] += by;
-        }
-
-        void Advance(int i, double reached)
-        {
-            var near = sorted[order[i]];
-            int count = passed[i];
-            while (count < n && Counts(near[count], reached)) count++;
-            Raise(i, count - passed[i]);
-            passed[i] = count;
-            next[i] = count < n ? near[count] : double.PositiveInfinity;
-        }
-
         int within = 0;
         int ownCount = 0;
-        double limit = 0.0;
         double best = double.NegativeInfinity;
-        for (int e = 0; e < radii.Length; e++)
+        for (int e = 0; e < events; e++)
         {
-            if (!(radii[e] > 0.0)) continue;
-            limit = Math.Max(limit, _allRadii ? counting[e] : radii[e] * _alpha);
-            for (; within < n && own[within] <= radii[e]; within++) next[within] = sorted[order[within]][0];
-            for (; ownCount < n && Counts(own[ownCount], limit); ownCount++)
-            {
-                if (joins) Raise(ownCount, 1);
-            }
-
-            var reached = new System.Numerics.Vector<double>(limit);
-            int point = 0;
-            for (; point <= within - lanes; point += lanes)
-            {
-                var distance = new System.Numerics.Vector<double>(next, point);
-                if (!System.Numerics.Vector.LessThanOrEqualAny(distance, reached)) continue;
-                for (int lane = point; lane < point + lanes; lane++) Advance(lane, limit);
-            }
-
-            for (; point < within; point++) Advance(point, limit);
-
+            while (within < n && own[within] <= radii[e]) within++;
+            while (ownCount < n && own[ownCount] <= limits[e]) ownCount++;
             long size = within + joined;
             if (_allRadii && size < minimum) continue;
 
             // A new point is a member of its own neighbourhood
             long center = ownCount + joined;
-            long total = sum + joined * center;
-            long spread = size * (squares + joined * center * center) - total * total;
+            long total = (long)sums[e] + joined * center;
+            long spread = size * ((long)squares[e] + joined * center * center) - total * total;
             double ratio = spread > 0 ? (total - size * center) / Math.Sqrt(spread) : 0.0;
             if (_allRadii)
             {
@@ -319,5 +318,76 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
         // No radius was evaluated: every point is a copy of this one, or PyOD's mean count was never reached
         return double.IsNegativeInfinity(best) ? 0.0 : best;
+    }
+
+    // For the limits [start, events): how many of the ascending distances are at most each limit, for two points at once.
+    // A merge whose steps add 0 or 1 instead of branching, because which side advances is unpredictable; the two merges
+    // overlap in the processor. Distances end in NaN and limits in infinity, so no step leaves the arrays.
+    private static void CountBoth(double[] first, double[] second, double[] limits, int start, int events,
+        double[] firstCounts, double[] secondCounts)
+    {
+        int n = first.Length - 1;
+        int a = AtMost(first, n, limits[start]);
+        int b = AtMost(second, n, limits[start]);
+        int i = start;
+        int j = start;
+        int both = n + events - start - Math.Max(a, b);
+        for (int step = 0; step < both; step++)
+        {
+            firstCounts[i] = a;
+            secondCounts[j] = b;
+            int advanceFirst = first[a] <= limits[i] ? 1 : 0;
+            int advanceSecond = second[b] <= limits[j] ? 1 : 0;
+            a += advanceFirst;
+            i += 1 - advanceFirst;
+            b += advanceSecond;
+            j += 1 - advanceSecond;
+        }
+
+        while (i < events)
+        {
+            while (first[a] <= limits[i]) a++;
+            firstCounts[i++] = a;
+        }
+
+        while (j < events)
+        {
+            while (second[b] <= limits[j]) b++;
+            secondCounts[j++] = b;
+        }
+    }
+
+    private static int AtMost(double[] ascending, int n, double limit)
+    {
+        int low = 0;
+        int high = n;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            if (ascending[middle] <= limit) low = middle + 1;
+            else high = middle;
+        }
+
+        return low;
+    }
+
+    private static void AddCounts(double[] counts, int start, int end, double extra, double[] sums, double[] squares)
+    {
+        int lanes = System.Numerics.Vector<double>.Count;
+        var add = new System.Numerics.Vector<double>(extra);
+        int e = start;
+        for (; e <= end - lanes; e += lanes)
+        {
+            var count = new System.Numerics.Vector<double>(counts, e) + add;
+            (new System.Numerics.Vector<double>(sums, e) + count).CopyTo(sums, e);
+            (new System.Numerics.Vector<double>(squares, e) + count * count).CopyTo(squares, e);
+        }
+
+        for (; e < end; e++)
+        {
+            double count = counts[e] + extra;
+            sums[e] += count;
+            squares[e] += count * count;
+        }
     }
 }

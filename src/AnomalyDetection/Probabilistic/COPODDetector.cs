@@ -108,14 +108,6 @@ public partial class COPODDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Tail terms U_left = -log F_left, U_right = -log F_right, and the skewness-selected tail
-        // U_skew = U_left where the feature is left-skewed, U_right where right-skewed (both when unskewed)
-        var engine = Engine;
-        var (left, right, skewLeft, skewRight) = AnomalyTensorOps.EcdfTails(sortedValues, AnomalyTensorOps.ToTensor(X), includeQuery);
-        var skew = engine.TensorAdd(AnomalyTensorOps.MultiplyRow(left, skewLeft), AnomalyTensorOps.MultiplyRow(right, skewRight));
-        // O = max(U_skew, (U_left + U_right) / 2) per feature, summed over the features (PyOD COPOD)
-        var outlyingness = engine.TensorMax(skew,
-            engine.TensorMultiplyScalar(engine.TensorAdd(left, right), NumOps.FromDouble(0.5)));
-        return engine.ReduceSum(outlyingness, new[] { 1 }, false).ToVector();
+        return EmpiricalTails.Score(sortedValues, X, includeQuery, copula: true);
     }
 }

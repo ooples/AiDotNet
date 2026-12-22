@@ -1,3 +1,4 @@
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -93,32 +94,30 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         int n = X.Rows;
         int d = X.Columns;
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
-        var binCounts = new int[d];
-        var allEdges = new List<double>();
-        var allScores = new List<double>();
-        var column = new double[n];
-        for (int j = 0; j < d; j++)
+        var edges = new double[d][];
+        var scores = new double[d][];
+        CpuParallelSettings.ParallelForOrSerial(0, d, (long)n * d * (_nBins > 0 ? 4 : 4 * (long)Math.Sqrt(n)), j =>
         {
+            var column = new double[n];
             for (int i = 0; i < n; i++)
             {
                 column[i] = values[i * d + j];
             }
 
             int bins = _nBins > 0 ? _nBins : ChooseBins(column);
-            var edges = Edges(column, bins);
-            var counts = Histogram(column, edges);
-            binCounts[j] = bins;
-            allEdges.AddRange(edges);
+            edges[j] = Edges(column, bins);
+            var counts = Histogram(column, edges[j]);
+            scores[j] = new double[bins];
             for (int b = 0; b < bins; b++)
             {
-                double density = counts[b] / (n * (edges[b + 1] - edges[b]));
-                allScores.Add(-Math.Log(density + _alpha) / Math.Log(2.0));
+                double density = counts[b] / (n * (edges[j][b + 1] - edges[j][b]));
+                scores[j][b] = -Math.Log(density + _alpha) / Math.Log(2.0);
             }
-        }
+        });
 
-        _binCounts = binCounts;
-        _binEdges = allEdges.ToArray();
-        _binScores = allScores.ToArray();
+        _binCounts = scores.Select(s => s.Length).ToArray();
+        _binEdges = edges.SelectMany(e => e).ToArray();
+        _binScores = scores.SelectMany(s => s).ToArray();
         SetThresholdFromContamination(Score(values, n));
         _isFitted = true;
     }
@@ -145,54 +144,49 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         var edges = _binEdges ?? throw new InvalidOperationException("Model not properly fitted.");
         var scores = _binScores ?? throw new InvalidOperationException("Model not properly fitted.");
         int d = binCounts.Length;
-        var totals = new double[n];
-        int firstBin = 0;
-        for (int j = 0; j < d; j++)
+        var firstBins = new int[d];
+        var rarest = new double[d];
+        for (int j = 0, first = 0; j < d; first += binCounts[j], j++)
         {
-            int bins = binCounts[j];
-            int firstEdge = firstBin + j;
-            int lastEdge = firstEdge + bins;
-            double rarest = double.NegativeInfinity;
-            for (int b = 0; b < bins; b++)
-            {
-                rarest = Math.Max(rarest, scores[firstBin + b]);
-            }
+            firstBins[j] = first;
+            rarest[j] = double.NegativeInfinity;
+            for (int b = 0; b < binCounts[j]; b++) rarest[j] = Math.Max(rarest[j], scores[first + b]);
+        }
 
-            for (int i = 0; i < n; i++)
+        var totals = new double[n];
+        CpuParallelSettings.ParallelForOrSerial(0, n, (long)n * d * 4, i =>
+        {
+            double total = 0.0;
+            for (int j = 0; j < d; j++)
             {
                 double value = values[i * d + j];
-                double score;
-                if (value <= edges[firstEdge])
+                int first = firstBins[j];
+                int firstEdge = first + j;
+                int last = binCounts[j] - 1;
+                double low = edges[firstEdge];
+                double high = edges[firstEdge + last + 1];
+                if (value <= low)
                 {
-                    double width = edges[firstEdge + 1] - edges[firstEdge];
-                    score = edges[firstEdge] - value <= width * _tolerance ? scores[firstBin] : rarest;
+                    double width = edges[firstEdge + 1] - low;
+                    total += low - value <= width * _tolerance ? scores[first] : rarest[j];
                 }
-                else if (value > edges[lastEdge])
+                else if (value > high)
                 {
-                    double width = edges[lastEdge] - edges[lastEdge - 1];
-                    score = value - edges[lastEdge] <= width * _tolerance ? scores[firstBin + bins - 1] : rarest;
+                    double width = high - edges[firstEdge + last];
+                    total += value - high <= width * _tolerance ? scores[first + last] : rarest[j];
                 }
                 else
                 {
                     // PyOD scores with np.digitize(right=True): bin b holds edges[b] < value <= edges[b + 1]
-                    int low = 0;
-                    int high = bins - 1;
-                    while (low < high)
-                    {
-                        int middle = (low + high) / 2;
-                        if (value <= edges[firstEdge + middle + 1]) high = middle;
-                        else low = middle + 1;
-                    }
-
-                    score = scores[firstBin + low];
+                    int bin = Guess(value, low, high, last);
+                    while (value <= edges[firstEdge + bin]) bin--;
+                    while (value > edges[firstEdge + bin + 1]) bin++;
+                    total += scores[first + bin];
                 }
-
-                totals[i] += score;
             }
 
-            firstBin += bins;
-        }
-
+            totals[i] = total;
+        });
         return RowDistances.ToVector<T>(totals);
     }
 
@@ -229,20 +223,18 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
         var counts = new int[edges.Length - 1];
         foreach (double value in column)
         {
-            int low = 0;
-            int high = counts.Length - 1;
-            while (low < high)
-            {
-                int middle = (low + high + 1) / 2;
-                if (value >= edges[middle]) low = middle;
-                else high = middle - 1;
-            }
-
-            counts[low]++;
+            int bin = Guess(value, edges[0], edges[counts.Length], counts.Length - 1);
+            while (value < edges[bin]) bin--;
+            while (bin < counts.Length - 1 && value >= edges[bin + 1]) bin++;
+            counts[bin]++;
         }
 
         return counts;
     }
+
+    // Bins are equally wide, so the bin follows from the value up to rounding; the callers correct it against the edges.
+    private static int Guess(double value, double low, double high, int last)
+        => Math.Max(0, Math.Min(last, (int)((value - low) / (high - low) * (last + 1))));
 
     // PyOD's get_optimal_n_bins (Birge and Rozenblac 2006): the first maximum of the penalized likelihood over
     // 1 .. max(2, floor(sqrt(n))) - 1 bins. PyOD sums the penalty once per bin, which is kept here.
