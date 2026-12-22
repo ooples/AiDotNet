@@ -34,8 +34,8 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 /// SSMs assume your observations come from hidden "states" that evolve over time. DeepState uses the
 /// innovation form (Rangapuram et al. 2018, Sec. 3):
 /// - l_{t+1} = F l_t + g_t eps_t (state transition)
-/// - z_t = a^T l_t + b_t + sigma_t eps'_t (observation)
-/// F and a come from the structure options (level, UseTrend, UseSeasonality with SeasonalPeriods);
+/// - z_t = a_t^T l_t + b_t + sigma_t eps'_t (observation)
+/// F and a_t come from the structure options (level, UseTrend, UseSeasonality with SeasonalPeriods);
 /// g_t, b_t, sigma_t and the prior over l_0 come from the RNN.
 ///
 /// The states might represent:
@@ -45,8 +45,9 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 ///
 /// <b>Why "Deep" State Space?</b>
 /// Classical SSMs fit one set of parameters per series. DeepState shares one RNN across all series:
-/// 1. The RNN reads the series' history (each step sees only the values before it)
-/// 2. At every step it outputs that step's SSM parameters: the innovation vector, the observation
+/// 1. The RNN reads what is known about every step of the window and the horizon: its place in each season, its age
+///    and the covariates of NumKnownFutureFeatures. It never reads the series itself
+/// 2. At every step it outputs that step's SSM parameters: the innovation strength, the observation
 ///    noise and a residual, plus the prior over the first state
 /// 3. A Kalman filter turns those parameters into the exact likelihood of the observations, which training
 ///    maximizes, and into the filtered state the forecast starts from
@@ -105,16 +106,16 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
     #region Native Mode Fields
 
-    /// <summary>Projects each step's (lagged, scaled) value to the RNN width.</summary>
-    private ILayer<T>? _inputProjection;
-
-    /// <summary>The RNN encoder stack (GRU layers, each followed by dropout when DropoutRate is positive).</summary>
+    /// <summary>
+    /// The LSTM layers. Each has a dense layer for the input's part of the four gates, one for the hidden state's part and,
+    /// with a dropout rate above 0, the zoneout mask.
+    /// </summary>
     private readonly List<ILayer<T>> _rnnLayers = [];
 
-    /// <summary>Head for the innovation vector g_t (one entry per latent state).</summary>
+    /// <summary>Head for the innovation strength, shared by the states the step observes (sigmoid).</summary>
     private ILayer<T>? _innovationHead;
 
-    /// <summary>Head for the observation noise scale sigma_t (softplus).</summary>
+    /// <summary>Head for the observation noise sigma_t (sigmoid).</summary>
     private ILayer<T>? _noiseHead;
 
     /// <summary>Head for the observation residual b_t.</summary>
@@ -123,8 +124,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <summary>Head for the mean of the prior over the first state.</summary>
     private ILayer<T>? _priorMeanHead;
 
-    /// <summary>Head for the standard deviations of the prior over the first state (softplus).</summary>
-    private ILayer<T>? _priorScaleHead;
+    /// <summary>Head for the variances of the prior over the first state (sigmoid).</summary>
+    private ILayer<T>? _priorVarianceHead;
 
     #endregion
 
@@ -144,7 +145,18 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     private bool _useSeasonality;
     private double _dropout;
 
-    // The structure of the state: level, then trend, then a (cos, sin) pair per seasonal period.
+    private int[] _seasonalStepSizes;
+    private double _maxNoiseStd;
+    private double _maxPriorVariance;
+    private double _maxInnovationStd;
+
+    /// <summary>The number of input columns, after the targets, that are also known over the horizon.</summary>
+    private int _numKnown;
+
+    /// <summary>The lower bound of the noise, the innovation and the prior variance (GluonTS's ParameterBounds).</summary>
+    private const double LowerBound = 1e-6;
+
+    // The structure of the state: level, then trend, then one effect per season of every period.
     private int _latentDimension;
 
     private const double Log2Pi = 1.8378770664093453;
@@ -181,12 +193,12 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
     /// <summary>
     /// Gets the dimension of the latent state: 1 for the level, 1 for the trend when <see cref="DeepStateOptions{T}.UseTrend"/>
-    /// is set, and 2 per seasonal period when <see cref="DeepStateOptions{T}.UseSeasonality"/> is set.
+    /// is set, and period / step size per seasonal period when <see cref="DeepStateOptions{T}.UseSeasonality"/> is set.
     /// </summary>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The size of the hidden state vector: one number for the current level, one for the
-    /// direction of change, and a rotating pair of numbers for each repeating pattern.
+    /// direction of change, and one for each season, such as each hour of the day.
     /// </para>
     /// </remarks>
     public int StateDimension => _latentDimension;
@@ -241,14 +253,19 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
-        _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture) is > 0 and var featureCount ? featureCount : 1;
+        _numKnown = options.NumKnownFutureFeatures;
+        _numFeatures = ArchitectureAgreement.TargetFeatureCount(architecture, _numKnown);
         _hiddenDimension = options.HiddenDimension;
         _numRnnLayers = options.NumRnnLayers;
         _seasonalPeriods = (int[])options.SeasonalPeriods.Clone();
+        _seasonalStepSizes = (int[])options.SeasonalStepSizes.Clone();
+        _maxNoiseStd = options.MaxNoiseStd;
+        _maxPriorVariance = options.MaxPriorVariance;
+        _maxInnovationStd = options.MaxInnovationStd;
         _useTrend = options.UseTrend;
         _useSeasonality = options.UseSeasonality;
         _dropout = options.DropoutRate;
-        _latentDimension = LatentDimension(_useTrend, _useSeasonality, _seasonalPeriods);
+        _latentDimension = 1 + (_useTrend ? 1 : 0) + Seasons().Sum(season => season.Count);
     }
 
     /// <summary>
@@ -293,14 +310,19 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
-        _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture) is > 0 and var featureCount ? featureCount : 1;
+        _numKnown = options.NumKnownFutureFeatures;
+        _numFeatures = ArchitectureAgreement.TargetFeatureCount(architecture, _numKnown);
         _hiddenDimension = options.HiddenDimension;
         _numRnnLayers = options.NumRnnLayers;
         _seasonalPeriods = (int[])options.SeasonalPeriods.Clone();
+        _seasonalStepSizes = (int[])options.SeasonalStepSizes.Clone();
+        _maxNoiseStd = options.MaxNoiseStd;
+        _maxPriorVariance = options.MaxPriorVariance;
+        _maxInnovationStd = options.MaxInnovationStd;
         _useTrend = options.UseTrend;
         _useSeasonality = options.UseSeasonality;
         _dropout = options.DropoutRate;
-        _latentDimension = LatentDimension(_useTrend, _useSeasonality, _seasonalPeriods);
+        _latentDimension = 1 + (_useTrend ? 1 : 0) + Seasons().Sum(season => season.Count);
 
         InitializeLayers();
     }
@@ -309,9 +331,10 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
     #region Initialization
 
-    /// <summary>The latent dimension of a structure: level, optional trend, a (cos, sin) pair per seasonal period.</summary>
-    private static int LatentDimension(bool useTrend, bool useSeasonality, int[] seasonalPeriods)
-        => 1 + (useTrend ? 1 : 0) + (useSeasonality ? 2 * seasonalPeriods.Length : 0);
+    /// <summary>The seasonal components: how many seasons each has, and how many steps a season lasts.</summary>
+    private IEnumerable<(int Count, int Step)> Seasons() => _useSeasonality
+        ? _seasonalPeriods.Select((period, i) => (period / _seasonalStepSizes[i], _seasonalStepSizes[i]))
+        : Enumerable.Empty<(int, int)>();
 
     /// <summary>
     /// Initializes the neural network layers for DeepState.
@@ -319,10 +342,9 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This sets up the DeepState architecture:
-    /// 1. Input projection of each step's previous value
-    /// 2. RNN encoder (GRU layers) over the history
-    /// 3. Heads for the SSM parameters of every step (innovation, noise, residual)
-    /// 4. Heads for the prior over the first state (mean and scale)
+    /// 1. LSTM layers over the known features of the window and the horizon
+    /// 2. Heads for the SSM parameters of every step (innovation, noise, residual)
+    /// 3. Heads for the prior over the first state (mean and variance)
     /// </para>
     /// </remarks>
     protected override void InitializeLayers()
@@ -336,34 +358,54 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultDeepStateLayers(
-                _latentDimension, _hiddenDimension, _numRnnLayers, _dropout));
+            CreateLayers();
 
             ExtractLayerReferences();
         }
     }
 
+    /// <summary>The number of layers of one LSTM layer.</summary>
+    private int LayersPerRnn => _dropout > 0 ? 3 : 2;
+
+    /// <summary>Adds the layers of GluonTS's DeepStateNetwork: LSTM cells, then five dense heads.</summary>
+    private void CreateLayers()
+    {
+        void Dense(int inputs, int outputs, IActivationFunction<T>? activation = null)
+        {
+            var layer = new DenseLayer<T>(outputs, activation);
+            layer.ResolveFromShape(new[] { 1, inputs });
+            Layers.Add(layer);
+        }
+
+        for (int i = 0; i < _numRnnLayers; i++)
+        {
+            Dense(i == 0 ? StepFeatureCount : _hiddenDimension, 4 * _hiddenDimension);
+            Dense(_hiddenDimension, 4 * _hiddenDimension);
+            if (_dropout > 0)
+                Layers.Add(new DropoutLayer<T>(_dropout));
+        }
+
+        Dense(_hiddenDimension, 1, new SigmoidActivation<T>());
+        Dense(_hiddenDimension, 1, new SigmoidActivation<T>());
+        Dense(_hiddenDimension, 1);
+        Dense(_hiddenDimension, _latentDimension);
+        Dense(_hiddenDimension, _latentDimension, new SigmoidActivation<T>());
+    }
+
     /// <summary>
-    /// Binds the layers by position: the input projection first, the five SSM heads last
-    /// (innovation, noise, residual, prior mean, prior scale), the RNN stack in between.
+    /// Binds the layers by position: the LSTM layers, then the innovation, noise, residual, prior mean and prior variance
+    /// heads.
     /// </summary>
     private void ExtractLayerReferences()
     {
-        // Idempotent: clear the RNN list first so a re-extract (after deserialize)
-        // rebinds rather than appending a doubled stack.
+        int recurrent = _numRnnLayers * LayersPerRnn;
         _rnnLayers.Clear();
-        int count = Layers.Count;
-        if (count < 7)
-            return;
-
-        _inputProjection = Layers[0];
-        for (int i = 1; i < count - 5; i++)
-            _rnnLayers.Add(Layers[i]);
-        _innovationHead = Layers[count - 5];
-        _noiseHead = Layers[count - 4];
-        _residualHead = Layers[count - 3];
-        _priorMeanHead = Layers[count - 2];
-        _priorScaleHead = Layers[count - 1];
+        _rnnLayers.AddRange(Layers.Take(recurrent));
+        _innovationHead = Layers[recurrent];
+        _noiseHead = Layers[recurrent + 1];
+        _residualHead = Layers[recurrent + 2];
+        _priorMeanHead = Layers[recurrent + 3];
+        _priorVarianceHead = Layers[recurrent + 4];
     }
 
     /// <summary>
@@ -371,19 +413,19 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Ensures you have the input projection, at least one RNN layer and the five SSM heads.
+    /// <b>For Beginners:</b> Ensures you have the layers of every LSTM layer and the five SSM heads.
     /// </para>
     /// </remarks>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 7)
-        {
+        int needed = _numRnnLayers * LayersPerRnn + 5;
+        if (layers.Count != needed)
             throw new ArgumentException(
-                "DeepState requires at least 7 layers: input projection, RNN, then the innovation, noise, residual, " +
-                "prior-mean and prior-scale heads.",
+                $"DeepState with these options needs {needed} layers, got {layers.Count}: for each of {_numRnnLayers} LSTM layer(s) a "
+                + $"dense layer from the input and one from the hidden state to the four gates ({4 * _hiddenDimension} values), and "
+                + "dropout with a DropoutRate above 0; then the innovation, noise, residual, prior mean and prior variance heads.",
                 nameof(layers));
-        }
     }
 
     /// <summary>
@@ -412,6 +454,29 @@ public partial class DeepState<T> : ForecastingModelBase<T>
             errors.Add("SeasonalPeriods must not be null.");
         else if (options.SeasonalPeriods.Any(p => p < 2))
             errors.Add("Every seasonal period must be at least 2.");
+        else if (options.SeasonalStepSizes is null)
+            errors.Add("SeasonalStepSizes must not be null.");
+        else if (options.SeasonalStepSizes.Length < options.SeasonalPeriods.Length)
+            errors.Add("SeasonalStepSizes needs one entry per seasonal period.");
+        else
+            for (int i = 0; i < options.SeasonalPeriods.Length; i++)
+            {
+                int period = options.SeasonalPeriods[i], step = options.SeasonalStepSizes[i];
+                if (step < 1 || period % step != 0 || period / step < 2)
+                    errors.Add(
+                        $"SeasonalStepSizes[{i}] = {step} must divide SeasonalPeriods[{i}] = {period} into at least 2 seasons. "
+                        + "Use 1 for one season per step.");
+            }
+
+        foreach (var (name, bound) in new[]
+        {
+            (nameof(options.MaxNoiseStd), options.MaxNoiseStd), (nameof(options.MaxPriorVariance), options.MaxPriorVariance),
+            (nameof(options.MaxInnovationStd), options.MaxInnovationStd),
+        })
+            if (!(bound > LowerBound) || double.IsInfinity(bound))
+                errors.Add($"{name} must be above {LowerBound} and finite.");
+        if (options.NumKnownFutureFeatures < 0)
+            errors.Add("NumKnownFutureFeatures must not be negative.");
 
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid options: {string.Join(", ", errors)}");
@@ -454,6 +519,23 @@ public partial class DeepState<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
+    /// Declares the layout of the network and the state. A model saved before they matched GluonTS (version 0) has other
+    /// layers, so it is refused.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("DeepState.$officialNetwork", 1, saved =>
+        {
+            if (saved < 1)
+                throw new InvalidDataException(
+                    "This DeepState model was saved by a version with a different network, so it cannot be loaded. Train the "
+                    + "model again and save it with this version.");
+        });
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> In the DeepState model, GetModelMetadata performs a supporting step in the workflow. It keeps the DeepState architecture pipeline consistent.
     /// </para>
@@ -471,6 +553,11 @@ public partial class DeepState<T> : ForecastingModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumRnnLayers", _numRnnLayers },
                 { "SeasonalPeriods", _seasonalPeriods },
+                { "SeasonalStepSizes", _seasonalStepSizes },
+                { "MaxNoiseStd", _maxNoiseStd },
+                { "MaxPriorVariance", _maxPriorVariance },
+                { "MaxInnovationStd", _maxInnovationStd },
+                { "NumKnownFutureFeatures", _numKnown },
                 { "UseTrend", _useTrend },
                 { "UseSeasonality", _useSeasonality },
                 { "UseNativeMode", _useNativeMode },
@@ -509,12 +596,15 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> For forecasting beyond the horizon, the window slides forward over the
-    /// forecasts and the model is run again.
+    /// <b>For Beginners:</b> The state space model runs forward over any number of steps, so a longer forecast is one run.
+    /// An ONNX graph has a fixed horizon, so there the window slides over the forecasts and the graph is run again.
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
+        if (_useNativeMode)
+            return InInferenceMode(() => MeanForecast(input, steps));
+
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
 
@@ -593,36 +683,54 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     #region State Space Model
 
     /// <summary>
-    /// The series of a [batch, steps, features] (or [batch, steps] / [steps] for one feature) tensor as rows
-    /// [batch * features, steps], with the batch and the rank of the input.
+    /// The window as rows [batch * features, steps], with the known covariates of the window and the horizon as
+    /// [batch * features, steps + horizon, known] (null without any), the batch and the rank of the input.
     /// </summary>
     /// <remarks>
-    /// The RNN and the Kalman filter run over any number of steps, so a window longer or shorter than
-    /// LookbackWindow is filtered over all of its steps.
+    /// Without covariates the input is [batch, steps, features], or [batch, steps] / [steps] for one feature, and a window
+    /// longer or shorter than LookbackWindow is filtered over all of its steps. With covariates it is
+    /// [batch, LookbackWindow + horizon, features + known]; the series' values in the horizon are never read.
     /// </remarks>
-    private (Tensor<T> Rows, int Batch, int Rank) SeriesRows(Tensor<T> values, string paramName)
+    private (Tensor<T> Rows, Tensor<T>? Known, int Batch, int Rank) SeriesRows(Tensor<T> values, int horizon, string paramName)
     {
         if (values is null) throw new ArgumentNullException(paramName);
-        int features = _numFeatures;
+        int columns = _numFeatures + _numKnown;
         int batch;
-        if (values.Rank == 3 || (values.Rank == 2 && features == 1))
+        if (values.Rank == 3 || (values.Rank == 2 && columns == 1))
             batch = values.Shape[0];
         else if (values.Rank == 1 || values.Rank == 2)
             batch = 1;
         else
-            throw new ArgumentException($"Expected [batch, steps, {features}], got rank {values.Rank}.", paramName);
+            throw new ArgumentException($"Expected [batch, steps, {columns}], got rank {values.Rank}.", paramName);
 
-        if (values.Rank == 3 && values.Shape[2] != features)
-            throw new ArgumentException($"Expected {features} feature(s), got {values.Shape[2]}.", paramName);
-        int perStep = batch * features;
+        if (values.Rank == 3 && values.Shape[2] != columns)
+            throw new ArgumentException($"Expected {columns} column(s), got {values.Shape[2]}.", paramName);
+        int perStep = batch * columns;
         if (perStep <= 0 || values.Length == 0 || values.Length % perStep != 0)
             throw new ArgumentException(
-                $"The input has {values.Length} values, which is not a whole number of steps for {batch} window(s) of {features} feature(s).",
+                $"The input has {values.Length} values, which is not a whole number of steps for {batch} window(s) of {columns} column(s).",
                 paramName);
-        int steps = values.Length / perStep;
-        var series = Engine.Reshape(values.IsContiguous ? values : values.Contiguous(), new[] { batch, steps, features });
-        var rows = Engine.Reshape(Engine.TensorPermute(series, new[] { 0, 2, 1 }), new[] { batch * features, steps });
-        return (rows, batch, values.Rank);
+        int steps = values.Length / perStep, rowCount = batch * _numFeatures;
+        var series = Engine.Reshape(values.IsContiguous ? values : values.Contiguous(), new[] { batch, steps, columns });
+        Tensor<T>? known = null;
+        if (_numKnown > 0)
+        {
+            int all = _lookbackWindow + horizon;
+            if (steps < all)
+                throw new ArgumentException(
+                    $"With NumKnownFutureFeatures = {_numKnown}, DeepState needs the known values of the horizon too: "
+                    + $"{_lookbackWindow} + {horizon} time steps, got {steps}.", paramName);
+            var covariates = Engine.TensorSlice(series, new[] { 0, 0, _numFeatures }, new[] { batch, all, _numKnown }).Contiguous();
+            known = Engine.Reshape(
+                Engine.TensorBroadcastTo(
+                    Engine.Reshape(covariates, new[] { batch, 1, all, _numKnown }), new[] { batch, _numFeatures, all, _numKnown }).Contiguous(),
+                new[] { rowCount, all, _numKnown });
+            steps = _lookbackWindow;
+            series = Engine.TensorSlice(series, new[] { 0, 0, 0 }, new[] { batch, steps, _numFeatures }).Contiguous();
+        }
+
+        var rows = Engine.Reshape(Engine.TensorPermute(series, new[] { 0, 2, 1 }).Contiguous(), new[] { rowCount, steps });
+        return (rows, known, batch, values.Rank);
     }
 
     /// <summary>
@@ -637,54 +745,113 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         return Engine.TensorWhere(positive, meanAbs, Engine.TensorFullLike(meanAbs, NumOps.One));
     }
 
+    /// <summary>The features of a step: its place in every seasonal component, its age, and the known covariates.</summary>
+    private int StepFeatureCount => Seasons().Count() + 1 + _numKnown;
+
     /// <summary>
-    /// The SSM parameters of every step from the RNN. Step t reads the scaled value of step t - 1 (0 before the first),
-    /// so the parameters that score z_t depend only on z_0 .. z_{t-1}.
+    /// The network input of every step, [rows, steps, features], with GluonTS's scaling: a season's index lies in
+    /// [-0.5, 0.5], and the age of step t is log10(2 + t).
     /// </summary>
-    /// <param name="scaled">The scaled lookback rows [rows, L].</param>
-    /// <returns>
-    /// The innovation vectors [rows, L + 1, d], noise scales and residuals [rows, L + 1, 1] for steps 0 .. L (step L
-    /// parameterizes every forecast step), and the prior mean and scale [rows, d] of the first state.
-    /// </returns>
-    private StateSpaceParameters StepParameters(Tensor<T> scaled)
+    private Tensor<T> StepFeatures(int rows, int steps, Tensor<T>? known)
     {
-        if (_inputProjection is null || _innovationHead is null || _noiseHead is null || _residualHead is null
-            || _priorMeanHead is null || _priorScaleHead is null)
-            throw new InvalidOperationException("DeepState's layers are not initialized.");
+        var seasons = Seasons().ToArray();
+        int width = seasons.Length + 1;
+        var values = new double[steps * width];
+        for (int t = 0; t < steps; t++)
+        {
+            for (int s = 0; s < seasons.Length; s++)
+                values[t * width + s] = t / seasons[s].Step % seasons[s].Count / (seasons[s].Count - 1.0) - 0.5;
+            values[t * width + width - 1] = Math.Log10(2.0 + t);
+        }
 
-        int rows = scaled.Shape[0], length = scaled.Shape[1];
-        var lagged = Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { rows, 1 }), scaled }, 1);   // [rows, L + 1]
-        var current = _inputProjection.Forward(Engine.Reshape(lagged, new[] { rows, length + 1, 1 }));
-        foreach (var layer in _rnnLayers)
-            current = layer.Forward(current);                                                          // [rows, L + 1, H]
-
-        var innovation = _innovationHead.Forward(current);
-        var noise = Engine.TensorAddScalar(Engine.Softplus(_noiseHead.Forward(current)), NumOps.FromDouble(1e-6));
-        var residual = _residualHead.Forward(current);
-
-        // The prior over the first state comes from the first step's RNN output, as in the reference.
-        var first = Engine.Reshape(Engine.TensorNarrow(current, 1, 0, 1), new[] { rows, current.Shape[2] });
-        var priorMean = _priorMeanHead.Forward(first);
-        var priorScale = Engine.TensorAddScalar(Engine.Softplus(_priorScaleHead.Forward(first)), NumOps.FromDouble(1e-6));
-        return new StateSpaceParameters(innovation, noise, residual, priorMean, priorScale);
+        var features = Engine.TensorBroadcastTo(
+            new Tensor<double>(values, new[] { 1, steps, width }).Cast<T>(), new[] { rows, steps, width }).Contiguous();
+        return known is null ? features : Engine.TensorConcatenate(new[] { features, known }, 2);
     }
 
-    /// <summary>The SSM parameters the RNN emits for one window.</summary>
+    /// <summary>
+    /// The LSTM stack over [rows, steps, features]. Layers after the first add their input to their output, and in
+    /// training zoneout keeps the old value of a random part of each layer's two states.
+    /// </summary>
+    private Tensor<T> RunRnn(Tensor<T> input)
+    {
+        int rows = input.Shape[0], steps = input.Shape[1], width = _hiddenDimension;
+        var current = input;
+        for (int layer = 0; layer < _numRnnLayers; layer++)
+        {
+            int first = layer * LayersPerRnn;
+            var fromInput = _rnnLayers[first].Forward(current);                                         // [rows, steps, 4 x width]
+            Tensor<T> hidden = new(new[] { rows, width }), cell = new(new[] { rows, width });
+            var outputs = new Tensor<T>[steps];
+            for (int t = 0; t < steps; t++)
+            {
+                var gates = Engine.TensorAdd(Step(fromInput, t), _rnnLayers[first + 1].Forward(hidden));
+                Tensor<T> Gate(int index) => Engine.TensorNarrow(gates, 1, index * width, width).Contiguous();
+                var nextCell = Engine.TensorAdd(
+                    Engine.TensorMultiply(Engine.Sigmoid(Gate(1)), cell),
+                    Engine.TensorMultiply(Engine.Sigmoid(Gate(0)), Engine.Tanh(Gate(2))));
+                var nextHidden = Engine.TensorMultiply(Engine.Sigmoid(Gate(3)), Engine.Tanh(nextCell));
+                outputs[t] = Engine.Reshape(nextHidden, new[] { rows, 1, width });
+                hidden = Zoneout(first, hidden, nextHidden);
+                cell = Zoneout(first, cell, nextCell);
+            }
+
+            var output = steps == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 1);
+            current = layer == 0 ? output : Engine.TensorAdd(output, current);
+        }
+
+        return current;
+    }
+
+    /// <summary>The next state, with a random part kept at its old value in training.</summary>
+    private Tensor<T> Zoneout(int firstLayer, Tensor<T> old, Tensor<T> next)
+    {
+        if (_dropout <= 0)
+            return next;
+        // Dropout of ones gives 0 where the old value stays and at least 1 elsewhere, and only ones in inference.
+        var updated = Engine.TensorClampMax(_rnnLayers[firstLayer + 2].Forward(Engine.TensorOnesLike(old)), NumOps.One);
+        return Engine.TensorAdd(old, Engine.TensorMultiply(updated, Engine.TensorSubtract(next, old)));
+    }
+
+    /// <summary>The state space parameters of the steps of the window and the horizon.</summary>
+    /// <param name="rows">The number of series.</param>
+    /// <param name="steps">The window's steps and the horizon's.</param>
+    /// <param name="known">The known covariates [rows, steps, known], or null.</param>
+    private StateSpaceParameters StepParameters(int rows, int steps, Tensor<T>? known)
+    {
+        if (_innovationHead is null || _noiseHead is null || _residualHead is null || _priorMeanHead is null || _priorVarianceHead is null)
+            throw new InvalidOperationException("DeepState's layers are not initialized.");
+
+        // The sigmoid of a head stretched to [1e-6, bound].
+        Tensor<T> Bounded(Tensor<T> share, double bound) => Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(share, NumOps.FromDouble(bound - LowerBound)), NumOps.FromDouble(LowerBound));
+
+        var current = RunRnn(StepFeatures(rows, steps, known));                                      // [rows, steps, H]
+        var first = Step(current, 0);
+        return new StateSpaceParameters(
+            Bounded(_innovationHead.Forward(current), _maxInnovationStd),
+            Bounded(_noiseHead.Forward(current), _maxNoiseStd),
+            _residualHead.Forward(current),
+            _priorMeanHead.Forward(first),
+            Bounded(_priorVarianceHead.Forward(first), _maxPriorVariance));
+    }
+
+    /// <summary>The state space parameters the RNN gives for one window.</summary>
     private sealed class StateSpaceParameters
     {
-        public StateSpaceParameters(Tensor<T> innovation, Tensor<T> noise, Tensor<T> residual, Tensor<T> priorMean, Tensor<T> priorScale)
+        public StateSpaceParameters(Tensor<T> innovation, Tensor<T> noise, Tensor<T> residual, Tensor<T> priorMean, Tensor<T> priorVariance)
         {
             Innovation = innovation;
             Noise = noise;
             Residual = residual;
             PriorMean = priorMean;
-            PriorScale = priorScale;
+            PriorVariance = priorVariance;
         }
 
-        /// <summary>The innovation vector g_t of every step, [rows, steps, d].</summary>
+        /// <summary>The innovation strength of every step, [rows, steps, 1]. The innovation vector g_t is this times a_t.</summary>
         public Tensor<T> Innovation { get; }
 
-        /// <summary>The observation noise scale sigma_t of every step, [rows, steps, 1].</summary>
+        /// <summary>The standard deviation sigma_t of the observation noise of every step, [rows, steps, 1].</summary>
         public Tensor<T> Noise { get; }
 
         /// <summary>The observation residual b_t of every step, [rows, steps, 1].</summary>
@@ -693,61 +860,52 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         /// <summary>The mean of the prior over the first state, [rows, d].</summary>
         public Tensor<T> PriorMean { get; }
 
-        /// <summary>The standard deviations of the prior over the first state, [rows, d].</summary>
-        public Tensor<T> PriorScale { get; }
+        /// <summary>The variances of the prior over the first state, [rows, d].</summary>
+        public Tensor<T> PriorVariance { get; }
     }
 
     /// <summary>
-    /// The transition F (block diagonal) and emission a of the state, as constants: level 1; level-trend
-    /// [[1, 1], [0, 1]]; each seasonal period p a rotation by 2 pi / p of its (cos, sin) pair (the trigonometric
-    /// seasonality of Hyndman et al. 2008 and De Livera et al. 2011). The emission reads the level, the trend and the
-    /// first entry of every seasonal pair.
+    /// The transition F as F^T [d, d], so that a row-vector state maps as mu F^T: with a trend the level grows by it, and
+    /// everything else stays the same.
     /// </summary>
-    /// <returns>F^T [d, d], so that a row-vector state maps as mu F^T, and the emission column a [d, 1].</returns>
-    private (Tensor<T> TransitionTransposed, Tensor<T> EmissionColumn) StructureMatrices()
+    private Tensor<T> TransitionTransposed()
     {
         int d = _latentDimension;
-        var transition = new double[d * d];
-        var emission = new double[d];
-        transition[0] = 1.0;
-        emission[0] = 1.0;
-        int index = 1;
-        if (_useTrend)
-        {
-            transition[0 * d + 1] = 1.0;     // level_{t+1} = level_t + trend_t
-            transition[1 * d + 1] = 1.0;     // trend_{t+1} = trend_t
-            emission[1] = 1.0;
-            index = 2;
-        }
-
-        if (_useSeasonality)
-        {
-            foreach (int period in _seasonalPeriods)
-            {
-                double angle = 2.0 * Math.PI / period;
-                double cos = Math.Cos(angle), sin = Math.Sin(angle);
-                transition[index * d + index] = cos;
-                transition[index * d + index + 1] = sin;
-                transition[(index + 1) * d + index] = -sin;
-                transition[(index + 1) * d + index + 1] = cos;
-                emission[index] = 1.0;
-                index += 2;
-            }
-        }
-
         var transposed = new double[d * d];
-        for (int r = 0; r < d; r++)
-            for (int c = 0; c < d; c++)
-                transposed[c * d + r] = transition[r * d + c];
-
-        return (
-            new Tensor<double>(new[] { d, d }, new Vector<double>(transposed)).Cast<T>(),
-            new Tensor<double>(new[] { d, 1 }, new Vector<double>(emission)).Cast<T>());
+        for (int i = 0; i < d; i++)
+            transposed[i * d + i] = 1.0;
+        if (_useTrend)
+            transposed[d] = 1.0;                                                                        // F[level, trend]
+        return new Tensor<double>(transposed, new[] { d, d }).Cast<T>();
     }
+
+    /// <summary>
+    /// The emission a_t as a column [d, 1]: the level, the trend, and of every seasonal component the effect of the season
+    /// step <paramref name="t"/> lies in.
+    /// </summary>
+    private Tensor<T> Emission(int t)
+    {
+        var emission = new double[_latentDimension];
+        int index = 0;
+        emission[index++] = 1.0;
+        if (_useTrend)
+            emission[index++] = 1.0;
+        foreach (var (count, step) in Seasons())
+        {
+            emission[index + t / step % count] = 1.0;
+            index += count;
+        }
+
+        return new Tensor<double>(emission, new[] { _latentDimension, 1 }).Cast<T>();
+    }
+
+    /// <summary>The innovation vector g_t [rows, d] of a step: its strength at every state the step observes.</summary>
+    private Tensor<T> InnovationVector(StateSpaceParameters parameters, int t, Tensor<T> emission)
+        => Engine.TensorMatMul(Step(parameters.Innovation, t), Engine.Reshape(emission, new[] { 1, _latentDimension }));
 
     /// <summary>One step of the parameters [rows, steps, k] as [rows, k].</summary>
     private Tensor<T> Step(Tensor<T> parameters, int t)
-        => Engine.Reshape(Engine.TensorNarrow(parameters, 1, t, 1), new[] { parameters.Shape[0], parameters.Shape[2] });
+        => Engine.Reshape(Engine.TensorNarrow(parameters, 1, t, 1).Contiguous(), new[] { parameters.Shape[0], parameters.Shape[2] });
 
     /// <summary>
     /// The prediction step of the Kalman filter: mu F^T and F P F^T + g g^T (P is symmetric, so F P F^T is
@@ -777,31 +935,26 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// P = (I - K a^T) P (I - K a^T)^T + K sigma_t^2 K^T with K = P a / v, which equals P - K v K^T exactly but stays
     /// positive semidefinite under rounding (the subtractive form can go indefinite in float32 when sigma_t is tiny and
     /// a^T P a large, making v negative). a^T P a is also clamped at zero, so v is at least sigma_t^2 > 0 and the log
-    /// and division stay finite; then the prediction step with the step's innovation g_t. Steps at or after <paramref name="paramSteps"/> - 1 use
-    /// the last step's parameters.
+    /// and division stay finite; then the prediction step with the step's innovation g_t.
     /// </remarks>
     private (Tensor<T> Nll, Tensor<T> Mean, Tensor<T> Covariance) Filter(
         Tensor<T> observations,
         StateSpaceParameters parameters,
-        int paramSteps,
-        Tensor<T> transitionT,
-        Tensor<T> emission)
+        Tensor<T> transitionT)
     {
         int rows = observations.Shape[0], steps = observations.Shape[1], d = _latentDimension;
         var mean = parameters.PriorMean;
-        var priorVariance = Engine.TensorMultiply(parameters.PriorScale, parameters.PriorScale);
-        var covariance = Engine.TensorDiagEmbed(priorVariance);                                     // [rows, d, d]
+        var covariance = Engine.TensorDiagEmbed(parameters.PriorVariance);                                     // [rows, d, d]
         var nll = new Tensor<T>(new[] { rows, 1 });
         T half = NumOps.FromDouble(0.5);
         T log2Pi = NumOps.FromDouble(Log2Pi);
 
         for (int t = 0; t < steps; t++)
         {
-            int p = Math.Min(t, paramSteps - 1);
+            var emission = Emission(t);
             var z = Engine.TensorNarrow(observations, 1, t, 1);                                      // [rows, 1]
-            var noise = Step(parameters.Noise, p);
-            var residual = Step(parameters.Residual, p);
-            var innovation = Step(parameters.Innovation, p);
+            var noise = Step(parameters.Noise, t);
+            var residual = Step(parameters.Residual, t);
 
             var pa = Engine.Reshape(Engine.TensorBatchMatMul(covariance, emission), new[] { rows, d });  // P a
             var predicted = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), residual);           // a^T mu + b
@@ -829,7 +982,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
             covariance = Engine.TensorMultiplyScalar(
                 Engine.TensorAdd(joseph, Engine.TensorPermute(joseph, new[] { 0, 2, 1 })), half);
 
-            (mean, covariance) = PredictState(mean, covariance, innovation, transitionT);
+            (mean, covariance) = PredictState(mean, covariance, InnovationVector(parameters, t, emission), transitionT);
         }
 
         return (nll, mean, covariance);
@@ -840,46 +993,44 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <paramref name="scaledRows"/>, and its variance when <paramref name="withVariance"/> is set.
     /// </summary>
     /// <remarks>
-    /// The forecast distribution given the history is Gaussian (Rangapuram et al. 2018, Section 4.2). With the state
-    /// filtered to N(m, P), the observation h steps ahead has mean a^T m + b and variance a^T P a + sigma^2, and the state
-    /// moves on by m = F m, P = F P F^T + g g^T. The parameters after the last observation are held over the horizon, as in
-    /// training.
+    /// The forecast distribution given the history is Gaussian (Rangapuram et al. 2018, Section 4.2). The RNN runs on over
+    /// the horizon, so every future step has its own parameters.
     /// </remarks>
-    private (Tensor<T> Mean, Tensor<T>? Variance) ForecastDistribution(Tensor<T> scaledRows, bool withVariance)
+    private (Tensor<T> Mean, Tensor<T>? Variance) ForecastDistribution(Tensor<T> scaledRows, Tensor<T>? known, int horizon, bool withVariance)
     {
-        var parameters = StepParameters(scaledRows);
-        var (transitionT, emission) = StructureMatrices();
         int length = scaledRows.Shape[1];
-        var (_, mean, covariance) = Filter(scaledRows, parameters, length + 1, transitionT, emission);
-        return Project(mean, covariance, Step(parameters.Residual, length), Step(parameters.Noise, length),
-            Step(parameters.Innovation, length), transitionT, emission, withVariance);
+        var parameters = StepParameters(scaledRows.Shape[0], length + horizon, known);
+        var transitionT = TransitionTransposed();
+        var (_, mean, covariance) = Filter(scaledRows, parameters, transitionT);
+        return Project(mean, covariance, parameters, length, horizon, transitionT, withVariance);
     }
 
     /// <summary>
-    /// The mean and variance [rows, horizon] of the observations that follow a state N(mean, covariance), with the
-    /// parameters of one step held over the horizon.
+    /// The mean and variance [rows, horizon] of the observations from step <paramref name="start"/> on, where the state is
+    /// N(mean, covariance): the observation has mean a_t^T m + b_t and variance a_t^T P a_t + sigma_t^2, and the state moves
+    /// on by m = F m, P = F P F^T + g_t g_t^T.
     /// </summary>
     private (Tensor<T> Mean, Tensor<T>? Variance) Project(
-        Tensor<T> mean, Tensor<T> covariance, Tensor<T> residual, Tensor<T> noise, Tensor<T> innovation,
-        Tensor<T> transitionT, Tensor<T> emission, bool withVariance)
+        Tensor<T> mean, Tensor<T> covariance, StateSpaceParameters parameters, int start, int horizon, Tensor<T> transitionT, bool withVariance)
     {
         int rows = mean.Shape[0];
-        var noiseVariance = Engine.TensorMultiply(noise, noise);
-
-        var means = new Tensor<T>[_forecastHorizon];
-        var variances = new Tensor<T>[withVariance ? _forecastHorizon : 0];
-        for (int h = 0; h < _forecastHorizon; h++)
+        var means = new Tensor<T>[horizon];
+        var variances = new Tensor<T>[withVariance ? horizon : 0];
+        for (int h = 0; h < horizon; h++)
         {
-            means[h] = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), residual);                 // [rows, 1]
+            int t = start + h;
+            var emission = Emission(t);
+            means[h] = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), Step(parameters.Residual, t));   // [rows, 1]
             if (!withVariance)
             {
                 mean = Engine.TensorMatMul(mean, transitionT);
                 continue;
             }
 
+            var noise = Step(parameters.Noise, t);
             var pa = Engine.Reshape(Engine.TensorBatchMatMul(covariance, emission), new[] { rows, _latentDimension });
-            variances[h] = Engine.TensorAdd(Engine.ReLU(Engine.TensorMatMul(pa, emission)), noiseVariance);
-            (mean, covariance) = PredictState(mean, covariance, innovation, transitionT);
+            variances[h] = Engine.TensorAdd(Engine.ReLU(Engine.TensorMatMul(pa, emission)), Engine.TensorMultiply(noise, noise));
+            (mean, covariance) = PredictState(mean, covariance, InnovationVector(parameters, t, emission), transitionT);
         }
 
         return (JoinSteps(means), withVariance ? JoinSteps(variances) : null);
@@ -896,9 +1047,9 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     private Tensor<T> ForecastQuantilesNative(Tensor<T> input, double[] quantiles)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var (rows, batch, rank) = SeriesRows(input, nameof(input));
+        var (rows, known, batch, rank) = SeriesRows(input, _forecastHorizon, nameof(input));
         var scale = SeriesScale(rows);
-        var (mean, variance) = ForecastDistribution(Engine.TensorDivide(rows, scale), withVariance: true);
+        var (mean, variance) = ForecastDistribution(Engine.TensorDivide(rows, scale), known, _forecastHorizon, withVariance: true);
         if (variance is null)
             throw new InvalidOperationException("DeepState computed no forecast variance.");
         var deviation = Engine.TensorSqrt(variance);
@@ -923,22 +1074,27 @@ public partial class DeepState<T> : ForecastingModelBase<T>
                 : Engine.Reshape(ordered, new[] { _forecastHorizon * width });
     }
 
+    private Tensor<T> ForecastNative(Tensor<T> input) => MeanForecast(input, _forecastHorizon);
+
     /// <summary>
-    /// The mean forecast of a [batch, L, features] window as [batch, horizon, features] ([batch, horizon] for a rank-2
-    /// input and [horizon] for a rank-1 input of one feature).
+    /// The mean forecast of a window as [batch, horizon, features] ([batch, horizon] for a rank-2 input and [horizon] for a
+    /// rank-1 input of one feature).
     /// </summary>
-    private Tensor<T> ForecastNative(Tensor<T> input)
+    private Tensor<T> MeanForecast(Tensor<T> input, int horizon)
     {
-        var (rows, batch, rank) = SeriesRows(input, nameof(input));
+        if (horizon < 1)
+            throw new ArgumentOutOfRangeException(nameof(horizon), horizon, "At least one step must be forecast.");
+        var (rows, known, batch, rank) = SeriesRows(input, horizon, nameof(input));
         var scale = SeriesScale(rows);
-        var forecast = Engine.TensorMultiply(ForecastDistribution(Engine.TensorDivide(rows, scale), withVariance: false).Mean, scale);   // [B*F, H]
+        var forecast = Engine.TensorMultiply(
+            ForecastDistribution(Engine.TensorDivide(rows, scale), known, horizon, withVariance: false).Mean, scale);            // [B*F, H]
         var shaped = Engine.TensorPermute(
-            Engine.Reshape(forecast, new[] { batch, _numFeatures, _forecastHorizon }), new[] { 0, 2, 1 }); // [B, H, F]
+            Engine.Reshape(forecast, new[] { batch, _numFeatures, horizon }), new[] { 0, 2, 1 }); // [B, H, F]
         if (rank == 3)
             return shaped;
         return rank == 2
-            ? Engine.Reshape(shaped, new[] { batch, _forecastHorizon * _numFeatures })
-            : Engine.Reshape(shaped, new[] { _forecastHorizon * _numFeatures });
+            ? Engine.Reshape(shaped, new[] { batch, horizon * _numFeatures })
+            : Engine.Reshape(shaped, new[] { horizon * _numFeatures });
     }
 
     /// <summary>
@@ -951,15 +1107,17 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> NegativeLogLikelihood(Tensor<T> input, Tensor<T> target)
     {
-        var (rows, batch, _) = SeriesRows(input, nameof(input));
+        var (rows, known, batch, _) = SeriesRows(input, _forecastHorizon, nameof(input));
         var targetRows = TargetRows(target, batch);
+        if (known is not null && targetRows.Shape[1] != _forecastHorizon)
+            throw new ArgumentException(
+                $"The target has {targetRows.Shape[1]} steps, but the known features cover a horizon of {_forecastHorizon}.", nameof(target));
         var scale = SeriesScale(rows);
         var scaled = Engine.TensorDivide(rows, scale);
         var window = Engine.TensorConcatenate(new[] { scaled, Engine.TensorDivide(targetRows, scale) }, 1);
 
-        var parameters = StepParameters(scaled);
-        var (transitionT, emission) = StructureMatrices();
-        var (nll, _, _) = Filter(window, parameters, scaled.Shape[1] + 1, transitionT, emission);
+        var parameters = StepParameters(window.Shape[0], window.Shape[1], known);
+        var (nll, _, _) = Filter(window, parameters, TransitionTransposed());
         int steps = window.Shape[1];
         var total = Engine.TensorAdd(nll, Engine.TensorMultiplyScalar(Engine.TensorLog(scale), NumOps.FromDouble(steps)));
         return Engine.TensorDivideScalar(Engine.ReduceSum(total, null, keepDims: false), NumOps.FromDouble(rows.Shape[0] * steps));
@@ -1065,7 +1223,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// </summary>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
     {
-        var (rows, batch, rank) = SeriesRows(input, nameof(input));
+        var (rows, _, batch, rank) = SeriesRows(input, 0, nameof(input));
         int length = rows.Shape[1];
         var window = Engine.TensorPermute(Engine.Reshape(rows, new[] { batch, _numFeatures, length }), new[] { 0, 2, 1 });
         var forecast = Engine.Reshape(predictions, new[] { batch, predictions.Length / (batch * _numFeatures), _numFeatures });

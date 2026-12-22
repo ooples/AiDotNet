@@ -242,7 +242,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         _forecastHorizon = options.ForecastHorizon;
         _numKnown = options.NumKnownFutureFeatures;
         _temperature = options.Temperature;
-        _numFeatures = TargetFeatureCount(architecture, _numKnown);
+        _numFeatures = ArchitectureAgreement.TargetFeatureCount(architecture, _numKnown);
         _residualChannels = options.ResidualChannels;
         _skipChannels = options.SkipChannels;
         _dilationDepth = options.DilationDepth;
@@ -302,7 +302,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         _forecastHorizon = options.ForecastHorizon;
         _numKnown = options.NumKnownFutureFeatures;
         _temperature = options.Temperature;
-        _numFeatures = TargetFeatureCount(architecture, _numKnown);
+        _numFeatures = ArchitectureAgreement.TargetFeatureCount(architecture, _numKnown);
         _residualChannels = options.ResidualChannels;
         _skipChannels = options.SkipChannels;
         _dilationDepth = options.DilationDepth;
@@ -828,17 +828,6 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         for (int r = 0; r < rows; r++)
             (center[r], scale[r]) = AmplitudeScale(new ReadOnlySpan<double>(values, r * steps, steps));
         return (values, rows, steps, center, scale, known);
-    }
-
-    /// <summary>The architecture's input columns without the known covariates.</summary>
-    private static int TargetFeatureCount(NeuralNetworkArchitecture<T> architecture, int known)
-    {
-        int columns = ArchitectureAgreement.SequenceFeatureCount(architecture) is > 0 and var count ? count : 1 + known;
-        if (columns <= known)
-            throw new ArgumentException(
-                $"The architecture's input has {columns} column(s), but NumKnownFutureFeatures = {known} of them are covariates and at "
-                + "least one more must be a series to forecast. Set the input size to targets + known features.", nameof(architecture));
-        return columns - known;
     }
 
     /// <summary>The center and scale of one window under the configured scaling. A window without spread gets the scale 1.</summary>

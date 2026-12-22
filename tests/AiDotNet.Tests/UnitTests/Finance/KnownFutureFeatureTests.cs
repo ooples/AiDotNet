@@ -31,6 +31,11 @@ public class KnownFutureFeatureTests
                 LookbackWindow = Window, ForecastHorizon = Horizon, ResidualChannels = 8, SkipChannels = 8, DilationDepth = 2,
                 MuLawLevels = 32, NumSamples = 50, Seed = 4, NumKnownFutureFeatures = 1,
             }),
+            "DeepState" => new DeepState<double>(architecture, new DeepStateOptions<double>
+            {
+                LookbackWindow = Window, ForecastHorizon = Horizon, HiddenDimension = 8, NumRnnLayers = 1, DropoutRate = 0,
+                UseSeasonality = false, UseTrend = false, LearningRate = 0.01, Seed = 4, NumKnownFutureFeatures = 1,
+            }),
             _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model."),
         };
     }
@@ -57,6 +62,7 @@ public class KnownFutureFeatureTests
 
     [Theory]
     [InlineData("WaveNet")]
+    [InlineData("DeepState")]
     public void Training_LearnsFromTheKnownFuture(string name)
     {
         var model = Model(name);
@@ -77,6 +83,7 @@ public class KnownFutureFeatureTests
 
     [Theory]
     [InlineData("WaveNet")]
+    [InlineData("DeepState")]
     public void Forecast_IgnoresTargetsInTheHorizon(string name)
     {
         var model = Model(name);
@@ -88,11 +95,13 @@ public class KnownFutureFeatureTests
 
     [Theory]
     [InlineData("WaveNet")]
+    [InlineData("DeepState")]
     public void Input_WithoutTheHorizonsRowsIsRefused(string name)
         => Assert.ThrowsAny<ArgumentException>(() => Model(name).Predict(new Tensor<double>(new[] { 1, Window, 2 })));
 
     [Theory(Timeout = 120000)]
     [InlineData("WaveNet")]
+    [InlineData("DeepState")]
     public async Task Builder_TrainsAndPredicts(string name)
     {
         var (x, y) = Data(new Random(3), 40, hidden: 0);

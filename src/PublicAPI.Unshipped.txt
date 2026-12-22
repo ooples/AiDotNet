@@ -30122,3 +30122,14 @@ AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.get -> int
 AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.set -> void
 AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.get -> double
 AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.SeasonalStepSizes.get -> int[]!
+AiDotNet.Models.Options.DeepStateOptions<T>.SeasonalStepSizes.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxNoiseStd.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxNoiseStd.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxPriorVariance.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxPriorVariance.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxInnovationStd.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxInnovationStd.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.set -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

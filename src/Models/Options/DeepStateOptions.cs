@@ -92,6 +92,16 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
                 $"{nameof(other.SeasonalPeriods)} must not be null.", nameof(other));
         }
         SeasonalPeriods = (int[])other.SeasonalPeriods.Clone();
+        if (other.SeasonalStepSizes is null)
+        {
+            throw new ArgumentException(
+                $"{nameof(other.SeasonalStepSizes)} must not be null.", nameof(other));
+        }
+        SeasonalStepSizes = (int[])other.SeasonalStepSizes.Clone();
+        MaxNoiseStd = other.MaxNoiseStd;
+        MaxPriorVariance = other.MaxPriorVariance;
+        MaxInnovationStd = other.MaxInnovationStd;
+        NumKnownFutureFeatures = other.NumKnownFutureFeatures;
         UseTrend = other.UseTrend;
         UseSeasonality = other.UseSeasonality;
         DropoutRate = other.DropoutRate;
@@ -124,13 +134,13 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the hidden dimension of the RNN encoder.
     /// </summary>
-    /// <value>The hidden dimension, defaulting to 50.</value>
+    /// <value>The hidden dimension, defaulting to 40, as in GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The size of the RNN's internal representation.
     /// The RNN processes the historical data and produces parameters for the SSM.
     /// </para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 50;
+    public int HiddenDimension { get; set; } = 40;
 
     /// <summary>
     /// Gets or sets the number of RNN layers.
@@ -153,11 +163,67 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// - Daily data: [7, 365] for weekly and yearly cycles
     /// - Monthly data: [12] for yearly cycles
     ///
-    /// Each period adds 2 dimensions to the state: a (cos, sin) pair that rotates by 2 pi / period every step
-    /// (trigonometric seasonality). Every period must be at least 2. Only read when <see cref="UseSeasonality"/> is true.
+    /// Each period adds period / step size states, one effect per season (see <see cref="SeasonalStepSizes"/>). Only read
+    /// when <see cref="UseSeasonality"/> is true. The season of a step is counted from the start of the window.
     /// </para>
     /// </remarks>
     public int[] SeasonalPeriods { get; set; } = [24, 168];
+
+    /// <summary>
+    /// Gets or sets how many steps each season of <see cref="SeasonalPeriods"/> lasts. Entry i belongs to period i and must
+    /// divide it at least twice. Entries beyond the last period are not used.
+    /// </summary>
+    /// <value>The step sizes, defaulting to [1, 24]: 24 hours of the day and 7 days of the week, as in GluonTS.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A weekly pattern in hourly data can have one effect per day (step size 24, 7 effects)
+    /// or one per hour of the week (step size 1, 168 effects). Fewer effects are faster and easier to learn. For daily data
+    /// with SeasonalPeriods = [7, 364], use [1, 7] or [1, 28].
+    /// </para>
+    /// </remarks>
+    public int[] SeasonalStepSizes { get; set; } = [1, 24];
+
+    /// <summary>
+    /// Gets or sets the largest standard deviation of the observation noise, in units of the window's mean absolute value.
+    /// The smallest is 1e-6.
+    /// </summary>
+    /// <value>The bound, defaulting to 1, as in GluonTS.</value>
+    public double MaxNoiseStd { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the largest variance of each state before the first observation, in the scaled units of the model. The
+    /// smallest is 1e-6.
+    /// </summary>
+    /// <value>The bound, defaulting to 1, as in GluonTS.</value>
+    public double MaxPriorVariance { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the largest standard deviation of the change of the states per step, in the scaled units of the model.
+    /// The smallest is 1e-6.
+    /// </summary>
+    /// <value>The bound, defaulting to 0.01, as in GluonTS.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Raise it when the level or the seasonal pattern of your data changes quickly.
+    /// </para>
+    /// </remarks>
+    public double MaxInnovationStd { get; set; } = 0.01;
+
+    /// <summary>
+    /// Gets or sets the number of input columns whose future values are known, such as the day of the week or a planned
+    /// price. They are the last columns of the input.
+    /// </summary>
+    /// <value>The number of known columns, defaulting to 0.</value>
+    /// <remarks>
+    /// <para>
+    /// With a value above 0 the input also covers the horizon: [batch, LookbackWindow + ForecastHorizon, targets + known].
+    /// The target columns of the future rows are ignored, so any value can stand there. The architecture's input size
+    /// counts all columns. The known columns are used as given, so bring them to a range of about -1 to 1.
+    /// </para>
+    /// <para><b>For Beginners:</b> If tomorrow is a holiday, you know that today. Passing such facts to the model lets it
+    /// use them in the forecast.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Widens the input by covariate columns and the horizon's rows, so it cannot vary on a fixed input; KnownFutureFeatureTests covers it.")]
+    public int NumKnownFutureFeatures { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets whether to include a trend component.
@@ -186,8 +252,10 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>The dropout rate, defaulting to 0.1.</value>
     /// <remarks>
+    /// <para>Applied as zoneout, as in GluonTS: while training, each memory value of the RNN keeps its old value with
+    /// this probability.
+    /// </para>
     /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// DeepState often uses lower dropout than pure neural networks.
     /// </para>
     /// </remarks>
     public double DropoutRate { get; set; } = 0.1;

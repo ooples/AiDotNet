@@ -30,6 +30,20 @@ internal static class ArchitectureAgreement
     }
 
     /// <summary>
+    /// The number of series to forecast when the last <paramref name="known"/> input columns are covariates that are
+    /// also known over the horizon. An architecture that states no feature count describes one series.
+    /// </summary>
+    internal static int TargetFeatureCount<T>(NeuralNetworkArchitecture<T> architecture, int known)
+    {
+        int stated = SequenceFeatureCount(architecture), columns = stated > 0 ? stated : 1 + known;
+        if (columns <= known)
+            throw new ArgumentException(
+                $"The architecture's input has {columns} column(s), but NumKnownFutureFeatures = {known} of them are covariates and at "
+                + "least one more must be a series to forecast. Set the input size to targets + known features.", nameof(architecture));
+        return columns - known;
+    }
+
+    /// <summary>
     /// Requires an architecture's input description to match a [batch, <paramref name="sequenceLength"/>,
     /// <paramref name="numFeatures"/>] model.
     /// </summary>
