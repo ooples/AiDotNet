@@ -64,10 +64,11 @@ internal static class BoostedModelBinding
                 // The trees hold doubles. A value that only lost precision in T keeps its double, so writing back what
                 // was read changes nothing.
                 double[] given = parameters.Select(ops.ToDouble).ToArray();
+                double[] stored = values.Select(ops.FromDouble).Select(ops.ToDouble).ToArray();
                 bool changed = false;
                 for (int i = 0; i < values.Length; i++)
                 {
-                    if (given[i].Equals(ops.ToDouble(ops.FromDouble(values[i])))) continue;
+                    if (given[i].Equals(stored[i])) continue;
                     values[i] = given[i];
                     changed = true;
                 }

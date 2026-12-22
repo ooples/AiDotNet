@@ -259,8 +259,10 @@ public class HistGradientBoostingReferenceTests
         });
         model.Train(x, new Vector<double>(data.Y));
 
-        double[] expected = raw.Select(score => 1 / (1 + Math.Exp(-score)) > 0.8 ? 1.0 : 0.0).ToArray();
+        double[] expected = raw.Select(score => 1 / (1 + Math.Exp(-score)) >= 0.8 ? 1.0 : 0.0).ToArray();
         Assert.Equal(expected, model.Predict(x).ToArray());
+        Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(
+            () => model.Train(x, new Vector<double>(Find("multiclass").Y))).Message);
     }
 
     public static IEnumerable<object[]> BadOptions() => new[]

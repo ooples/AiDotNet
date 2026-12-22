@@ -101,7 +101,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         if (input is null) throw new ArgumentNullException(nameof(input));
         double[] scores = RawScores(input)[0];
         return new Vector<T>(PredictsLogarithm
-            ? scores.Select(score => NumOps.FromDouble(Math.Exp(score)))
+            ? scores.Select(Math.Exp).Select(NumOps.FromDouble)
             : scores.Select(NumOps.FromDouble));
     }
 
@@ -131,10 +131,10 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         var result = new Dictionary<string, T>();
         if (_model is null) return result;
 
-        double[] shares = _model.Importances();
+        T[] shares = _model.Importances().Select(NumOps.FromDouble).ToArray();
         for (int f = 0; f < shares.Length; f++)
         {
-            result[FeatureNames is { } names && f < names.Length ? names[f] : $"Feature_{f}"] = NumOps.FromDouble(shares[f]);
+            result[FeatureNames is { } names && f < names.Length ? names[f] : $"Feature_{f}"] = shares[f];
         }
 
         return result;

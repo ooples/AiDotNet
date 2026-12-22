@@ -85,6 +85,11 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         double[] labels = y.Select(NumOps.ToDouble).ToArray();
         if (labels.Any(double.IsNaN)) throw new ArgumentException("The class labels must not be NaN.");
         double[] known = labels.Distinct().OrderBy(label => label).ToArray();
+        if (known.Length > 2 && _options.DecisionThreshold != 0.5)
+        {
+            throw new InvalidOperationException($"DecisionThreshold needs two classes; the labels have {known.Length}.");
+        }
+
         if (known.Length > 2 && _options.MonotonicConstraints?.Any(direction => direction != 0) == true)
         {
             throw new ArgumentException("Monotonic constraints need two classes; with more, no single score can be monotonic.");
@@ -101,7 +106,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
 
     /// <summary>
     /// Predicts the class of each row: the most likely one or, with two classes, the larger label when its probability
-    /// is above <see cref="ClassifierOptions{T}.DecisionThreshold"/>.
+    /// reaches <see cref="ClassifierOptions{T}.DecisionThreshold"/> (at the default of 0.5: when it is above it).
     /// </summary>
     /// <param name="input">The features, one row per sample; NaN marks a missing value.</param>
     /// <returns>One of the training labels per row.</returns>
@@ -109,11 +114,9 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         double[][] raw = RawScores(input);
-        Vector<T> labels = ClassLabels ?? throw new InvalidOperationException("Train the model before predicting.");
-        // Comparing log-odds: at a threshold of 0.5 this is exactly "score above 0".
-        double limit = Math.Log(_options.DecisionThreshold / (1 - _options.DecisionThreshold));
-        return new Vector<T>(Enumerable.Range(0, input.Rows)
-            .Select(row => labels[raw.Length == 1 ? labels.Length > 1 && raw[0][row] > limit ? 1 : 0 : Largest(raw, row)]));
+        T[] labels = ClassLabels?.ToArray() ?? throw new InvalidOperationException("Train the model before predicting.");
+        if (raw.Length > 1) return new Vector<T>(Enumerable.Range(0, input.Rows).Select(row => labels[Largest(raw, row)]));
+        return new Vector<T>(raw[0].Select(score => labels[labels.Length > 1 && IsSecondClass(score) ? 1 : 0]));
     }
 
     /// <summary>The probability of each class.</summary>
@@ -136,8 +139,9 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
     public override Dictionary<string, T> GetFeatureImportance()
     {
         double[] shares = _model?.Importances() ?? Array.Empty<double>();
+        T[] values = shares.Select(NumOps.FromDouble).ToArray();
         return Enumerable.Range(0, shares.Length).ToDictionary(
-            f => FeatureNames is { } names && f < names.Length ? names[f] : $"Feature_{f}", f => NumOps.FromDouble(shares[f]));
+            f => FeatureNames is { } names && f < names.Length ? names[f] : $"Feature_{f}", f => values[f]);
     }
 
     /// <summary>The features the trees split on, ascending.</summary>
@@ -164,6 +168,11 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         RegisterParameterComponent(BoostedModelBinding.Parameters<T>(GetType(), () => _model, model => _model = model));
     }
 
+    // At the default threshold a tie goes to the first class, as in scikit-learn; a chosen threshold is itself enough.
+    private bool IsSecondClass(double score) => _options.DecisionThreshold == 0.5
+        ? score > 0
+        : 1 / (1 + Math.Exp(-score)) >= _options.DecisionThreshold;
+
     // The first of equal scores wins, as in scikit-learn.
     private static int Largest(double[][] raw, int row)
     {
@@ -188,7 +197,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
                 : raw.Select(score => score[row]).ToArray();
             double largest = scores.Max();
             double logSum = largest + Math.Log(scores.Sum(score => Math.Exp(score - largest)));
-            return new Vector<T>(scores.Select(score => NumOps.FromDouble(convert(score - logSum))));
+            return new Vector<T>(scores.Select(score => convert(score - logSum)).Select(NumOps.FromDouble));
         }).ToArray();
         return rows.Length == 0 ? new Matrix<T>(0, NumClasses) : Matrix<T>.FromRows(rows);
     }
