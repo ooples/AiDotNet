@@ -922,6 +922,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             supervised.EnsembleOptions = _autoMLOptions.Ensembling ?? ResolveDefaultEnsembling(_autoMLOptions.Budget.Preset);
             supervised.BudgetPreset = _autoMLOptions.Budget.Preset;
+            supervised.CrossValidationOptions = _autoMLOptions.CrossValidation;
         }
 
         if (_autoMLOptions.OptimizationMetricOverride.HasValue)

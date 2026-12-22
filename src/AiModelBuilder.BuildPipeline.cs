@@ -5711,21 +5711,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Step 2: Apply data preparation (SMOTE, outlier removal) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (autoMLXTrain is Matrix<T> xMatrix && autoMLYTrain is Vector<T> yVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(xMatrix, yVector);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
-                }
-                else if (autoMLXTrain is Tensor<T> xTensor && autoMLYTrain is Tensor<T> yTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(xTensor, yTensor);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
-                }
-            }
+            (autoMLXTrain, autoMLYTrain) = ResampleTrainingRows(autoMLXTrain, autoMLYTrain);
 
             // Step 3: Apply preprocessing pipeline (scaling, encoding, etc.) to training only
             if (_preprocessingPipeline != null)
@@ -5780,6 +5766,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
 
+            // Cross-validated trials fit the same transforms on each fold instead of using the ones fitted above.
+            var foldSearch = _autoMLModel as AiDotNet.AutoML.SupervisedAutoMLModelBase<T, TInput, TOutput>;
+            if (foldSearch is not null) foldSearch.UntransformedRows = AutoMLFoldRows(splitResult.XTrain, splitResult.yTrain);
+
             IFullModel<T, TInput, TOutput> bestModel;
             try
             {
@@ -5795,6 +5785,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 _autoMLModel.OnCandidateCreated -= OnAutoMLCandidate;
+                if (foldSearch is not null) foldSearch.UntransformedRows = null;
             }
 
             _model = bestModel;

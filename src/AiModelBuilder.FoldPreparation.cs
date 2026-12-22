@@ -17,7 +17,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return configured ? (x, y) => PrepareFold(x, y, privileged) : null;
     }
 
-    private PreparedFold<T, TInput, TOutput> PrepareFold(TInput x, TOutput y, int privilegedColumns)
+    // AutoML trains its trials without target scaling and augmentation, so their folds go without them too.
+    private AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>? AutoMLFoldRows(TInput x, TOutput y)
+    {
+        bool resamples = _dataPreparationPipeline is { Count: > 0 };
+        if (UnfittedLoader is null && _preprocessingPipeline is null && !resamples) return null;
+        return new AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>(
+            x, y, !resamples, (rows, targets) => PrepareFold(rows, targets, privilegedColumns: 0, forAutoML: true));
+    }
+
+    private PreparedFold<T, TInput, TOutput> PrepareFold(TInput x, TOutput y, int privilegedColumns, bool forAutoML = false)
     {
         var loaderTransform = UnfittedLoader is { } loader && x is Tensor<T> samples
             ? LoaderTransform<T>.Fit(loader.Transform, samples)
@@ -36,13 +45,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         (x, y) = ResampleTrainingRows(BeforeThePipeline(x), y);
-        var targets = _targetPipeline?.CopyToFit();
+        var targets = forAutoML ? null : _targetPipeline?.CopyToFit();
         if (targets is not null) y = targets.FitTransform(y);
         var pipeline = _preprocessingPipeline?.CopyToFit();
         if (pipeline is not null) x = pipeline.FitTransform(x);
 
         return new PreparedFold<T, TInput, TOutput>(
-            AugmentTrainingRows(x), y,
+            forAutoML ? x : AugmentTrainingRows(x), y,
             rows => pipeline is null ? BeforeThePipeline(rows) : pipeline.Transform(BeforeThePipeline(rows)),
             targets);
     }

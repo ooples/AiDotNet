@@ -74,6 +74,9 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// </remarks>
     public CrossValidationOptions? CrossValidationOptions { get; set; }
 
+    /// <summary>Set by the builder during a search when it transforms the rows; null when there is nothing to fit.</summary>
+    internal UntransformedRows<T, TInput, TOutput>? UntransformedRows { get; set; }
+
     /// <summary>
     /// Gets or sets the compute budget preset used to choose sensible built-in defaults.
     /// </summary>
@@ -128,7 +131,8 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         TOutput trainTargets,
         TInput validationInputs,
         TOutput validationTargets,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        (int[] Rows, int Of)? selectedRows = null)
     {
         var trialStart = DateTime.UtcNow;
 
@@ -147,6 +151,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                     trialParameters,
                     trainInputs,
                     trainTargets,
+                    selectedRows,
                     cancellationToken).ConfigureAwait(false);
             }
             else
@@ -235,13 +240,18 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         Dictionary<string, object> trialParameters,
         TInput trainInputs,
         TOutput trainTargets,
+        (int[] Rows, int Of)? selectedRows,
         CancellationToken cancellationToken)
     {
         var cvOptions = CrossValidationOptions;
         int numFolds = (cvOptions ?? throw new InvalidOperationException("cvOptions is null where it is required.")).NumberOfFolds;
 
-        // Get row count based on input type
-        int totalRows = GetRowCount(trainInputs);
+        // With transforms to fit, the folds are cut from the untransformed rows.
+        var untransformed = UntransformedRows;
+        int[] rows = untransformed is null
+            ? Enumerable.Range(0, GetRowCount(trainInputs)).ToArray()
+            : untransformed.RowsFor(selectedRows, GetRowCount(untransformed.Features));
+        int totalRows = rows.Length;
 
         if (numFolds > totalRows)
         {
@@ -253,7 +263,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         var foldScores = new List<double>();
 
         // Create fold indices
-        var allIndices = Enumerable.Range(0, totalRows).ToArray();
+        var allIndices = rows;
 
         if (cvOptions.ShuffleData)
         {
@@ -293,8 +303,16 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 .ToArray();
 
             // Create subset data for this fold
-            var (foldTrainInputs, foldTrainTargets) = CreateSubset(trainInputs, trainTargets, trainIndices);
-            var (foldValInputs, foldValTargets) = CreateSubset(trainInputs, trainTargets, valIndices);
+            var allInputs = untransformed is null ? trainInputs : untransformed.Features;
+            var allTargets = untransformed is null ? trainTargets : untransformed.Targets;
+            var (foldTrainInputs, foldTrainTargets) = CreateSubset(allInputs, allTargets, trainIndices);
+            var (foldValInputs, foldValTargets) = CreateSubset(allInputs, allTargets, valIndices);
+            if (untransformed is not null)
+            {
+                var prepared = untransformed.Prepare(foldTrainInputs, foldTrainTargets);
+                (foldTrainInputs, foldTrainTargets) = (prepared.TrainingFeatures, prepared.TrainingTargets);
+                foldValInputs = prepared.Features(foldValInputs);
+            }
 
             // Create and train model for this fold
             var foldModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
