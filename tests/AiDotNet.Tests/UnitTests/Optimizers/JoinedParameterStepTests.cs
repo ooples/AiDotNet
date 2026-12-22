@@ -11,6 +11,7 @@ using AiDotNet.KnowledgeDistillation;
 using AiDotNet.LossFunctions;
 using AiDotNet.MetaLearning.Algorithms;
 using AiDotNet.MetaLearning.Options;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -510,6 +511,60 @@ public class JoinedParameterStepTests
             InitialDampingFactor = 0.001,
             MaxIterations = 6,
         });
+
+    /// <summary>Exposes the gradient and Hessian Newton's method solves with.</summary>
+    private sealed class NewtonProbe : NewtonMethodOptimizer<double, Matrix<double>, Vector<double>>
+    {
+        public NewtonProbe(IFullModel<double, Matrix<double>, Vector<double>> model, IRegularization<double, Matrix<double>, Vector<double>>? regularization)
+            : base(model, ProbeOptions(regularization)) { }
+
+        private static NewtonMethodOptimizerOptions<double, Matrix<double>, Vector<double>> ProbeOptions(
+            IRegularization<double, Matrix<double>, Vector<double>>? regularization)
+        {
+            var options = new NewtonMethodOptimizerOptions<double, Matrix<double>, Vector<double>> { EnableGradientClipping = false };
+            if (regularization is not null) options.Regularization = regularization;
+            return options;
+        }
+
+        public Vector<double> Gradient(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y) =>
+            CalculateGradient(model, x, y);
+
+        public Matrix<double> Hessian(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x, Vector<double> y) =>
+            ComputeHessianEfficiently(model, new OptimizationInputData<double, Matrix<double>, Vector<double>> { XTrain = x, YTrain = y });
+    }
+
+    [Fact]
+    public void Newton_SolvesAPenalizedQuadraticInOneStep_WhenThePenaltyOutweighsAFeature()
+    {
+        // The second feature is a thousand times smaller, so the default L2 penalty is nearly all of its curvature. With
+        // the loss's curvature alone the step in that direction overshot by their ratio.
+        var (x, y) = LinearData(60, 2);
+        for (int r = 0; r < 60; r++) x[r, 1] *= 1e-3;
+        var model = new LinearVectorModel(2);
+        var newton = new NewtonProbe(model, regularization: null);
+
+        var step = newton.Hessian(model, x, y).Inverse().Multiply(newton.Gradient(model, x, y));
+        var solved = model.WithParameters(model.GetParameters().Subtract(step));
+
+        foreach (double slope in newton.Gradient(solved, x, y)) Assert.True(Math.Abs(slope) < 1e-6, $"gradient {slope:R} after one step");
+    }
+
+    [Fact]
+    public void Newton_AddsNoCurvatureForAnL1Penalty()
+    {
+        var (x, y) = LinearData(60, 2);
+        var model = new LinearVectorModel(2).WithParameters(V(0.0, -0.4, 0.2));
+        var plain = new NewtonProbe(model, new AiDotNet.Regularization.NoRegularization<double, Matrix<double>, Vector<double>>());
+        var penalized = new NewtonProbe(model, new AiDotNet.Regularization.L1Regularization<double, Matrix<double>, Vector<double>>(
+            new RegularizationOptions { Type = RegularizationType.L1, Strength = 0.5 }));
+
+        var expected = plain.Hessian(model, x, y);
+        var actual = penalized.Hessian(model, x, y);
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++) Assert.Equal(expected[i, j], actual[i, j], 9);
+        }
+    }
 
     [Theory]
     [InlineData("network")]
