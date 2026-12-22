@@ -47,7 +47,11 @@ that produce those values, so you can check them yourself or regenerate them.
 | `styletts_reference.py` | `TextToSpeech/ReferenceData/styletts_reference.json` | yl4579/StyleTTS's `models.py`, `Utils/ASR` and `Utils/JDC`, and resemble-ai/monotonic_align (needs `--styletts`, a checkout of yl4579/StyleTTS, and the Parler-TTS environment with torchaudio, munch, pyyaml and monotonic_align built from its repository) |
 | `sundial_reference.py` | `UnitTests/Finance/ReferenceData/sundial_reference.json` | thuml/sundial-base-128m's `modeling_sundial.py`, `flow_loss.py` and generation mixin (pass their directory with `--sundial`; needs transformers 4.40.1) |
 | `kronos_reference.py` | `UnitTests/Finance/ReferenceData/kronos_reference.json` | shiyu-coder/Kronos's `KronosTokenizer`, `Kronos` and `auto_regressive_inference` at 67b630e (pass a checkout with `--kronos`; needs einops and huggingface_hub) |
-| `published_forecasters_reference.py` | `UnitTests/Finance/ReferenceData/published_forecasters.json` | the two above with the released Hugging Face weights (pass `--sundial`, `--kronos` and `--weights`); check it with `dotnet run --project testconsole -- published-forecasters <weights> <json>` |
+| `timer_reference.py` | `UnitTests/Finance/ReferenceData/timer_reference.json` | thuml/timer-base-84m's `modeling_timer.py` and generation mixin at 70077a71ac (pass their directory with `--timer`; needs transformers 4.40.1) |
+| `time_moe_reference.py` | `UnitTests/Finance/ReferenceData/time_moe_reference.json` | Maple728/TimeMoE-50M's `modeling_time_moe.py` and generation mixin at 446753ee48 (pass their directory with `--time-moe`; needs transformers 4.40.1) |
+| `lag_llama_reference.py` | `UnitTests/Finance/ReferenceData/lag_llama_reference.json` | time-series-foundation-models/lag-llama at df7531a (pass a checkout with `--lag-llama`; needs gluonts 0.14.4, lightning, scipy and pandas) |
+| `timesfm_reference.py` | `UnitTests/Finance/ReferenceData/timesfm_reference.json` | google-research/timesfm at ea457bd, both TimesFM 2.5 and the archived 1.0/2.0 (pass a checkout with `--timesfm`) |
+| `published_forecasters_reference.py` | `UnitTests/Finance/ReferenceData/published_forecasters.json` | the Sundial and Kronos code above with the released Hugging Face weights (pass `--sundial`, `--kronos` and `--weights`); check it with `dotnet run --project testconsole -- published-forecasters <weights> <json>` |
 
 ## Set up
 
