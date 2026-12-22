@@ -667,7 +667,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 // Room for a bin per distinct value, as in InterpretML. Quantiles would merge the rarer ones.
                 for (int i = 1; i < values.Count; i++)
                 {
-                    if (values[i] != values[i - 1]) edges.Add(NumOps.FromDouble(values[i]));
+                    if (values[i] != values[i - 1] && !double.IsNaN(values[i])) edges.Add(NumOps.FromDouble(values[i]));
                 }
 
                 _binEdges.Add(new Vector<T>(edges));
