@@ -40,6 +40,16 @@ internal sealed class GraphNeighborSampler<T>
     /// Returns the sampled nodes, the batch's own nodes first and in the given order, and the adjacency of the sampled
     /// edges only. An edge between two sampled nodes that was not itself drawn is left out, so the limit holds.
     /// </summary>
+    /// <summary>
+    /// Turns sizes per graph layer, the layer next to the input first, into sizes per hop from the target nodes. The last
+    /// size repeats and -1 stands for all neighbours.
+    /// </summary>
+    internal static int[] PerHop(int[] sizesPerLayer, int layers)
+        => Enumerable.Range(0, layers)
+            .Select(hop => sizesPerLayer[Math.Min(layers - 1 - hop, sizesPerLayer.Length - 1)])
+            .Select(size => size == -1 ? int.MaxValue : size)
+            .ToArray();
+
     internal (int[] Nodes, Tensor<T> Adjacency) Sample(int[] targets, IReadOnlyList<int> neighborsPerHop, Random random)
     {
         var nodes = new List<int>(targets);

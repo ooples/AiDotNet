@@ -87,7 +87,7 @@ namespace AiDotNet.NeuralNetworks;
                         + "because the paper states a search space; the candidates are recorded instead. "
                         + "DeepWalk, which the paper notes performed better with vanilla gradient "
                         + "descent, is a baseline rather than this model.")]
-public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
+public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInferenceModel<T>, IGraphTrainable<T>
 {
     private readonly GraphSAGEOptions _options;
 
@@ -332,6 +332,41 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             TrainRows(nodeFeatures, labels, rows);
     }
 
+    /// <summary>Predicts every node on the graph set through <see cref="SetAdjacencyMatrix"/>.</summary>
+    /// <param name="nodeFeatures">The node features, [nodes, features].</param>
+    /// <returns>One row of outputs per node.</returns>
+    public Tensor<T> ForwardOnGraph(Tensor<T> nodeFeatures)
+        => Predict(nodeFeatures ?? throw new ArgumentNullException(nameof(nodeFeatures)));
+
+    Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
+
+    int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+
+    int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => _options.NeighborSampleSizes;
+
+    int? IGraphTrainable<T>.ModelSeed => _options.Seed;
+
+    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows)
+    {
+        _cachedAdjacencyMatrix = graph;
+        TrainRows(nodeFeatures, labels, labelledRows);
+    }
+
+    T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
+        => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
+
+    void IGraphTrainable<T>.UseGraph(Tensor<T>? graph)
+    {
+        if (graph is not null)
+        {
+            SetAdjacencyMatrix(graph);
+            return;
+        }
+
+        _cachedAdjacencyMatrix = null;
+        GraphModelGraph<T>.Install(Layers, AutomaticGraph(1));
+    }
+
     // The rows of the target that the current step scores; null for all.
     private int[]? _labelledRows;
 
@@ -406,9 +441,8 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
 
         var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         var sampler = new GraphNeighborSampler<T>(adjacencyMatrix);
-        int hops = Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
-        var sizes = _options.NeighborSampleSizes;
-        var neighborsPerHop = Enumerable.Range(0, hops).Select(hop => sizes[Math.Min(hops - 1 - hop, sizes.Length - 1)]).ToArray();
+        var trainable = (IGraphTrainable<T>)this;
+        var neighborsPerHop = GraphNeighborSampler<T>.PerHop(_options.NeighborSampleSizes, trainable.GraphLayerCount);
         var order = trainIndices.Distinct().ToArray();
 
         try
