@@ -19975,23 +19975,18 @@ public static partial class LayerHelper<T>
     /// Creates default TitaNet speaker embedding layers.
     /// </summary>
     /// <param name="numMels">Number of mel filterbank channels (default: 80).</param>
-    /// <param name="encoderDim">Encoder hidden dimension (default: 1024).</param>
+    /// <param name="encoderDim">Filters of the encoder's blocks (default: 1024, TitaNet-L).</param>
     /// <param name="embeddingDim">Output embedding dimension (default: 192).</param>
-    /// <param name="numBlocks">Number of encoder blocks (default: 22).</param>
+    /// <param name="numBlocks">Number of residual blocks. The published networks have 3.</param>
     /// <param name="attentivePoolingDim">Attentive pooling hidden dimension (default: 128).</param>
-    /// <param name="dropoutRate">Dropout rate (default: 0.0).</param>
+    /// <param name="dropoutRate">Dropout rate in the residual blocks (default: 0.0).</param>
     /// <returns>A collection of layers for TitaNet speaker embedding.</returns>
     /// <remarks>
     /// <para>
-    /// TitaNet (Koluguri et al., ICASSP 2022) architecture:
+    /// TitaNet (Koluguri et al., ICASSP 2022) over <c>[batch, mels, frames]</c>: a prolog block, residual blocks of three
+    /// separable convolutions, an epilog block three times as wide, attentive statistics pooling, batch normalization and
+    /// the embedding projection. Every block scales its channels by squeeze-and-excitation.
     /// </para>
-    /// <list type="bullet">
-    /// <item><description>Prolog: initial projection and normalization</description></item>
-    /// <item><description>Body: depth-wise separable conv blocks with SE and global context</description></item>
-    /// <item><description>Epilog: final projection</description></item>
-    /// <item><description>Attentive statistics pooling</description></item>
-    /// <item><description>Embedding projection with batch normalization</description></item>
-    /// </list>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTitaNetLayers(
         int numMels = 80,
@@ -20000,41 +19995,28 @@ public static partial class LayerHelper<T>
         int numBlocks = 22,
         int attentivePoolingDim = 128,
         double dropoutRate = 0.0)
+        => CreateTitaNetLayers(numMels, encoderDim, 3 * encoderDim, embeddingDim, numBlocks, kernelSize: 3,
+            squeezeReduction: 8, attentivePoolingDim, dropoutRate);
+
+    internal static IEnumerable<ILayer<T>> CreateTitaNetLayers(
+        int numMels, int encoderDim, int epilogDim, int embeddingDim, int numBlocks, int kernelSize,
+        int squeezeReduction, int attentivePoolingDim, double dropoutRate)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int midDim = encoderDim / 2;
-
-        // Prolog: mel features -> encoder dimension
-        yield return new DenseLayer<T>(encoderDim, reluActivation);
-        yield return new BatchNormalizationLayer<T>();
-
-        // Body: depth-wise separable conv blocks with SE (simplified as dense + SE)
-        for (int i = 0; i < numBlocks; i++)
+        // NeMo's titanet-large.yaml: the prolog and epilog are single sub-blocks without dropout; the residual blocks
+        // repeat three times with kernels 7, 11 and 15.
+        yield return new AiDotNet.Audio.VoiceActivity.MarbleNetBlockLayer<T>(numMels, encoderDim, kernelSize,
+            squeezeReduction: squeezeReduction);
+        for (int b = 1; b <= numBlocks; b++)
         {
-            // Depth-wise separable convolution (simplified as dense)
-            yield return new DenseLayer<T>(encoderDim, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-
-            // SE block
-            int seDim = encoderDim / 8;
-            yield return new DenseLayer<T>(seDim, reluActivation);
-            yield return new DenseLayer<T>(encoderDim, (IActivationFunction<T>)new SigmoidActivation<T>());
-
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
+            yield return new AiDotNet.Audio.VoiceActivity.MarbleNetBlockLayer<T>(encoderDim, encoderDim, kernelSize + (4 * b),
+                repeat: 3, residual: true, dropoutRate: dropoutRate, squeezeReduction: squeezeReduction);
         }
 
-        // Epilog: final projection
-        yield return new DenseLayer<T>(encoderDim, reluActivation);
-        yield return new BatchNormalizationLayer<T>();
-
-        // Attentive statistics pooling
-        yield return new DenseLayer<T>(attentivePoolingDim, (IActivationFunction<T>)new TanhActivation<T>());
-        yield return new DenseLayer<T>(encoderDim, identityActivation);
-
-        // Embedding projection
-        yield return new DenseLayer<T>(embeddingDim, identityActivation);
-        yield return new BatchNormalizationLayer<T>();
+        yield return new AiDotNet.Audio.VoiceActivity.MarbleNetBlockLayer<T>(encoderDim, epilogDim, 1,
+            squeezeReduction: squeezeReduction);
+        yield return new AiDotNet.Audio.Speaker.TitaNetPoolingLayer<T>(epilogDim, attentivePoolingDim);
+        yield return new BatchNormalizationLayer<T>(epsilon: 1e-5);
+        yield return new DenseLayer<T>(embeddingDim, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
     /// <summary>
@@ -20276,26 +20258,38 @@ public static partial class LayerHelper<T>
             binsPerOctave: 12 * Math.Max(1, numHarmonicBins / Math.Max(1, numMidiNotes)));
 
     /// <summary>
-    /// Creates default Onsets and Frames piano transcription layers.
+    /// Creates the Onsets and Frames network (Hawthorne et al. 2018): an onset detector, and a frame detector that reads
+    /// its output.
     /// </summary>
-    /// <param name="numMels">Number of mel filterbank channels (default: 229).</param>
-    /// <param name="acousticDim">Acoustic model CNN dimension (default: 512).</param>
-    /// <param name="lstmHiddenSize">Bidirectional LSTM hidden size (default: 256).</param>
-    /// <param name="numLstmLayers">Number of LSTM layers (default: 2).</param>
-    /// <param name="numMidiNotes">Number of MIDI note outputs (default: 88).</param>
-    /// <param name="dropoutRate">Dropout rate (default: 0.2).</param>
-    /// <returns>A collection of layers for Onsets and Frames transcription.</returns>
-    /// <remarks>
-    /// <para>
-    /// Onsets and Frames architecture (Hawthorne et al., 2018):
-    /// </para>
-    /// <list type="bullet">
-    /// <item><description>CNN acoustic model (mel -> features)</description></item>
-    /// <item><description>Bidirectional LSTM for onset detection</description></item>
-    /// <item><description>Bidirectional LSTM for frame detection</description></item>
-    /// <item><description>Combined output: onset + frame logits</description></item>
-    /// </list>
-    /// </remarks>
+    /// <param name="numMels">Mel bands per frame (default: 229).</param>
+    /// <param name="acousticDim">Units of each acoustic model's dense layer (default: 512).</param>
+    /// <param name="lstmHiddenSize">Units of each bidirectional LSTM, half in each direction (default: 256).</param>
+    /// <param name="numLstmLayers">Bidirectional LSTMs stacked in each detector (default: 1).</param>
+    /// <param name="numMidiNotes">Number of MIDI notes (default: 88).</param>
+    /// <param name="dropoutRate">Dropout rate after the convolutions (default: 0.75).</param>
+    /// <returns>One layer from <c>[batch, frames, mels]</c> to the onset and frame probabilities of each frame.</returns>
+    internal static IEnumerable<ILayer<T>> CreateOnsetsAndFramesLayers(
+        int numMels = 229,
+        int acousticDim = 512,
+        int lstmHiddenSize = 256,
+        int numLstmLayers = 1,
+        int numMidiNotes = 88,
+        double dropoutRate = 0.75)
+    {
+        yield return new AiDotNet.Audio.MusicAnalysis.OnsetsAndFramesNetworkLayer<T>(
+            numMels, numMidiNotes, acousticDim, lstmHiddenSize, numLstmLayers, dropoutRate);
+    }
+
+    /// <summary>
+    /// Creates the Onsets and Frames network (Hawthorne et al. 2018).
+    /// </summary>
+    /// <param name="numMels">Mel bands per frame (default: 229).</param>
+    /// <param name="acousticDim">Units of each acoustic model's dense layer (default: 512).</param>
+    /// <param name="lstmHiddenSize">Units of each bidirectional LSTM, half in each direction (default: 256).</param>
+    /// <param name="numLstmLayers">Bidirectional LSTMs stacked in each detector (default: 2; the published network has 1).</param>
+    /// <param name="numMidiNotes">Number of MIDI notes (default: 88).</param>
+    /// <param name="dropoutRate">Dropout rate after the convolutions (default: 0.2; the published network was trained with 0.75).</param>
+    /// <returns>One layer from <c>[batch, frames, mels]</c> to the onset and frame probabilities of each frame.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultOnsetsAndFramesLayers(
         int numMels = 229,
         int acousticDim = 512,
@@ -20303,35 +20297,7 @@ public static partial class LayerHelper<T>
         int numLstmLayers = 2,
         int numMidiNotes = 88,
         double dropoutRate = 0.2)
-    {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // CNN acoustic model
-        yield return new DenseLayer<T>(256, reluActivation);
-        yield return new BatchNormalizationLayer<T>();
-        yield return new DenseLayer<T>(acousticDim, reluActivation);
-        yield return new BatchNormalizationLayer<T>();
-        if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-        // Onset stack: LSTM layers for onset detection
-        int prevDim = acousticDim;
-        for (int i = 0; i < numLstmLayers; i++)
-        {
-            int biDirDim = lstmHiddenSize * 2;
-            yield return new DenseLayer<T>(biDirDim, (IActivationFunction<T>)new TanhActivation<T>());
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            prevDim = biDirDim;
-        }
-
-        // Frame stack: uses onset output + acoustic features
-        yield return new DenseLayer<T>(lstmHiddenSize * 2, (IActivationFunction<T>)new TanhActivation<T>());
-        yield return new LayerNormalizationLayer<T>();
-
-        // Combined onset + frame output: 88 + 88 = 176
-        yield return new DenseLayer<T>(numMidiNotes * 2, identityActivation);
-    }
+        => CreateOnsetsAndFramesLayers(numMels, acousticDim, lstmHiddenSize, numLstmLayers, numMidiNotes, dropoutRate);
 
     #endregion
 
@@ -20916,110 +20882,32 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for the SCNet (Sparse Compression Network) source separation model.
+    /// Creates default layers for the SCNet source separation model (Tong et al. 2024).
     /// </summary>
-    /// <param name="numClusters">Cluster compression dim (block width). Default: 64.</param>
-    /// <param name="compressionDim">Initial compression projection dim before clustering. Default: 128.</param>
-    /// <param name="numEncoderBlocks">Number of transformer encoder blocks. Default: 6.</param>
-    /// <param name="numDecoderBlocks">Number of transformer decoder blocks. Default: 6.</param>
-    /// <param name="numAttentionHeads">Requested number of attention heads per MHA block. May be rounded
-    /// down if it does not evenly divide <paramref name="numClusters"/> — see remarks. Default: 8.</param>
-    /// <param name="feedForwardDim">Width of each block's feed-forward inner Dense layer. Default: 1024.</param>
-    /// <param name="numStems">Number of source stems the network separates. Default: 4.</param>
-    /// <param name="numFreqBins">Number of STFT frequency bins consumed at the head and produced at
-    /// the tail. Default: 1025.</param>
-    /// <param name="dropoutRate">Dropout probability inserted after each block's final LayerNorm. Pass
-    /// 0 to skip inserting Dropout layers. Default: 0.0.</param>
-    /// <returns>The ordered sequence of layers that implement the SCNet (Chen et al. 2024) architecture.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> SCNet is a source-separation network — given a mixed audio spectrogram with
-    /// several instruments playing together, it learns to output one spectrogram per instrument. Internally
-    /// it works like a Transformer: a stack of attention blocks reads the whole frequency context at once
-    /// and writes back per-source features. The "sparse compression" part of the name refers to the
-    /// cluster projection that squashes the wide frequency-bin axis down to a much narrower
-    /// <paramref name="numClusters"/> axis so the attention runs at a tractable cost.
-    /// </para>
-    /// <para>
-    /// All encoder/decoder blocks share a single <c>blockWidth = numClusters</c> because each block's
-    /// final <c>Dense(blockWidth, identity)</c> feeds straight into the next block's MHA — a width
-    /// mismatch there causes the MHA layer's lazy Q/K/V projections to size their weights independently
-    /// of the inbound tensor and the model crashes at first Forward. This factory therefore derives
-    /// <c>headDim</c> from <c>numClusters / effectiveHeads</c>.
-    /// </para>
-    /// <para>
-    /// <b>Head-count rounding:</b> if <paramref name="numAttentionHeads"/> does not evenly divide
-    /// <paramref name="numClusters"/>, the effective head count is rounded down until it does (down to a
-    /// floor of 1). For the common defaults (<c>numClusters=64</c>, <c>numAttentionHeads=8</c>) this leaves
-    /// the requested 8 heads in place. Callers that need a fixed head count should pick a
-    /// <paramref name="numClusters"/> that is an exact multiple of their desired head count.
-    /// </para>
-    /// </remarks>
+    /// <param name="numClusters">Not read: SCNet compresses the frequencies in three bands.</param>
+    /// <param name="compressionDim">Channels of the last encoder block; the ones before have a half and a quarter as many.</param>
+    /// <param name="numEncoderBlocks">Number of dual-path LSTM layers.</param>
+    /// <param name="numDecoderBlocks">Not read: the decoder mirrors the encoder.</param>
+    /// <param name="numAttentionHeads">Not read: SCNet has no attention.</param>
+    /// <param name="feedForwardDim">Not read: SCNet has no feed-forward layers.</param>
+    /// <param name="numStems">Number of sources to separate.</param>
+    /// <param name="numFreqBins">Not read: the network takes any number of frequencies.</param>
+    /// <param name="dropoutRate">Not read: SCNet applies no dropout.</param>
+    /// <returns>The layers of SCNet for stereo spectrograms <c>[batch, 4, frequency, time]</c>.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultSCNetLayers(
         int numClusters = 64, int compressionDim = 128,
         int numEncoderBlocks = 6, int numDecoderBlocks = 6,
         int numAttentionHeads = 8, int feedForwardDim = 1024,
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
+        => CreateSCNetLayers(audioChannels: 2, numStems, [Math.Max(1, compressionDim / 4), Math.Max(1, compressionDim / 2), compressionDim],
+            0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, numEncoderBlocks, expansion: 1);
+
+    internal static IEnumerable<ILayer<T>> CreateSCNetLayers(
+        int audioChannels, int sources, int[] channels, double lowRatio, double midRatio, int[] bandStrides,
+        int[] bandKernels, int[] bandDepths, int compression, int kernelSize, int dualPathLayers, int expansion)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // The encoder/decoder blocks all carry the SAME width because the
-        // residual-style MHA -> norm -> FFN -> dense chain inside each block
-        // ends with `Dense(blockWidth, identity)` and feeds straight into the
-        // next block's MHA. The block width therefore must match the input
-        // each MHA receives — i.e. the cluster compression output dim
-        // (numClusters) — otherwise MHA's lazy Q/K/V projections size their
-        // weight matrices independently of the inbound tensor, producing the
-        // "Input embedding dimension (64) does not match weight dimension (256).
-        // Query shape: [1, 64, 64], Weights shape: [256, 256]" crash that took
-        // out all 23 SCNet tests. Derive a single shared `blockWidth` from
-        // `numClusters` and use it everywhere a block produces a feature width.
-        int blockWidth = numClusters;
-        // Round head count down so head_dim is integral; common defaults
-        // (numClusters=64, numHeads=8) leave this at the requested 8 heads.
-        int effectiveHeads = numAttentionHeads;
-        while (effectiveHeads > 1 && blockWidth % effectiveHeads != 0)
-        {
-            effectiveHeads--;
-        }
-        int headDim = blockWidth / effectiveHeads;
-
-        // Input projection: freq bins -> compression dim
-        yield return new DenseLayer<T>(compressionDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Sparse compression: reduce to clusters
-        yield return new DenseLayer<T>(numClusters, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Encoder: attention blocks on compressed representation
-        for (int i = 0; i < numEncoderBlocks; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(effectiveHeads, headDim);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(blockWidth, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decoder: attention blocks for reconstruction
-        for (int i = 0; i < numDecoderBlocks; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(effectiveHeads, headDim);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(blockWidth, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decompress: clusters -> freq bins. The `compressionDim` intermediate
-        // is unrelated to the per-block width above; it expands `blockWidth`
-        // back toward the original frequency-bin count.
-        yield return new DenseLayer<T>(compressionDim, reluActivation);
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+        yield return new AiDotNet.Audio.SourceSeparation.SCNetNetworkLayer<T>(2 * audioChannels, sources, channels, lowRatio,
+            midRatio, bandStrides, bandKernels, bandDepths, compression, kernelSize, dualPathLayers, expansion);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

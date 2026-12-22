@@ -8,7 +8,8 @@ namespace AiDotNet.Audio.VoiceActivity;
 /// <summary>
 /// A MarbleNet block (Jia et al. 2021, Fig. 1; NeMo's <c>JasperBlock</c>) over <c>[B, C, T]</c>: repeated 1-D time-channel
 /// separable convolutions with batch normalization, ReLU and dropout, and an optional residual through a 1x1 convolution
-/// added before the last ReLU.
+/// added before the last ReLU. TitaNet's blocks (Koluguri et al. 2022) also scale the channels by squeeze-and-excitation
+/// over the whole recording before that sum.
 /// </summary>
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time, Direction = TensorLayoutDirection.Output)]
@@ -24,6 +25,7 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly bool _residual;
     private readonly double _dropoutRate;
     private readonly bool _poolTime;
+    private readonly int _squeezeReduction;
 
     private readonly NormedConv1DLayer<T>[] _depthwise;
     private readonly NormedConv1DLayer<T>[] _pointwise;
@@ -31,6 +33,8 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly NormedConv1DLayer<T>? _shortcut;
     private readonly BatchNormalizationLayer<T>? _shortcutNorm;
     private readonly DropoutLayer<T>? _dropout;
+    private readonly NormedConv1DLayer<T>? _squeeze;
+    private readonly NormedConv1DLayer<T>? _excite;
 
     /// <param name="inputChannels">Channels in.</param>
     /// <param name="outputChannels">Filters.</param>
@@ -41,6 +45,7 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
     /// <param name="residual">Whether to add the 1x1-projected input.</param>
     /// <param name="dropoutRate">Dropout after each ReLU.</param>
     /// <param name="poolTime">Whether to average over time and return <c>[B, C]</c>, for the classifier.</param>
+    /// <param name="squeezeReduction">How many times narrower the squeeze-and-excitation bottleneck is; 0 for none.</param>
     public MarbleNetBlockLayer(
         [LayerState] int inputChannels,
         [LayerState] int outputChannels,
@@ -50,11 +55,13 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
         [LayerState] bool separable = true,
         [LayerState] bool residual = false,
         [LayerState] double dropoutRate = 0.0,
-        [LayerState] bool poolTime = false)
+        [LayerState] bool poolTime = false,
+        [LayerState] int squeezeReduction = 0)
         : base(new[] { inputChannels, -1 }, poolTime ? new[] { outputChannels } : new[] { outputChannels, -1 },
             (IActivationFunction<T>)new IdentityActivation<T>())
     {
         if (repeat <= 0) throw new ArgumentOutOfRangeException(nameof(repeat));
+        if (squeezeReduction < 0) throw new ArgumentOutOfRangeException(nameof(squeezeReduction));
         if (kernelSize % 2 == 0) throw new ArgumentException("MarbleNet's kernels are odd, so that padding keeps the length.", nameof(kernelSize));
         _inputChannels = inputChannels;
         _outputChannels = outputChannels;
@@ -65,6 +72,7 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
         _residual = residual;
         _dropoutRate = dropoutRate;
         _poolTime = poolTime;
+        _squeezeReduction = squeezeReduction;
 
         // jasper.py: no convolution has a bias, and batch normalization adds 1e-3 to the variance.
         int padding = dilation * (kernelSize - 1) / 2;
@@ -83,6 +91,13 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
             _norms[r] = Norm();
         }
 
+        if (squeezeReduction > 0)
+        {
+            int bottleneck = Math.Max(1, outputChannels / squeezeReduction);
+            _squeeze = Conv(outputChannels, bottleneck, 1, 1);
+            _excite = Conv(bottleneck, outputChannels, 1, 1);
+        }
+
         if (residual)
         {
             _shortcut = Conv(inputChannels, outputChannels, 1, 1);
@@ -92,7 +107,7 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
         _dropout = dropoutRate > 0 ? new DropoutLayer<T>(dropoutRate) : null;
     }
 
-    /// <summary>The block's weighted layers in NeMo's state-dict order: the sub-blocks, then the shortcut.</summary>
+    /// <summary>The block's weighted layers in NeMo's state-dict order: the sub-blocks, the squeeze-and-excitation, then the shortcut.</summary>
     internal IEnumerable<LayerBase<T>> WeightedLayers()
     {
         for (int r = 0; r < _repeat; r++)
@@ -102,6 +117,8 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
             yield return _norms[r];
         }
 
+        if (_squeeze is not null) yield return _squeeze;
+        if (_excite is not null) yield return _excite;
         if (_shortcut is null || _shortcutNorm is null) yield break;
         yield return _shortcut;
         yield return _shortcutNorm;
@@ -131,6 +148,13 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
             if (_separable) h = _depthwise[r].Forward(h);
             h = _norms[r].Forward(_pointwise[r].Forward(h));
             if (r < _repeat - 1) h = Activate(h);
+        }
+
+        if (_squeeze is not null && _excite is not null)
+        {
+            var gate = _squeeze.Forward(Engine.ReduceMean(h, new[] { 2 }, keepDims: true));
+            gate = Engine.Sigmoid(_excite.Forward(Engine.ReLU(gate)));
+            h = Engine.TensorMultiply(h, Engine.TensorBroadcastTo(gate, h.Shape.ToArray()));
         }
 
         if (_shortcut is not null && _shortcutNorm is not null)
@@ -176,6 +200,7 @@ internal sealed partial class MarbleNetBlockLayer<T> : LayerBase<T>, IShapeContr
         metadata["Residual"] = _residual.ToString(culture);
         metadata["DropoutRate"] = _dropoutRate.ToString("R", culture);
         metadata["PoolTime"] = _poolTime.ToString(culture);
+        metadata["SqueezeReduction"] = _squeezeReduction.ToString(culture);
         return metadata;
     }
 }

@@ -44,15 +44,16 @@ namespace AiDotNet.Audio.Speaker;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("TitaNet: Neural Model for Speaker Representation with 1D Depth-wise Separable Convolutions and Global Context", "https://arxiv.org/abs/2110.04410", Year = 2022, Authors = "Nithin Rao Koluguri, Taejin Park, Boris Ginsburg")]
-[PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.08, MinLearningRate = 0,
-                Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Koluguri et al. 2022: SGD with an initial learning rate of 0.08 under a cosine annealing scheduler, over 250 epochs.")]
+[PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.08, MinLearningRate = 0, Momentum = 0.9, WeightDecay = 2e-4,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, WarmupFraction = 0.1, MaxGradientNorm = 1.0,
+                Source = "Koluguri et al. 2022: SGD with an initial learning rate of 0.08 under a cosine annealing scheduler, over 250 epochs. NeMo's titanet-large.yaml: momentum 0.9, weight decay 2e-4, 10% warm-up, gradient clipping at 1.0.")]
 public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>, ISpeakerEmbeddingExtractor<T>
 {
     #region Fields
 
     private readonly TitaNetOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private Features.NeMoLogMelFrontEnd<T>? _frontEnd;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -105,7 +106,8 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+        learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
@@ -252,9 +254,10 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultTitaNetLayers(
-            numMels: _options.NumMels, encoderDim: _options.EncoderDim,
+        else Layers.AddRange(LayerHelper<T>.CreateTitaNetLayers(
+            numMels: _options.NumMels, encoderDim: _options.EncoderDim, epilogDim: _options.EpilogDim,
             embeddingDim: _options.EmbeddingDim, numBlocks: _options.NumEncoderBlocks,
+            kernelSize: _options.ConvKernelSize, squeezeReduction: _options.SEReductionRatio,
             attentivePoolingDim: _options.AttentivePoolingDim, dropoutRate: _options.DropoutRate));
     }
 
@@ -269,55 +272,11 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunLayers(input);
 
-    /// <summary>
-    /// TitaNet encoder forward with paper-faithful SqueezeExcite and RESIDUAL blocks. The default layer
-    /// list is prolog[Dense,BN] + N conv-SE blocks[main Dense, BN, se1 Dense, se2 Dense(sigmoid)] +
-    /// epilog[Dense,BN] + attentive-pool[Dense(tanh),Dense] + embedding[Dense]. The previous code walked
-    /// this sequentially, which applied the SE's (0,1) sigmoid as a REPLACEMENT of the signal (not a gate)
-    /// through a tight seDim bottleneck and had NO residual — so input variance washed out to a constant
-    /// embedding (DifferentInputs / ScaledInput collapse, Koluguri 2021 uses SE-*scaled* residual blocks).
-    /// Here the SE output multiplicatively GATES the block features and a residual skip adds the block
-    /// input back, preserving input sensitivity; all ops are tape-aware for training.
-    /// </summary>
+    /// <summary>The embedding <c>[batch, EmbeddingDim]</c> of features <c>[batch, mels, frames]</c>.</summary>
     private Tensor<T> RunLayers(Tensor<T> input)
     {
         var x = input;
-        int n = Layers.Count;
-
-        // The SE-block/residual parsing below is valid ONLY for the default TitaNet layout built by
-        // CreateDefaultTitaNetLayers. When the caller supplied a custom Architecture.Layers chain
-        // (see InitializeLayers), that fixed 4-layer-per-block interpretation would skip layers or
-        // apply incompatible multiply/add shapes — so forward a custom chain through every layer once,
-        // in order.
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            foreach (var layer in Layers)
-                x = layer.Forward(x);
-            return x;
-        }
-
-        // Prolog: Dense -> BN.
-        int idx = 0;
-        if (idx + 1 < n) { x = Layers[idx++].Forward(x); x = Layers[idx++].Forward(x); }
-
-        // Conv-SE residual blocks (4 layers each: main Dense, BN, se1 Dense, se2 Dense(sigmoid)). The
-        // trailing 5 layers are the epilog(2) + attentive pool(2) + embedding(1), so blocks occupy the
-        // range [2, n-5).
-        while (idx + 4 <= n - 5)
-        {
-            var blockIn = x;
-            var h = Layers[idx].Forward(x);          // main Dense
-            h = Layers[idx + 1].Forward(h);          // BatchNorm
-            var gate = Layers[idx + 2].Forward(h);   // SE squeeze Dense
-            gate = Layers[idx + 3].Forward(gate);    // SE excite Dense (sigmoid) -> (0,1) gate
-            h = Engine.TensorMultiply(h, gate);      // SE: gate the features (not replace)
-            x = Engine.TensorAdd(blockIn, h);        // residual skip
-            idx += 4;
-        }
-
-        // Remaining layers (epilog + attentive pooling + embedding projection) run sequentially.
-        for (; idx < n; idx++)
-            x = Layers[idx].Forward(x);
+        foreach (var layer in Layers) x = layer.Forward(x);
         return x;
     }
 
@@ -329,8 +288,10 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     /// <inheritdoc />
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        if (MfccExtractor is not null) return MfccExtractor.Extract(rawAudio);
-        return rawAudio;
+        if (rawAudio.Rank == 3) return rawAudio;   // already [batch, mels, frames]
+        _frontEnd ??= new Features.NeMoLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize,
+            Math.Min(_options.FftSize, _options.SampleRate / 40), _options.HopLength, _options.NumMels);
+        return _frontEnd.Extract(Engine, rawAudio);
     }
 
     /// <inheritdoc />

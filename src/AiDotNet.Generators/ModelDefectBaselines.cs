@@ -70,7 +70,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultRNNTransducerLayers",
             "CreateDefaultRoboticsActionLayers",
             "CreateDefaultSALMONNLayers",
-            "CreateDefaultSCNetLayers(int, int, int, int, int, int, int, int, double)",
             "CreateDefaultSigLIP2Layers",
             "CreateDefaultSigLIPLayers",
             "CreateDefaultSourceSeparationLayers",

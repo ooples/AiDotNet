@@ -12385,19 +12385,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "TitaNet" && model.TypeParameterCount == 1)
             {
-                // TitaNet (Koluguri et al. 2021, NeMo speaker verification). Defaults are foundation scale
-                // (EncoderDim=1024, 22 conv-SE blocks) — the deep stack times out MoreData AND (untrained)
-                // the very deep ReLU stack washes input variance out to a near-constant embedding, so
-                // DifferentInputs / ScaledInput see identical outputs. Build the SAME architecture (mel
-                // prolog -> N conv-SE blocks -> attentive-stats pooling -> embedding projection) at
-                // CI-smoke depth/width; the shallow stack both fits the gate and preserves input
-                // sensitivity. Architecture matches the isAudio [1,64,32] InputShape.
+                // TitaNet (Koluguri et al. 2022) reads [B, mels, frames]. Fewer filters keep its five
+                // squeeze-and-excitation blocks and the attentive pooling as published.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 32), " +
-                    "new AiDotNet.Audio.Speaker.TitaNetOptions { NumMels = 32, EncoderDim = 32, " +
-                    "NumEncoderBlocks = 2, EmbeddingDim = 32, AttentivePoolingDim = 16, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Speaker.TitaNetOptions { NumMels = 32, EncoderDim = 32, EpilogDim = 48, " +
+                    "EmbeddingDim = 32, AttentivePoolingDim = 16, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "VisualBERT" && model.TypeParameterCount == 1)
             {
@@ -13927,6 +13922,29 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
                     "inputSize: 309, outputSize: 440), " +
                     "new AiDotNet.Audio.MusicAnalysis.BasicPitchOptions { EncoderFilters = 4 })";
+            }
+            else if (model.ClassName == "SCNet" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+            {
+                // SCNet (Tong et al. 2024) reads stereo complex spectrograms. Fewer bins, channels and dual-path layers keep
+                // its bands, convolution modules, skip connections and transform over the frames as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    "new AiDotNet.Audio.SourceSeparation.SCNetOptions { FftSize = 64, HopLength = 16, CompressionDim = 16, " +
+                    "NumDualPathLayers = 2, NumStems = 2, Sources = new[] { \"drums\", \"vocals\" } })";
+            }
+            else if (model.ClassName == "OnsetsAndFrames" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // Onsets and Frames (Hawthorne et al. 2018) reads 229 mel bands per frame. Fewer units keep both detectors,
+                // their convolutions and their LSTMs as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputSize: 229, outputSize: 176), " +
+                    "new AiDotNet.Audio.MusicAnalysis.OnsetsAndFramesOptions { AcousticModelDim = 32, LstmHiddenSize = 16 })";
             }
             else if (model.ClassName == "CREPE" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
@@ -17711,6 +17729,25 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // Eight frames of 309 constant-Q bins to 88 notes, 88 onsets and 264 contour bins each.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
+            }
+            else if (model.ClassName == "SCNet")
+            {
+                // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 33, 8 };");
+            }
+            else if (model.ClassName == "TitaNet")
+            {
+                // NeMo's layout: 32 mel bands over 64 frames to one embedding.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 32, 64 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
+            }
+            else if (model.ClassName == "OnsetsAndFrames")
+            {
+                // Eight frames of 229 mel bands to 88 onsets and 88 sounding notes each.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 229 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 176 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
             else if (model.ClassName == "CREPE")
             {

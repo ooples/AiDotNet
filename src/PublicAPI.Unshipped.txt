@@ -30078,3 +30078,31 @@ override AiDotNet.Video.Motion.UniMatch<T>.ForwardForTraining(AiDotNet.Tensors.L
 override AiDotNet.Video.Motion.UniMatch<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Motion.UniMatch<T>.SupportsBatchedEstimateFlow.get -> bool
 override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.get -> int
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.set -> void
