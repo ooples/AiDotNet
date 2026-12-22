@@ -58,6 +58,12 @@ public sealed class LMSDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSched
     public override void SetTimesteps(int inferenceSteps)
     {
         base.SetTimesteps(inferenceSteps);
+        RestoreScheduleFromTimesteps();
+    }
+
+    /// <inheritdoc />
+    private protected override void RestoreScheduleFromTimesteps()
+    {
         ComputeSigmas();
         _derivativeHistory.Clear();
     }

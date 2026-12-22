@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -38,6 +43,10 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private int _nInputFeatures;
     private int _nOutputFeatures;
     private List<int>? _featureIndicesStart;
+
+    // The column selection captured at fit. ColumnIndices is a caller-owned array, so an element changed after
+    // fit must not turn a one-cell pass-through block into an _nComponents-wide hash block (or back).
+    private bool[]? _fittedSelection;
 
     /// <summary>
     /// Gets the number of hash components (output features per encoded column).
@@ -84,6 +93,11 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _nInputFeatures = data.Columns;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
         var processSet = new HashSet<int>(columnsToProcess);
+        _fittedSelection = new bool[_nInputFeatures];
+        foreach (int c in columnsToProcess)
+        {
+            if (c >= 0 && c < _nInputFeatures) _fittedSelection[c] = true;
+        }
 
         _featureIndicesStart = new List<int>();
         int currentOutputIndex = 0;
@@ -117,10 +131,17 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Encoder has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data);
+        }
+
         int numRows = data.Rows;
         var result = new T[numRows, _nOutputFeatures];
-        var columnsToProcess = GetColumnsToProcess(data.Columns);
-        var processSet = new HashSet<int>(columnsToProcess);
+        GetColumnsToProcess(data.Columns); // validates the selection against this input; the layout uses the fitted one
 
         // Initialize to zero
         for (int i = 0; i < numRows; i++)
@@ -137,7 +158,7 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 int outputStart = _featureIndicesStart[col];
 
-                if (!processSet.Contains(col))
+                if (!IsFittedSelection(col))
                 {
                     // Pass-through
                     result[i, outputStart] = data[i, col];
@@ -166,6 +187,102 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return new Matrix<T>(result);
     }
 
+    private Matrix<T> TransformCoreDouble(Matrix<T> data)
+    {
+        var starts = _featureIndicesStart ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        GetColumnsToProcess(numCols); // validates the selection against this input; the layout uses the fitted one
+        bool[] isProcessed = new bool[numCols];
+        int[] startArr = new int[numCols];
+        for (int col = 0; col < numCols; col++)
+        {
+            isProcessed[col] = IsFittedSelection(col);
+            startArr[col] = starts[col];
+        }
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        int nComponents = _nComponents;
+        bool altSign = _alternateSign;
+
+        for (int i = 0; i < numRows; i++)
+        {
+            int rowSrc = i * numCols;
+            int rowDst = i * outCols;
+            for (int col = 0; col < numCols; col++)
+            {
+                int outputStart = startArr[col];
+                double value = Unsafe.Add(ref src, rowSrc + col);
+
+                if (!isProcessed[col])
+                {
+                    Unsafe.Add(ref dst, rowDst + outputStart) = value;
+                    continue;
+                }
+
+                int hash = ComputeHash(col, value);
+                int bucket = Math.Abs(hash) % nComponents;
+                double sign = altSign ? ((hash >= 0) ? 1.0 : -1.0) : 1.0;
+                Unsafe.Add(ref dst, rowDst + outputStart + bucket) += sign;
+            }
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data)
+    {
+        var starts = _featureIndicesStart ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        int outCols = _nOutputFeatures;
+        var result = new Matrix<T>(numRows, outCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        GetColumnsToProcess(numCols); // validates the selection against this input; the layout uses the fitted one
+        bool[] isProcessed = new bool[numCols];
+        int[] startArr = new int[numCols];
+        for (int col = 0; col < numCols; col++)
+        {
+            isProcessed[col] = IsFittedSelection(col);
+            startArr[col] = starts[col];
+        }
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        int nComponents = _nComponents;
+        bool altSign = _alternateSign;
+
+        for (int i = 0; i < numRows; i++)
+        {
+            int rowSrc = i * numCols;
+            int rowDst = i * outCols;
+            for (int col = 0; col < numCols; col++)
+            {
+                int outputStart = startArr[col];
+                float value = Unsafe.Add(ref src, rowSrc + col);
+
+                if (!isProcessed[col])
+                {
+                    Unsafe.Add(ref dst, rowDst + outputStart) = value;
+                    continue;
+                }
+
+                int hash = ComputeHash(col, (double)value);
+                int bucket = Math.Abs(hash) % nComponents;
+                float sign = altSign ? ((hash >= 0) ? 1.0f : -1.0f) : 1.0f;
+                Unsafe.Add(ref dst, rowDst + outputStart + bucket) += sign;
+            }
+        }
+
+        return result;
+    }
+
     private int ComputeHash(int columnIndex, double value)
     {
         // Combine column index and value using MurmurHash3 finalizer for uniform distribution.
@@ -191,6 +308,12 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <summary>
     /// Inverse transformation is not supported for hash encoding.
     /// </summary>
+    private bool IsFittedSelection(int col)
+    {
+        var mask = _fittedSelection;
+        return mask is not null && col >= 0 && col < mask.Length && mask[col];
+    }
+
     protected override Matrix<T> InverseTransformCore(Matrix<T> data)
     {
         throw new NotSupportedException("HashingEncoder does not support inverse transformation.");
@@ -206,9 +329,6 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return Array.Empty<string>();
         }
 
-        var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
-        var processSet = new HashSet<int>(columnsToProcess);
-
         var names = new List<string>();
 
         for (int col = 0; col < _nInputFeatures; col++)
@@ -217,7 +337,7 @@ public class HashingEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 ? inputFeatureNames[col]
                 : $"x{col}";
 
-            if (!processSet.Contains(col))
+            if (!IsFittedSelection(col))
             {
                 names.Add(baseName);
                 continue;

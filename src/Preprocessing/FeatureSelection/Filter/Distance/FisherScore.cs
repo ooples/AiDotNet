@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -109,6 +115,23 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         int p = data.Columns;
 
         var engine = Engine;
+
+        if (n > 0 && p > 0 && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitFastDouble(data, target, n, p);
+                IsFitted = true;
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitFastFloat(data, target, n, p);
+                IsFitted = true;
+                return;
+            }
+        }
+
         var y = Tensor<T>.FromVector(target);
 
         // Group by class (distinct target values)
@@ -134,6 +157,194 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
 
         IsFitted = true;
     }
+
+    private void FitFastDouble(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        ref double srcX = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double srcY = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+
+        // Each rental happens inside the try whose finally returns it, so a failing later Rent cannot strand it
+        double[]? uniq = null;
+        int[]? classIndex = null;
+        double[]? scoreArr = null;
+        try
+        {
+            uniq = ArrayPool<double>.Shared.Rent(n);
+            classIndex = ArrayPool<int>.Shared.Rent(n);
+            scoreArr = ArrayPool<double>.Shared.Rent(p);
+            for (int i = 0; i < n; i++) uniq[i] = Unsafe.Add(ref srcY, i);
+            Array.Sort(uniq, 0, n);
+            int k = 1;
+            for (int i = 1; i < n; i++)
+            {
+                if (uniq[i] != uniq[k - 1]) uniq[k++] = uniq[i];
+            }
+
+            int[]? counts = null;
+            double[]? groupSums = null;
+            double[]? groupMeans = null;
+            try
+            {
+                counts = ArrayPool<int>.Shared.Rent(k);
+                Array.Clear(counts, 0, k);
+                groupSums = ArrayPool<double>.Shared.Rent(k);
+                groupMeans = ArrayPool<double>.Shared.Rent(k);
+                for (int i = 0; i < n; i++)
+                {
+                    int ci = Array.BinarySearch(uniq, 0, k, Unsafe.Add(ref srcY, i));
+                    classIndex[i] = ci;
+                    counts[ci]++;
+                }
+
+                var scoresVec = new Vector<T>(p);
+                ref double dstScores = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresVec.AsWritableSpan()));
+                T epsT = PreprocessingTensorOps.Tolerance<T>(1e-10);
+                double eps = Unsafe.As<T, double>(ref epsT);
+
+                for (int j = 0; j < p; j++)
+                {
+                    Array.Clear(groupSums, 0, k);
+                    double totalSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref srcX, i * p + j);
+                        totalSum += v;
+                        groupSums[classIndex[i]] += v;
+                    }
+                    double overallMean = totalSum / n;
+                    double between = 0.0;
+                    for (int c = 0; c < k; c++)
+                    {
+                        int cnt = counts[c];
+                        double gm = cnt > 0 ? groupSums[c] / cnt : 0.0;
+                        groupMeans[c] = gm;
+                        double dm = gm - overallMean;
+                        between += cnt * dm * dm;
+                    }
+                    double within = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double diff = Unsafe.Add(ref srcX, i * p + j) - groupMeans[classIndex[i]];
+                        within += diff * diff;
+                    }
+                    double score = within > eps ? between / within : (between > eps ? double.MaxValue : 0.0);
+                    Unsafe.Add(ref dstScores, j) = score;
+                    scoreArr[j] = score;
+                }
+
+                _scores = scoresVec;
+                _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+            }
+            finally
+            {
+                if (counts is not null) ArrayPool<int>.Shared.Return(counts);
+                if (groupSums is not null) ArrayPool<double>.Shared.Return(groupSums);
+                if (groupMeans is not null) ArrayPool<double>.Shared.Return(groupMeans);
+            }
+        }
+        finally
+        {
+            if (uniq is not null) ArrayPool<double>.Shared.Return(uniq);
+            if (classIndex is not null) ArrayPool<int>.Shared.Return(classIndex);
+            if (scoreArr is not null) ArrayPool<double>.Shared.Return(scoreArr);
+        }
+    }
+
+    private void FitFastFloat(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        ref float srcX = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float srcY = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+
+        // Each rental happens inside the try whose finally returns it, so a failing later Rent cannot strand it
+        float[]? uniq = null;
+        int[]? classIndex = null;
+        double[]? scoreArr = null;
+        try
+        {
+            uniq = ArrayPool<float>.Shared.Rent(n);
+            classIndex = ArrayPool<int>.Shared.Rent(n);
+            scoreArr = ArrayPool<double>.Shared.Rent(p);
+            for (int i = 0; i < n; i++) uniq[i] = Unsafe.Add(ref srcY, i);
+            Array.Sort(uniq, 0, n);
+            int k = 1;
+            for (int i = 1; i < n; i++)
+            {
+                if (uniq[i] != uniq[k - 1]) uniq[k++] = uniq[i];
+            }
+
+            int[]? counts = null;
+            double[]? groupSums = null;
+            double[]? groupMeans = null;
+            try
+            {
+                counts = ArrayPool<int>.Shared.Rent(k);
+                Array.Clear(counts, 0, k);
+                groupSums = ArrayPool<double>.Shared.Rent(k);
+                groupMeans = ArrayPool<double>.Shared.Rent(k);
+                for (int i = 0; i < n; i++)
+                {
+                    int ci = Array.BinarySearch(uniq, 0, k, Unsafe.Add(ref srcY, i));
+                    classIndex[i] = ci;
+                    counts[ci]++;
+                }
+
+                var scoresVec = new Vector<T>(p);
+                ref float dstScores = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresVec.AsWritableSpan()));
+                T epsT = PreprocessingTensorOps.Tolerance<T>(1e-10);
+                double eps = Unsafe.As<T, float>(ref epsT);
+
+                for (int j = 0; j < p; j++)
+                {
+                    Array.Clear(groupSums, 0, k);
+                    double totalSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref srcX, i * p + j);
+                        totalSum += v;
+                        groupSums[classIndex[i]] += v;
+                    }
+                    double overallMean = totalSum / n;
+                    double between = 0.0;
+                    for (int c = 0; c < k; c++)
+                    {
+                        int cnt = counts[c];
+                        double gm = cnt > 0 ? groupSums[c] / cnt : 0.0;
+                        groupMeans[c] = gm;
+                        double dm = gm - overallMean;
+                        between += cnt * dm * dm;
+                    }
+                    double within = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double diff = Unsafe.Add(ref srcX, i * p + j) - groupMeans[classIndex[i]];
+                        within += diff * diff;
+                    }
+                    double score = within > eps ? between / within : (between > eps ? float.MaxValue : 0.0);
+                    Unsafe.Add(ref dstScores, j) = (float)score;
+                    scoreArr[j] = score;
+                }
+
+                _scores = scoresVec;
+                _selectedIndices = SelectTopKIndices(scoreArr, p, Math.Min(_nFeaturesToSelect, p));
+            }
+            finally
+            {
+                if (counts is not null) ArrayPool<int>.Shared.Return(counts);
+                if (groupSums is not null) ArrayPool<double>.Shared.Return(groupSums);
+                if (groupMeans is not null) ArrayPool<double>.Shared.Return(groupMeans);
+            }
+        }
+        finally
+        {
+            if (uniq is not null) ArrayPool<float>.Shared.Return(uniq);
+            if (classIndex is not null) ArrayPool<int>.Shared.Return(classIndex);
+            if (scoreArr is not null) ArrayPool<double>.Shared.Return(scoreArr);
+        }
+    }
+
+    private static int[] SelectTopKIndices(double[] scores, int p, int k) =>
+        FilterFastPathOps.TopKIndicesSorted<T>(scores, p, k);
+
     /// <summary>
     /// Fits and transforms the data.
     /// </summary>
@@ -151,6 +362,27 @@ public class FisherScore<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         if (_selectedIndices is null)
         {
             throw new InvalidOperationException("FisherScore has not been fitted.");
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int numRows = data.Rows;
+            int numCols = _selectedIndices.Length;
+            var outMat = new Matrix<T>(numRows, numCols);
+            if (numRows == 0 || numCols == 0) return outMat;
+            int srcCols = data.Columns;
+            FilterFastPathOps.ValidateSelectedColumns(_selectedIndices, srcCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = outMat.AsWritableSpan();
+            var sel = _selectedIndices;
+            for (int i = 0; i < numRows; i++)
+            {
+                int sRow = i * srcCols;
+                int dRow = i * numCols;
+                for (int j = 0; j < numCols; j++)
+                    dstSpan[dRow + j] = srcSpan[sRow + sel[j]];
+            }
+            return outMat;
         }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);

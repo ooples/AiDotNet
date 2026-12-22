@@ -120,18 +120,19 @@ public class SequenceModelOptionsContractTests
     // Gated DeltaNet's vocabulary is now its paper's (the Llama2 tokenizer, 32,000) rather than the pre-migration 50277.
     [InlineData(typeof(GatedDeltaNetOptions), 32000, 256, 4, 8, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(GLAOptions), 50277, 256, 4, 8, 0, 512, 0, 0, 0.0)]
-    [InlineData(typeof(GriffinOptions), 256000, 2048, 24, 0, 0, 2048, 0, 0, 0.0)]
+    // Griffin, Jamba, Samba and Zamba have attention heads since #3017 (Griffin: De et al. 2024, two RG-LRU blocks per local-attention block).
+    [InlineData(typeof(GriffinOptions), 256000, 2048, 24, 16, 0, 2048, 3, 0, 0.0)]
     [InlineData(typeof(HawkOptions), 256000, 2048, 24, 0, 0, 2048, 0, 0, 0.0)]
-    [InlineData(typeof(JambaOptions), 65536, 256, 8, 0, 16, 512, 8, 0, 0.0)]
+    [InlineData(typeof(JambaOptions), 65536, 256, 8, 8, 16, 512, 8, 0, 0.0)]
     [InlineData(typeof(Mamba2Options), 50277, 768, 24, 24, 128, 512, 0, 0, 0.0)]
     [InlineData(typeof(MambaOptions), 50277, 256, 4, 0, 16, 512, 0, 2, 0.0)]
     [InlineData(typeof(RecurrentGemmaOptions), 256000, 256, 4, 0, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(RWKV4Options), 50277, 256, 4, 0, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(RWKV7Options), 65536, 256, 4, 4, 0, 512, 0, 0, 3.5)]
-    [InlineData(typeof(SambaOptions), 32000, 256, 8, 0, 16, 512, 2, 0, 0.0)]
+    [InlineData(typeof(SambaOptions), 32000, 256, 8, 8, 16, 512, 2, 0, 0.0)]
     [InlineData(typeof(XLSTMOptions), 50277, 256, 4, 8, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(Zamba2Options), 32000, 3584, 81, 32, 64, 4096, 6, 0, 0.0)]
-    [InlineData(typeof(ZambaOptions), 32000, 3712, 76, 0, 16, 4096, 6, 0, 0.0)]
+    [InlineData(typeof(ZambaOptions), 32000, 3712, 76, 16, 16, 4096, 6, 0, 0.0)]
     public void ShippedSequenceDefaults_RemainUnchanged(Type optionsType, int vocabulary, int width,
         int layers, int heads, int state, int sequenceLength, int attentionInterval, int expansion, double ffn)
     {

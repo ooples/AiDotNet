@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json;
 using AiDotNet.Enums;
@@ -141,12 +147,29 @@ public class LpNormScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         _nColumns = data.Columns;
-        var mask = ScalerTensorOps.ColumnMask<T>(_nColumns, GetColumnsToProcess(_nColumns));
+        // Explicit column indices are validated even for empty input, as before the fast-path dispatch.
+        if (ColumnIndices is { Length: > 0 }) _ = GetColumnsToProcess(_nColumns);
         if (data.Rows == 0 || _nColumns == 0)
         {
             _columnNorms = ScalerTensorOps.FilledVector(_nColumns, NumOps.One);
             return;
         }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, GetColumnsToProcess(_nColumns));
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, GetColumnsToProcess(_nColumns));
+                return;
+            }
+        }
+
+        var mask = ScalerTensorOps.ColumnMask<T>(_nColumns, GetColumnsToProcess(_nColumns));
 
         // Lp-norm of each column: (sum |x|^p)^(1/p); a norm that is zero up to rounding (below 10 * eps, as
         // scikit-learn's normalize(axis=0) treats it) becomes 1, i.e. no scaling.
@@ -190,6 +213,18 @@ public class LpNormScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _columnNorms, inverse: false);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _columnNorms, inverse: false);
+            }
+        }
+
         // Unprocessed columns have norm 1, so x / 1 leaves them exactly unchanged.
         return ScalerTensorOps.ShiftThenScale(
             data, ScalerTensorOps.FilledVector(_columnNorms.Length, NumOps.Zero), _columnNorms);
@@ -215,8 +250,238 @@ public class LpNormScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new InvalidOperationException("Scaler has not been fitted.");
         }
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, _columnNorms, inverse: true);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, _columnNorms, inverse: true);
+            }
+        }
+
         return ScalerTensorOps.ScaleThenShift(
             data, _columnNorms, ScalerTensorOps.FilledVector(_columnNorms.Length, NumOps.Zero));
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var normVec = new Vector<T>(cols);
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(normVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1.0;
+
+        double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[] sums = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            Array.Clear(sums, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            if (_p == 2.0)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        sums[c] += v * v;
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double norm = Math.Sqrt(sums[c]);
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1.0 : norm;
+                }
+            }
+            else if (_p == 1.0)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        sums[c] += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double norm = sums[c];
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1.0 : norm;
+                }
+            }
+            else
+            {
+                double invP = 1.0 / _p;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        sums[c] += Math.Pow(Math.Abs(Unsafe.Add(ref src, rowOff + c)), _p);
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    double norm = Math.Pow(sums[c], invP);
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1.0 : norm;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<double>.Shared.Return(sums);
+        }
+
+        _columnNorms = normVec;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var normVec = new Vector<T>(cols);
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(normVec.AsWritableSpan()));
+        for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1f;
+
+        float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        float[] sums = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            Array.Clear(sums, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            if (_p == 2.0)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        sums[c] += v * v;
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float norm = (float)Math.Sqrt(sums[c]);
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1f : norm;
+                }
+            }
+            else if (_p == 1.0)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        sums[c] += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float norm = sums[c];
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1f : norm;
+                }
+            }
+            else
+            {
+                double invP = 1.0 / _p;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        sums[c] += (float)Math.Pow(Math.Abs(Unsafe.Add(ref src, rowOff + c)), _p);
+                    }
+                }
+                for (int c = 0; c < cols; c++)
+                {
+                    if (!selected[c]) continue;
+                    float norm = (float)Math.Pow(sums[c], invP);
+                    Unsafe.Add(ref dst, c) = norm < thresh ? 1f : norm;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<float>.Shared.Return(sums);
+        }
+
+        _columnNorms = normVec;
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> norms, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, norms.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double nRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(norms.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref src, rowOff + c);
+                Unsafe.Add(ref dst, rowOff + c) = inverse ? v * Unsafe.Add(ref nRef, c) : v / Unsafe.Add(ref nRef, c);
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> norms, bool inverse)
+    {
+        ScalerTensorOps.EnsureColumnCount(data, norms.Length);
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0) return result;
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float nRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(norms.AsSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref src, rowOff + c);
+                Unsafe.Add(ref dst, rowOff + c) = inverse ? v * Unsafe.Add(ref nRef, c) : v / Unsafe.Add(ref nRef, c);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

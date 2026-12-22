@@ -90,7 +90,8 @@ public class EnsembleAndImageSafetyRegressionTests
             },
             new[] { double.MaxValue, double.MaxValue }, threshold: 0.6);
         var finding = Assert.Single(ensemble.EvaluateImage(new Tensor<double>(new[] { 1, 3, 4, 4 })));
-        Assert.Equal(0.9, finding.Confidence, 12);
+        // Both members agree, so the weighted mean 0.9 gets the ensemble's 1.1 agreement boost (#3013).
+        Assert.Equal(0.9 * 1.1, finding.Confidence, 12);
     }
 
     private static double[] Solid(double r, double g, double b) => new[] { r, g, b };

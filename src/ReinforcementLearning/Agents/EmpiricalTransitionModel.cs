@@ -114,6 +114,20 @@ internal sealed class EmpiricalTransitionModel<T>
         }
     }
 
+    /// <summary>
+    /// Adds every state with a stored transition to the planner's tables (value 0 and, when a policy is given,
+    /// action 0, the planners' initial policy), so a sweep plans over the whole empirical MDP rather than only the
+    /// states an action was selected in. States already present keep their values.
+    /// </summary>
+    public void SeedPlanningStates(IDictionary<string, T> values, IDictionary<string, int>? policy = null)
+    {
+        foreach (var state in _stats.Keys)
+        {
+            if (!values.ContainsKey(state)) values[state] = NumOps.Zero;
+            if (policy is not null && !policy.ContainsKey(state)) policy[state] = 0;
+        }
+    }
+
     /// <summary>Tallies one observed transition.</summary>
     public void Add(string stateKey, int action, T reward, string nextStateKey, bool done)
     {

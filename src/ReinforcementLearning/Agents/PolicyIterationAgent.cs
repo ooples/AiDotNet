@@ -127,6 +127,9 @@ public partial class PolicyIterationAgent<T> : ReinforcementLearningAgentBase<T>
             return NumOps.Zero;
         }
 
+        // The sweep covers every state the model has observed, not only those an action was selected in.
+        _model.SeedPlanningStates(_valueTable, _policy);
+
         bool policyStable = false;
         int iterations = 0;
 

@@ -425,24 +425,21 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         }
         else if (UseNativeMode)
         {
-            // The default stack is PatchTST's channel-independent backbone (Nie et al. 2023): its patch embedding reads
-            // patchSize-wide patch tokens and its flatten head is sized for numPatches * modelDimension values. The
-            // channel-mixing path feeds the raw [batch, sequenceLength, numFeatures] window instead, which the default
-            // embedding and head would silently re-size to on the first forward (keeping their rows and drawing the
-            // new ones at random). Channel mixing therefore needs layers built for it.
+            // The default stack is PatchTST's backbone (Nie et al. 2023): a patch embedding W_P, the learnable position
+            // encoding, the Transformer encoder and the flatten head. Channel-independent (the paper's model) patches
+            // each channel's series on its own, so a patch token is patchSize values and the head forecasts one
+            // channel. Channel-mixing (the paper's CI-versus-CM comparison, Section 4.2) patches all channels together,
+            // so a token is the patchSize x numFeatures block of the window and the head forecasts every channel at
+            // once (horizon x numFeatures values).
+            var defaultLayers = LayerHelper<T>.CreateDefaultPatchTSTLayers(
+                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
+                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension).ToList();
             if (!_channelIndependent)
-            {
-                throw new ArgumentException(
-                    "PatchTST's default layers implement the channel-independent model (ChannelIndependent = true): " +
-                    "they patch each channel's series. With ChannelIndependent = false the layers receive the raw " +
-                    $"[batch, {SequenceLength}, {NumFeatures}] window, which they are not sized for; supply layers " +
-                    "built for that input through the architecture, or keep ChannelIndependent = true.");
-            }
+                defaultLayers[defaultLayers.Count - 1] = new DenseLayer<T>(
+                    outputSize: PredictionHorizon * NumFeatures, activationFunction: (IActivationFunction<T>?)null);
 
             // Use default layer configuration
-            Layers.AddRange(LayerHelper<T>.CreateDefaultPatchTSTLayers(
-                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
-                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension));
+            Layers.AddRange(defaultLayers);
 
             // Store references to specific layers for direct access
             ExtractLayerReferences();
@@ -462,7 +459,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
     private void ResolveNativeLayerShapes(int numPatches)
     {
-        int[] currentShape = [numPatches, _patchSize];
+        int[] currentShape = [numPatches, PatchTokenWidth];
         foreach (var layer in Layers)
         {
             if (layer is LayerBase<T> layerBase && !layerBase.IsShapeResolved)
@@ -728,6 +725,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     {
         if (input is null)
             throw new ArgumentNullException(nameof(input));
+
+        // The base ForecastCore validates the window; this override replaces it, so it validates here. Without the check
+        // a window of another layout with the same element count was read as [SequenceLength, NumFeatures].
+        ValidateInputShape(input);
 
         if (UseNativeMode)
         {
@@ -1165,12 +1166,63 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ProcessAllChannels(Tensor<T> input)
     {
-        var output = input;
-        foreach (var layer in Layers)
+        if (Architecture.Layers is { Count: > 0 })
         {
-            output = layer.Forward(output);
+            // Layers supplied through the architecture take the raw window, as they always have.
+            var output = input;
+            foreach (var layer in Layers)
+                output = layer.Forward(output);
+            return output;
         }
-        return output;
+
+        // The default channel-mixing stack: one token per patch holding every channel's values in it, and a head that
+        // forecasts all channels together, read back as [1, horizon, channels].
+        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
+        var batchTensors = new List<Tensor<T>>(batchSize);
+        for (int b = 0; b < batchSize; b++)
+        {
+            var output = CreateMixedPatches(input, b);
+            foreach (var layer in Layers)
+                output = layer.Forward(output);
+            batchTensors.Add(Engine.Reshape(output, new[] { 1, PredictionHorizon, NumFeatures }));
+        }
+
+        return batchSize == 1 ? batchTensors[0] : Engine.Concat(batchTensors.ToArray(), 0);
+    }
+
+    /// <summary>Width of one patch token: patchSize values per channel, of one channel (channel-independent) or of
+    /// every channel (channel-mixing).</summary>
+    private int PatchTokenWidth => _channelIndependent ? _patchSize : _patchSize * NumFeatures;
+
+    /// <summary>
+    /// The channel-mixing patches of sample <paramref name="batchIdx"/>: [1, numPatches, patchSize * numFeatures], where
+    /// token p holds time steps p * stride .. p * stride + patchSize - 1 of every channel, channel-major (all of channel
+    /// 0's patch, then channel 1's, and so on).
+    /// </summary>
+    private Tensor<T> CreateMixedPatches(Tensor<T> input, int batchIdx)
+    {
+        // Tape-recorded slices, so the forecast's gradient reaches the input window.
+        var sample = SampleWindow(input, batchIdx);                                   // [SequenceLength, NumFeatures]
+        int numPatches = CalculateNumPatches();
+        var tokens = new Tensor<T>[numPatches];
+        for (int p = 0; p < numPatches; p++)
+        {
+            var block = Engine.TensorSlice(sample, new[] { p * _stride, 0 }, new[] { _patchSize, NumFeatures });
+            // Channel-major: [patchSize, channels] -> [channels, patchSize] -> one row.
+            tokens[p] = Engine.Reshape(Engine.TensorPermute(block, new[] { 1, 0 }).Contiguous(), new[] { 1, _patchSize * NumFeatures });
+        }
+
+        return Engine.Reshape(Engine.TensorConcatenate(tokens, 0), new[] { 1, numPatches, _patchSize * NumFeatures });
+    }
+
+    /// <summary>Sample <paramref name="batchIdx"/> of a [batch, steps, features] or [steps, features] window, as [steps, features].</summary>
+    private Tensor<T> SampleWindow(Tensor<T> input, int batchIdx)
+    {
+        var window = input.IsContiguous ? input : input.Contiguous();
+        return input.Rank == 3
+            ? Engine.Reshape(Engine.TensorSlice(window, new[] { batchIdx, 0, 0 }, new[] { 1, SequenceLength, NumFeatures }),
+                new[] { SequenceLength, NumFeatures })
+            : Engine.Reshape(window, new[] { SequenceLength, NumFeatures });
     }
 
     #endregion
@@ -1231,18 +1283,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     private Tensor<T> CreatePatches(Tensor<T> sequence)
     {
         int numPatches = CalculateNumPatches();
-        var patchData = new T[numPatches * _patchSize];
-
+        var patches = new Tensor<T>[numPatches];
         for (int p = 0; p < numPatches; p++)
-        {
-            int startIdx = p * _stride;
-            for (int i = 0; i < _patchSize; i++)
-            {
-                patchData[p * _patchSize + i] = sequence.Data.Span[startIdx + i];
-            }
-        }
+            patches[p] = Engine.Reshape(Engine.TensorSlice(sequence, new[] { p * _stride }, new[] { _patchSize }), new[] { 1, _patchSize });
 
-        return new Tensor<T>(new[] { numPatches, _patchSize }, new Vector<T>(patchData));
+        return Engine.TensorConcatenate(patches, 0);
     }
 
     /// <summary>
@@ -1272,25 +1317,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ExtractChannel(Tensor<T> input, int batchIdx, int channelIdx)
     {
-        var channelData = new T[SequenceLength];
-
-        if (input.Rank == 3)
-        {
-            for (int t = 0; t < SequenceLength; t++)
-            {
-                int idx = (batchIdx * SequenceLength * NumFeatures) + (t * NumFeatures) + channelIdx;
-                channelData[t] = input.Data.Span[idx];
-            }
-        }
-        else
-        {
-            for (int t = 0; t < SequenceLength; t++)
-            {
-                channelData[t] = input.Data.Span[(t * NumFeatures) + channelIdx];
-            }
-        }
-
-        return new Tensor<T>(new[] { SequenceLength }, new Vector<T>(channelData));
+        var column = Engine.TensorSlice(SampleWindow(input, batchIdx), new[] { 0, channelIdx }, new[] { SequenceLength, 1 });
+        return Engine.Reshape(column.Contiguous(), new[] { SequenceLength });
     }
 
     /// <summary>
@@ -1328,11 +1356,14 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             // Per (instance, feature) over the time axis only, as in the RevIN reference: each batch row keeps its own
             // statistics, so no row's forecast depends on the rest of its batch (#2915). The statistics are constants
             // for the reverse step (paper-faithful affine reverse).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var normalized = NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out var mean, out var std);
+            // The statistics are detached (the reference's .detach()), but (x - mean) / std stays on the tape so the
+            // forecast's gradient reaches the input window.
+            Tensor<T> mean, std;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
             _instanceMean = mean;
             _instanceStd = std;
-            return normalized;
+            return NormalizeByInstanceFeatureStatistics(input, mean, std);
         }
 
         if (_instanceMean is null || _instanceStd is null)

@@ -57,10 +57,7 @@ internal sealed class MusicGenCore<T>
         _engine = engine;
         Configuration = configuration;
         var c = configuration;
-        if (c.Delays.Length != c.Codebooks)
-            throw new ArgumentException($"The delay pattern has {c.Delays.Length} delays for {c.Codebooks} codebooks.");
-        if (c.ModelDim % c.Heads != 0 || c.ModelDim % 2 != 0)
-            throw new ArgumentException($"The model width {c.ModelDim} must be even and divisible by the {c.Heads} heads.");
+        Validate(c);
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -81,6 +78,28 @@ internal sealed class MusicGenCore<T>
         }
         OutNorm = Own(new LayerNormalizationLayer<T>(c.ModelDim, 1e-5));
         for (int q = 0; q < c.Codebooks; q++) Heads.Add(Own(new BiasFreeLinearLayer<T>(c.ModelDim, c.CodebookSize)));
+    }
+
+    /// <summary>
+    /// The number of parameters the constructor allocates for <paramref name="c"/>, without allocating them: the codebook
+    /// embeddings, per layer the norms, self- (and cross-) attention projections and feed-forward, the output norm and the
+    /// per-codebook heads. Kept beside the constructor so the two describe the same layers.
+    /// </summary>
+    internal static long ParameterCount(MusicGenConfiguration c)
+    {
+        Validate(c);
+        long d = c.ModelDim;
+        long attention = 2 * d + 4 * d * d;                                       // norm + in (3D²) + out (D²) projections
+        long block = attention + (c.CrossAttention ? attention : 0) + 2 * d + 2 * d * c.FeedForwardDim;
+        return c.Codebooks * (c.CodebookSize + 1L) * d + c.Layers * block + 2 * d + c.Codebooks * d * c.CodebookSize;
+    }
+
+    private static void Validate(MusicGenConfiguration c)
+    {
+        if (c.Delays.Length != c.Codebooks)
+            throw new ArgumentException($"The delay pattern has {c.Delays.Length} delays for {c.Codebooks} codebooks.");
+        if (c.ModelDim % c.Heads != 0 || c.ModelDim % 2 != 0)
+            throw new ArgumentException($"The model width {c.ModelDim} must be even and divisible by the {c.Heads} heads.");
     }
 
     /// <summary>One transformer layer's parameters.</summary>
@@ -350,12 +369,9 @@ internal sealed class MusicGenCore<T>
                 if (Math.Abs(z) <= 3) return z * std;
             }
         }
-        void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, Func<double> sample)
-        {
-            var samples = new double[inputs * outputs];
-            for (int i = 0; i < samples.Length; i++) samples[i] = sample();
-            layer.SetParameters(Vector<T>.Wrap(ConversionsHelper.FromDoubles<T>(samples)));
-        }
+        // Draws straight into the layer's weights: staging each matrix in a double[] and a T[] first held two more
+        // copies of every weight matrix while it was set, which a paper-size model pays for its largest matrices.
+        void Fill(BiasFreeLinearLayer<T> layer, int inputs, int outputs, Func<double> sample) => layer.Reinitialize(sample);
         foreach (var embedding in Embeddings) embedding.Reinitialize(() => TruncatedNormal(1 / Math.Sqrt(c.ModelDim)));
         for (int i = 0; i < Blocks.Count; i++)
         {

@@ -25,7 +25,7 @@ shard:
   - name: Unit - 03a Diffusion Core/Schedulers/Encoding
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
-    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetLazyEncoderSeedTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorWiringIssue3102Tests.)'
+    filter: 'Category!=GPU&Category!=Stress&Category!=Sweep&(FullyQualifiedName~UnitTests.Encoding|FullyQualifiedName~UnitTests.Diffusion.AudioProcessingTests|FullyQualifiedName~UnitTests.Diffusion.MemoryManagementTests|FullyQualifiedName~UnitTests.Diffusion.SchedulerTests|FullyQualifiedName~UnitTests.Diffusion.Conditioning|FullyQualifiedName~UnitTests.Diffusion.Schedulers|FullyQualifiedName~UnitTests.Diffusion.LatentDiffusionTrainingSampleTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.MmditReplayTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromTextFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.VideoGenerateFromImageFrameCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetEncoderParameterLayoutTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.ControlNetLazyEncoderSeedTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.PredictorParameterIoDiskFootprintTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorUndeclaredCountTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.NoisePredictorWiringIssue3102Tests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.DecoratedUNetCloneTests.|FullyQualifiedName~AiDotNet.Tests.UnitTests.Diffusion.Models.PowerPaintContextWidthTests.)'
   - name: Unit - 03b1 Diffusion Preprocessors
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
@@ -448,6 +448,10 @@ shard:
   - name: ModelFamily - Generated Layers C
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.C
   # SPLIT FROM "D-F", which was the largest shard in the suite at 4,443 tests and was
@@ -460,12 +464,20 @@ shard:
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     timeout: 60
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.D
   - name: ModelFamily - Generated Layers E
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
     timeout: 60
+    # Holds a text detector's TrainTextDetections_OverfitsOneImage_ToFullHMean (CRAFT in C, DBNet in D, EAST in
+    # E), whose own ScaledFact allows 600 s: the VGG16-bound EAST run measured 6-7 minutes. The default 5-minute
+    # blame-hang limit would kill the host first, so the hang limit sits above the test's own timeout.
+    hangTimeout: 12min
     filter: >-
       FullyQualifiedName~ModelFamilyTests.Generated&FullyQualifiedName~Generated.E
   - name: ModelFamily - Generated Layers F
@@ -1818,6 +1830,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicenseValidatorTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.LicensingTelemetryCollectorTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.ModelPersistenceGuardTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseFileTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseHardeningTests.|
+      FullyQualifiedName~AiDotNet.Tests.Helpers.OfflineLicenseRenewalAndRevocationTests.|
       FullyQualifiedName~AiDotNet.Tests.Helpers.OnlineValidationAttestationTests.|
       FullyQualifiedName~AiDotNet.Tests.MergedPRBugFixTests.|
       FullyQualifiedName~AiDotNet.Tests.MetaLearning.iMAMLAlgorithmTests.|

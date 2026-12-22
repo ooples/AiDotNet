@@ -11,8 +11,9 @@ namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
 /// A model that cannot be trained (SupportsTraining false) still runs inference in eval mode, as
-/// PyTorch's <c>model.eval()</c> walks every module: BatchNorm normalizes with its running statistics
-/// and never updates them, so a prediction does not depend on the rest of the batch (issue #3029).
+/// PyTorch's <c>model.eval()</c> walks every module: no layer is left in training mode, so a prediction
+/// does not depend on the rest of the batch (issue #3029). DiffCut's network (the SDXL VAE and the
+/// SSD-1B U-Net encoder) normalizes with GroupNorm, which has no running statistics.
 /// </summary>
 public class InferenceOnlyEvalModeTests
 {
@@ -23,9 +24,8 @@ public class InferenceOnlyEvalModeTests
         return new DiffCutSegmentation<double>(arch, options: new DiffCutSegmentationOptions
         {
             NumClasses = 3,
-            ChannelDimensions = new[] { 4, 8, 8, 16 },
-            StageDepths = new[] { 2, 1, 1, 1 },
-            DecoderDimension = 8
+            ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 },
+            AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16,
         });
     }
 
@@ -38,24 +38,16 @@ public class InferenceOnlyEvalModeTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task DiffCut_Predict_LeavesRunningStatisticsUntouched_AndIsBatchIndependent()
+    public async System.Threading.Tasks.Task DiffCut_Predict_RunsEveryLayerInEvalMode_AndIsBatchIndependent()
     {
         await System.Threading.Tasks.Task.Yield();
         var model = Model();
-        var bn = model.Layers.OfType<BatchNormalizationLayer<double>>().First();
-
         var pair = Image(2, 11);
         var both = model.Predict(pair);
 
-        // Eval mode: the running mean stays at its initial 0 and the running variance at 1.
-        var mean = bn.GetRunningMean();
-        var variance = bn.GetRunningVariance();
-        for (int c = 0; c < mean.Length; c++)
-        {
-            Assert.Equal(0.0, mean[c]);
-            Assert.Equal(1.0, variance[c]);
-        }
-        Assert.False(bn.InTrainingMode);
+        // Eval mode: no layer is left in training mode.
+        Assert.NotEmpty(model.Layers);
+        Assert.All(model.Layers.OfType<LayerBase<double>>(), layer => Assert.False(layer.InTrainingMode));
 
         // Eval mode: the first image's prediction does not depend on the second image.
         var first = new Tensor<double>(new[] { 1, 3, 32, 32 });

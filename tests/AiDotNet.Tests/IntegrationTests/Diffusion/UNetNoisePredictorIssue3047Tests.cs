@@ -84,7 +84,7 @@ public class UNetNoisePredictorIssue3047Tests
         // LDM: level l (feature maps 2^l smaller) attends when 2^l is listed. Factors 4 and 1 of a four-level U-Net
         // with multipliers 1, 2, 4, 8 are the levels of width 8·4 = 32 and 8·1 = 8.
         var unet = Tiny(new[] { 1, 2, 4, 8 }, new[] { 4, 1 });
-        var encoder = (System.Collections.Generic.List<UNetNoisePredictor<double>.UNetBlock>)Field(unet, "_encoderBlocks");
+        var encoder = (System.Collections.Generic.List<UNetNoisePredictor<double>.UNetBlock>)Field(unet, "_encoderStack");
         var attended = encoder.Where(b => b.AttentionBlock is not null).Select(b => b.AttentionChannels).OrderBy(c => c).ToArray();
         Assert.Equal(new[] { 8, 32 }, attended);
 

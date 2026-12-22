@@ -165,6 +165,16 @@ public partial class ExpressionTree<T, TInput, TOutput> : ModelBase<T, TInput, T
     private static Random Rng => _random.Value ?? throw new InvalidOperationException("Thread-local Random has not been initialized.");
 
     /// <summary>
+    /// Creates an empty node for persistence to fill. A model that restores a fitted tree (SymbolicRegression's best
+    /// model) constructs the child before its saved state is applied; the node type, value and children are all
+    /// restored from that state, so the placeholder constant written here is never observed.
+    /// </summary>
+    private ExpressionTree()
+        : this(ExpressionNodeType.Constant)
+    {
+    }
+
+    /// <summary>
     /// Creates a new expression tree node with the specified properties.
     /// </summary>
     /// <param name="type">The type of node to create.</param>

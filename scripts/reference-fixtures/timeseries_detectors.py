@@ -70,11 +70,10 @@ def as_list(values):
 
 
 def contamination_labels(scores, contamination=0.1):
-    """AnomalyDetectorBase's rule: the threshold is the ceil(contamination n)-th largest score (at least one), and a
-    point is an anomaly (-1) when its score is strictly above it."""
+    """AnomalyDetectorBase's rule, pyod's threshold_: the threshold is numpy.percentile(scores, 100 (1 - contamination))
+    (linear interpolation between order statistics), and a point is an anomaly (-1) when its score is strictly above it."""
     scores = np.asarray(scores, float)
-    k = max(1, math.ceil(contamination * len(scores)))
-    threshold = np.sort(scores)[len(scores) - k]
+    threshold = np.percentile(scores, 100 * (1 - contamination))
     return np.where(scores > threshold, -1.0, 1.0)
 
 

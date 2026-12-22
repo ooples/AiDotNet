@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -71,6 +77,15 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         // Absolute Kendall's tau (tau-b or tau-a) of every feature with the target
         var tauScores = Engine.TensorAbs(FeatureScoringTensorOps.KendallTau(
             Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(target), _useTauB));
@@ -95,7 +110,205 @@ public class KendallTau<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervis
         if (_selectedIndices is null)
             throw new InvalidOperationException("KendallTau has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (p == 0)
+        {
+            _tauScores = new Vector<T>(0);
+            _selectedIndices = Array.Empty<int>();
+            IsFitted = true;
+            return;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        double[] yArr = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        double[] xCol = ArrayPool<double>.Shared.Rent(Math.Max(1, n));
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            if (isDouble)
+            {
+                ReadOnlySpan<double> ySpan = Unsafe.As<Vector<double>>(target).AsSpan();
+                for (int i = 0; i < n; i++) yArr[i] = ySpan[i];
+            }
+            else
+            {
+                ReadOnlySpan<float> ySpan = Unsafe.As<Vector<float>>(target).AsSpan();
+                for (int i = 0; i < n; i++) yArr[i] = ySpan[i];
+            }
+
+            const double Tol = 1e-10;
+            long yUntied = 0;
+            if (_useTauB)
+            {
+                for (int a = 0; a < n - 1; a++)
+                {
+                    double ya = yArr[a];
+                    for (int b = a + 1; b < n; b++)
+                    {
+                        if (Math.Abs(ya - yArr[b]) >= Tol)
+                            yUntied++;
+                    }
+                }
+            }
+
+            long totalPairs = (long)n * (n - 1) / 2;
+            ReadOnlySpan<double> xSpanD = isDouble ? Unsafe.As<Matrix<double>>(data).AsSpan() : default;
+            ReadOnlySpan<float> xSpanF = !isDouble ? Unsafe.As<Matrix<float>>(data).AsSpan() : default;
+            ref double xRefD = ref (isDouble ? ref MemoryMarshal.GetReference(xSpanD) : ref Unsafe.NullRef<double>());
+            ref float xRefF = ref (!isDouble ? ref MemoryMarshal.GetReference(xSpanF) : ref Unsafe.NullRef<float>());
+
+            for (int j = 0; j < p; j++)
+            {
+                order[j] = j;
+                if (totalPairs == 0 || (_useTauB && yUntied == 0))
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    xCol[i] = isDouble
+                        ? Unsafe.Add(ref xRefD, i * p + j)
+                        : Unsafe.Add(ref xRefF, i * p + j);
+                }
+
+                long diff = 0;
+                long xUntied = 0;
+                for (int a = 0; a < n - 1; a++)
+                {
+                    double xa = xCol[a];
+                    double ya = yArr[a];
+                    for (int b = a + 1; b < n; b++)
+                    {
+                        double dx = xa - xCol[b];
+                        if (dx >= Tol)
+                        {
+                            xUntied++;
+                            double dy = ya - yArr[b];
+                            if (dy >= Tol) diff++;
+                            else if (dy <= -Tol) diff--;
+                        }
+                        else if (dx <= -Tol)
+                        {
+                            xUntied++;
+                            double dy = ya - yArr[b];
+                            if (dy >= Tol) diff--;
+                            else if (dy <= -Tol) diff++;
+                        }
+                    }
+                }
+
+                double tau;
+                if (_useTauB)
+                {
+                    double denom = Math.Sqrt((double)xUntied * (double)yUntied);
+                    tau = denom > 0.0 ? diff / denom : 0.0;
+                }
+                else
+                {
+                    tau = (double)diff / totalPairs;
+                }
+                scores[j] = Math.Abs(tau);
+            }
+
+            var scoreVec = new Vector<T>(p);
+            if (isDouble)
+            {
+                Span<double> dst = Unsafe.As<Vector<double>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = scores[j];
+            }
+            else
+            {
+                Span<float> dst = Unsafe.As<Vector<float>>(scoreVec).AsWritableSpan();
+                for (int j = 0; j < p; j++) dst[j] = (float)scores[j];
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+            {
+                int cmp = isDouble
+                    ? scores[i2].CompareTo(scores[i1])
+                    : ((float)scores[i2]).CompareTo((float)scores[i1]);
+                return cmp != 0 ? cmp : i1.CompareTo(i2);
+            }));
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            var selected = new int[numToSelect];
+            for (int k = 0; k < numToSelect; k++)
+                selected[k] = order[k];
+            Array.Sort(selected);
+
+            _tauScores = scoreVec;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yArr);
+            ArrayPool<double>.Shared.Return(xCol);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        for (int c = 0; c < k; c++)
+        {
+            if ((uint)selectedIndices[c] >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(data),
+                    $"Selected column index {selectedIndices[c]} is out of range for input with {p} columns.");
+        }
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0)
+            return result;
+
+        if (typeof(T) == typeof(double))
+        {
+            ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+            Span<double> dst = Unsafe.As<Matrix<double>>(result).AsWritableSpan();
+            ref double srcRef = ref MemoryMarshal.GetReference(src);
+            ref double dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+        else
+        {
+            ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+            Span<float> dst = Unsafe.As<Matrix<float>>(result).AsWritableSpan();
+            ref float srcRef = ref MemoryMarshal.GetReference(src);
+            ref float dstRef = ref MemoryMarshal.GetReference(dst);
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dRow + c) = Unsafe.Add(ref srcRef, sRow + selectedIndices[c]);
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

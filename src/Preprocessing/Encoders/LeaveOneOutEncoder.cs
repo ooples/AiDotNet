@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -108,6 +114,22 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var engine = Engine;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
 
+        if (data.Rows > 0 && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitDouble(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitFloat(data, target, columnsToProcess);
+                IsFitted = true;
+                return;
+            }
+        }
+
         // Compute global mean
         var y = Tensor<T>.FromVector(target);
         _globalMean = engine.TensorMean(y);
@@ -126,6 +148,142 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         IsFitted = true;
+    }
+
+    private void FitDouble(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double tgt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+
+        double totalSum = 0.0;
+        for (int r = 0; r < numRows; r++) totalSum += Unsafe.Add(ref tgt, r);
+        double globalMean = totalSum / numRows;
+        _globalMean = Unsafe.As<double, T>(ref globalMean);
+
+        _categoryStats = new Dictionary<int, CategoryStatistics>(columnsToProcess.Length);
+        double[] keys = ArrayPool<double>.Shared.Rent(numRows);
+        double[] vals = ArrayPool<double>.Shared.Rent(numRows);
+        try
+        {
+            foreach (int col in columnsToProcess)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref src, r * numCols + col);
+                    vals[r] = Unsafe.Add(ref tgt, r);
+                }
+                Array.Sort(keys, vals, 0, numRows);
+
+                int nUnique = 1;
+                double prev = keys[0];
+                for (int r = 1; r < numRows; r++)
+                {
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
+                }
+
+                var catsVec = new Vector<T>(nUnique);
+                var sumsVec = new Vector<T>(nUnique);
+                var cntsVec = new Vector<T>(nUnique);
+                ref double dstCats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catsVec.AsWritableSpan()));
+                ref double dstSums = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sumsVec.AsWritableSpan()));
+                ref double dstCnts = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cntsVec.AsWritableSpan()));
+
+                int outIdx = 0;
+                int start = 0;
+                while (start < numRows)
+                {
+                    double cat = keys[start];
+                    double sum = vals[start];
+                    int end = start + 1;
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
+                    Unsafe.Add(ref dstCats, outIdx) = cat;
+                    Unsafe.Add(ref dstSums, outIdx) = sum;
+                    Unsafe.Add(ref dstCnts, outIdx) = end - start;
+                    outIdx++;
+                    start = end;
+                }
+
+                _categoryStats[col] = new CategoryStatistics(
+                    Tensor<T>.FromVector(catsVec),
+                    Tensor<T>.FromVector(sumsVec),
+                    Tensor<T>.FromVector(cntsVec));
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<double>.Shared.Return(vals);
+        }
+    }
+
+    private void FitFloat(Matrix<T> data, Vector<T> target, int[] columnsToProcess)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float tgt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+
+        float totalSum = 0.0f;
+        for (int r = 0; r < numRows; r++) totalSum += Unsafe.Add(ref tgt, r);
+        float globalMean = totalSum / numRows;
+        _globalMean = Unsafe.As<float, T>(ref globalMean);
+
+        _categoryStats = new Dictionary<int, CategoryStatistics>(columnsToProcess.Length);
+        float[] keys = ArrayPool<float>.Shared.Rent(numRows);
+        float[] vals = ArrayPool<float>.Shared.Rent(numRows);
+        try
+        {
+            foreach (int col in columnsToProcess)
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    keys[r] = Unsafe.Add(ref src, r * numCols + col);
+                    vals[r] = Unsafe.Add(ref tgt, r);
+                }
+                Array.Sort(keys, vals, 0, numRows);
+
+                int nUnique = 1;
+                float prev = keys[0];
+                for (int r = 1; r < numRows; r++)
+                {
+                    if (!SortedCategorySearch.SameCategory(keys[r], prev)) { nUnique++; prev = keys[r]; }
+                }
+
+                var catsVec = new Vector<T>(nUnique);
+                var sumsVec = new Vector<T>(nUnique);
+                var cntsVec = new Vector<T>(nUnique);
+                ref float dstCats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catsVec.AsWritableSpan()));
+                ref float dstSums = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sumsVec.AsWritableSpan()));
+                ref float dstCnts = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cntsVec.AsWritableSpan()));
+
+                int outIdx = 0;
+                int start = 0;
+                while (start < numRows)
+                {
+                    float cat = keys[start];
+                    float sum = vals[start];
+                    int end = start + 1;
+                    while (end < numRows && SortedCategorySearch.SameCategory(keys[end], cat)) { sum += vals[end]; end++; }
+                    Unsafe.Add(ref dstCats, outIdx) = cat;
+                    Unsafe.Add(ref dstSums, outIdx) = sum;
+                    Unsafe.Add(ref dstCnts, outIdx) = end - start;
+                    outIdx++;
+                    start = end;
+                }
+
+                _categoryStats[col] = new CategoryStatistics(
+                    Tensor<T>.FromVector(catsVec),
+                    Tensor<T>.FromVector(sumsVec),
+                    Tensor<T>.FromVector(cntsVec));
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(keys);
+            ArrayPool<float>.Shared.Return(vals);
+        }
     }
 
     /// <summary>
@@ -159,6 +317,14 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         var engine = Engine;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformWithTargetDouble(data, target);
+            if (typeof(T) == typeof(float))
+                return TransformWithTargetFloat(data, target);
+        }
+
         int numRows = data.Rows;
         int numColumns = data.Columns;
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
@@ -200,6 +366,130 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return PreprocessingTensorOps.StackColumns(columns, numRows);
     }
 
+    private Matrix<T> TransformWithTargetDouble(Matrix<T> data, Vector<T> target)
+    {
+        var statsDict = _categoryStats ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double tgt = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        T gmT = _globalMean;
+        double globalMean = Unsafe.As<T, double>(ref gmT);
+        double smoothing = _smoothing;
+        double smoothedPrior = smoothing * globalMean;
+
+        for (int j = 0; j < numCols; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            if (!statsDict.TryGetValue(j, out var stats) || stats.Categories.Length == 0)
+            {
+                for (int r = 0; r < numRows; r++) Unsafe.Add(ref dst, r * numCols + j) = globalMean;
+                continue;
+            }
+
+            int nCats = stats.Categories.Length;
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Categories.AsSpan()));
+            ref double sums = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Sums.AsSpan()));
+            ref double counts = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Counts.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                double val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchDouble(ref cats, nCats, val);
+                if (idx >= 0)
+                {
+                    double looCount = Unsafe.Add(ref counts, idx) - 1.0;
+                    if (looCount > 0.0)
+                    {
+                        double looSum = Unsafe.Add(ref sums, idx) - Unsafe.Add(ref tgt, r);
+                        Unsafe.Add(ref dst, pos) = (looSum + smoothedPrior) / (looCount + smoothing);
+                        continue;
+                    }
+                }
+                Unsafe.Add(ref dst, pos) = globalMean;
+            }
+        }
+        return result;
+    }
+
+    private Matrix<T> TransformWithTargetFloat(Matrix<T> data, Vector<T> target)
+    {
+        var statsDict = _categoryStats ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float tgt = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(target.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        T gmT = _globalMean;
+        float globalMean = Unsafe.As<T, float>(ref gmT);
+        float smoothing = (float)_smoothing;
+        float smoothedPrior = smoothing * globalMean;
+
+        for (int j = 0; j < numCols; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            if (!statsDict.TryGetValue(j, out var stats) || stats.Categories.Length == 0)
+            {
+                for (int r = 0; r < numRows; r++) Unsafe.Add(ref dst, r * numCols + j) = globalMean;
+                continue;
+            }
+
+            int nCats = stats.Categories.Length;
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Categories.AsSpan()));
+            ref float sums = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Sums.AsSpan()));
+            ref float counts = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Counts.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                float val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchFloat(ref cats, nCats, val);
+                if (idx >= 0)
+                {
+                    float looCount = Unsafe.Add(ref counts, idx) - 1.0f;
+                    if (looCount > 0.0f)
+                    {
+                        float looSum = Unsafe.Add(ref sums, idx) - Unsafe.Add(ref tgt, r);
+                        Unsafe.Add(ref dst, pos) = (looSum + smoothedPrior) / (looCount + smoothing);
+                        continue;
+                    }
+                }
+                Unsafe.Add(ref dst, pos) = globalMean;
+            }
+        }
+        return result;
+    }
+
     /// <summary>
     /// Transforms new data using full category statistics (for test data).
     /// </summary>
@@ -210,6 +500,14 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (_categoryStats is null)
         {
             throw new InvalidOperationException("Encoder has not been fitted.");
+        }
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+                return TransformCoreDouble(data);
+            if (typeof(T) == typeof(float))
+                return TransformCoreFloat(data);
         }
 
         // Use full category statistics for test data: (count * mean + smoothing * global) / (count + smoothing)
@@ -231,6 +529,138 @@ public class LeaveOneOutEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return CategoryValueMap<T>.EncodeColumns(data, processSet, maps, _ => _globalMean,
             _handleUnknown == LeaveOneOutHandleUnknown.Error);
     }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data)
+    {
+        var statsDict = _categoryStats ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        T gmT = _globalMean;
+        double globalMean = Unsafe.As<T, double>(ref gmT);
+        double smoothing = _smoothing;
+        double smoothedPrior = smoothing * globalMean;
+        bool throwOnUnknown = _handleUnknown == LeaveOneOutHandleUnknown.Error;
+
+        for (int j = 0; j < numCols; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            if (!statsDict.TryGetValue(j, out var stats) || stats.Categories.Length == 0)
+            {
+                if (throwOnUnknown)
+                    throw new ArgumentException($"Unknown category value: {Unsafe.Add(ref src, j)} in column {j}");
+                for (int r = 0; r < numRows; r++) Unsafe.Add(ref dst, r * numCols + j) = globalMean;
+                continue;
+            }
+
+            int nCats = stats.Categories.Length;
+            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Categories.AsSpan()));
+            ref double sums = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Sums.AsSpan()));
+            ref double counts = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stats.Counts.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                double val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchDouble(ref cats, nCats, val);
+                if (idx >= 0)
+                {
+                    Unsafe.Add(ref dst, pos) = (Unsafe.Add(ref sums, idx) + smoothedPrior) / (Unsafe.Add(ref counts, idx) + smoothing);
+                }
+                else
+                {
+                    if (throwOnUnknown)
+                        throw new ArgumentException($"Unknown category value: {val} in column {j}");
+                    Unsafe.Add(ref dst, pos) = globalMean;
+                }
+            }
+        }
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data)
+    {
+        var statsDict = _categoryStats ?? throw new InvalidOperationException("Encoder has not been fitted.");
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var result = new Matrix<T>(numRows, numCols);
+        if (numRows == 0 || numCols == 0) return result;
+
+        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        T gmT = _globalMean;
+        float globalMean = Unsafe.As<T, float>(ref gmT);
+        float smoothing = (float)_smoothing;
+        float smoothedPrior = smoothing * globalMean;
+        bool throwOnUnknown = _handleUnknown == LeaveOneOutHandleUnknown.Error;
+
+        for (int j = 0; j < numCols; j++)
+        {
+            if (!processSet.Contains(j))
+            {
+                for (int r = 0; r < numRows; r++)
+                {
+                    int pos = r * numCols + j;
+                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                }
+                continue;
+            }
+
+            if (!statsDict.TryGetValue(j, out var stats) || stats.Categories.Length == 0)
+            {
+                if (throwOnUnknown)
+                    throw new ArgumentException($"Unknown category value: {Unsafe.Add(ref src, j)} in column {j}");
+                for (int r = 0; r < numRows; r++) Unsafe.Add(ref dst, r * numCols + j) = globalMean;
+                continue;
+            }
+
+            int nCats = stats.Categories.Length;
+            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Categories.AsSpan()));
+            ref float sums = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Sums.AsSpan()));
+            ref float counts = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stats.Counts.AsSpan()));
+
+            for (int r = 0; r < numRows; r++)
+            {
+                int pos = r * numCols + j;
+                float val = Unsafe.Add(ref src, pos);
+                int idx = BinarySearchFloat(ref cats, nCats, val);
+                if (idx >= 0)
+                {
+                    Unsafe.Add(ref dst, pos) = (Unsafe.Add(ref sums, idx) + smoothedPrior) / (Unsafe.Add(ref counts, idx) + smoothing);
+                }
+                else
+                {
+                    if (throwOnUnknown)
+                        throw new ArgumentException($"Unknown category value: {val} in column {j}");
+                    Unsafe.Add(ref dst, pos) = globalMean;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static int BinarySearchDouble(ref double sorted, int length, double value)
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
+
+    private static int BinarySearchFloat(ref float sorted, int length, float value)
+        => SortedCategorySearch.IndexOf(ref sorted, length, value);
 
     private sealed class CategoryStatistics
     {

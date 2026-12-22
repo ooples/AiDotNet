@@ -3122,6 +3122,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         get
         {
+            // A model that builds its networks on first use can answer the count from its configuration until then.
+            // The layout below runs EnsureParametersReady, which builds them: counting a paper-size MusicGen
+            // allocated all 1.5 B of its weights (#3075). Every value surface still builds.
+            if (TryCountParametersBeforeBuild(out long unbuilt))
+                return unbuilt;
+
             // A network read is an explicit value boundary: GetParameters materializes every slot
             // whose shape is already known. Report that restorable projection up front so count and
             // the vector it sizes cannot disagree. LayerBase.ParameterCount remains the lower-level
@@ -3137,6 +3143,18 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // one disjoint subtotal (ConformerFP lost 384 values; InternImage lost 59,392).
             return layout.RestorableParameterCount;
         }
+    }
+
+    /// <summary>
+    /// Lets a model whose networks are built on first use (see <see cref="EnsureParametersReady"/>) report its
+    /// parameter count without building them. Return <c>true</c> with the count the built model will report, only
+    /// while the networks are not built; the default declines, so the count is read from the parameter layout.
+    /// </summary>
+    /// <param name="count">The count of the built model.</param>
+    protected virtual bool TryCountParametersBeforeBuild(out long count)
+    {
+        count = 0;
+        return false;
     }
 
     /// <summary>
@@ -23792,8 +23810,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             // Create the layer.
-            ILayer<T> layer = DeserializationHelper.CreateLayerFromType<T>(
-                layerType, inputShape, outputShape, additionalParams);
+            // The saved vector is applied below, so a layer that opts in skips its random draw while it is built and
+            // resolved (LayerBase.RestoreOverwritesAllInitializedValues); SetParameters rejects a vector of the wrong length.
+            ILayer<T> layer;
+            using (DeserializationHelper.ParametersRestoredAfterBuild(parametersVector is not null))
+            {
+                layer = DeserializationHelper.CreateLayerFromType<T>(
+                    layerType, inputShape, outputShape, additionalParams);
+            }
 
             // Lazy layers need their shape resolved before SetParameters can size sub-layer
             // weights. The serialized inputShape is concrete by definition when the source
@@ -23825,6 +23849,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 }
                 if (candidate is { Length: > 0 })
                 {
+                    using var restored = parametersVector is not null
+                        ? DeserializationHelper.InitializationOverwrittenByRestore(lb)
+                        : default;
                     try { lb.ResolveFromShape(candidate); }
                     catch (ArgumentException) { /* layer rejects this shape; leave lazy */ }
                 }

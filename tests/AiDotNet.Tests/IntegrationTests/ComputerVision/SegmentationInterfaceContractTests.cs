@@ -109,7 +109,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task DiffCutSegmentation_GetClassMap_ReturnsNonEmpty()
     {
-        var model = new DiffCutSegmentation<float>(Arch(), options: new DiffCutSegmentationOptions { NumClasses = 5 });
+        var model = new DiffCutSegmentation<float>(Arch(), options: new DiffCutSegmentationOptions { NumClasses = 5, ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 });
         var classMap = ((ISemanticSegmentation<float>)model).GetClassMap(Rand(1, 3, 32, 32));
         Assert.NotNull(classMap);
         Assert.True(classMap.Length > 0);
@@ -306,7 +306,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SEEM_PromptableInterface_SetImageAndSegmentFromPoints()
     {
-        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = SEEMModelSize.Tiny });
+        var model = new SEEM<float>(Arch(), options: new SEEMOptions { NumClasses = 5, ModelSize = SEEMModelSize.Tiny, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var promptable = (IPromptableSegmentation<float>)model;
         promptable.SetImage(Rand(3, 32, 32));
         var result = promptable.SegmentFromPoints(Rand(1, 2), Rand(1));
@@ -498,7 +498,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task BiomedParse_MedicalInterface_SegmentSlice()
     {
-        var model = new BiomedParse<float>(Arch(), options: new BiomedParseOptions { NumClasses = 5 });
+        var model = new BiomedParse<float>(Arch(), options: new BiomedParseOptions { NumClasses = 5, ChannelDimensions = [8, 16, 32, 64], StageDepths = [1, 1, 1, 1], FocalLevels = 2, DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64 });
         var medical = (IMedicalSegmentation<float>)model;
         var result = medical.SegmentSlice(Rand(3, 32, 32));
         Assert.NotNull(result);
@@ -511,7 +511,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SAN_OpenVocabInterface_SegmentWithText()
     {
-        var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SANOptions { NumClasses = 5 });
+        var model = new SAN<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.San(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car", "person" });
         Assert.NotNull(result);
@@ -520,7 +520,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task CATSeg_OpenVocabInterface_SegmentWithText()
     {
-        var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: new CATSegOptions { NumClasses = 5 });
+        var model = new CATSeg<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.CatSeg(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car" });
         Assert.NotNull(result);
@@ -529,7 +529,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task SED_OpenVocabInterface_SegmentWithText()
     {
-        var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: new SEDOptions { NumClasses = 5 });
+        var model = new SED<float>(Arch(), new DeterministicTextEncoder<float>(), options: OpenVocabularyTinyOptions.Sed(5));
         var ov = (IOpenVocabSegmentation<float>)model;
         var result = ov.SegmentWithText(Rand(1, 3, 32, 32), new[] { "car" });
         Assert.NotNull(result);
@@ -542,7 +542,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task LISA_ReferringInterface_SegmentFromExpression()
     {
-        var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new LISAOptions { NumClasses = 5 });
+        var model = new LISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyLisa(5));
         var referring = (IReferringSegmentation<float>)model;
         var result = referring.SegmentFromExpression(Rand(1, 3, 32, 32), "the red car on the left");
         Assert.NotNull(result);
@@ -551,7 +551,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task VideoLISA_ReferringInterface_SegmentFromExpression()
     {
-        var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new VideoLISAOptions { NumClasses = 5 });
+        var model = new VideoLISA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.LisaFamilyArchitectureTests.TinyVideoLisa(5));
         var referring = (IReferringSegmentation<float>)model;
         var result = referring.SegmentFromExpression(Rand(1, 3, 32, 32), "the person walking");
         Assert.NotNull(result);
@@ -560,7 +560,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task PixelLM_ReferringInterface_SegmentFromExpression()
     {
-        var model = new PixelLM<float>(Arch(), new DeterministicTextEncoder<float>(), options: new PixelLMOptions { NumClasses = 5 });
+        var model = new PixelLM<float>(Arch(), new DeterministicTextEncoder<float>(), options: new PixelLMOptions { NumClasses = 5, ClipImageSize = 28, ClipPatchSize = 7, ClipHidden = 32, ClipLayers = 11, ClipHeads = 4, ClipIntermediate = 64, LlmVocabSize = 300, LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmIntermediate = 64, LoraRank = 4, LoraAlpha = 8, LoraDropout = 0, PromptDimension = 32, MaskDecoderDepth = 1, MaskDecoderMlpDimension = 64, MaskDecoderHeads = 2 });
         var referring = (IReferringSegmentation<float>)model;
         var result = referring.SegmentFromExpression(Rand(1, 3, 32, 32), "the building");
         Assert.NotNull(result);

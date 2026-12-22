@@ -123,6 +123,9 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
             return NumOps.Zero;
         }
 
+        // The sweep covers every state the model has observed, not only those an action was selected in.
+        _model.SeedPlanningStates(_valueTable);
+
         T delta;
         int iterations = 0;
 

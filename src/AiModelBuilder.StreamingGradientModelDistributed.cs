@@ -176,7 +176,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         (Vector<T> Gradient, T Loss) Evaluate(int i)
         {
             T loss = SampleLoss(model, lossFunction, inputs[i], outputs[i]);
-            Vector<T> gradient = gradientModel.ComputeGradients(inputs[i], outputs[i], lossFunction);
+            // A model whose training objective is not its prediction loss (a VAE's sampled posterior plus KL) is
+            // stepped on that objective, as its own Train would be; ComputeGradients stays the prediction-loss gradient.
+            Vector<T> gradient = model is ITrainingObjectiveGradientComputable<T> objectiveModel
+                && inputs[i] is Tensor<T> objectiveInput && outputs[i] is Tensor<T> objectiveTarget
+                ? objectiveModel.ComputeTrainingObjectiveGradients(objectiveInput, objectiveTarget, lossFunction)
+                : gradientModel.ComputeGradients(inputs[i], outputs[i], lossFunction);
             if (parameterCount < 0)
             {
                 parameterCount = gradient.Length;

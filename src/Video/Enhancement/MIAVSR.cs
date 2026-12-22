@@ -298,15 +298,20 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
 
         if (_options.FineTuneFlowEstimator && _flowTrainingSteps >= _options.FlowFreezeSteps)
         {
-            double scale = _options.FlowLearningRateScale;
-            if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0)
-                throw new InvalidOperationException("FlowLearningRateScale must be finite and positive.");
-            rateScale = scale;
+            rateScale = FineTuneFlowLearningRateScale();
             return true;
         }
 
         rateScale = 0.0;
         return false;
+    }
+
+    private double FineTuneFlowLearningRateScale()
+    {
+        double scale = _options.FlowLearningRateScale;
+        if (double.IsNaN(scale) || double.IsInfinity(scale) || scale <= 0)
+            throw new InvalidOperationException("FlowLearningRateScale must be finite and positive.");
+        return scale;
     }
 
     private static double RequireNonNegativeFinite(double value, string name)
@@ -374,7 +379,18 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         network.BeginTrainingStep();
         bool trainFlow = FlowTrainsThisStep(out double rateScale);
         network.TrainFlowEstimator = trainFlow;
-        if (trainFlow) network.FlowEstimator.LearningRateScale = rateScale;
+        if (trainFlow)
+        {
+            network.FlowEstimator.LearningRateScale = rateScale;
+        }
+        else if (_flowEstimator is not null && _options.FineTuneFlowEstimator)
+        {
+            // Declare the fine-tuning rate from the first step, while SPyNet is still frozen (off the tape, so it gets
+            // no gradient). A layer rate makes every step take the eager tape; declaring it only when the freeze ends
+            // would switch a run that had already committed to the fused plan, which the base refuses because the
+            // plan's optimizer moments cannot move to the eager optimizer.
+            network.FlowEstimator.LearningRateScale = FineTuneFlowLearningRateScale();
+        }
     }
 
     /// <inheritdoc />

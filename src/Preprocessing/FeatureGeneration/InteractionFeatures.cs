@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -155,6 +160,39 @@ public class InteractionFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         var engine = Engine;
         int numRows = data.Rows;
+        if (numRows == 0 || _nOutputFeatures == 0)
+        {
+            return new Matrix<T>(numRows, _nOutputFeatures);
+        }
+
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            // InteractionPairs exposes the live list: size the output from the same pair snapshot the loop
+            // reads (as the generic path sizes its product block from the current count) and check every index
+            // once here, since the kernels read the source without bounds checks.
+            var pairSnapshot = _interactionPairs.ToArray();
+            int inCols = data.Columns;
+            for (int p = 0; p < pairSnapshot.Length; p++)
+            {
+                var (a, b) = pairSnapshot[p];
+                if ((uint)a >= (uint)inCols)
+                    throw new ArgumentOutOfRangeException(nameof(InteractionPairs), $"Interaction pair {p} references column {a}, but the input has {inCols} columns.");
+                if ((uint)b >= (uint)inCols)
+                    throw new ArgumentOutOfRangeException(nameof(InteractionPairs), $"Interaction pair {p} references column {b}, but the input has {inCols} columns.");
+            }
+
+            // With no block at all the generic path returns the fitted width.
+            int outCols = !_includeOriginal && pairSnapshot.Length == 0
+                ? _nOutputFeatures
+                : (_includeOriginal ? inCols : 0) + pairSnapshot.Length;
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, pairSnapshot, _includeOriginal, outCols);
+            }
+            return TransformCoreFloat(data, pairSnapshot, _includeOriginal, outCols);
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var blocks = new List<Tensor<T>>(2);
 
@@ -182,6 +220,72 @@ public class InteractionFeatures<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         if (numRows == 0 || blocks.Count == 0)
             return new Matrix<T>(numRows, _nOutputFeatures);
         return (blocks.Count == 1 ? blocks[0] : engine.TensorConcatenate(blocks.ToArray(), 1)).ToMatrix();
+    }
+
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, (int, int)[] pairs, bool includeOriginal, int outCols)
+    {
+        int rows = data.Rows;
+        int inCols = data.Columns;
+        int pairCount = pairs.Length;
+        int pairOffset = includeOriginal ? inCols : 0;
+        var result = new Matrix<T>(rows, outCols);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * inCols;
+            int dstRow = r * outCols;
+            if (includeOriginal)
+            {
+                for (int c = 0; c < inCols; c++)
+                {
+                    Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + c);
+                }
+            }
+            for (int p = 0; p < pairCount; p++)
+            {
+                var pair = pairs[p];
+                Unsafe.Add(ref dst, dstRow + pairOffset + p) =
+                    Unsafe.Add(ref src, srcRow + pair.Item1) * Unsafe.Add(ref src, srcRow + pair.Item2);
+            }
+        }
+
+        return result;
+    }
+
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, (int, int)[] pairs, bool includeOriginal, int outCols)
+    {
+        int rows = data.Rows;
+        int inCols = data.Columns;
+        int pairCount = pairs.Length;
+        int pairOffset = includeOriginal ? inCols : 0;
+        var result = new Matrix<T>(rows, outCols);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcRow = r * inCols;
+            int dstRow = r * outCols;
+            if (includeOriginal)
+            {
+                for (int c = 0; c < inCols; c++)
+                {
+                    Unsafe.Add(ref dst, dstRow + c) = Unsafe.Add(ref src, srcRow + c);
+                }
+            }
+            for (int p = 0; p < pairCount; p++)
+            {
+                var pair = pairs[p];
+                Unsafe.Add(ref dst, dstRow + pairOffset + p) =
+                    Unsafe.Add(ref src, srcRow + pair.Item1) * Unsafe.Add(ref src, srcRow + pair.Item2);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

@@ -16,11 +16,11 @@ namespace AiDotNet.Tests.Helpers;
 [Collection("License")]
 public class LicenseValidatorTests
 {
-    // Real HMAC-signed keys against the injected test build key (LicenseCollection fixture). After the
-    // fail-closed fix, offline validation only accepts a verified signature — fake strings no longer pass.
-    private static readonly string ValidTestKey = LicenseTestSupport.SignedKey("abc123def456");
-    private static readonly string ValidTestKey2 = LicenseTestSupport.SignedKey("cached12key3");
-    private static readonly string ValidTestKey3 = LicenseTestSupport.SignedKey("grace12test3");
+    // Real Ed25519-signed aidn2 tokens against the injected test public key (LicenseCollection fixture).
+    // Offline validation only accepts a verified aidn2 signature — fake strings and legacy HMAC keys fail.
+    private static readonly string ValidTestKey = LicenseTestSupport.ValidOfflineKey("abc123def456");
+    private static readonly string ValidTestKey2 = LicenseTestSupport.ValidOfflineKey("cached12key3");
+    private static readonly string ValidTestKey3 = LicenseTestSupport.ValidOfflineKey("grace12test3");
 
     [Fact]
     public void IsSignedKeyFormat_RequiresA32ByteSignature()
@@ -53,7 +53,24 @@ public class LicenseValidatorTests
         var result = validator.Validate();
 
         Assert.Equal(LicenseKeyStatus.Active, result.Status);
-        Assert.Equal("Offline validation succeeded (HMAC verified).", result.Message);
+        Assert.Equal("Offline validation succeeded (signature verified).", result.Message);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task OfflineMode_LegacyHmacKey_IsRejectedEvenWithTheBuildKey()
+    {
+        // The HMAC build key ships inside every package, so anyone can extract it and sign keys. A key
+        // correctly HMAC-signed with the (fixture-injected) build key must therefore NOT validate offline.
+        await Task.Yield();
+        var key = new AiDotNetLicenseKey(LicenseTestSupport.SignedKey("forgedcustomer"))
+        {
+            ServerUrl = string.Empty
+        };
+
+        var result = new LicenseValidator(key).Validate();
+
+        Assert.Equal(LicenseKeyStatus.Invalid, result.Status);
+        Assert.Contains("aidn2", result.Message, StringComparison.Ordinal);
     }
 
     [Fact(Timeout = 60000)]
