@@ -282,29 +282,78 @@ public class SavedModelRowsTests
     }
 
     [Fact]
-    public void A_statistic_that_compares_all_pairs_is_saved_only_when_known_or_quick()
+    public void The_time_warping_distance_is_saved_only_when_known_or_within_the_limit()
     {
         var large = Statistics(2500);
         var missing = RoundTrip(large);
-        foreach (var read in new Func<object>[] { () => missing.KendallTau, () => missing.DynamicTimeWarping })
+        Assert.Contains(nameof(ModelSaveOptions.MaxRowsForDynamicTimeWarping),
+            Assert.Throws<InvalidOperationException>(() => missing.DynamicTimeWarping).Message);
+        // A second save of the loaded statistics still says so.
+        Assert.Throws<InvalidOperationException>(() => RoundTrip(missing).DynamicTimeWarping);
+        // Kendall's tau is quick on any size, so it is always saved.
+        Assert.Equal(large.KendallTau, missing.KendallTau, 12);
+        Assert.True(missing.KendallTau > 0.5);
+
+        using (PairwiseStatisticLimit.Use(2500))
         {
-            Assert.Contains("before this result was saved", Assert.Throws<InvalidOperationException>(read).Message);
+            Assert.Equal(large.DynamicTimeWarping, RoundTrip(Statistics(2500)).DynamicTimeWarping, 9);
         }
 
-        Assert.Equal(large.SpearmanCorrelation, missing.SpearmanCorrelation, 12);
-        // A second save of the loaded statistics still says so.
-        Assert.Throws<InvalidOperationException>(() => RoundTrip(missing).KendallTau);
+        // Read above, so it is known now.
+        Assert.Equal(large.DynamicTimeWarping, RoundTrip(large).DynamicTimeWarping, 9);
 
-        double tau = large.KendallTau;
-        var known = RoundTrip(large);
-        Assert.True(tau > 0.5);
-        Assert.Equal(tau, known.KendallTau, 12);
-        Assert.Throws<InvalidOperationException>(() => known.DynamicTimeWarping);
+        using (PairwiseStatisticLimit.Use(0))
+        {
+            Assert.Throws<InvalidOperationException>(() => RoundTrip(Statistics(200)).DynamicTimeWarping);
+        }
 
-        var small = Statistics(200);
-        var saved = RoundTrip(small);
-        Assert.Equal(small.KendallTau, saved.KendallTau, 12);
-        Assert.Equal(small.DynamicTimeWarping, saved.DynamicTimeWarping, 9);
+        Assert.Equal(Statistics(200).DynamicTimeWarping, RoundTrip(Statistics(200)).DynamicTimeWarping, 9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task The_time_warping_limit_reaches_a_saved_result()
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>()).Build(data, data.GetColumn(0));
+
+        var without = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        without.Deserialize(result.Serialize(new ModelSaveOptions { MaxRowsForDynamicTimeWarping = 0 }));
+        var with = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        with.Deserialize(result.Serialize());
+
+        Assert.Throws<InvalidOperationException>(() => without.Evaluation.TrainingSet.PredictionStats.DynamicTimeWarping);
+        Assert.Equal(result.Evaluation.TrainingSet.PredictionStats.DynamicTimeWarping,
+            with.Evaluation.TrainingSet.PredictionStats.DynamicTimeWarping, 9);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ModelSaveOptions { MaxRowsForDynamicTimeWarping = -1 });
+        Assert.Equal(7, new ModelSaveOptions(new ModelSaveOptions { MaxRowsForDynamicTimeWarping = 7 }).MaxRowsForDynamicTimeWarping);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Label_propagation_and_spreading_predict_the_same_after_loading()
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var fresh = Blobs(seed: 77);
+        var labels = new Vector<double>(data.Rows);
+        for (int i = 0; i < data.Rows; i++) labels[i] = i / 30;
+        foreach (var create in new Func<IFullModel<double, Matrix<double>, Vector<double>>>[]
+        {
+            () => new AiDotNet.Classification.SemiSupervised.LabelPropagation<double>(),
+            () => new AiDotNet.Classification.SemiSupervised.LabelSpreading<double>()
+        })
+        {
+            var model = create();
+            model.Train(data, labels);
+            byte[] file = model.Serialize();
+            var loaded = create();
+            loaded.Deserialize(file);
+
+            Assert.Equal(model.Predict(fresh).ToArray(), loaded.Predict(fresh).ToArray());
+            // 90 x 90 similarities alone are 64,800 bytes.
+            Assert.True(file.Length < 60000, $"{file.Length} bytes");
+        }
     }
 
     private static PredictionStats<double> Statistics(int rows)

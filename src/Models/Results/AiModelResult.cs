@@ -6215,6 +6215,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             // Further models, such as ensemble members, are serialized while the JSON is written.
             string jsonString;
             using (SavedTrainingRows.Include(includeTrainingData))
+            using (PairwiseStatisticLimit.Use(options?.MaxRowsForDynamicTimeWarping ?? PairwiseStatisticLimit.Default))
             {
                 jsonString = JsonConvert.SerializeObject(this, settings);
             }

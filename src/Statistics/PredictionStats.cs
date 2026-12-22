@@ -466,20 +466,8 @@ public class PredictionStats<T>
     /// 
     /// KendallTau is often more robust to outliers than SpearmanCorrelation.
     /// </remarks>
-    [JsonIgnore]
-    public T KendallTau
-    {
-        get => _kendallTau.Read(nameof(KendallTau), StatisticsHelper<T>.CalculateKendallTau);
-        private set => _kendallTau = PairwiseStatistic<T>.Known(value);
-    }
-    private PairwiseStatistic<T> _kendallTau = PairwiseStatistic<T>.Known(ZeroValue);
-
-    [JsonProperty(nameof(KendallTau), NullValueHandling = NullValueHandling.Ignore)]
-    private object? StoredKendallTau
-    {
-        get => _kendallTau.ToStore(StatisticsHelper<T>.CalculateKendallTau);
-        set => _kendallTau = PairwiseStatistic<T>.FromStore(value);
-    }
+    private T _kendallTau = ZeroValue;
+    public T KendallTau { get { EnsureFullStatsComputed(); return _kendallTau; } private set { _kendallTau = value; } }
 
     /// <summary>
     /// A measure of similarity between two temporal sequences.
@@ -505,30 +493,12 @@ public class PredictionStats<T>
     }
     private PairwiseStatistic<T> _dynamicTimeWarping = PairwiseStatistic<T>.Known(ZeroValue);
 
-    [JsonProperty(nameof(DynamicTimeWarping), NullValueHandling = NullValueHandling.Ignore)]
+    // Null in a file means that the value was not calculated.
+    [JsonProperty(nameof(DynamicTimeWarping), NullValueHandling = NullValueHandling.Include)]
     private object? StoredDynamicTimeWarping
     {
         get => _dynamicTimeWarping.ToStore(StatisticsHelper<T>.CalculateDynamicTimeWarping);
         set => _dynamicTimeWarping = PairwiseStatistic<T>.FromStore(value);
-    }
-
-    // The names of the statistics above that a file left out, written last so that reading it follows reading them.
-    [JsonProperty(Order = 100, NullValueHandling = NullValueHandling.Ignore)]
-    private string[]? NotCalculated
-    {
-        get
-        {
-            var names = new List<string>(2);
-            if (_kendallTau.IsLeftOutOfFile) names.Add(nameof(KendallTau));
-            if (_dynamicTimeWarping.IsLeftOutOfFile) names.Add(nameof(DynamicTimeWarping));
-            return names.Count > 0 ? names.ToArray() : null;
-        }
-        set
-        {
-            if (value is null) return;
-            if (value.Contains(nameof(KendallTau))) _kendallTau = PairwiseStatistic<T>.NotInFile();
-            if (value.Contains(nameof(DynamicTimeWarping))) _dynamicTimeWarping = PairwiseStatistic<T>.NotInFile();
-        }
     }
 
     /// <summary>
@@ -618,8 +588,7 @@ public class PredictionStats<T>
             // Store inputs for lazy computation of the remaining 30+ metrics
             _deferredInputs = inputs;
 
-            // These two compare every pair of rows, so each is computed on its own when it is read.
-            _kendallTau = PairwiseStatistic<T>.Pending(inputs.Actual, inputs.Predicted);
+            // It compares every pair of rows, so it is computed on its own when it is read.
             _dynamicTimeWarping = PairwiseStatistic<T>.Pending(inputs.Actual, inputs.Predicted);
         }
     }
@@ -755,6 +724,7 @@ public class PredictionStats<T>
         var lc = StatisticsHelper<T>.CalculateLearningCurve(actual, predicted, learningCurveSteps);
         T pearson = StatisticsHelper<T>.CalculatePearsonCorrelationCoefficient(actual, predicted);
         T spearman = StatisticsHelper<T>.CalculateSpearmanRankCorrelationCoefficient(actual, predicted);
+        T kendall = StatisticsHelper<T>.CalculateKendallTau(actual, predicted);
 
         (T Lower, T Upper) predInterval = StatisticsHelper<T>.CalculatePredictionIntervals(actual, predicted, confidenceLevel);
         T predIntervalCov = StatisticsHelper<T>.CalculatePredictionIntervalCoverage(actual, predicted, predInterval.Lower, predInterval.Upper);
@@ -780,6 +750,7 @@ public class PredictionStats<T>
         LearningCurve = lc;
         PearsonCorrelation = pearson;
         SpearmanCorrelation = spearman;
+        KendallTau = kendall;
         PredictionInterval = predInterval;
         PredictionIntervalCoverage = predIntervalCov;
         ConfidenceInterval = confInterval;

@@ -5588,50 +5588,78 @@ public static class StatisticsHelper<T>
         if (x.Length != y.Length)
             throw new ArgumentException("Vectors must have the same length");
 
-        int concordantPairs = 0;
-        int discordantPairs = 0;
+        // Knight's method (1966): with the rows sorted by x, then y, the discordant pairs are the exchanges a merge
+        // sort of y needs. Comparing every pair took minutes on large data.
+        double[] sortedX = ToDoubles(x);
+        double[] ys = ToDoubles(y);
+        if (Array.Exists(sortedX, double.IsNaN) || Array.Exists(ys, double.IsNaN)) return _numOps.FromDouble(double.NaN);
 
-        // Pairs (i, j > i): sign of (x[i] - x[j]) * (y[i] - y[j]). Rows i are processed in blocks against
-        // every j, and TensorTriu(diagonal = start + 1) keeps only j > i inside each block.
-        int length = x.Length;
-        if (length > 1)
+        int n = sortedX.Length;
+        double tiedX = TiedPairCount(sortedX);
+        double tiedY = TiedPairCount(ys);
+        Array.Sort(sortedX, ys);
+        double tiedBoth = 0.0;
+        for (int start = 0, i = 1; i <= n; i++)
         {
-            var xt = AsTensor(x);
-            var yt = AsTensor(y);
-            var xRow = xt.Reshape(new[] { 1, length });
-            var yRow = yt.Reshape(new[] { 1, length });
-            int blockRows = Math.Max(1, (1 << 22) / length);
-            for (int start = 0; start < length - 1; start += blockRows)
+            if (i < n && sortedX[i] == sortedX[start]) continue;
+            if (i - start > 1)
             {
-                int rows = Math.Min(blockRows, length - 1 - start);
-                var grid = new[] { rows, length };
-                var xDiff = Engine.TensorSubtract(
-                    Engine.TensorBroadcastTo(Engine.TensorNarrow(xt, 0, start, rows).Reshape(new[] { rows, 1 }), grid),
-                    Engine.TensorBroadcastTo(xRow, grid));
-                var yDiff = Engine.TensorSubtract(
-                    Engine.TensorBroadcastTo(Engine.TensorNarrow(yt, 0, start, rows).Reshape(new[] { rows, 1 }), grid),
-                    Engine.TensorBroadcastTo(yRow, grid));
-                var product = Engine.TensorMultiply(xDiff, yDiff);
-                concordantPairs += Engine.TensorCountNonzero(Engine.TensorTriu(Engine.TensorGreaterThan(product, _numOps.Zero), start + 1));
-                discordantPairs += Engine.TensorCountNonzero(Engine.TensorTriu(Engine.TensorLessThan(product, _numOps.Zero), start + 1));
+                double[] group = new double[i - start];
+                Array.Copy(ys, start, group, 0, group.Length);
+                tiedBoth += TiedPairCount(group);
+                Array.Sort(ys, start, group.Length);
             }
+
+            start = i;
         }
 
         // Kendall's tau-b (scipy.stats.kendalltau default): (C - D) / sqrt((n0 - n1)(n0 - n2)), where n1 and n2
         // count the pairs tied in x and in y. With no ties this is tau-a.
-        int n = x.Length;
-        double n0 = (double)n * (n - 1) / 2.0;
-        double tiedX = n > 1 ? TiedPairCount(ToDoubles(x)) : 0.0;
-        double tiedY = n > 1 ? TiedPairCount(ToDoubles(y)) : 0.0;
-        double denominator = Math.Sqrt((n0 - tiedX) * (n0 - tiedY));
-        if (denominator <= 0.0)
+        double pairs = (double)n * (n - 1) / 2.0;
+        double denominator = Math.Sqrt(pairs - tiedX) * Math.Sqrt(pairs - tiedY);
+        if (n < 2 || denominator <= 0.0)
         {
             // A constant input has no ordering to agree with: keep the earlier 0 rather than SciPy's NaN, so
             // PredictionStats on constant predictions stays finite.
             return _numOps.Zero;
         }
 
-        return _numOps.FromDouble((concordantPairs - (double)discordantPairs) / denominator);
+        double difference = pairs - tiedX - tiedY + tiedBoth - 2.0 * SortCountingExchanges(ys);
+        return _numOps.FromDouble(Math.Max(-1.0, Math.Min(1.0, difference / denominator)));
+    }
+
+    /// <summary>Sorts the values with a merge sort and returns how many pairs were in descending order.</summary>
+    private static double SortCountingExchanges(double[] values)
+    {
+        int n = values.Length;
+        var source = values;
+        var target = new double[n];
+        long exchanges = 0;
+        for (long width = 1; width < n; width *= 2)
+        {
+            for (long start = 0; start < n; start += 2 * width)
+            {
+                int middle = (int)Math.Min(start + width, n);
+                int end = (int)Math.Min(start + 2 * width, n);
+                int left = (int)start, right = middle;
+                for (int k = left; k < end; k++)
+                {
+                    if (left < middle && (right >= end || source[left] <= source[right]))
+                    {
+                        target[k] = source[left++];
+                    }
+                    else
+                    {
+                        target[k] = source[right++];
+                        exchanges += middle - left;
+                    }
+                }
+            }
+
+            (source, target) = (target, source);
+        }
+
+        return exchanges;
     }
 
     /// <summary>
