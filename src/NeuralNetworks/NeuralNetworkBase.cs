@@ -22096,9 +22096,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="optimizer">The optimizer to step with.</param>
     /// <param name="declineReason">Why the step was not taken, or null when it was.</param>
     /// <returns>
-    /// False, changing nothing, when this network's Train is not the generic tape step (a subclass with its own
-    /// training logic, whose step would not be the objective the optimizer's flat path trains), or when the batch
-    /// would take the micro-batch accumulation path, which steps the network's own optimizer.
+    /// False, changing no parameter, when this network's Train is not the generic tape step (a subclass with its own
+    /// training logic) and it declares no objective either, or when the batch would take the micro-batch accumulation
+    /// path, which steps the network's own optimizer. A family base that overrides Train runs the objectives its models
+    /// declare first, so those are taken here too: the optimizer's flat path would train the plain prediction error.
     /// </returns>
     internal bool TryTrainStepWithOptimizer(
         Tensor<T> input,
@@ -22108,6 +22109,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (!HasGenericTrain())
         {
+            if (TryTrainDeclaredObjectivesWithOptimizer(input, expectedOutput, optimizer))
+            {
+                declineReason = null;
+                return true;
+            }
+
             declineReason = "network " + GetType().Name + " overrides Train with its own training logic";
             return false;
         }
@@ -22140,6 +22147,53 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
         return true;
     }
+
+    // One step of the declared objectives of a network whose Train is overridden, between the hooks that Train runs.
+    private bool TryTrainDeclaredObjectivesWithOptimizer(
+        Tensor<T> input, Tensor<T> expectedOutput, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (!DeclaresTrainingObjectives()) return false;
+
+        ThrowIfCannotTrain();
+        RequireArchitectureAgreesWithInput();
+        var previous = _externalStepOptimizer;
+        _externalStepOptimizer = optimizer;
+        bool trained = false;
+        try
+        {
+            AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
+            OnTrainingStepStarting(input, expectedOutput);
+            try
+            {
+                trained = TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false);
+            }
+            finally
+            {
+                OnTrainingStepEnded(trained);
+            }
+        }
+        finally
+        {
+            _externalStepOptimizer = previous;
+        }
+
+        if (trained) _hasBeenTrained = true;
+        return trained;
+    }
+
+    // Whether this type overrides DefineTrainingObjectives. The override may still return null for a configuration.
+    private bool DeclaresTrainingObjectives()
+    {
+        if (_declaresTrainingObjectives is bool known) return known;
+        var declaring = new Func<Tensor<T>, Tensor<T>, IReadOnlyList<Training.TrainingObjective<T>>?>(
+            DefineTrainingObjectives).Method.DeclaringType;
+        bool declares = declaring is not { IsGenericType: true }
+            || declaring.GetGenericTypeDefinition() != typeof(NeuralNetworkBase<>);
+        _declaresTrainingObjectives = declares;
+        return declares;
+    }
+
+    private bool? _declaresTrainingObjectives;
 
     // The optimizer of the step TryTrainStepWithOptimizer is taking, which outranks every configured one; null otherwise.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _externalStepOptimizer;

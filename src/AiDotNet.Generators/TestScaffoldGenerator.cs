@@ -12131,6 +12131,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "TextEmbeddingDimension = 32, NumPrototypes = 8, NumLayers = 1, NumHeads = 2, " +
                     "DropoutRate = 0.0, Seed = 42 })";
             }
+            else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
+            {
+                // The options default to a 512-step context and 768-wide text embeddings (BERT-base). Same patch
+                // encoder -> prototype bank -> forecast head and alignment loss at the scale of its siblings here.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 64, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.TESTOptions<double> { " +
+                    "ContextLength = 64, ForecastHorizon = 16, PatchLength = 8, HiddenDimension = 32, " +
+                    "TextEmbeddingDimension = 32, NumPrototypes = 8, NumLayers = 1, NumHeads = 2, " +
+                    "DropoutRate = 0.0, Seed = 42 })";
+            }
             else if (model.ClassName == "TimeLLM" && model.TypeParameterCount == 1)
             {
                 // The full 768-wide generated fixture reproducibly overshoots
