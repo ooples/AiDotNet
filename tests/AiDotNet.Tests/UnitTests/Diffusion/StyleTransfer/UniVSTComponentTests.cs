@@ -308,7 +308,7 @@ public class UniVSTComponentTests
         // K~ = beta * AdaIN(K_edit, K_style) + (1 - beta) * K_style. At beta -> 0 the result is the
         // RAW STYLE key/value, NOT the edit branch. Reading the complement as "the edit tensor" is an
         // easy misimplementation that inverts the early-timestep behaviour.
-        var options = new UniVSTOptions { BetaAtRampStart = 0.0, BetaAtRampEnd = 0.0 };
+        var options = new UniVSTOptions<double> { BetaAtRampStart = 0.0, BetaAtRampEnd = 0.0 };
         var s = new UniVSTAdaInStylization<double>(options);
 
         var edit = new Tensor<double>(new[] { 1, 4 });
@@ -361,7 +361,7 @@ public class UniVSTComponentTests
     public void SmoothingWindowIsClampedAtTheSequenceEndsNotWrapped()
     {
         // Wrapping would average the last frame into the first and invent motion across a cut.
-        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions { SmoothingHalfWindow = 2 });
+        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions<double> { SmoothingHalfWindow = 2 });
         Assert.Equal(5, sm.WindowLength);
 
         Assert.Equal(new[] { 0, 1, 2 }, sm.WindowIndices(0, 8));           // no negative wrap
@@ -374,7 +374,7 @@ public class UniVSTComponentTests
     {
         // At the ends the window is short. Dividing by the nominal 2m+1 there would pull those frames
         // toward zero and darken the start and end of every video.
-        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions { SmoothingHalfWindow = 1 });
+        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions<double> { SmoothingHalfWindow = 1 });
 
         var frames = new List<Tensor<double>>();
         for (int i = 0; i < 3; i++)
@@ -400,7 +400,7 @@ public class UniVSTComponentTests
         // A null flow means no correspondence was established. Substituting a zero field would average
         // in an UNALIGNED neighbour and reintroduce the ghosting this step exists to remove, so the
         // frame must pass through untouched when it has no usable neighbours.
-        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions { SmoothingHalfWindow = 1 });
+        var sm = new UniVSTConsistentSmoothing<double>(new UniVSTOptions<double> { SmoothingHalfWindow = 1 });
 
         var frames = new List<Tensor<double>>();
         for (int i = 0; i < 3; i++)
@@ -487,7 +487,7 @@ public class UniVSTComponentTests
     [Fact]
     public void OptionsDefaultsAreThePapersPublishedValues()
     {
-        var o = new UniVSTOptions();
+        var o = new UniVSTOptions<double>();
         Assert.Equal(50, o.DdimSteps);
         Assert.Equal(16, o.NumFrames);
         Assert.Equal(0.4, o.MaskFeatureTimestepFraction, 10);
@@ -511,20 +511,20 @@ public class UniVSTComponentTests
     public void OptionsRejectAnInvertedInterval()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new UniVSTOptions { LatentAdaInStartFraction = 0.5, LatentAdaInEndFraction = 0.2 }.Validate());
+            new UniVSTOptions<double> { LatentAdaInStartFraction = 0.5, LatentAdaInEndFraction = 0.2 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new UniVSTOptions { SmoothingStartFraction = 0.9, SmoothingEndFraction = 0.1 }.Validate());
+            new UniVSTOptions<double> { SmoothingStartFraction = 0.9, SmoothingEndFraction = 0.1 }.Validate());
     }
 
     [Fact]
     public void OptionsRejectFractionsOutsideTheUnitInterval()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new UniVSTOptions { MaskFeatureTimestepFraction = 1.4 }.Validate());
+            new UniVSTOptions<double> { MaskFeatureTimestepFraction = 1.4 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new UniVSTOptions { QueryBlendGamma = -0.1 }.Validate());
+            new UniVSTOptions<double> { QueryBlendGamma = -0.1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new UniVSTOptions { DdimSteps = 0 }.Validate());
+            new UniVSTOptions<double> { DdimSteps = 0 }.Validate());
     }
 
     [Fact]
