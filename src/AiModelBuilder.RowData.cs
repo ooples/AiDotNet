@@ -275,15 +275,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Trains a network once per query group per epoch. Pairwise and listwise ranking losses need this: on pooled rows
     /// they get conflicting targets from different groups and the network collapses to a constant.
     /// </summary>
-    private static void TrainInGroups(
+    /// <returns>Whether early stopping ended the training before <paramref name="epochs"/>.</returns>
+    private bool TrainInGroups(
         NeuralNetworkBase<T> network, Tensor<T> x, Tensor<T> y, int[] queryGroups,
-        IOptimizer<T, TInput, TOutput> optimizer)
+        IOptimizer<T, TInput, TOutput> optimizer, int epochs, int startEpoch = 0)
     {
-        int epochs = optimizer.GetOptions()?.MaxIterations ?? 100;
+        if ((_optimizer ?? optimizer) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer)
+        {
+            InstallTrainingOptimizer(network, trainingOptimizer);
+        }
+
         bool stopsEarly = optimizer.GetOptions()?.UseEarlyStopping == true;
         var ops = MathHelper.GetNumericOperations<T>();
         var groups = TrainingRows.RowsByGroup(queryGroups);
-        for (int epoch = 0; epoch < epochs; epoch++)
+        for (int epoch = startEpoch; epoch < epochs; epoch++)
         {
             T lossSum = ops.Zero;
             foreach (int[] rows in groups)
@@ -304,9 +309,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (stopsEarly && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
                     optimizer, epoch, () => epochLoss))
             {
-                break;
+                return true;
             }
         }
+
+        return false;
     }
 
     /// <summary>

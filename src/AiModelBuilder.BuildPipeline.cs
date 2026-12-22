@@ -2711,13 +2711,52 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IOptimizer<T, TInput, TOutput>? optimizer,
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        if (_crossValidator is null || _model is null || optimizer is null)
+        var untrained = _untrainedForFolds ?? _model;
+        _untrainedForFolds = null;
+        if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
         }
 
         result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
-            _crossValidator, _model, x, y, optimizer, rowData, FoldPreparation());
+            _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), rowData, FoldPreparation());
+    }
+
+    // The configured or winning model as it was before the final training, which sees the rows that the folds are scored
+    // on. A model that fits completely in Train starts over each time and needs no copy.
+    private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
+
+    private void KeepUntrainedModelForFolds()
+        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+            ? _model.DeepCopy()
+            : null;
+
+    /// <summary>
+    /// A copy of the optimizer for the folds, so that the returned model's optimizer keeps the state of the final
+    /// training. An optimizer that cannot be copied is lent to the folds.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateFoldOptimizer(
+        IFullModel<T, TInput, TOutput> untrained, IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> trained) return optimizer;
+        GradientBasedOptimizerBase<T, TInput, TOutput> copy;
+        try
+        {
+            copy = (GradientBasedOptimizerBase<T, TInput, TOutput>)CloneEngine.RebuildOptimizer(trained, untrained);
+        }
+        catch (InvalidOperationException)
+        {
+            return optimizer;
+        }
+
+        if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
+        if (_regularization is not null) copy.SetRegularization(_regularization);
+        if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
+        {
+            copy.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
+        }
+
+        return copy;
     }
 
     /// <summary>
@@ -6430,6 +6469,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        KeepUntrainedModelForFolds();
+
         // Uncertainty quantification: create deep ensemble template before optimization
         var deepEnsembleTemplate = _uncertaintyQuantificationOptions is { Enabled: true, Method: UncertaintyQuantificationMethod.DeepEnsemble }
             ? _model.DeepCopy()
@@ -6938,7 +6979,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
                     && XTrain is Tensor<T> groupedX && yTrain is Tensor<T> groupedY)
                 {
-                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer);
+                    TrainInGroups(
+                        groupedNet, groupedX, groupedY, queryGroups, finalOptimizer,
+                        finalOptimizer.GetOptions()?.MaxIterations ?? 100);
                     optimizationResult = new OptimizationResult<T, TInput, TOutput>
                     {
                         BestSolution = model,

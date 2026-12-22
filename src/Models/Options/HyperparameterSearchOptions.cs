@@ -7,6 +7,8 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> A search trains the model several times with different settings and keeps the best one.
 /// These options say what "best" means. The defaults measure the error of numeric predictions and the share of
 /// correct class labels, on rows that were held back from training.</para>
+/// <para>A search keeps its trials in memory only. When it is cancelled, or the program ends, the finished and the paused
+/// trials are lost, and the next build starts the search from the beginning.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <typeparam name="TInput">The type of the model's inputs.</typeparam>
@@ -69,8 +71,8 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// <para>Starting again makes sense when the learning rate schedule depends on the total length of the training and
     /// your model or optimizer sets it up for the epochs of one stage: a short stage then runs through its whole schedule
     /// instead of only the first part of a long one.</para>
-    /// <para>Trials that are cross-validated, use row data, or train with an optimizer written outside this library always
-    /// start again.</para>
+    /// <para>A cross-validated trial goes on with every fold. An optimizer or a cross-validator that runs an epoch loop of
+    /// its own, written outside this library, cannot be paused: its trials start again, and the build says so.</para>
     /// </remarks>
     public bool RestartPromotedTrials { get; set; }
 

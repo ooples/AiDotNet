@@ -151,25 +151,31 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             var innerResult = Validate(
                 _innerValidator, model, outerTrainX, outerTrainY, optimizer, outerTrainRowData, FoldPreparation);
             var bestModel = _modelSelector(innerResult);
-            var prepared = PrepareFold(outerTrainX, outerTrainY);
+            PreparedFold<T, TInput, TOutput> prepared;
 
             if (fitsItself)
             {
+                prepared = PrepareFold(outerTrainX, outerTrainY);
                 TrainingRows.Train(
                     bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, prepared.RowData(outerTrainRowData));
             }
             else
             {
                 // Perform outer fold evaluation using the best model and optimizer
-                var (emptyXVal, emptyYVal, _) = ModelHelper<T, TInput, TOutput>.CreateDefaultModelData();
+                var (trainingRows, stoppingRows) = SplitForOptimizer(Enumerable.Range(0, trainIndices.Length).ToArray());
+                prepared = PrepareFold(
+                    InputHelper<T, TInput>.GetBatch(outerTrainX, trainingRows),
+                    InputHelper<T, TOutput>.GetBatch(outerTrainY, trainingRows));
+                var stoppingX = prepared.Features(InputHelper<T, TInput>.GetBatch(outerTrainX, stoppingRows));
+                var stoppingY = prepared.Targets(InputHelper<T, TOutput>.GetBatch(outerTrainY, stoppingRows));
                 var optimizationInput = new OptimizationInputData<T, TInput, TOutput>
                 {
                     XTrain = prepared.TrainingFeatures,
                     YTrain = prepared.TrainingTargets,
-                    XValidation = emptyXVal,
-                    YValidation = emptyYVal,
-                    XTest = emptyXVal,
-                    YTest = emptyYVal
+                    XValidation = stoppingX,
+                    YValidation = stoppingY,
+                    XTest = stoppingX,
+                    YTest = stoppingY
                 };
 
                 // Zero-alloc training scope (#1804): reuse Engine-op scratch across this outer fold's steps.
@@ -177,7 +183,13 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 // before the arena's scratch is released (the copied params are plain-heap).
                 using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
                 {
-                    var optimizationResult = optimizer.Optimize(optimizationInput);
+                    // Trained on this outer fold's rows only: the optimizer's own model may have seen the others.
+                    var optimizationResult = WithItsOwnModel(optimizer, model, () =>
+                    {
+                        optimizer.Reset();
+                        optimizer.SetModel(bestModel);
+                        return optimizer.Optimize(optimizationInput);
+                    });
 
                     // Throw exception if optimization failed to prevent evaluating untrained models
                     if (optimizationResult.BestSolution == null)
@@ -188,7 +200,10 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                             "This indicates the optimizer was unable to find a valid solution.");
                     }
 
-                    AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                    if (!ReferenceEquals(optimizationResult.BestSolution, bestModel))
+                    {
+                        AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                    }
                 }
             }
 

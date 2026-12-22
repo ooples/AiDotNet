@@ -102,30 +102,38 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     // Fits the configured preparation on a fold's training rows; null when nothing is configured.
     private Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? _prepareFold;
     private bool _foldsPrepared;
+    private FoldRuns<T, TInput, TOutput>? _foldRuns;
 
     /// <summary>
     /// Cross-validates on untransformed rows and fits the preparation on the training rows of every fold, so that a
     /// fold's held-out rows never influence it.
     /// </summary>
+    /// <param name="foldRuns">Where to keep the training of the folds and go on with it, or null.</param>
     internal static CrossValidationResult<T, TInput, TOutput> Validate(
         ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData,
-        Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? prepareFold)
+        Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? prepareFold,
+        FoldRuns<T, TInput, TOutput>? foldRuns = null)
     {
-        if (prepareFold is null) return validator.Validate(model, X, y, optimizer, rowData);
         if (validator is CrossValidatorBase<T, TInput, TOutput> known)
         {
             known._prepareFold = prepareFold;
             known._foldsPrepared = false;
+            known._foldRuns = foldRuns;
             try
             {
                 var result = known.Validate(model, X, y, optimizer, rowData);
-                if (known._foldsPrepared || result.FoldResults.Count == 0) return result;
+                if (prepareFold is null || known._foldsPrepared || result.FoldResults.Count == 0) return result;
             }
             finally
             {
                 known._prepareFold = null;
+                known._foldRuns = null;
             }
+        }
+        else if (prepareFold is null)
+        {
+            return validator.Validate(model, X, y, optimizer, rowData);
         }
 
         throw new NotSupportedException(
@@ -182,19 +190,73 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     {
         bool fitsItself = FitsItself(model, optimizer);
         RequireUsableRowData(model, y, rowData, fitsItself);
+        return WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer, rowData, fitsItself));
+    }
 
+    /// <summary>
+    /// Runs a training that binds the optimizer to other models, and gives the optimizer its own model back afterwards.
+    /// </summary>
+    private protected static TResult WithItsOwnModel<TResult>(
+        IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model, Func<TResult> train)
+    {
+        var own = optimizer is OptimizerBase<T, TInput, TOutput> known ? known.Model : model;
+        try
+        {
+            return train();
+        }
+        finally
+        {
+            if (own is not null) optimizer.SetModel(own);
+        }
+    }
+
+    /// <summary>
+    /// Holds the last sixth of a fold's training rows back for the optimizer's own choices, such as early stopping. A
+    /// single row serves for both.
+    /// </summary>
+    private protected static (int[] Training, int[] Validation) SplitForOptimizer(int[] rows)
+    {
+        int training = rows.Length - Math.Max(1, rows.Length / 6);
+        return training > 0 ? (rows.Take(training).ToArray(), rows.Skip(training).ToArray()) : (rows, rows);
+    }
+
+    private CrossValidationResult<T, TInput, TOutput> RunFolds(
+        IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
+        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData, bool fitsItself)
+    {
         var foldResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
         int foldIndex = 0;
 
+        // Folds that go on training keep the rows of their first stage: a validator may draw new ones on every call.
+        var foldRuns = fitsItself ? null : _foldRuns;
+        var runs = foldRuns?.NextValidation();
+        bool continued = runs is { Count: > 0 };
+        if (runs is not null && continued) folds = runs.Select(run => (run.TrainingRows, run.ValidationRows)).ToList();
+
         foreach (var (trainIndices, validationIndices) in folds)
         {
-            // Reset optimizer state before each fold to ensure independent evaluations
-            // This prevents state contamination (accumulated fitness lists, cache, learning rates)
-            optimizer.Reset();
+            var run = runs is not null && continued ? runs[foldIndex] : null;
+            if (run?.Finished is { } finished)
+            {
+                foldResults.Add(finished);
+                foldIndex++;
+                continue;
+            }
 
-            // Create a deep copy of the model for this fold to prevent state leakage
-            var foldModel = model.DeepCopy();
+            // A fold trains a copy of its own. The optimizer has to be given that copy: left with the model it was built
+            // for, it would train the same weights in every fold, and those have seen the rows a later fold is scored on.
+            var foldModel = run?.Model ?? model.DeepCopy();
+            if (foldRuns is not null && runs is not null)
+            {
+                if (run is null) runs.Add(run = foldRuns.Start(trainIndices, validationIndices, foldModel));
+            }
+            else
+            {
+                optimizer.Reset();
+                if (!fitsItself) optimizer.SetModel(foldModel);
+            }
 
             // Use InputHelper to subset data generically
             var XTrain = InputHelper<T, TInput>.GetBatch(X, trainIndices);
@@ -228,16 +290,15 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 // selection) must not see the outer fold it will later be SCORED on, or the fold score is
                 // optimistic. Carve an inner validation set out of the training indices and hand THAT to the
                 // optimizer; the outer fold (XValidation/yValidation above) is used only for scoring below.
-                int innerValCount = Math.Max(1, trainIndices.Length / 6); // ~15% inner validation
-                int innerTrainCount = trainIndices.Length - innerValCount;
-                bool hasInnerSplit = innerTrainCount > 0;
+                var (innerTrainIndices, innerValIndices) = SplitForOptimizer(trainIndices);
+                prepared = run?.Prepared ?? PrepareFold(
+                    InputHelper<T, TInput>.GetBatch(X, innerTrainIndices), InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices));
+                if (run is not null && _prepareFold is not null)
+                {
+                    run.Prepared = prepared;
+                    _foldsPrepared = true;
+                }
 
-                var innerTrainIndices = hasInnerSplit ? trainIndices.Take(innerTrainCount).ToArray() : trainIndices;
-                var innerValIndices = hasInnerSplit ? trainIndices.Skip(innerTrainCount).ToArray() : validationIndices;
-
-                var XOptTrain = hasInnerSplit ? InputHelper<T, TInput>.GetBatch(X, innerTrainIndices) : XTrain;
-                var yOptTrain = hasInnerSplit ? InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices) : yTrain;
-                prepared = PrepareFold(XOptTrain, yOptTrain);
                 var XOptVal = prepared.Features(InputHelper<T, TInput>.GetBatch(X, innerValIndices));
                 var yOptVal = prepared.Targets(InputHelper<T, TOutput>.GetBatch(y, innerValIndices));
 
@@ -253,10 +314,12 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
 
                 // Zero-alloc training scope (#1804): reuse Engine-op scratch across this fold's steps.
                 // Scope covers SetParameters so the optimized parameters are copied into the fold
-                // model before the arena's scratch is released (the copied params are plain-heap).
-                using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
+                // model before the arena's scratch is released (the copied params are plain-heap). A fold that goes on
+                // later trains without it, because its optimizer's state has to outlive this stage.
+                using (var __trainArena = run is null ? AiDotNet.Tensors.Helpers.TensorArena.Create() : null)
                 {
-                    var optimizationResult = optimizer.Optimize(optimizationInput);
+                    if (run is not null) run.Optimizer.PauseAfterEpochs = foldRuns?.PauseAfterEpochs;
+                    var optimizationResult = (run?.Optimizer ?? optimizer).Optimize(optimizationInput);
 
                     // Update the fold model with optimized parameters
                     // Throw exception if optimization failed to prevent evaluating untrained models
@@ -268,7 +331,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                             "This indicates the optimizer was unable to find a valid solution.");
                     }
 
-                    AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
+                    if (!ReferenceEquals(optimizationResult.BestSolution, foldModel))
+                    {
+                        AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
+                    }
                 }
             }
 
@@ -317,6 +383,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 Preparation = prepared,
             };
 
+            if (run is { Optimizer.IsPaused: false }) run.Finished = foldResult;
             foldResults.Add(foldResult);
             foldIndex++;
         }

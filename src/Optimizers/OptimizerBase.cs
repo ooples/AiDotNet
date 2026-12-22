@@ -1964,6 +1964,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         _pausedRun = null;
         ModelCache.ClearCache();
+        // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
+        FitnessList.Clear();
+        IterationHistoryList.Clear();
         ResetAdaptiveParameters();
         ResetSolverState();
     }

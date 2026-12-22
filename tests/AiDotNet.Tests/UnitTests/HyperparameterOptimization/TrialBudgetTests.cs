@@ -8,6 +8,7 @@ using AiDotNet.Enums;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
@@ -125,7 +126,7 @@ public class TrialBudgetTests
 
     private static Task<AiModelResult<double, Tensor<double>, Tensor<double>>> Run(
         IFullModel<double, Tensor<double>, Tensor<double>> network, Search search, int trials, SearchOptions? options = null,
-        HyperparameterSearchSpace? space = null, bool configureOptimizer = false)
+        HyperparameterSearchSpace? space = null, bool configureOptimizer = false, int? rowsPerQueryGroup = null)
     {
         var x = new Tensor<double>(new[] { Rows, 2 });
         var y = new Tensor<double>(new[] { Rows, 1 });
@@ -144,7 +145,12 @@ public class TrialBudgetTests
             builder.ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(network, Adam()));
         }
 
-        return builder.BuildAsync(x, y);
+        return rowsPerQueryGroup is not { } size
+            ? builder.BuildAsync(x, y)
+            : builder.BuildAsync(x, y, new TrainingRowData<double, Tensor<double>, Tensor<double>>
+            {
+                QueryGroups = Enumerable.Range(0, Rows).Select(row => row / size).ToArray(),
+            });
     }
 
     private static HyperparameterOptimizationResult<double> SearchOf(
@@ -204,18 +210,73 @@ public class TrialBudgetTests
         Assert.Contains("RestartPromotedTrials", error.Message);
     }
 
+    /// <summary>A network that trains one query group at a time goes on as well.</summary>
     [Fact(Timeout = 120000)]
-    public async Task WithACrossValidator_EveryRungIsScored()
+    public async Task WithQueryGroups_APromotedTrialEndsWhereOneRunEnds()
     {
+        var network = Network();
+        var copy = network.DeepCopy();
         var asha = SearchOf(await Run(
-            Network(), new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
-            new SearchOptions
-            {
-                CrossValidator = new KFoldCrossValidator<double, Tensor<double>, Tensor<double>>(
-                    new CrossValidationOptions { NumberOfFolds = 2 }),
-            }));
+            network, new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
+            rowsPerQueryGroup: 5));
+        int steps = CountingNetwork.Steps;
+        var grid = SearchOf(await Run(
+            copy, new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(), trials: 1, rowsPerQueryGroup: 5));
+
+        // Epochs, each of one step per group: 2 + 2 + 4 + 12 in the search, and 18 in the grid search's only trial. Both
+        // builds end with 18 more.
+        Assert.Equal((2 + 2 + 4 + 12 + Epochs) * CountingNetwork.Steps, (Epochs + Epochs) * steps);
+        Assert.Equal(grid.BestObjectiveValue, asha.BestObjectiveValue, 10);
+    }
+
+    private static KFoldCrossValidator<double, Tensor<double>, Tensor<double>> TwoFolds()
+        => new(new CrossValidationOptions { NumberOfFolds = 2, ShuffleData = false });
+
+    /// <summary>A cross-validator of the user's own, which hides how its folds are trained.</summary>
+    private sealed class OwnValidator : ICrossValidator<double, Tensor<double>, Tensor<double>>
+    {
+        public List<int> Epochs { get; } = new();
+
+        public CrossValidationResult<double, Tensor<double>, Tensor<double>> Validate(
+            IFullModel<double, Tensor<double>, Tensor<double>> model, Tensor<double> X, Tensor<double> y,
+            IOptimizer<double, Tensor<double>, Tensor<double>> optimizer,
+            TrainingRowData<double, Tensor<double>, Tensor<double>>? rowData = null)
+        {
+            Epochs.Add(optimizer.GetOptions().MaxIterations);
+            return TwoFolds().Validate(model, X, y, optimizer, rowData);
+        }
+    }
+
+    /// <summary>Every fold goes on, so the score is the one of folds that were trained in one go.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACrossValidatedTrial_EndsWhereOneRunOfItsFoldsEnds(bool configureOptimizer)
+    {
+        var network = Network();
+        var copy = network.DeepCopy();
+        var asha = SearchOf(await Run(
+            network, new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
+            new SearchOptions { CrossValidator = TwoFolds() }, configureOptimizer: configureOptimizer));
         Assert.Equal(new[] { 1, 1, 3, 9 }, asha.AllTrials.Select(t => ResourceOf(t.Parameters)));
         Assert.Equal(4, asha.CompletedTrials);
+
+        var grid = SearchOf(await Run(
+            copy, new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(), trials: 1,
+            new SearchOptions { CrossValidator = TwoFolds() }, configureOptimizer: configureOptimizer));
+        Assert.Equal(grid.BestObjectiveValue, asha.BestObjectiveValue, 10);
+    }
+
+    /// <summary>Folds that cannot be paused start again, each time for the epochs of their stage.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ACrossValidatorOfTheUsersOwn_StartsAgain()
+    {
+        var validator = new OwnValidator();
+        var asha = SearchOf(await Run(
+            Network(), new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
+            new SearchOptions { CrossValidator = validator }));
+        Assert.Equal(4, asha.CompletedTrials);
+        Assert.Equal(new[] { 2, 2, 6, 18 }, validator.Epochs);
     }
 
     [Fact(Timeout = 120000)]

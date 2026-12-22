@@ -226,7 +226,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             network.EnableMixedPrecision(mixedPrecision);
         }
 
-        var optimizer = CreateTrialOptimizer(model, optimizerTemplate, assignment, values);
+        var optimizer = PrepareTrialOptimizer(CreateTrialOptimizer(model, optimizerTemplate, assignment, values), model);
+        if (_optimizer is not null) _optimizer = optimizer;
+        return optimizer;
+    }
+
+    /// <summary>Gives a new optimizer the settings that the builder holds, and its model.</summary>
+    private IOptimizer<T, TInput, TOutput> PrepareTrialOptimizer(
+        IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model)
+    {
         if (_cacheConfig is not null && optimizer is OptimizerBase<T, TInput, TOutput> cached)
         {
             cached.ApplyCacheConfiguration(_cacheConfig);
@@ -235,13 +243,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gradient)
         {
             if (_regularization is not null) gradient.SetRegularization(_regularization);
-            if (mixedPrecision is not null && !gradient.IsMixedPrecisionEnabled) gradient.EnableMixedPrecision(mixedPrecision);
+            if (_mixedPrecisionConfig is not null && !gradient.IsMixedPrecisionEnabled)
+            {
+                gradient.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
+            }
         }
 
         // Also rewinds a learning rate schedule that an earlier trial advanced.
         optimizer.Reset();
         optimizer.SetModel(model);
-        if (_optimizer is not null) _optimizer = optimizer;
         return optimizer;
     }
 
@@ -331,10 +341,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private double ScoreFolds(
         ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model,
-        IOptimizer<T, TInput, TOutput> optimizer, SearchData data, TrialScoring scoring)
+        IOptimizer<T, TInput, TOutput> optimizer, SearchData data, TrialScoring scoring,
+        CrossValidators.FoldRuns<T, TInput, TOutput>? foldRuns = null)
     {
         var folds = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
-            validator, model, data.FoldFeatures, data.FoldTargets, optimizer, data.FoldRowData, FoldPreparation()).FoldResults;
+            validator, model, data.FoldFeatures, data.FoldTargets, optimizer, data.FoldRowData, FoldPreparation(),
+            foldRuns).FoldResults;
         if (folds.Count == 0) throw new InvalidOperationException("The cross-validator returned no folds.");
         return folds.Average(fold =>
         {
@@ -381,7 +393,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 && model is NeuralNetworkBase<T> grouped
                 && split.XTrain is Tensor<T> groupedX && split.YTrain is Tensor<T> groupedY)
             {
-                TrainInGroups(grouped, groupedX, groupedY, groups, optimizer);
+                TrainInGroups(
+                    grouped, groupedX, groupedY, groups, optimizer, optimizer.GetOptions()?.MaxIterations ?? 100);
             }
             else
             {
