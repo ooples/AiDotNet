@@ -586,7 +586,7 @@ internal sealed class OneFormerNetwork<T>
     /// <see cref="Common.Mask2FormerNetworkConfiguration.Backbone"/> is not read.</summary>
     public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration,
         Common.IMultiScaleBackbone<T> backbone)
-        : this(engine, layers, configuration, AiDotNet.Helpers.RandomHelper.CreateSeededRandom(0), backbone)
+        : this(engine, layers, configuration, Tensors.Helpers.RandomHelper.CreateSeededRandom(0), backbone)
     {
     }
 
