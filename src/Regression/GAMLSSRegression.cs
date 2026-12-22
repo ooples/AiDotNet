@@ -145,7 +145,8 @@ public partial class GAMLSSRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of GAMLSSRegression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    public GAMLSSRegression(GAMLSSOptions? options = null)
+    /// <param name="regularization">Optional regularization.</param>
+    public GAMLSSRegression(GAMLSSOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(null)
     {
         _yMean = NumOps.Zero;

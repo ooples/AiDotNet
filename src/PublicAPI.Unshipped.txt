@@ -30202,8 +30202,6 @@ AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.Bet
 AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null) -> void
 *REMOVED*AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.Regression.GAMLSSRegression<T>.GAMLSSRegression(AiDotNet.Models.Options.GAMLSSOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.GAMLSSRegression<T>.GAMLSSRegression(AiDotNet.Models.Options.GAMLSSOptions? options = null) -> void
 *REMOVED*AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
