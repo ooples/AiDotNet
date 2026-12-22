@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.CausalDiscovery;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -185,8 +186,7 @@ public abstract class CausalDiscoveryTestBase<T>
 
     // INVARIANT 3: Output is acyclic
     // For score-based methods: full DAG, topological sort on all edges.
-    // For constraint-based methods (CPDAG): only directed edges (asymmetric) must be acyclic.
-    // Undirected edges (symmetric A[i,j]≈A[j,i]) represent Markov equivalence class uncertainty.
+    // For constraint-based methods (CPDAG): only directed edges must be acyclic. Undirected edges represent Markov equivalence class uncertainty.
     [ScaledFact(60000)]
     public async Task DiscoverStructure_OutputIsAcyclic()
     {
@@ -195,26 +195,19 @@ public abstract class CausalDiscoveryTestBase<T>
         if (!GuaranteesDAG) return;
 
         var algo = CreateAlgorithm();
-        var adj = ToD(algo.DiscoverStructure(ToT(CreateKnownStructureData())).AdjacencyMatrix);
-        int n = adj.Rows;
+        var graph = algo.DiscoverStructure(ToT(CreateKnownStructureData()));
+        int n = graph.NumVariables;
 
-        // Build directed-only adjacency (skip undirected/symmetric edges)
+        // The marks, not the weights, say which edges are directed: an undirected edge carries the effect of either
+        // direction, and those differ.
+        bool Directed(int from, int to) => from != to && graph.GetEndpoints(from, to) == (EdgeEndpoint.Tail, EdgeEndpoint.Arrow);
+
         var inDegree = new int[n];
         for (int i = 0; i < n; i++)
         {
             for (int j = 0; j < n; j++)
             {
-                if (i == j) continue;
-                double forward = Math.Abs(adj[i, j]);
-                double backward = Math.Abs(adj[j, i]);
-                if (forward <= EdgeThreshold) continue;
-
-                // Undirected edge: symmetric weights — skip for acyclicity check
-                if (backward > EdgeThreshold && Math.Abs(forward - backward) / (forward + 1e-10) < 0.1)
-                    continue;
-
-                // Directed edge i→j
-                inDegree[j]++;
+                if (Directed(i, j)) inDegree[j]++;
             }
         }
 
@@ -229,13 +222,7 @@ public abstract class CausalDiscoveryTestBase<T>
             visited++;
             for (int j = 0; j < n; j++)
             {
-                if (node == j) continue;
-                double forward = Math.Abs(adj[node, j]);
-                double backward = Math.Abs(adj[j, node]);
-                if (forward <= EdgeThreshold) continue;
-                if (backward > EdgeThreshold && Math.Abs(forward - backward) / (forward + 1e-10) < 0.1)
-                    continue;
-
+                if (!Directed(node, j)) continue;
                 inDegree[j]--;
                 if (inDegree[j] == 0) queue.Enqueue(j);
             }

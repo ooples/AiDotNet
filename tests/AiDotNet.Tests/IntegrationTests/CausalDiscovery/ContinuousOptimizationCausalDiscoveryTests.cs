@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.CausalDiscovery.ContinuousOptimization;
 using AiDotNet.LinearAlgebra;
 using Xunit;
@@ -11,19 +12,22 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class ContinuousOptimizationCausalDiscoveryTests
 {
+    private static double Gaussian(Random rng)
+        => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+
+    /// <summary>X0 -&gt; X1 -&gt; X2 with noise. Exactly collinear columns, used here before, determine no graph.</summary>
     private static Matrix<double> CreateSyntheticData()
     {
-        int n = 50;
-        var data = new double[n, 3];
-        for (int i = 0; i < n; i++)
+        var rng = new Random(3);
+        var data = new Matrix<double>(200, 3);
+        for (int i = 0; i < data.Rows; i++)
         {
-            double x = i * 0.1;
-            data[i, 0] = x;
-            data[i, 1] = 2.0 * x + 0.5;
-            data[i, 2] = x + data[i, 1] * 0.3;
+            data[i, 0] = Gaussian(rng);
+            data[i, 1] = 1.5 * data[i, 0] + Gaussian(rng);
+            data[i, 2] = 1.5 * data[i, 1] + Gaussian(rng);
         }
 
-        return new Matrix<double>(data);
+        return data;
     }
 
     private static readonly string[] FeatureNames = ["X0", "X1", "X2"];

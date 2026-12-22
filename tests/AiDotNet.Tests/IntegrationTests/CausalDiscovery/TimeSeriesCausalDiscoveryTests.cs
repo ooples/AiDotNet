@@ -1,3 +1,4 @@
+using System;
 using AiDotNet.CausalDiscovery.TimeSeries;
 using AiDotNet.LinearAlgebra;
 using Xunit;
@@ -11,19 +12,24 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// </summary>
 public class TimeSeriesCausalDiscoveryTests
 {
+    private static double Gaussian(Random rng)
+        => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+
+    /// <summary>
+    /// X0(t-1) -&gt; X1(t) and X1(t-1) -&gt; X2(t) with noise. Exactly collinear trends, used here before, determine no graph.
+    /// </summary>
     private static Matrix<double> CreateSyntheticData()
     {
-        int n = 50;
-        var data = new double[n, 3];
-        for (int i = 0; i < n; i++)
+        var rng = new Random(3);
+        var data = new Matrix<double>(300, 3);
+        for (int t = 0; t < data.Rows; t++)
         {
-            double x = i * 0.1;
-            data[i, 0] = x;
-            data[i, 1] = 2.0 * x + 0.5;
-            data[i, 2] = x + data[i, 1] * 0.3;
+            data[t, 0] = Gaussian(rng) + (t > 0 ? 0.5 * data[t - 1, 0] : 0);
+            data[t, 1] = 0.5 * Gaussian(rng) + (t > 0 ? 1.0 * data[t - 1, 0] : 0);
+            data[t, 2] = 0.5 * Gaussian(rng) + (t > 0 ? 1.0 * data[t - 1, 1] : 0);
         }
 
-        return new Matrix<double>(data);
+        return data;
     }
 
     private static readonly string[] FeatureNames = ["X0", "X1", "X2"];
