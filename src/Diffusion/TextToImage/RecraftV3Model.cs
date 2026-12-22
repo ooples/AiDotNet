@@ -206,10 +206,7 @@ public partial class RecraftV3Model<T> : LatentDiffusionModelBase<T>
         int? seed)
     {
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+            new MMDiTOptions(MMDiTXVariant.Medium) { PooledTextDimension = 0 }.With(PredictorSize), seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

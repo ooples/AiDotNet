@@ -111,11 +111,11 @@ public enum Qwen2Variant
 /// </summary>
 public enum MMDiTXVariant
 {
-    /// <summary>SD3.5 Medium: 24 joint layers, 2048 hidden.</summary>
+    /// <summary>SD3.5 Medium: 24 joint layers, 1536 hidden, 24 heads.</summary>
     Medium,
-    /// <summary>SD3.5 Large: 38 joint layers, 2560 hidden.</summary>
+    /// <summary>SD3.5 Large: 38 joint layers, 2432 hidden, 38 heads.</summary>
     Large,
-    /// <summary>SD3.5 Large Turbo: 38 joint layers with distillation.</summary>
+    /// <summary>SD3.5 Large Turbo: Large's network, distilled for few-step generation.</summary>
     LargeTurbo
 }
 
@@ -200,10 +200,6 @@ public enum SANAVariant
 /// </summary>
 public enum SD3Variant
 {
-    /// <summary>SD3 Medium: 2B MMDiT parameters, 24 layers.</summary>
-    Medium,
-    /// <summary>SD3.5 Large: 8B MMDiT parameters, 38 layers.</summary>
-    Large,
-    /// <summary>SD3.5 Large Turbo: 8B distilled for 4-step generation.</summary>
-    LargeTurbo
+    /// <summary>SD3 Medium: 2B MMDiT parameters, 24 layers. SD3.5's sizes are in <see cref="MMDiTXVariant"/>.</summary>
+    Medium
 }

@@ -166,11 +166,7 @@ public partial class MidJourneyV7Model<T> : LatentDiffusionModelBase<T>
     private void InitializeLayers(MMDiTXNoisePredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            variant: MMDiTXVariant.Large,
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+            new MMDiTOptions(MMDiTXVariant.Large) { PooledTextDimension = 0 }.With(PredictorSize), seed: seed);
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: MJ7_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4], numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);

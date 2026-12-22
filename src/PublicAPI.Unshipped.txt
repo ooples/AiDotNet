@@ -30504,3 +30504,76 @@ AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.LayerNormEpsilon.get
 AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.LayerNormEpsilon.set -> void
 AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.AttentionDropout.get -> double?
 AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.AttentionDropout.set -> void
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageNorm1.get -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageNorm1.set -> void
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageNorm2.get -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageNorm2.set -> void
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextNorm1.get -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextNorm1.set -> void
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextNorm2.get -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextNorm2.set -> void
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextOutProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP1.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>!
+*REMOVED*AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP2.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>!
+*REMOVED*AiDotNet.Enums.SD3Variant.Large = 1 -> AiDotNet.Enums.SD3Variant
+*REMOVED*AiDotNet.Enums.SD3Variant.LargeTurbo = 2 -> AiDotNet.Enums.SD3Variant
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.MMDiTOptions() -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.MMDiTOptions(AiDotNet.Diffusion.NoisePredictors.MMDiTOptions! other) -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.Validate() -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.InputChannels.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.InputChannels.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.OutputChannels.get -> int?
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.OutputChannels.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PatchSize.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PatchSize.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.NumLayers.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.NumLayers.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.NumHeads.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.NumHeads.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.HeadDimension.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.HeadDimension.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.MlpRatio.get -> double
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.MlpRatio.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.ContextDimension.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.ContextDimension.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PooledTextDimension.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PooledTextDimension.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.SampleSize.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.SampleSize.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PositionTableSize.get -> int
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.PositionTableSize.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.UseQueryKeyNormalization.get -> bool
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.UseQueryKeyNormalization.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.DualAttentionLayers.get -> int[]!
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.DualAttentionLayers.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.NoisePredictors.MMDiTOptions.Pretrained.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTNoisePredictor(AiDotNet.Diffusion.NoisePredictors.MMDiTOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTXNoisePredictor<T>.MMDiTXNoisePredictor(AiDotNet.Diffusion.NoisePredictors.MMDiTOptions! options, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, int? seed = null) -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.PredictNoise(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisySample, int timestep, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! conditioning, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pooledText) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageQNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageQNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageKNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.ImageKNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualQNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualQNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualKNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualKNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextQNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextQNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextKNorm.get -> AiDotNet.NeuralNetworks.Layers.RMSNormalizationLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextKNorm.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualQProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualQProj.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualKProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualKProj.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualVProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualVProj.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualOutProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.DualOutProj.set -> void
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextOutProj.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP1.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.MMDiTBlock.TextMLP2.get -> AiDotNet.NeuralNetworks.Layers.DenseLayer<T>?
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.Transformer.get -> AiDotNet.Diffusion.NoisePredictors.MMDiTOptions?
+AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.Transformer.set -> void

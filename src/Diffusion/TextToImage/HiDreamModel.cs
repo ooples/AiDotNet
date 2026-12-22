@@ -220,11 +220,7 @@ public partial class HiDreamModel<T> : LatentDiffusionModelBase<T>
         // Use Large variant for full/dev, Medium for fast
         var mmditVariant = _variant == HiDreamVariant.Fast ? MMDiTXVariant.Medium : MMDiTXVariant.Large;
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            variant: mmditVariant,
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+            new MMDiTOptions(mmditVariant) { PooledTextDimension = 0 }.With(PredictorSize), seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

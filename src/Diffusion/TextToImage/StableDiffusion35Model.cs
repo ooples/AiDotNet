@@ -59,7 +59,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// Technical specifications:
 /// - Architecture: MMDiT-X with QK-normalization
 /// - Medium: 2.5B params, hidden 1536, 24 layers, 24 heads
-/// - Large: 8B params, hidden 4096, 38 layers, 64 heads
+/// - Large and Large Turbo: 8B params, hidden 2432, 38 layers, 38 heads
 /// - Text encoder 1: CLIP ViT-L/14 (768-dim, pooled)
 /// - Text encoder 2: OpenCLIP ViT-bigG (1280-dim, pooled)
 /// - Text encoder 3: T5-XXL (4096-dim, sequence)
@@ -86,8 +86,8 @@ namespace AiDotNet.Diffusion.TextToImage;
 ///     prompt: "A detailed oil painting of a medieval castle at dawn",
 ///     width: 1024,
 ///     height: 1024,
-///     numInferenceSteps: 28,
-///     guidanceScale: 7.0,
+///     numInferenceSteps: 40,
+///     guidanceScale: 4.5,
 ///     seed: 42);
 /// </code>
 /// </example>
@@ -125,15 +125,27 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
 
     private const int SD35_LATENT_CHANNELS = 16;
     private const int SD35_MEDIUM_HIDDEN_SIZE = 1536;
-    private const int SD35_LARGE_HIDDEN_SIZE = 4096;
+    private const int SD35_LARGE_HIDDEN_SIZE = 2432;
     private const int SD35_MEDIUM_NUM_LAYERS = 24;
     private const int SD35_LARGE_NUM_LAYERS = 38;
     private const int SD35_MEDIUM_NUM_HEADS = 24;
-    private const int SD35_LARGE_NUM_HEADS = 64;
+    private const int SD35_LARGE_NUM_HEADS = 38;
     private const int SD35_CONTEXT_DIM = 4096;
-    private const double SD35_DEFAULT_GUIDANCE = 7.0;
-    private const int SD35_MEDIUM_DEFAULT_STEPS = 28;
-    private const int SD35_LARGE_DEFAULT_STEPS = 40;
+
+    // The num_inference_steps and guidance_scale of the published model cards. Large Turbo is sampled without guidance.
+    private int DefaultSteps => _variant switch
+    {
+        MMDiTXVariant.Medium => 40,
+        MMDiTXVariant.LargeTurbo => 4,
+        _ => 28,
+    };
+
+    private double DefaultGuidance => _variant switch
+    {
+        MMDiTXVariant.Medium => 4.5,
+        MMDiTXVariant.LargeTurbo => 0.0,
+        _ => 3.5,
+    };
 
     #endregion
 
@@ -180,7 +192,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
     /// <param name="predictor">Custom MMDiT-X noise predictor.</param>
     /// <param name="vae">Custom 16-channel VAE.</param>
     /// <param name="conditioner">Triple text encoder conditioning module (CLIP + OpenCLIP + T5).</param>
-    /// <param name="variant">Model variant: Medium (default, 2.5B) or Large (8B).</param>
+    /// <param name="variant">Model variant: Medium (default, 2.5B), Large (8B) or LargeTurbo (Large, distilled for few steps).</param>
     /// <param name="seed">Optional random seed for reproducibility.</param>
     public StableDiffusion35Model(
         NeuralNetworkArchitecture<T>? architecture = null,
@@ -212,7 +224,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         _variant = variant;
 
         InitializeLayers(predictor, vae, seed);
-        SetGuidanceScale(SD35_DEFAULT_GUIDANCE);
+        SetGuidanceScale(DefaultGuidance);
     }
 
     #endregion
@@ -226,11 +238,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         int? seed)
     {
         _predictor = predictor ?? new MMDiTXNoisePredictor<T>(
-            variant: _variant,
-            seed: seed,
-            hiddenSizeOverride: PredictorSize.HiddenSize ?? 0,
-            numLayersOverride: PredictorSize.NumLayers ?? 0,
-            numHeadsOverride: PredictorSize.NumHeads ?? 0);
+            (((StableDiffusion3Options<T>)DiffusionOptions).Transformer ?? new MMDiTOptions(_variant)).With(PredictorSize), seed: seed);
 
         // 16-channel VAE (same as SD3)
         _vae = vae ?? new StandardVAE<T>(
@@ -258,11 +266,9 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         int? seed = null)
     {
         // Use variant-appropriate default step count
-        var effectiveSteps = numInferenceSteps == 28 && _variant == MMDiTXVariant.Large
-            ? SD35_LARGE_DEFAULT_STEPS
-            : numInferenceSteps;
+        var effectiveSteps = numInferenceSteps == 28 ? DefaultSteps : numInferenceSteps;
 
-        var effectiveGuidanceScale = guidanceScale ?? SD35_DEFAULT_GUIDANCE;
+        var effectiveGuidanceScale = guidanceScale ?? DefaultGuidance;
 
         return base.GenerateFromText(
             prompt,
@@ -284,7 +290,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ?? SD35_DEFAULT_GUIDANCE;
+        var effectiveGuidanceScale = guidanceScale ?? DefaultGuidance;
 
         return base.ImageToImage(
             inputImage,
@@ -313,7 +319,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        bool isLarge = _variant == MMDiTXVariant.Large;
+        bool isLarge = _variant != MMDiTXVariant.Medium;
         var metadata = new ModelMetadata<T>
         {
             Name = $"Stable Diffusion 3.5 [{_variant}]",
@@ -334,8 +340,8 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("num_heads", isLarge ? SD35_LARGE_NUM_HEADS : SD35_MEDIUM_NUM_HEADS);
         metadata.SetProperty("latent_channels", SD35_LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
-        metadata.SetProperty("default_guidance_scale", SD35_DEFAULT_GUIDANCE);
-        metadata.SetProperty("default_inference_steps", isLarge ? SD35_LARGE_DEFAULT_STEPS : SD35_MEDIUM_DEFAULT_STEPS);
+        metadata.SetProperty("default_guidance_scale", DefaultGuidance);
+        metadata.SetProperty("default_inference_steps", DefaultSteps);
         metadata.SetProperty("qk_normalization", true);
 
         return metadata;

@@ -55,7 +55,7 @@ public sealed class NoisePredictorWeightStreamingTests
 
         var input = new Tensor<float>(new[] { 1, 4, 8, 8 });
         var conditioning = new Tensor<float>(new[] { 1, 1, 16 });
-        var output = predictor.PredictNoise(input, timestep: 25, conditioning);
+        var output = predictor.PredictNoise(input, timestep: 25, conditioning, new Tensor<float>(new[] { 1, 2048 }));
 
         Assert.Equal(input.Length, output.Length);
         AssertStreamingRegistered();

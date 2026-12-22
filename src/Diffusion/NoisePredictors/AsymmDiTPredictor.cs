@@ -70,13 +70,18 @@ public class AsymmDiTPredictor<T> : MMDiTNoisePredictor<T>
         int contextDim = 4096,
         int? seed = null)
         : base(
-            inputChannels: inputChannels,
-            hiddenSize: hiddenSize,
-            numJointLayers: numLayers,
-            numSingleLayers: 0,
-            numHeads: numHeads,
-            contextDim: contextDim,
-            seed: seed)
+            new MMDiTOptions
+            {
+                InputChannels = inputChannels,
+                NumLayers = numLayers,
+                NumHeads = numHeads,
+                HeadDimension = MMDiTOptions.HeadWidth(hiddenSize, numHeads),
+                PatchSize = 2,
+                ContextDimension = contextDim,
+                PooledTextDimension = 0,
+                SampleSize = 64 * 2,
+            },
+            numSingleLayers: 0, lossFunction: null, seed: seed)
     {
         _asymInputChannels = inputChannels;
         _asymHiddenSize = hiddenSize;
