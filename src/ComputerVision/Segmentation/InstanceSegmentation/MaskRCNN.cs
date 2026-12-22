@@ -319,9 +319,8 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
     private Tensor<T> Normalize(Tensor<T> image)
     {
         var published = RcnnSettings.Defaults(Options.Rcnn);
-        Tensor<T> PerChannel(double[]? values) => new Tensor<double>(values ?? new double[3], new[] { 1, 3, 1, 1 }).Cast<T>();
         var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
-        return Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(scaled, PerChannel(published.Mean)), PerChannel(published.Std));
+        return CvTensorOps<T>.NormalizeChannels(scaled, published.Mean ?? new[] { 0.0, 0.0, 0.0 }, published.Std ?? new[] { 1.0, 1.0, 1.0 });
     }
 
     /// <summary>

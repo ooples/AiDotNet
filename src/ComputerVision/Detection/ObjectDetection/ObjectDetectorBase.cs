@@ -1,4 +1,5 @@
 ﻿using AiDotNet.ComputerVision.Detection.Necks;
+using AiDotNet.Augmentation.Image;
 using AiDotNet.Interfaces;
 using AiDotNet.ComputerVision.Detection.PostProcessing;
 using AiDotNet.ComputerVision.Weights;
@@ -618,7 +619,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         var mean = ChannelValues(publishedMean, 0.0, channels, nameof(Options.ImageMean));
         var std = ChannelValues(publishedStd, 1.0, channels, nameof(Options.ImageStd));
         if (std.Any(v => v <= 0)) throw new ArgumentException("ImageStd must be positive.", nameof(Options.ImageStd));
-        return Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(scaled, PerChannel(mean)), PerChannel(std));
+        return CvTensorOps<T>.NormalizeChannels(scaled, mean, std);
     }
 
     private static double[] ChannelValues(double[]? values, double unset, int channels, string name)
@@ -628,9 +629,6 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
             throw new ArgumentException($"{name} needs one finite value per image channel ({channels}).", name);
         return values;
     }
-
-    private Tensor<T> PerChannel(double[] values)
-        => new(values.Select(v => NumOps.FromDouble(v)).ToArray(), new[] { 1, values.Length, 1, 1 });
 
     /// <summary>
     /// Extracts a single image from a batch.

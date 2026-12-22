@@ -260,6 +260,14 @@ internal static class CvTensorOps<T>
         return new Tensor<double>(result, new[] { image.Shape[0], image.Shape[1], targetH, targetW }).Cast<T>();
     }
 
+    /// <summary>Subtracts each channel's mean from an NCHW image and divides by its standard deviation.</summary>
+    public static Tensor<T> NormalizeChannels(Tensor<T> image, double[] mean, double[] std)
+    {
+        Tensor<T> PerChannel(double[] values)
+            => Engine.TensorBroadcastTo(new Tensor<double>(values, new[] { 1, values.Length, 1, 1 }).Cast<T>(), image.Shape.ToArray());
+        return Engine.TensorDivide(Engine.TensorSubtract(image, PerChannel(mean)), PerChannel(std));
+    }
+
     /// <summary>
     /// Resizes images as Pillow's <c>resize(BILINEAR)</c> resizes 8-bit ones: across the rows and then down the columns, in 22-bit
     /// fixed point, averaging over the source pixels when it shrinks. An image that holds anything else than whole values from 0
