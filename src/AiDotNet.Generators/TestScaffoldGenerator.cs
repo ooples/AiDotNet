@@ -13917,6 +13917,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumPropagationBranches = 4, BlocksPerBranch = 1, ScaleFactor = 2, " +
                     "ReconstructionChannels = 8, Seed = 1234 })";
             }
+            else if (model.ClassName == "BasicPitch" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // Basic Pitch (Bittner et al. 2022) reads 309 constant-Q bins per frame. Four filters keep its layers,
+                // strides and harmonic stack as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputSize: 309, outputSize: 440), " +
+                    "new AiDotNet.Audio.MusicAnalysis.BasicPitchOptions { EncoderFilters = 4 })";
+            }
             else if (model.ClassName == "CREPE" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
             {
@@ -17694,6 +17705,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // NeMo's layout: 64 MFCCs over 32 frames to background and speech logits.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2 };");
+            }
+            else if (model.ClassName == "BasicPitch")
+            {
+                // Eight frames of 309 constant-Q bins to 88 notes, 88 onsets and 264 contour bins each.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
             }
             else if (model.ClassName == "CREPE")
             {

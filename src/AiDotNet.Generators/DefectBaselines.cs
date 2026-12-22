@@ -152,7 +152,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Multimodal.Pengi<T>",
             "global::AiDotNet.Audio.Multimodal.Qwen2Audio<T>",
             "global::AiDotNet.Audio.Multimodal.SALMONN<T>",
-            "global::AiDotNet.Audio.MusicAnalysis.BasicPitch<T>",
             "global::AiDotNet.Audio.MusicAnalysis.MT3<T>",
             "global::AiDotNet.Audio.MusicAnalysis.MadmomBeatTracker<T>",
             "global::AiDotNet.Audio.MusicAnalysis.MelodyExtractor<T>",

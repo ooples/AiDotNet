@@ -20233,54 +20233,47 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default Basic Pitch multi-pitch detection layers.
+    /// Creates the Basic Pitch network (Bittner et al. 2022): harmonic stacking of a log constant-Q transform, then
+    /// convolutions for the contours, the notes and the onsets.
     /// </summary>
-    /// <param name="numHarmonicBins">Number of harmonic CQT input bins (default: 264).</param>
-    /// <param name="encoderFilters">Number of convolutional filters (default: 32).</param>
-    /// <param name="numEncoderLayers">Number of encoder layers (default: 6).</param>
-    /// <param name="numMidiNotes">Number of MIDI note outputs (default: 88).</param>
-    /// <param name="dropoutRate">Dropout rate (default: 0.1).</param>
+    /// <param name="numHarmonicBins">Frequency bins of the contour output (default: 264).</param>
+    /// <param name="encoderFilters">Filters of the note and onset convolutions; the contour convolution has a quarter (default: 32).</param>
+    /// <param name="numEncoderLayers">Convolutions before the contour output (default: 1).</param>
+    /// <param name="numMidiNotes">Number of MIDI notes (default: 88).</param>
+    /// <param name="dropoutRate">Dropout rate before each output convolution (default: 0, as published).</param>
+    /// <param name="numHarmonics">Harmonics in the stack: 0.5, 1, 2, ... times each pitch (default: 8).</param>
+    /// <param name="binsPerOctave">Frequency bins per octave (default: 36).</param>
+    /// <returns>One layer from <c>[batch, frames, bins]</c> to the note, onset and contour probabilities of each frame.</returns>
+    internal static IEnumerable<ILayer<T>> CreateBasicPitchLayers(
+        int numHarmonicBins = 264,
+        int encoderFilters = 32,
+        int numEncoderLayers = 1,
+        int numMidiNotes = 88,
+        double dropoutRate = 0.0,
+        int numHarmonics = 8,
+        int binsPerOctave = 36)
+    {
+        yield return new AiDotNet.Audio.MusicAnalysis.BasicPitchNetworkLayer<T>(
+            numHarmonicBins, numMidiNotes, numHarmonics, binsPerOctave, encoderFilters, numEncoderLayers, dropoutRate);
+    }
+
+    /// <summary>
+    /// Creates the Basic Pitch network (Bittner et al. 2022) with eight harmonics.
+    /// </summary>
+    /// <param name="numHarmonicBins">Frequency bins of the contour output, a multiple of the notes (default: 264).</param>
+    /// <param name="encoderFilters">Filters of the note and onset convolutions; the contour convolution has a quarter (default: 32).</param>
+    /// <param name="numEncoderLayers">Convolutions before the contour output (default: 6; the published network has 1).</param>
+    /// <param name="numMidiNotes">Number of MIDI notes (default: 88).</param>
+    /// <param name="dropoutRate">Dropout rate before each output convolution (default: 0.1; the published network has none).</param>
     /// <returns>A collection of layers for Basic Pitch music transcription.</returns>
-    /// <remarks>
-    /// <para>
-    /// Basic Pitch architecture (Bittner et al., 2022):
-    /// </para>
-    /// <list type="bullet">
-    /// <item><description>Harmonic CQT input representation</description></item>
-    /// <item><description>CNN encoder with skip connections</description></item>
-    /// <item><description>Three output heads: note, onset, contour</description></item>
-    /// </list>
-    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultBasicPitchLayers(
         int numHarmonicBins = 264,
         int encoderFilters = 32,
         int numEncoderLayers = 6,
         int numMidiNotes = 88,
         double dropoutRate = 0.1)
-    {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Encoder: CNN feature extraction
-        int prevDim = numHarmonicBins;
-        for (int i = 0; i < numEncoderLayers; i++)
-        {
-            int filters = encoderFilters * (1 << Math.Min(i, 3)); // 32, 64, 128, 256, 256, 256
-            yield return new DenseLayer<T>(filters, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            prevDim = filters;
-        }
-
-        // Shared intermediate representation
-        int sharedDim = prevDim;
-        yield return new DenseLayer<T>(256, reluActivation);
-        yield return new BatchNormalizationLayer<T>();
-
-        // Combined output: note + onset + contour heads concatenated
-        // note: 88 + onset: 88 + contour: 88 = 264
-        yield return new DenseLayer<T>(numMidiNotes * 3, identityActivation);
-    }
+        => CreateBasicPitchLayers(numHarmonicBins, encoderFilters, numEncoderLayers, numMidiNotes, dropoutRate,
+            binsPerOctave: 12 * Math.Max(1, numHarmonicBins / Math.Max(1, numMidiNotes)));
 
     /// <summary>
     /// Creates default Onsets and Frames piano transcription layers.
