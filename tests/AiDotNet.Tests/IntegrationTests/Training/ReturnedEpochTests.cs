@@ -77,6 +77,59 @@ public sealed class ReturnedEpochTests
     }
 
     [Fact]
+    public void EveryOptimizersOptions_TellASetLengthFromADefault_AlsoWhenCopied()
+    {
+        var root = typeof(OptimizationAlgorithmOptions<,,>);
+        var checkedTypes = 0;
+        var copied = 0;
+        foreach (var definition in root.Assembly.GetTypes())
+        {
+            if (!definition.IsClass || definition.IsAbstract || !definition.IsGenericTypeDefinition
+                || definition.GetGenericArguments().Length != 3)
+            {
+                continue;
+            }
+
+            var ancestor = definition;
+            while (ancestor is not null && !(ancestor.IsGenericType && ancestor.GetGenericTypeDefinition() == root))
+                ancestor = ancestor.BaseType;
+            if (ancestor is null) continue;
+
+            var type = definition.MakeGenericType(typeof(float), typeof(Tensor<float>), typeof(Tensor<float>));
+            if (type.GetConstructor(Type.EmptyTypes) is not { } create) continue;
+            var options = Assert.IsAssignableFrom<OptimizationAlgorithmOptions<float, Tensor<float>, Tensor<float>>>(create.Invoke(null));
+            int byDefault = options.MaxIterations;
+            Assert.True(byDefault > 0, type.Name);
+            Assert.True(options.ConfiguredMaxIterations is null, $"{type.Name} counts its default as set.");
+            checkedTypes++;
+
+            var copy = type.GetConstructor(new[] { type });
+            if (copy is not null)
+            {
+                var unset = Assert.IsAssignableFrom<OptimizationAlgorithmOptions<float, Tensor<float>, Tensor<float>>>(
+                    copy.Invoke(new object[] { options }));
+                Assert.True(unset.ConfiguredMaxIterations is null, $"A copied {type.Name} counts its default as set.");
+                Assert.Equal(byDefault, unset.MaxIterations);
+            }
+
+            // Setting the default value itself still counts as setting it.
+            options.MaxIterations = byDefault;
+            options.RestoreBestModel = false;
+            Assert.Equal(byDefault, options.ConfiguredMaxIterations);
+            if (copy is not null)
+            {
+                var set = Assert.IsAssignableFrom<OptimizationAlgorithmOptions<float, Tensor<float>, Tensor<float>>>(
+                    copy.Invoke(new object[] { options }));
+                Assert.Equal(byDefault, set.ConfiguredMaxIterations);
+                Assert.False(set.RestoreBestModel, type.Name);
+                copied++;
+            }
+        }
+
+        Assert.True(checkedTypes > 30 && copied > 10, $"{checkedTypes} option types checked, {copied} copied.");
+    }
+
+    [Fact]
     public void AnOptimizersOwnDefaultLength_IsNotTakenForOneTheUserSet()
     {
         var sgd = new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>();
