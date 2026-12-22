@@ -2494,61 +2494,63 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a GraphSAGE (Graph Sample and Aggregate) Network.
+    /// Creates the default layers of a GraphSAGE network: the aggregator layers and a dense class head.
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
-    /// <param name="aggregatorType">The type of aggregation function (default: Mean).</param>
+    /// <param name="aggregatorType">How a node's neighbours are combined (default: Mean).</param>
     /// <param name="numLayers">Number of GraphSAGE layers (default: 2).</param>
-    /// <param name="normalize">Whether to apply L2 normalization (default: true).</param>
-    /// <returns>A collection of layers configured for GraphSAGE processing.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> GraphSAGE learns to aggregate neighbor information for inductive learning.
-    /// It can generalize to new, unseen nodes by learning aggregation functions.
-    /// </para>
-    /// </remarks>
+    /// <param name="normalize">Whether the final node embedding is L2-normalised before the class head (default: true).</param>
+    /// <returns>The layers, with <see cref="AiDotNet.NeuralNetworks.Options.GraphSAGEOptions"/> defaults for everything else.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultGraphSAGELayers(
         NeuralNetworkArchitecture<T> architecture,
         SAGEAggregatorType aggregatorType = SAGEAggregatorType.Mean,
         int numLayers = 2,
         bool normalize = true)
+        => CreateDefaultGraphSAGELayers(architecture, new AiDotNet.NeuralNetworks.Options.GraphSAGEOptions
+        {
+            AggregatorType = aggregatorType,
+            NumLayers = numLayers,
+            Normalize = normalize,
+        });
+
+    /// <summary>
+    /// Creates the layers of the supervised GraphSAGE model (Hamilton et al. 2017): the aggregator layers, the last one
+    /// without an activation, and a dense class head that returns logits.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGraphSAGELayers(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.NeuralNetworks.Options.GraphSAGEOptions options)
     {
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
         {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
-        int inputSize = architecture.CalculatedInputSize;
-        int outputSize = architecture.OutputSize;
-        int hiddenSize = 64;
-
-        int currentInputDim = inputSize;
-
-        // Add GraphSAGE layers
-        for (int i = 0; i < numLayers; i++)
+        int width = options.ConcatenateNeighbors ? checked(2 * options.HiddenSize) : options.HiddenSize;
+        int inputWidth = architecture.CalculatedInputSize;
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            bool isLastLayer = (i == numLayers - 1);
-            int outputDim = isLastLayer ? outputSize : hiddenSize;
-
+            bool isLast = i == options.NumLayers - 1;
+            // aggregators.py drops the input of every aggregator, supervised_models.py that of the class head.
+            if (options.DropoutRate > 0.0)
+                yield return new DropoutLayer<T>(options.DropoutRate);
             yield return new GraphSAGELayer<T>(
-                inputFeatures: currentInputDim,
-                outputFeatures: outputDim,
-                aggregatorType: aggregatorType,
-                normalize: normalize && !isLastLayer,
-                activationFunction: isLastLayer ? null : new ReLUActivation<T>());
-
-            currentInputDim = outputDim;
+                inputWidth,
+                width,
+                options.AggregatorType,
+                normalize: isLast ? options.Normalize : options.NormalizeLayers,
+                concatenate: options.ConcatenateNeighbors && options.AggregatorType != SAGEAggregatorType.Gcn,
+                useBias: options.UseBias,
+                poolingHiddenSize: options.PoolingHiddenSize,
+                lstmHiddenSize: options.LstmHiddenSize,
+                activationFunction: isLast ? new IdentityActivation<T>() : new ReLUActivation<T>(),
+                initializationStrategy: null);
+            inputWidth = width;
         }
 
-        // Add final activation based on task type
-        if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
-        {
-            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
+        if (options.DropoutRate > 0.0)
+            yield return new DropoutLayer<T>(options.DropoutRate);
+        yield return new DenseLayer<T>(architecture.OutputSize, new IdentityActivation<T>() as IActivationFunction<T>);
     }
 
     /// <summary>

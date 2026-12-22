@@ -2,8 +2,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Engines.DirectGpu;
-using AiDotNet.Tensors.Engines.Gpu;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -51,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -83,6 +81,18 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     private readonly int _outputFeatures;
     private readonly SAGEAggregatorType _aggregatorType;
     private readonly bool _normalize;
+    private readonly bool _concatenate;
+    private readonly bool _useBias;
+    private readonly int _poolingHiddenSize;
+    private readonly int _lstmHiddenSize;
+
+    // The width of the node's part and of the neighbourhood's part.
+    private int BranchFeatures => _concatenate ? _outputFeatures / 2 : _outputFeatures;
+    private bool HasNeighborWeights => _aggregatorType != SAGEAggregatorType.Gcn;
+    private bool HasPooling => _poolingHiddenSize > 0
+        && (_aggregatorType == SAGEAggregatorType.MaxPool || _aggregatorType == SAGEAggregatorType.MeanPool);
+    private bool HasLstm => _aggregatorType == SAGEAggregatorType.Lstm;
+    private int AggregatedFeatures => HasPooling ? _poolingHiddenSize : HasLstm ? _lstmHiddenSize : _inputFeatures;
 
     /// <summary>
     /// Weight tensor for self features. Shape: [inputFeatures, outputFeatures].
@@ -91,16 +101,30 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
 
     private Tensor<T> _selfWeights;
 
-    /// <summary>
-    /// Weight tensor for neighbor features. Shape: [inputFeatures, outputFeatures].
-    /// </summary>
+    /// <summary>The weights of the aggregated neighbourhood. The Gcn aggregator shares <c>_selfWeights</c> instead.</summary>
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(HasNeighborWeights))]
     private Tensor<T> _neighborWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(HasPooling))]
+    private Tensor<T> _poolingWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(HasPooling))]
+    private Tensor<T> _poolingBias;
+
+    // LSTM gates in the order input, forget, candidate, output.
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(HasLstm))]
+    private Tensor<T> _lstmInputWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(HasLstm))]
+    private Tensor<T> _lstmRecurrentWeights;
+
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(HasLstm))]
+    private Tensor<T> _lstmBias;
 
     /// <summary>
     /// Bias tensor. Shape: [outputFeatures].
     /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Biases)]
-
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useBias))]
     private Tensor<T> _bias;
 
     /// <summary>
@@ -110,65 +134,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     private Tensor<T>? _adjacencyMatrix;
 
     /// <summary>
-    /// Cached input from forward pass.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastInput;
-
-    /// <summary>
     /// Stores the original input shape for any-rank tensor support.
     /// </summary>
     private int[]? _originalInputShape;
-
-    /// <summary>
-    /// Cached aggregated neighbor features.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastAggregated;
-
-    /// <summary>
-    /// Cached degrees for each node.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastDegrees;
-
-    /// <summary>
-    /// Gradients for self weights.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _selfWeightsGradient;
-
-    /// <summary>
-    /// Gradients for neighbor weights.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _neighborWeightsGradient;
-
-    /// <summary>
-    /// Gradients for bias.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _biasGradient;
-
-    /// <summary>
-    /// Cached max indices from MaxPool aggregation for proper backward pass.
-    /// </summary>
-    private int[]? _lastMaxIndices;
-
-    /// <summary>
-    /// Cached input shape before max pooling for backward computation.
-    /// </summary>
-    private int[]? _lastMaxInputShape;
-
-    /// <summary>[batch, nodes, 1] gate from the last MaxPool forward: 1 where a node has a neighbour, else 0.</summary>
-    [Scratch]
-    private Tensor<T>? _lastMaxRowGate;
-
-    /// <summary>
-    /// Cached reshaped adjacency matrix for backward pass.
-    /// </summary>
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>? _adjForBatch;
 
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
@@ -183,44 +151,105 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     /// Initializes a new instance of the <see cref="GraphSAGELayer{T}"/> class.
     /// </summary>
     public GraphSAGELayer(
-        [LayerState] int inputFeatures,
-        [LayerState] int outputFeatures,
+        int inputFeatures,
+        int outputFeatures,
         SAGEAggregatorType aggregatorType = SAGEAggregatorType.Mean,
-        [LayerState] bool normalize = true,
+        bool normalize = true,
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null)
+        : this(inputFeatures, outputFeatures, aggregatorType, normalize, concatenate: false, useBias: true,
+            poolingHiddenSize: 0, lstmHiddenSize: 128, activationFunction, initializationStrategy)
+    {
+    }
+
+    /// <summary>Initializes the layer with every setting of the authors' aggregators.</summary>
+    /// <param name="inputFeatures">The width of a node's features.</param>
+    /// <param name="outputFeatures">The width the layer returns; with <paramref name="concatenate"/>, half of it per part.</param>
+    /// <param name="aggregatorType">How the neighbours are combined.</param>
+    /// <param name="normalize">Whether the output is L2-normalised, before the activation.</param>
+    /// <param name="concatenate">Joins the node's part and the neighbourhood's part instead of adding them.</param>
+    /// <param name="useBias">Whether the layer adds a bias.</param>
+    /// <param name="poolingHiddenSize">The width of the pooling aggregators' dense layer; 0 pools the features as they are.</param>
+    /// <param name="lstmHiddenSize">The state width of the Lstm aggregator.</param>
+    /// <param name="activationFunction">The activation; null for none.</param>
+    /// <param name="initializationStrategy">The weight initialization; null for the default.</param>
+    internal GraphSAGELayer(
+        [LayerState] int inputFeatures,
+        [LayerState] int outputFeatures,
+        [LayerState] SAGEAggregatorType aggregatorType,
+        [LayerState] bool normalize,
+        [LayerState] bool concatenate,
+        [LayerState] bool useBias,
+        [LayerState] int poolingHiddenSize,
+        [LayerState] int lstmHiddenSize,
+        IActivationFunction<T>? activationFunction,
+        IInitializationStrategy<T>? initializationStrategy)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
     {
+        if (inputFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(inputFeatures));
+        if (outputFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(outputFeatures));
+        if (concatenate && (outputFeatures % 2 != 0 || aggregatorType == SAGEAggregatorType.Gcn))
+        {
+            throw new ArgumentException(
+                "Concatenation needs an even output width and an aggregator with separate node and neighbour weights.", nameof(concatenate));
+        }
+        if (poolingHiddenSize < 0) throw new ArgumentOutOfRangeException(nameof(poolingHiddenSize));
+        if (aggregatorType == SAGEAggregatorType.Lstm && lstmHiddenSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(lstmHiddenSize));
+
         InitializationStrategy = initializationStrategy ?? InitializationStrategies<T>.Eager;
 
         _inputFeatures = inputFeatures;
         _outputFeatures = outputFeatures;
         _aggregatorType = aggregatorType;
         _normalize = normalize;
+        _concatenate = concatenate;
+        _useBias = useBias;
+        _poolingHiddenSize = poolingHiddenSize;
+        _lstmHiddenSize = lstmHiddenSize;
 
-        // Initialize weights as Tensors for GPU acceleration
-        _selfWeights = new Tensor<T>([_inputFeatures, _outputFeatures]);
-        _neighborWeights = new Tensor<T>([_inputFeatures, _outputFeatures]);
-        _bias = new Tensor<T>([_outputFeatures]);
+        _selfWeights = new Tensor<T>([_inputFeatures, BranchFeatures]);
+        _neighborWeights = HasNeighborWeights ? new Tensor<T>([AggregatedFeatures, BranchFeatures]) : new Tensor<T>([0]);
+        _poolingWeights = HasPooling ? new Tensor<T>([_inputFeatures, _poolingHiddenSize]) : new Tensor<T>([0]);
+        _poolingBias = new Tensor<T>([HasPooling ? _poolingHiddenSize : 0]);
+        _lstmInputWeights = HasLstm ? new Tensor<T>([_inputFeatures, 4 * _lstmHiddenSize]) : new Tensor<T>([0]);
+        _lstmRecurrentWeights = HasLstm ? new Tensor<T>([_lstmHiddenSize, 4 * _lstmHiddenSize]) : new Tensor<T>([0]);
+        _lstmBias = new Tensor<T>([HasLstm ? 4 * _lstmHiddenSize : 0]);
+        _bias = new Tensor<T>([_useBias ? _outputFeatures : 0]);
 
         InitializeParameters();
     }
 
-    /// <summary>
-    /// Initializes layer parameters using Xavier initialization with Engine operations.
-    /// </summary>
+    /// <summary>Glorot-uniform weights and zero biases (graphsage/inits.py), with the LSTM's forget gate opened at 1.</summary>
     private void InitializeParameters()
     {
-        // Xavier/Glorot initialization using Engine operations
-        InitializeTensor(_selfWeights, _inputFeatures, _outputFeatures);
-        InitializeTensor(_neighborWeights, _inputFeatures, _outputFeatures);
-
-        // Initialize bias to zero
-        _bias.Fill(NumOps.Zero);
-
+        InitializeTensor(_selfWeights, _inputFeatures, BranchFeatures);
         RegisterTrainableParameter(_selfWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_neighborWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
+        if (HasNeighborWeights)
+        {
+            InitializeTensor(_neighborWeights, AggregatedFeatures, BranchFeatures);
+            RegisterTrainableParameter(_neighborWeights, PersistentTensorRole.Weights);
+        }
+
+        if (HasPooling)
+        {
+            InitializeTensor(_poolingWeights, _inputFeatures, _poolingHiddenSize);
+            RegisterTrainableParameter(_poolingWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_poolingBias, PersistentTensorRole.Biases);
+        }
+
+        if (HasLstm)
+        {
+            InitializeTensor(_lstmInputWeights, _inputFeatures, 4 * _lstmHiddenSize);
+            InitializeTensor(_lstmRecurrentWeights, _lstmHiddenSize, 4 * _lstmHiddenSize);
+            _lstmBias.AsWritableSpan().Slice(_lstmHiddenSize, _lstmHiddenSize).Fill(NumOps.One);
+            RegisterTrainableParameter(_lstmInputWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_lstmRecurrentWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_lstmBias, PersistentTensorRole.Biases);
+        }
+
+        if (_useBias)
+            RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
     }
 
     private void InitializeTensor(Tensor<T> tensor, int fanIn, int fanOut)
@@ -246,7 +275,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     private Tensor<T>? _primaryWeightDelta;
 
     /// <inheritdoc/>
-    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _outputFeatures);
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, BranchFeatures);
 
     /// <inheritdoc/>
     Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
@@ -311,7 +340,6 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             processInput = Engine.Reshape(input, [1, 1, input.Shape[0]]);
         }
 
-        SaveForBackward(ref _lastInput, processInput);
         int numNodes = processInput.Shape[1];
 
         // Ensure adjacency matrix has matching rank for batch operation
@@ -336,32 +364,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             adjForBatch = _adjacencyMatrix;
         }
 
-        SaveForBackward(ref _adjForBatch, adjForBatch);
 
-        // Step 1: Compute degrees for normalization
-        var degrees = Engine.ReduceSum(adjForBatch, [2], keepDims: false); // [batch, nodes]
-        SaveForBackward(ref _lastDegrees, degrees);
+        var preNorm = Combine(processInput, adjForBatch, batchSize, numNodes);
 
-        // Only an isolated node divides by 1. Clamping at 1 would also catch fractional edge weights that sum to less
-        // than 1, whose neighbourhood would then not be averaged.
-        var safeDegrees = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
-
-        // Step 2: Aggregate neighbor features using vectorized operations
-        var aggregated = ComputeVectorizedAggregation(processInput, safeDegrees, batchSize, numNodes, adjForBatch);
-        SaveForBackward(ref _lastAggregated, aggregated);
-
-        // Step 3: Transform self features (3D @ 2D requires reshape pattern)
-        var selfTransformed = BatchedMatMul3Dx2D(processInput, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
-
-        // Step 4: Transform neighbor features (3D @ 2D requires reshape pattern)
-        var neighborTransformed = BatchedMatMul3Dx2D(aggregated, _neighborWeights, batchSize, numNodes, _inputFeatures, _outputFeatures);
-
-        // Step 5: Combine: self + neighbor + bias
-        var combined = Engine.TensorAdd(selfTransformed, neighborTransformed);
-        var biasBroadcast = BroadcastBias(_bias, batchSize, numNodes);
-        var preNorm = Engine.TensorAdd(combined, biasBroadcast);
-
-        // Step 6: Apply L2 normalization if enabled
         Tensor<T> output;
         if (_normalize)
         {
@@ -401,33 +406,146 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         return result;
     }
 
-    /// <summary>
-    /// Computes vectorized aggregation using Engine operations.
-    /// </summary>
-    private Tensor<T> ComputeVectorizedAggregation(Tensor<T> input, Tensor<T> safeDegrees, int batchSize, int numNodes, Tensor<T> adjForBatch)
+    private Tensor<T> Combine(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
     {
+        Tensor<T> combined;
+        if (_aggregatorType == SAGEAggregatorType.Gcn)
+        {
+            // One mean over the node and its neighbours, one weight matrix.
+            var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
+            var count = Engine.TensorAddScalar(Engine.ReduceSum(adjacency, [2], keepDims: true), NumOps.One);
+            var mean = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
+            combined = BatchedMatMul3Dx2D(mean, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
+        }
+        else
+        {
+            var fromSelf = BatchedMatMul3Dx2D(input, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
+            var aggregated = Aggregate(input, adjacency, batchSize, numNodes);
+            var fromNeighbors = BatchedMatMul3Dx2D(aggregated, _neighborWeights, batchSize, numNodes, AggregatedFeatures, BranchFeatures);
+            combined = _concatenate
+                ? Engine.Concat(new[] { fromSelf, fromNeighbors }, 2)
+                : Engine.TensorAdd(fromSelf, fromNeighbors);
+        }
+
+        return _useBias ? Engine.TensorAdd(combined, BroadcastBias(_bias, batchSize, numNodes)) : combined;
+    }
+
+    private Tensor<T> Aggregate(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
+    {
+        if (HasLstm) return AggregateWithLstm(input, adjacency, batchSize, numNodes);
+
+        var messages = input;
+        if (HasPooling)
+        {
+            var projected = BatchedMatMul3Dx2D(input, _poolingWeights, batchSize, numNodes, _inputFeatures, _poolingHiddenSize);
+            messages = Engine.ReLU(Engine.TensorAdd(projected, BroadcastBias(_poolingBias, batchSize, numNodes)));
+        }
+
         switch (_aggregatorType)
         {
-            case SAGEAggregatorType.Sum:
-                // Sum aggregation: A @ X (batched matmul: [batch, nodes, nodes] @ [batch, nodes, features])
-                return Engine.BatchMatMul(adjForBatch, input);
-
-            case SAGEAggregatorType.Mean:
-                // Mean aggregation: (A @ X) / degree (batched matmul then divide)
-                var sumAgg = Engine.BatchMatMul(adjForBatch, input);
-                int features = input.Shape[2];
-                var degreesExpanded = Engine.Reshape(safeDegrees, new[] { batchSize, numNodes, 1 });
-                // Broadcast degrees to match feature dimension: [batch, nodes, 1] -> [batch, nodes, features]
-                var degreesBroadcast = Engine.TensorTile(degreesExpanded, [1, 1, features]);
-                return Engine.TensorDivide(sumAgg, degreesBroadcast);
-
             case SAGEAggregatorType.MaxPool:
-                // Max aggregation requires masking non-neighbors with -inf then taking max
-                return ComputeMaxAggregation(input, batchSize, numNodes, adjForBatch);
-
+                return ComputeMaxAggregation(messages, batchSize, numNodes, adjacency);
+            case SAGEAggregatorType.Mean:
+            case SAGEAggregatorType.MeanPool:
+                // Only an isolated node divides by 1. Clamping the sum at 1 would also catch fractional edge weights
+                // that sum to less than 1, whose neighbourhood would then not be averaged.
+                var degrees = Engine.ReduceSum(adjacency, [2], keepDims: true);
+                var divisor = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
+                return Engine.TensorDivide(
+                    Engine.BatchMatMul(adjacency, messages), Engine.TensorTile(divisor, [1, 1, AggregatedFeatures]));
             default:
-                return Engine.BatchMatMul(adjForBatch, input);
+                return Engine.BatchMatMul(adjacency, messages);
         }
+    }
+
+    /// <summary>
+    /// Reads each node's neighbours, in node order, with one shared LSTM and returns its last state: zero for a node
+    /// without neighbours. Edge weights only say whether an edge exists.
+    /// </summary>
+    private Tensor<T> AggregateWithLstm(Tensor<T> input, Tensor<T> adjacency, int batchSize, int numNodes)
+    {
+        int rows = checked(batchSize * numNodes);
+        var flatInput = Engine.Reshape(input, [rows, _inputFeatures]);
+        var hidden = new Tensor<T>([rows, _lstmHiddenSize]);
+        var cell = new Tensor<T>([rows, _lstmHiddenSize]);
+
+        // While a training plan is traced the adjacency is the step's data, so the neighbour lists cannot be read on the
+        // host: every node is then offered to every row, and the recorded adjacency column decides who takes it.
+        bool graphIsReplayedData = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
+            && GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix);
+        if (graphIsReplayedData)
+        {
+            var isEdge = Engine.TensorSubtract(Tensor<T>.CreateDefault(adjacency._shape, NumOps.One), Engine.TensorEquals(adjacency, NumOps.Zero));
+            for (int neighbor = 0; neighbor < numNodes; neighbor++)
+            {
+                var step = Engine.Reshape(
+                    Engine.TensorTile(Engine.TensorSlice(input, [0, neighbor, 0], [batchSize, 1, _inputFeatures]), [1, numNodes, 1]),
+                    [rows, _inputFeatures]);
+                var active = Engine.Reshape(Engine.TensorSlice(isEdge, [0, 0, neighbor], [batchSize, numNodes, 1]), [rows, 1]);
+                (hidden, cell) = LstmStep(step, active, hidden, cell);
+            }
+
+            return Engine.Reshape(hidden, [batchSize, numNodes, _lstmHiddenSize]);
+        }
+
+        var (sources, activeRows, steps) = NeighborSequences(adjacency, numNodes);
+        for (int t = 0; t < steps; t++)
+        {
+            var step = Engine.TensorIndexSelect(flatInput, new Tensor<int>(sources[t], [rows]), 0);
+            (hidden, cell) = LstmStep(step, new Tensor<T>([rows, 1], new Vector<T>(activeRows[t])), hidden, cell);
+        }
+
+        return Engine.Reshape(hidden, [batchSize, numNodes, _lstmHiddenSize]);
+    }
+
+    // Per step t, the t-th neighbour of every row (row 0 where there is none) and 1 where there is one.
+    private (int[][] Sources, T[][] Active, int Steps) NeighborSequences(Tensor<T> adjacency, int numNodes)
+    {
+        var values = adjacency.ToVector().ToArray();
+        int rows = values.Length / numNodes;
+        var neighbors = new List<int>[rows];
+        for (int row = 0; row < rows; row++)
+        {
+            int graphStart = row / numNodes * numNodes;
+            var held = new List<int>();
+            for (int column = 0; column < numNodes; column++)
+            {
+                if (!EqualityComparer<T>.Default.Equals(values[(row * numNodes) + column], NumOps.Zero))
+                    held.Add(graphStart + column);
+            }
+            neighbors[row] = held;
+        }
+
+        int steps = neighbors.Max(held => held.Count);
+        var sources = new int[steps][];
+        var active = new T[steps][];
+        for (int t = 0; t < steps; t++)
+        {
+            sources[t] = Array.ConvertAll(neighbors, held => t < held.Count ? held[t] : 0);
+            active[t] = Array.ConvertAll(neighbors, held => t < held.Count ? NumOps.One : NumOps.Zero);
+        }
+        return (sources, active, steps);
+    }
+
+    private (Tensor<T> Hidden, Tensor<T> Cell) LstmStep(Tensor<T> input, Tensor<T> active, Tensor<T> hidden, Tensor<T> cell)
+    {
+        int rows = input.Shape[0];
+        var gates = Engine.TensorAdd(
+            Engine.TensorAdd(Engine.TensorMatMul(input, _lstmInputWeights), Engine.TensorMatMul(hidden, _lstmRecurrentWeights)),
+            Engine.TensorTile(Engine.Reshape(_lstmBias, [1, 4 * _lstmHiddenSize]), [rows, 1]));
+        Tensor<T> Gate(int index) => Engine.TensorSlice(gates, [0, index * _lstmHiddenSize], [rows, _lstmHiddenSize]);
+
+        var nextCell = Engine.TensorAdd(
+            Engine.TensorMultiply(Engine.Sigmoid(Gate(1)), cell),
+            Engine.TensorMultiply(Engine.Sigmoid(Gate(0)), Engine.Tanh(Gate(2))));
+        var nextHidden = Engine.TensorMultiply(Engine.Sigmoid(Gate(3)), Engine.Tanh(nextCell));
+
+        // A row whose neighbours are used up keeps its state.
+        var mask = Engine.TensorTile(active, [1, _lstmHiddenSize]);
+        return (
+            Engine.TensorAdd(hidden, Engine.TensorMultiply(mask, Engine.TensorSubtract(nextHidden, hidden))),
+            Engine.TensorAdd(cell, Engine.TensorMultiply(mask, Engine.TensorSubtract(nextCell, cell))));
     }
 
     /// <summary>
@@ -473,18 +591,13 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         var maskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
         var masked = Engine.TensorWhere(maskBroadcast, tiled, negInf);
 
-        // Store input shape for backward pass
-        _lastMaxInputShape = masked._shape;
-
-        // Reduce max over neighbors axis (axis 2) and store indices for backward
-        var result = Engine.ReduceMax(masked, [2], keepDims: false, out int[] maxIndices);
-        _lastMaxIndices = maxIndices;
+        var result = Engine.ReduceMax(masked, [2], keepDims: false, out _);
 
         // A node with no neighbour has every candidate masked, so its max is the MinValue fill (~-1.8e308 for
         // double), which the neighbour weights would then scale to ~1e308. An empty neighbourhood aggregates to
         // zero (PyG / DGL), so gate each row by whether it has any edge: [batch, nodes, 1], 1 or 0.
-        var rowHasNeighbor = Engine.TensorGreaterThan(Engine.ReduceMax(adjForBatch, [2], keepDims: true), NumOps.Zero);
-        SaveForBackward(ref _lastMaxRowGate, rowHasNeighbor);
+        var rowHasNeighbor = Engine.TensorTile(
+            Engine.TensorGreaterThan(Engine.ReduceMax(adjForBatch, [2], keepDims: true), NumOps.Zero), [1, 1, features]);
         // MinValue is finite, so MinValue * 0 is 0 (no inf * 0 NaN).
         return Engine.TensorMultiply(result, rowHasNeighbor);
     }
@@ -526,134 +639,16 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         return Engine.TensorDivide(features, normBroadcast);
     }
 
-    /// <summary>
-    /// Backpropagates through L2 normalization.
-    /// </summary>
-    private Tensor<T> BackpropThroughL2Norm(Tensor<T> gradient, Tensor<T> preNorm, int batchSize, int numNodes)
-    {
-        // For L2 norm: y = x / ||x||
-        // Gradient: dy/dx = (I - y * y^T) / ||x||
-
-        int featureDim = preNorm.Shape[2];
-
-        // Compute squared values and norms
-        var squared = Engine.TensorMultiply(preNorm, preNorm);
-        var normSquared = Engine.ReduceSum(squared, [2], keepDims: true);
-        var epsilon = new Tensor<T>(normSquared._shape);
-        epsilon.Fill(NumOps.FromDouble(1e-12));
-        normSquared = Engine.TensorAdd(normSquared, epsilon);
-        var norm = Engine.TensorSqrt(normSquared);
-
-        // Broadcast norm to match feature dimension: [batch, nodes, 1] -> [batch, nodes, features]
-        var normBroadcast = Engine.TensorTile(norm, [1, 1, featureDim]);
-
-        // Normalized output
-        var normalized = Engine.TensorDivide(preNorm, normBroadcast);
-
-        // Compute dot product of gradient and normalized output
-        var dotProduct = Engine.TensorMultiply(gradient, normalized);
-        var dotSum = Engine.ReduceSum(dotProduct, [2], keepDims: true);
-
-        // Broadcast dotSum to match feature dimension
-        var dotSumBroadcast = Engine.TensorTile(dotSum, [1, 1, featureDim]);
-
-        // Gradient: (gradient - normalized * dot_sum) / norm
-        var scaled = Engine.TensorMultiply(normalized, dotSumBroadcast);
-        var diff = Engine.TensorSubtract(gradient, scaled);
-        return Engine.TensorDivide(diff, normBroadcast);
-    }
-
-    /// <summary>
-    /// Backpropagates through aggregation operation.
-    /// </summary>
-    private Tensor<T> BackpropThroughAggregation(Tensor<T> aggGradient, int batchSize, int numNodes)
-    {
-        // Use the stored batched adjacency matrix for backward pass
-        var adjBatched = _adjForBatch ?? _adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix has not been initialized.");
-
-        switch (_aggregatorType)
-        {
-            case SAGEAggregatorType.Sum:
-                // For sum: gradient flows back through A^T (batched transpose)
-                var adjT = Engine.TensorPermute(adjBatched, [0, 2, 1]); // [batch, nodes, nodes] -> transpose last 2 dims
-                return Engine.BatchMatMul(adjT, aggGradient);
-
-            case SAGEAggregatorType.Mean:
-                // For mean: gradient flows back through A^T and is divided by degree
-                var adjTMean = Engine.TensorPermute(adjBatched, [0, 2, 1]);
-                var gradThroughAdj = Engine.BatchMatMul(adjTMean, aggGradient);
-                var safeDegrees = Engine.TensorMax((_lastDegrees ?? throw new InvalidOperationException("_lastDegrees is null where it is required.")), NumOps.One);
-                var degExpanded = safeDegrees.Reshape([batchSize, numNodes, 1]);
-                // Broadcast degree to match feature dimension
-                int featureDim = aggGradient.Shape[2];
-                var degBroadcast = Engine.TensorTile(degExpanded, [1, 1, featureDim]);
-                return Engine.TensorDivide(gradThroughAdj, degBroadcast);
-
-            case SAGEAggregatorType.MaxPool:
-                // For max pooling: gradient only flows to the max elements
-                // Use stored indices from forward pass for proper gradient routing
-                if (_lastMaxIndices != null && _lastMaxInputShape != null)
-                {
-                    // Use ReduceMaxBackward to route gradients to correct positions
-                    // An isolated node's aggregation is the constant 0, so none of its gradient reaches the inputs.
-                    var gatedAggGradient = _lastMaxRowGate is null ? aggGradient : Engine.TensorMultiply(aggGradient, _lastMaxRowGate);
-                    var maxGradExpanded = Engine.ReduceMaxBackward(gatedAggGradient, _lastMaxIndices, _lastMaxInputShape);
-
-                    // The expanded gradient has shape [batch, nodes, nodes, features]
-                    // We need to sum over the target node dimension to get [batch, nodes, features]
-                    return Engine.ReduceSum(maxGradExpanded, [2], keepDims: false);
-                }
-                else
-                {
-                    // Fallback if indices not available (shouldn't happen in normal flow)
-                    var adjTMax = Engine.TensorPermute(adjBatched, [0, 2, 1]);
-                    return Engine.BatchMatMul(adjTMax, aggGradient);
-                }
-
-            default:
-                var adjTDefault = Engine.TensorPermute(adjBatched, [0, 2, 1]);
-                return Engine.BatchMatMul(adjTDefault, aggGradient);
-        }
-    }
-
-    /// <summary>
-    /// Computes gradients using fully vectorized Engine operations as fallback.
-    /// </summary>
-    private void ComputeGradientsViaEngine(Tensor<T> gradient, int batchSize, int numNodes)
-    {
-        // Self weights gradient: input^T @ gradient (batched matmul then sum)
-        // Use permute for batched transpose: [batch, nodes, features] -> [batch, features, nodes]
-        var inputBatchedT = Engine.TensorPermute((_lastInput ?? throw new InvalidOperationException("_lastInput is null where it is required.")), [0, 2, 1]);
-        // Batched matmul: [batch, features, nodes] @ [batch, nodes, output] -> [batch, features, output]
-        var selfWeightsGradBatched = Engine.BatchMatMul(inputBatchedT, gradient);
-        // Sum over batch dimension
-        _selfWeightsGradient = Engine.ReduceSum(selfWeightsGradBatched, [0], keepDims: false);
-
-        // Neighbor weights gradient: aggregated^T @ gradient (batched matmul then sum)
-        // Use permute for batched transpose: [batch, nodes, features] -> [batch, features, nodes]
-        var aggBatchedT = Engine.TensorPermute((_lastAggregated ?? throw new InvalidOperationException("_lastAggregated is null where it is required.")), [0, 2, 1]);
-        // Batched matmul: [batch, features, nodes] @ [batch, nodes, output] -> [batch, features, output]
-        var neighborWeightsGradBatched = Engine.BatchMatMul(aggBatchedT, gradient);
-        // Sum over batch dimension
-        _neighborWeightsGradient = Engine.ReduceSum(neighborWeightsGradBatched, [0], keepDims: false);
-    }
-
     /// <inheritdoc/>
-    public override void UpdateParameters(T learningRate)
-    {
-        if (_selfWeightsGradient == null || _neighborWeightsGradient == null || _biasGradient == null)
-        {
-            throw new InvalidOperationException("Backward must be called before UpdateParameters.");
-        }
+    int ICompiledBindingSource.CompiledBindingVersion
+        => _bindingTracker.Observe<T, int>(_adjacencyMatrix, null, null, false);
 
-        // Update using vectorized Engine operations
-        Engine.TensorSubtractInPlace(_selfWeights,
-            Engine.TensorMultiplyScalar(_selfWeightsGradient, learningRate));
-        Engine.TensorSubtractInPlace(_neighborWeights,
-            Engine.TensorMultiplyScalar(_neighborWeightsGradient, learningRate));
-        Engine.TensorSubtractInPlace(_bias,
-            Engine.TensorMultiplyScalar(_biasGradient, learningRate));
-    }
+    [Scratch]
+    private CompiledBindingTracker _bindingTracker;
+
+    /// <summary>Not supported: the weights are stepped by an optimizer from the recorded gradients.</summary>
+    public override void UpdateParameters(T learningRate)
+        => throw new NotSupportedException("GraphSAGELayer is trained by an optimizer through its network's Train method.");
 
     /// <summary>
     /// Returns layer-specific metadata for serialization (aggregatorType, normalize).
@@ -666,64 +661,12 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         return metadata;
     }
 
-    /// <inheritdoc />
-    public override void ClearGradients()
-    {
-        base.ClearGradients();
-        _selfWeightsGradient = null; _neighborWeightsGradient = null; _biasGradient = null;
-    }
-
     /// <inheritdoc/>
+    public override void ClearGradients() => base.ClearGradients();
+
+    /// <summary>The layer keeps nothing between forward passes; its graph is configuration and stays.</summary>
     public override void ResetState()
     {
-        _lastInput = null;
-        _lastAggregated = null;
-        _lastDegrees = null;
-        _lastMaxIndices = null;
-        _lastMaxInputShape = null;
-        _lastMaxRowGate = null;
-        _adjForBatch = null;
-        _selfWeightsGradient = null;
-        _neighborWeightsGradient = null;
-        _biasGradient = null;
+        _originalInputShape = null;
     }
-
-#region GPU Helper Methods
-
-    /// <summary>
-    /// CPU fallback for copying data to an offset in a destination buffer.
-    /// </summary>
-    private static void CopyToOffsetCpu(IDirectGpuBackend backend, IGpuBuffer sourceBuffer, IGpuBuffer destBuffer, int destOffset, int size)
-    {
-        float[] source = backend.DownloadBuffer(sourceBuffer);
-        float[] dest = backend.DownloadBuffer(destBuffer);
-        Array.Copy(source, 0, dest, destOffset, size);
-        using var tempBuffer = backend.AllocateBuffer(dest);
-        backend.Copy(tempBuffer, destBuffer, dest.Length);
-    }
-
-    /// <summary>
-    /// CPU fallback for applying activation function.
-    /// </summary>
-    private static void ApplyActivationCpu(IDirectGpuBackend backend, IGpuBuffer buffer, int size, FusedActivationType activationType)
-    {
-        switch (activationType)
-        {
-            case FusedActivationType.ReLU:
-                backend.Relu(buffer, buffer, size);
-                break;
-            case FusedActivationType.Sigmoid:
-                backend.Sigmoid(buffer, buffer, size);
-                break;
-            case FusedActivationType.Tanh:
-                backend.Tanh(buffer, buffer, size);
-                break;
-            case FusedActivationType.GELU:
-                backend.Gelu(buffer, buffer, size);
-                break;
-                // None/Identity does nothing
-        }
-    }
-
-    #endregion
 }
