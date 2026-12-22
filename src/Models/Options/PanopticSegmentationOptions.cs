@@ -103,5 +103,5 @@ public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions, 
     /// weights), which the generated property-based options copy does not see.
     /// </summary>
     void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-        => AiDotNet.Models.NonPublicConfigurationCopy.Copy(source, this);
+        => SegmentationModelOptions.CopyNonPublicConfiguration(source, this);
 }
