@@ -480,6 +480,10 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
         bool isLoraWrappedNeuralNetwork =
             _loraConfiguration is not null && _model is NeuralNetworks.NeuralNetworkBase<T>;
 
+        // One Train call is one step for a network that trains with its own optimizer: it needs the epoch loop, whose
+        // batches go through the same Train and so handle LoRA adapters and lazily sized layers alike.
+        if (_trainsWithModelOptimizer && ShouldUseDirectSupervisedNeuralTraining(model)) return false;
+
         // A model handed its third input by Build(covariates, treatment, outcome) or
         // Build(features, times, events) has to be trained once, on the caller's rows, in the caller's
         // order: the indicator is one value per row, so the optimizer's repeated fits over candidate

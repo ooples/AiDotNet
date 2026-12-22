@@ -189,9 +189,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Gives a neural network with no builder optimizer an <see cref="Optimizers.AdamOptimizer{T, TInput, TOutput}"/>
-    /// when regularization is configured, as the in-memory path does, so there is an optimizer to carry the
-    /// penalty.
+    /// Gives a neural network that trains neither with a configured optimizer nor with its own
+    /// (<see cref="AdoptModelOptimizer"/>) an <see cref="Optimizers.AdamOptimizer{T, TInput, TOutput}"/>
+    /// when regularization is configured, so there is an optimizer to carry the penalty.
     /// </summary>
     private void PromoteStreamingOptimizerForRegularization()
     {
@@ -221,8 +221,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     /// <summary>
     /// Refuses a checkpoint manager the streaming loop could not write through: a checkpoint stores the optimizer
-    /// next to the model, so without <see cref="ConfigureOptimizer"/> nothing would be saved and a later resume
-    /// would find no checkpoint, with no sign of either during the run.
+    /// next to the model, so without one nothing would be saved and a later resume would find no checkpoint, with no
+    /// sign of either during the run. A neural network without <see cref="ConfigureOptimizer"/> has its own.
     /// </summary>
     private void EnsureStreamingCheckpointsCanBeWritten()
     {

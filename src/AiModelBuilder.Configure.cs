@@ -1583,7 +1583,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var labels = inputOutputLoader.Labels;
 
             // Delegate to the internal supervised training method
-            result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseModelOptimizer();
+            }
+
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1600,7 +1608,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             cancellationToken.ThrowIfCancellationRequested();
 
             // True streaming training - train on batches without materializing all data
-            result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                result = await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseModelOptimizer();
+            }
+
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
