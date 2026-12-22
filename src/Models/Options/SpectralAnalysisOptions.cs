@@ -1,4 +1,5 @@
 global using AiDotNet.WindowFunctions;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Models.Options;
 
@@ -42,45 +43,20 @@ namespace AiDotNet.Models.Options;
 public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
-    /// Gets or sets the number of points used in the Fast Fourier Transform (FFT).
+    /// Gets or sets the number of points of each Fourier transform.
     /// </summary>
-    /// <value>A positive integer, typically a power of 2, defaulting to 512.</value>
+    /// <value>0 for the length of the series (the default), or at least 2.</value>
     /// <remarks>
     /// <para>
-    /// This property specifies the number of points used in the Fast Fourier Transform (FFT) computation. The FFT 
-    /// is most efficient when the number of points is a power of 2, which is why the default value is 512 (2^9). 
-    /// If the input signal has fewer points than this value, it is typically zero-padded to reach this length. 
-    /// If it has more points, it may be segmented or truncated. A larger FFT size provides better frequency 
-    /// resolution (the ability to distinguish between closely spaced frequency components) but requires more 
-    /// computational resources. A smaller FFT size reduces computational requirements but provides coarser 
-    /// frequency resolution. The appropriate value depends on the specific application requirements, the length 
-    /// of the input signal, and the desired balance between frequency resolution and computational efficiency.
+    /// A series longer than this is cut into overlapping segments of this length whose spectra are averaged (Welch's method,
+    /// see <see cref="OverlapPercentage"/>). A shorter series is padded with zeros. The predictions follow the strongest
+    /// frequency of the whole series and do not depend on this setting.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls the precision of frequency detection and computational efficiency.
-    /// 
-    /// The NFFT value determines:
-    /// - How many frequency bins the analysis will produce
-    /// - The resolution or precision of frequency detection
-    /// - How computationally intensive the calculation will be
-    /// 
-    /// The default value of 512 means:
-    /// - The FFT will use 512 points (ideally a power of 2 for efficiency)
-    /// - This provides a good balance between precision and computational cost
-    /// 
-    /// Think of it like this:
-    /// - Higher values (e.g., 1024, 2048): More precise frequency detection, but more computation
-    /// - Lower values (e.g., 256, 128): Faster computation, but less precise frequency detection
-    /// 
-    /// When to adjust this value:
-    /// - Increase it when you need to distinguish between very similar frequencies
-    /// - Decrease it when processing speed is more important than frequency precision
-    /// 
-    /// For example, in audio processing, higher NFFT values help distinguish between notes that
-    /// are very close in pitch, while lower values might be sufficient for detecting broader
-    /// frequency bands like bass vs. treble.
-    /// </para>
+    /// <para><b>For Beginners:</b> Leave this at 0 to use all your data at the finest detail. A smaller number gives a
+    /// smoother, less noisy spectrum with fewer frequencies.</para>
     /// </remarks>
-    public int NFFT { get; set; } = 512;
+    [PaperDefault(0, Source = "scipy, signal.periodogram: nfft=None, the length of the series")]
+    public int NFFT { get; set; }
 
     /// <summary>
     /// Gets or sets whether to apply a window function to the signal before spectral analysis.
@@ -123,6 +99,7 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// provide cleaner, more accurate frequency displays.
     /// </para>
     /// </remarks>
+    [PaperDefault(true, Source = "scipy, signal.welch: window='hann'")]
     public bool UseWindowFunction { get; set; } = true;
 
     /// <summary>
@@ -172,46 +149,14 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     public IWindowFunction<T> WindowFunction { get; set; } = new HanningWindow<T>();
 
     /// <summary>
-    /// Gets or sets the percentage of overlap between adjacent segments in spectrograms or short-time Fourier transforms.
+    /// Gets or sets how much neighbouring segments overlap, in percent of <see cref="NFFT"/>.
     /// </summary>
-    /// <value>An integer between 0 and 99, defaulting to 50 (50% overlap).</value>
+    /// <value>A whole number from 0 to 99, 50 by default.</value>
     /// <remarks>
-    /// <para>
-    /// This property specifies the percentage of overlap between adjacent segments when performing spectral analysis 
-    /// on consecutive portions of a signal, as in spectrograms or short-time Fourier transforms. Overlapping segments 
-    /// helps mitigate the effects of windowing, which reduces the amplitude of the signal at the edges of each segment. 
-    /// The default value of 50 (representing 50% overlap) is a common choice that provides a good balance between 
-    /// computational efficiency and accurate representation of the signal. Higher overlap percentages provide smoother 
-    /// time-frequency representations and better capture transient events but require more computational resources. 
-    /// Lower overlap percentages reduce computational requirements but may miss short-duration events and produce 
-    /// less smooth spectrograms. The appropriate value depends on the specific application requirements and the 
-    /// characteristics of the signal being analyzed.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how much consecutive analysis windows overlap when analyzing how a signal changes over time.
-    /// 
-    /// When analyzing how frequencies change over time (like in a spectrogram):
-    /// - The signal is divided into multiple segments
-    /// - Each segment is analyzed separately
-    /// - Overlapping these segments improves accuracy and smoothness
-    /// 
-    /// The default value of 50 means:
-    /// - Each segment shares 50% of its data with the next segment
-    /// - This provides a good balance between time resolution and computational efficiency
-    /// 
-    /// Think of it like this:
-    /// - Higher values (e.g., 75%): Smoother results, better detection of short events, more computation
-    /// - Lower values (e.g., 25%): Less computation, but potentially missing short events
-    /// - 0%: No overlap, most efficient but lowest quality
-    /// 
-    /// When to adjust this value:
-    /// - Increase it when analyzing signals with rapid changes or short events
-    /// - Decrease it when computational efficiency is more important than capturing every detail
-    /// 
-    /// For example, in speech analysis, higher overlap percentages help capture the rapid
-    /// transitions between phonemes, while in long-term climate data analysis, lower
-    /// overlap might be sufficient.
-    /// </para>
+    /// <para><b>For Beginners:</b> This matters only when the series is longer than <see cref="NFFT"/> and is therefore cut
+    /// into segments. More overlap uses the data at the edges of the segments better and takes longer.</para>
     /// </remarks>
+    [PaperDefault(50, Source = "scipy, signal.welch: noverlap=None, half of each segment")]
     public int OverlapPercentage { get; set; } = 50;
 
     /// <summary>
@@ -238,5 +183,6 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// sampling rate in Hz.
     /// </para>
     /// </remarks>
+    [PaperDefault(1.0, Source = "scipy, signal.welch: fs=1.0")]
     public double SamplingRate { get; set; } = 1.0; // Default to 1.0 (cycles per sample)
 }

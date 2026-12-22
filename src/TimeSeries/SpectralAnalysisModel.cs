@@ -245,48 +245,22 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Evaluates the performance of the trained model on test data.
     /// </summary>
-    /// <param name="xTest">The input features matrix for testing (not used directly).</param>
+    /// <param name="xTest">The input features matrix for testing.</param>
     /// <param name="yTest">The actual time series data for testing.</param>
     /// <returns>A dictionary containing evaluation metrics.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b>
-    /// This method compares the spectral analysis of your training data with the spectral analysis
-    /// of your test data to see how similar they are. It calculates several metrics:
-    /// 
-    /// - MSE (Mean Squared Error): The average squared difference between the training and test periodograms
-    /// - RMSE (Root Mean Squared Error): The square root of MSE, giving an error in the same units
-    /// - MAE (Mean Absolute Error): The average absolute difference between the periodograms
-    /// - R2 (R-squared): How well the training periodogram explains the variation in the test periodogram
-    /// - Peak Frequency Difference: The difference between the dominant frequencies in both datasets
-    /// 
-    /// Lower values for MSE, RMSE, MAE, and Peak Frequency Difference indicate better model performance.
-    /// Higher values for R2 (closer to 1) indicate better model performance.
+    /// This method tells you how close the model's predictions are to the actual values (MAE, MSE, RMSE and the other measures
+    /// every time series model reports). PeakFrequencyDifference is the distance between the strongest frequency of the
+    /// training series and that of the test series.
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> EvaluateModel(Matrix<T> xTest, Vector<T> yTest)
     {
-        var results = new Dictionary<string, T>();
-
-        // Compute spectral analysis for the test data
+        Dictionary<string, T> results = base.EvaluateModel(xTest, yTest);
         var testSpectralAnalysis = new SpectralAnalysisModel<T>(_spectralOptions);
         testSpectralAnalysis.Train(xTest, yTest);
-
-        // Calculate Mean Squared Error (MSE) between training and test periodograms
-        T mse = StatisticsHelper<T>.CalculateMeanSquaredError(_periodogram, testSpectralAnalysis._periodogram);
-        results["MSE"] = mse;
-
-        // Calculate Root Mean Squared Error (RMSE)
-        T rmse = StatisticsHelper<T>.CalculateRootMeanSquaredError(_periodogram, testSpectralAnalysis._periodogram);
-        results["RMSE"] = rmse;
-
-        // Calculate Mean Absolute Error (MAE)
-        T mae = StatisticsHelper<T>.CalculateMeanAbsoluteError(_periodogram, testSpectralAnalysis._periodogram);
-        results["MAE"] = mae;
-
-        // Calculate R-squared
-        T r2 = StatisticsHelper<T>.CalculateR2(_periodogram, testSpectralAnalysis._periodogram);
-        results["R2"] = r2;
 
         // Calculate peak frequency difference
         T peakFreqDiff = StatisticsHelper<T>.CalculatePeakDifference(_frequencies, _periodogram,
@@ -320,60 +294,49 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         }
 
         int n = y.Length;
-        int nfft = _spectralOptions.NFFT;
-
-        // If NFFT wasn't specified or is invalid, use the next power of 2 >= n
-        if (nfft <= 0)
-        {
-            nfft = 1;
-            while (nfft < n)
-            {
-                nfft *= 2;
-            }
-            _spectralOptions.NFFT = nfft;
-        }
-
-        // The analysed samples: the first nfft when the series is longer (scipy.signal.periodogram truncates it),
-        // all of them otherwise (zero-padded to nfft). The mean, the window and its energy are those of the
-        // analysed samples; the harmonic below is still fitted to the whole series.
         double[] values = ArimaEstimation.ToDoubles(y);
-        int m = Math.Min(n, nfft);
-
-        // The periodogram of a series is the spectrum of its fluctuations: the mean is removed first (scipy's and
-        // statsmodels' detrend='constant'), or its power swamps the zero-frequency bin and leaks into its neighbours.
-        double mean = 0.0;
-        for (int i = 0; i < m; i++) mean += values[i];
-        mean /= m;
-
-        double[] window = AnalysisWindow(m);
-        double windowEnergy = window.Sum(w => w * w);
-
-        // nfft points: zero-padded when longer than the analysed samples.
-        var segment = new double[nfft];
-        for (int i = 0; i < m; i++)
+        if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
         {
-            segment[i] = (values[i] - mean) * window[i];
+            throw new ArgumentException("A spectrum needs every value of the series; fill the missing or infinite values first.", nameof(y));
         }
 
-        Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
+        // scipy.signal.welch: segments of nfft samples, each with its own mean removed; their densities are averaged. A
+        // series no longer than nfft is one segment, zero-padded: scipy.signal.periodogram.
+        int nfft = _spectralOptions.NFFT == 0 ? n : _spectralOptions.NFFT;
+        if (nfft < 1 || _spectralOptions.NFFT == 1)
+        {
+            throw new ArgumentException($"NFFT must be 0 (the whole series) or at least 2, but is {_spectralOptions.NFFT}.");
+        }
 
-        // One-sided power spectral density (scipy.signal.periodogram, scaling='density'):
-        // P_k = c_k |X_k|^2 / (fs * sum w^2), with c_k = 2 for the bins whose negative-frequency twin is folded in
-        // (all but zero frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise.
-        double fs = _spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0;
+        if (_spectralOptions.OverlapPercentage < 0 || _spectralOptions.OverlapPercentage > 99)
+        {
+            throw new ArgumentException($"OverlapPercentage must lie between 0 and 99, but is {_spectralOptions.OverlapPercentage}.");
+        }
+
+        double fs = _spectralOptions.SamplingRate;
+        if (!(fs > 0.0) || double.IsInfinity(fs))
+        {
+            throw new ArgumentException($"SamplingRate must be positive and finite, but is {fs}.");
+        }
+
+        int m = Math.Min(n, nfft);
+        int hop = Math.Max(1, m - (int)((long)m * _spectralOptions.OverlapPercentage / 100));
+        double[] window = AnalysisWindow(m);
         int bins = nfft / 2 + 1;
         var power = new double[bins];
-        for (int k = 0; k < bins; k++)
+        int segments = 0;
+        for (int from = 0; from + m <= n; from += hop, segments++)
         {
-            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
-            bool folded = k > 0 && !(nfft % 2 == 0 && k == nfft / 2);
-            power[k] = (folded ? 2.0 : 1.0) * (re * re + im * im) / (fs * windowEnergy);
+            double[] density = Density(values, from, window, nfft, fs);
+            for (int k = 0; k < bins; k++) power[k] += density[k];
         }
+
+        for (int k = 0; k < bins; k++) power[k] /= segments;
 
         _periodogram = ArimaEstimation.ToVector<T>(power);
         _frequencies = ArimaEstimation.ToVector<T>(Enumerable.Range(0, bins).Select(k => k * fs / nfft).ToArray());
 
-        _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values, power, nfft));
+        _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values));
 
         // The time axis Predict maps time stamps through, saved with the fit.
         bool known = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out double start, out double step);
@@ -399,7 +362,11 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             return rectangular;
         }
 
-        double[] window = ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(length));
+        if (length == 1) return rectangular;
+
+        // The periodic window of spectral analysis, as in scipy.signal.get_window: the symmetric one of length + 1 samples
+        // without its last.
+        double[] window = ArimaEstimation.ToDoubles(_spectralOptions.WindowFunction.Create(length + 1)).Take(length).ToArray();
         double energy = 0.0;
         bool finite = window.Length == length;
         foreach (double w in window)
@@ -411,11 +378,6 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         if (finite && energy > 0.0 && !double.IsInfinity(energy))
         {
             return window;
-        }
-
-        if (length <= 2)
-        {
-            return rectangular;
         }
 
         throw new InvalidOperationException(
@@ -474,6 +436,34 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         return ArimaEstimation.ToVector<T>(Enumerable.Range(history.Length, steps).Select(t => HarmonicAt(t)).ToArray());
     }
 
+    // One-sided power spectral density of the samples from `from` on (scipy's scaling='density'):
+    // P_k = c_k |X_k|^2 / (fs * sum w^2), with c_k = 2 for the bins whose negative-frequency twin is folded in (all but zero
+    // frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise. The mean is removed first, or its power swamps
+    // the zero-frequency bin and leaks into its neighbours.
+    private static double[] Density(double[] values, int from, double[] window, int nfft, double fs)
+    {
+        double mean = 0.0, energy = 0.0;
+        for (int i = 0; i < window.Length; i++)
+        {
+            mean += values[from + i] / window.Length;
+            energy += window[i] * window[i];
+        }
+
+        var segment = new double[nfft];
+        for (int i = 0; i < window.Length; i++) segment[i] = (values[from + i] - mean) * window[i];
+
+        Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
+        var density = new double[nfft / 2 + 1];
+        for (int k = 0; k < density.Length; k++)
+        {
+            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
+            bool folded = k > 0 && !(nfft % 2 == 0 && k == nfft / 2);
+            density[k] = (folded ? 2.0 : 1.0) * (re * re + im * im) / (fs * energy);
+        }
+
+        return density;
+    }
+
     // mean + a cos(2 pi f t) + b sin(2 pi f t).
     private double HarmonicAt(double time)
     {
@@ -489,9 +479,15 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// is reproduced exactly (amplitude, phase and level), which sqrt of the periodogram peak, with no phase and no
     /// mean, did not.
     /// </summary>
-    private static double[] FitHarmonic(double[] values, double[] power, int nfft)
+    private double[] FitHarmonic(double[] values)
     {
         int n = values.Length;
+
+        // The search starts from the peak of the whole series' spectrum on a grid at least four times finer than its bins,
+        // whatever NFFT was asked for.
+        int nfft = 1;
+        while (nfft < 4L * n && nfft < 1 << 30) nfft *= 2;
+        double[] power = Density(values, 0, AnalysisWindow(n), nfft, 1.0);
         int peak = 1;
         for (int k = 2; k < power.Length; k++)
         {
@@ -586,7 +582,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         }
 
         // Add metadata about the frequencies and periodogram
-        if (_frequencies != null && _frequencies.Length > 0 && _periodogram != null && _periodogram.Length > 0)
+        if (_frequencies != null && _frequencies.Length > 1 && _periodogram != null && _periodogram.Length > 0)
         {
             // Find dominant frequency (excluding DC component at index 0)
             int dominantIndex = 0;
@@ -655,23 +651,6 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        // Create a deep copy of the options
-        var newOptions = new SpectralAnalysisOptions<T>
-        {
-            NFFT = _spectralOptions.NFFT,
-            UseWindowFunction = _spectralOptions.UseWindowFunction,
-            OverlapPercentage = _spectralOptions.OverlapPercentage,
-            SamplingRate = _spectralOptions.SamplingRate
-        };
-
-        // Copy the window function if one is specified
-        if (_spectralOptions.WindowFunction != null)
-        {
-            newOptions.WindowFunction = WindowFunctionFactory.CreateWindowFunction<T>(
-                _spectralOptions.WindowFunction.GetWindowFunctionType());
-        }
-
-        // Create a new instance with the copied options
-        return new SpectralAnalysisModel<T>(newOptions);
+        return new SpectralAnalysisModel<T>(_spectralOptions);
     }
 }
