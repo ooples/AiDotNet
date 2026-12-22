@@ -31,6 +31,21 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         return properties;
     }
 
+    // Files written before the parts were left out still hold them, under names that match the constructor's parameters.
+    protected override IList<JsonProperty> CreateConstructorParameters(System.Reflection.ConstructorInfo constructor, JsonPropertyCollection memberProperties)
+    {
+        var parameters = base.CreateConstructorParameters(constructor, memberProperties);
+        if (constructor.DeclaringType is Type type && ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
+        {
+            foreach (var parameter in parameters)
+            {
+                if (parameter.PropertyType is Type part && DiffusionParts.Any(raw => ImplementsRawGeneric(part, raw))) parameter.Ignored = true;
+            }
+        }
+
+        return parameters;
+    }
+
     private static readonly Type[] DiffusionParts = { typeof(INoisePredictor<>), typeof(IVAEModel<>), typeof(IConditioningModule<>) };
 
     private static bool ImplementsRawGeneric(Type type, Type rawInterface) =>

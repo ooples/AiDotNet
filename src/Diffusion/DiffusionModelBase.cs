@@ -2245,6 +2245,14 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     #region ICheckpointableModel Implementation
 
+    /// <summary>What to do about a file saved with another scheduler.</summary>
+    private const string SchedulerMismatchAdvice =
+        "The file was saved with another scheduler. Pass that scheduler to the model's constructor. A model whose default "
+        + "scheduler was corrected since the file was written needs the former default passed the same way.";
+
+    /// <summary>What the error about saved weights that do not fit adds about this model's network.</summary>
+    private protected virtual string SavedArchitectureNote => string.Empty;
+
     /// <inheritdoc />
     public virtual void SaveState(Stream stream)
     {
@@ -2316,56 +2324,45 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved TrainTimesteps={savedTrainTimesteps}, " +
-                $"current={_scheduler.Config.TrainTimesteps}. Create a model with matching scheduler config.");
+                $"current={_scheduler.Config.TrainTimesteps}. " + SchedulerMismatchAdvice);
         }
 
         if (Math.Abs(savedBetaStart - NumOps.ToDouble(_scheduler.Config.BetaStart)) > 1e-9)
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved BetaStart={savedBetaStart}, " +
-                $"current={NumOps.ToDouble(_scheduler.Config.BetaStart)}. Create a model with matching scheduler config.");
+                $"current={NumOps.ToDouble(_scheduler.Config.BetaStart)}. " + SchedulerMismatchAdvice);
         }
 
         if (Math.Abs(savedBetaEnd - NumOps.ToDouble(_scheduler.Config.BetaEnd)) > 1e-9)
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved BetaEnd={savedBetaEnd}, " +
-                $"current={NumOps.ToDouble(_scheduler.Config.BetaEnd)}. Create a model with matching scheduler config.");
+                $"current={NumOps.ToDouble(_scheduler.Config.BetaEnd)}. " + SchedulerMismatchAdvice);
         }
 
         if (savedBetaSchedule != _scheduler.Config.BetaSchedule)
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved BetaSchedule={savedBetaSchedule}, " +
-                $"current={_scheduler.Config.BetaSchedule}. Create a model with matching scheduler config.");
+                $"current={_scheduler.Config.BetaSchedule}. " + SchedulerMismatchAdvice);
         }
 
         if (savedPredictionType != _scheduler.Config.PredictionType)
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved PredictionType={savedPredictionType}, " +
-                $"current={_scheduler.Config.PredictionType}. Create a model with matching scheduler config.");
+                $"current={_scheduler.Config.PredictionType}. " + SchedulerMismatchAdvice);
         }
 
         if (savedClipSample != _scheduler.Config.ClipSample)
         {
             throw new InvalidOperationException(
                 $"Scheduler config mismatch: saved ClipSample={savedClipSample}, " +
-                $"current={_scheduler.Config.ClipSample}. Create a model with matching scheduler config.");
+                $"current={_scheduler.Config.ClipSample}. " + SchedulerMismatchAdvice);
         }
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
     }
 
     #endregion
