@@ -526,7 +526,7 @@ public class PointCloudCompiledTrainingTests
     // A scene whose points all lie within a few cells: each cell's mean position depends on which points a view has, so no
     // cell of a local view is within the tiny matching radius of one of the global view. In the sparse scene every cell
     // holds one point, whose position is the same in every view.
-    private static (Run Run, int Fused, int Hybrid, string[] State) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
+    private static (Run Run, int Fused, int Hybrid, StateEntry[] State) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
     {
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = momentum
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
@@ -537,11 +537,14 @@ public class PointCloudCompiledTrainingTests
             : new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
-                    InitialLearningRate = 0.004, WeightDecay = 0.04, UseAdaptiveLearningRate = false
+                    // Coefficients single precision holds exactly: a plan takes them as float, and 1 - 0.999f alone
+                    // would change every second moment by 1e-5 of its value.
+                    InitialLearningRate = 1.0 / 256, WeightDecay = 1.0 / 32, Beta1 = 0.875, Beta2 = 1.0 - 1.0 / 1024,
+                    Epsilon = 1.0 / (1 << 27), UseAdaptiveLearningRate = false
                 });
         var scenes = new List<Tensor<double>> { Cloud(1, 2.0), Cloud(2, 0.02) };
         if (!endsUnmatched) scenes.Add(Cloud(3, 2.0));
-        var state = Array.Empty<string>();
+        var state = Array.Empty<StateEntry>();
         var run = Record(compile, () =>
         {
             var options = PointCloudTestOptions.SmallSonata(Classes);
@@ -562,24 +565,25 @@ public class PointCloudCompiledTrainingTests
         return (run, stepper.FusedStepCount, stepper.HybridStepCount, state);
     }
 
+    private sealed record StateEntry(int Parameter, string Name, double[] Values);
+
     // Every student tensor's saved state, and the steps that updated it. A plan's state is moved to the eager optimizer first.
-    private static string[] OptimizerState(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, Sonata<double> model)
+    private static StateEntry[] OptimizerState(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, Sonata<double> model)
     {
         var parameters = model.StudentParameters();
         optimizer.CarryLiveFusedStateToNextPlan();
         optimizer.MaterializePendingFusedOptimizerStateToEager(model.ReachedStudentParameters(), parameters);
-        var lines = new List<string>();
+        var entries = new List<StateEntry>();
         for (int i = 0; i < parameters.Count; i++)
         {
-            lines.Add($"{i} missed {optimizer.MissedStepsOf(parameters[i], i)}");
+            entries.Add(new StateEntry(i, "missed", new double[] { optimizer.MissedStepsOf(parameters[i], i) }));
             foreach (string key in optimizer.GetSortedTapeStateKeyNames())
             {
                 var values = optimizer.TryExtractShardTapeStateTensor(key, parameters[i], i, parameters[i].Length, out _)?.ToArray();
-                if (values is not null)
-                    lines.Add($"{i} {key} norm {Math.Sqrt(values.Sum(value => value * value)):R}");
+                if (values is not null) entries.Add(new StateEntry(i, key, values));
             }
         }
-        return lines.ToArray();
+        return entries.ToArray();
     }
 
     [Theory(Timeout = 120000)]
@@ -603,25 +607,41 @@ public class PointCloudCompiledTrainingTests
         Assert.Equal(eager.Run.NextDraw, compiled.Run.NextDraw);
         if (momentum) return;
         AssertSameState(eager.State, compiled.State);
-        Assert.Contains(eager.State, line => line.EndsWith(" missed 1", StringComparison.Ordinal));
+        Assert.Contains(eager.State, entry => entry.Name == "missed" && entry.Values[0] == 1.0);
     }
 
-    private static void AssertSameState(string[] eager, string[] compiled)
+    private void AssertSameState(StateEntry[] eager, StateEntry[] compiled)
     {
         Assert.NotEmpty(eager);
-        Assert.Equal(eager.Length, compiled.Length);
-        for (int i = 0; i < eager.Length; i++)
+        Assert.Equal(eager.Select(entry => (entry.Parameter, entry.Name)), compiled.Select(entry => (entry.Parameter, entry.Name)));
+        foreach (var group in eager.Zip(compiled, (Eager, Compiled) => (Eager, Compiled)).GroupBy(pair => pair.Eager.Name))
         {
-            int norm = eager[i].LastIndexOf(" norm ", StringComparison.Ordinal);
-            if (norm < 0)
+            double largest = 0.0, largestRelative = 0.0;
+            string where = "no element differs";
+            foreach (var (expected, actual) in group)
             {
-                Assert.Equal(eager[i], compiled[i]);
-                continue;
+                Assert.Equal(expected.Values.Length, actual.Values.Length);
+                double scale = expected.Values.Max(value => Math.Abs(value));
+                for (int i = 0; i < expected.Values.Length; i++)
+                {
+                    double difference = Math.Abs(expected.Values[i] - actual.Values[i]);
+                    if (difference <= largest) continue;
+                    largest = difference;
+                    largestRelative = scale > 0.0 ? difference / scale : double.PositiveInfinity;
+                    where = $"parameter {expected.Parameter}, element {i}: eager {expected.Values[i]:R}, compiled {actual.Values[i]:R}";
+                }
             }
 
-            Assert.Equal(eager[i].Substring(0, norm), compiled[i].Substring(0, norm));
-            double expected = double.Parse(eager[i].Substring(norm + 6)), actual = double.Parse(compiled[i].Substring(norm + 6));
-            Assert.True(Math.Abs(expected - actual) <= UpdateTolerance * Math.Abs(expected), $"eager '{eager[i]}', compiled '{compiled[i]}'");
+            _output.WriteLine($"{group.Key}: largest element difference {largest:R} ({largestRelative:R} of its tensor's largest element); {where}");
+            foreach (var (expected, actual) in group)
+            {
+                double allowed = group.Key == "missed" ? 0.0 : UpdateTolerance * expected.Values.Max(value => Math.Abs(value));
+                for (int i = 0; i < expected.Values.Length; i++)
+                {
+                    Assert.True(Math.Abs(expected.Values[i] - actual.Values[i]) <= allowed,
+                        $"{group.Key} of parameter {expected.Parameter}, element {i}: eager {expected.Values[i]:R}, compiled {actual.Values[i]:R}");
+                }
+            }
         }
     }
 
