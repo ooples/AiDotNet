@@ -625,6 +625,61 @@ public class DeclaredObjectiveFacadeTests
         });
     }
 
+    // Models with a learning rule that no generated model test covers.
+    [Theory(Timeout = 120000)]
+    [InlineData("GOGGLE")]
+    [InlineData("TVAE")]
+    [InlineData("MisGAN")]
+    [InlineData("UniversalDifferentialEquation")]
+    [InlineData("NeuralCVaR")]
+    public async Task An_optimizers_step_equals_a_Train_step_for_a_learning_rule(string name)
+    {
+        await Task.Yield();
+        await OnCpu(() =>
+        {
+            NeuralNetworkBase<double> CreateRule()
+            {
+                var architecture = name switch
+                {
+                    "UniversalDifferentialEquation" => Series(3, 2),
+                    "NeuralCVaR" => Series(6, 1),
+                    _ => Series(6, 6),
+                };
+                architecture.RandomSeed = 7;
+                return name switch
+                {
+                    "GOGGLE" => new AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<double>(architecture, new GOGGLEOptions<double> { Seed = 7 }),
+                    "TVAE" => new AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<double>(architecture, new TVAEOptions<double> { Seed = 7 }),
+                    "MisGAN" => new AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator<double>(architecture, new MisGANOptions<double> { Seed = 7 }),
+                    "UniversalDifferentialEquation" => new AiDotNet.PhysicsInformed.ScientificML.UniversalDifferentialEquation<double>(
+                        architecture, 2, (state, time) => new[] { -state[0], time }),
+                    _ => new AiDotNet.Finance.Risk.NeuralCVaR<double>(architecture, new NeuralCVaROptions<double> { NumFeatures = 6 }),
+                };
+            }
+
+            var built = CreateRule();
+            var direct = CreateRule();
+            int width = built.Architecture.InputSize;
+            var x = Varied(4, width, 0.0);
+            var probe = built.Predict(x);
+            direct.Predict(x);
+            var y = Varied(4, probe.Length / 4, 0.4);
+            var start = built.GetParameters();
+            direct.SetParameters(start);
+
+            var outer = Optimizer(built);
+            direct.SetBaseTrainOptimizer(Optimizer(direct));
+            for (int step = 0; step < 3; step++)
+            {
+                built.TrainStepWithOptimizer(x, y, outer);
+                direct.Train(x, y);
+            }
+
+            AssertSameTraining(start, direct, built);
+            return Task.CompletedTask;
+        });
+    }
+
     // An autoencoder configured with epochs takes that many steps per batch; the optimizer's step takes as many.
     [Fact(Timeout = 120000)]
     public async Task An_optimizers_step_takes_the_autoencoders_configured_epochs()
