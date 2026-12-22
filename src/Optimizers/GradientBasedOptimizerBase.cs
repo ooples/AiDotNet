@@ -3876,33 +3876,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Updates the parameters of the model based on the calculated gradients.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This method adjusts the model's parameters to improve its performance.
-    /// It's like taking steps in the direction that will lead to better results, based on what we've learned
-    /// from the data.</para>
-    /// </remarks>
-    /// <param name="layers">The layers of the neural network containing the parameters to update.</param>
-    public virtual void UpdateParameters(List<ILayer<T>> layers)
-    {
-        // Use per-layer direct update instead of serialize/update/deserialize.
-        // The old path (GetParameters → SGD → SetParameters) allocated and copied
-        // the entire parameter vector twice per layer per step. The new path calls
-        // layer.UpdateParameters(lr) which updates weights in-place using Engine
-        // tensor operations — zero allocation, 14x+ speedup for large models.
-        var lr = NumOps.FromDouble(_currentLearningRate);
-        foreach (var layer in layers)
-        {
-            if (layer.SupportsTraining)
-            {
-                layer.UpdateParameters(lr);
-                layer.ClearGradients();
-            }
-        }
-    }
-
-    /// <summary>
     /// Gets the current learning rate as the generic type T.
     /// Useful for models that need to pass the optimizer's LR to per-layer updates.
     /// </summary>

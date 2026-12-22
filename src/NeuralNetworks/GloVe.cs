@@ -541,15 +541,6 @@ namespace AiDotNet.NeuralNetworks
         protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
 
         /// <summary>
-        /// Clips gradients and uses the optimizer to update layer parameters.
-        /// </summary>
-        private void UpdateParameters(List<Tensor<T>> gradients)
-        {
-            ClipGradients(gradients);
-            _optimizer.UpdateParameters(Layers);
-        }
-
-        /// <summary>
         /// Turns a sentence into a single, summary coordinate (embedding).
         /// </summary>
         /// <param name="text">The sentence or text to encode.</param>

@@ -16388,10 +16388,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 hasExtraTensors = enumerator.MoveNext();
             }
 
+            // An unresolved layer that lists no placeholder either has no tensor for the tape or creates one in its first
+            // forward; only that forward can tell which.
+            if (trainableParams.Count == 0 && !hasExtraTensors && input.Length > 0
+                && AnyLayerNeedsShapeResolution() && !AnyLayerHasUnmaterializedParameters())
+            {
+                WarmupLazyCheckpointedLayersBeforeFirstStep(Layers.Count, input);
+                trainableParams = CollectModelTrainableTensors();
+            }
+
             // Lazy layers hold zero-length placeholders until their first forward, so before the first step a
             // network made only of them collects no materialized tensors. That is not a network without trainable
             // layers: TrainWithTape runs a forward first to materialize them (AnyLayerHasUnmaterializedParameters),
-            // while the legacy path below would ask an untrained DenseLayer to UpdateParameters and throw
+            // while the step below would ask an untrained DenseLayer to UpdateParameters and throw
             // "Backward pass must be called before updating parameters".
             if (trainableParams.Count > 0 || hasExtraTensors
                 || AnyLayerNeedsShapeResolution() || AnyLayerHasUnmaterializedParameters())
@@ -16402,22 +16411,36 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                // Fallback for networks without ITrainableLayer layers:
-                // use the legacy per-layer UpdateParameters path. Step
-                // the scheduler at the batch boundary via the shared
-                // helper so all training entry points keep the same
-                // OnBatchEnd contract. Closes #1270.yYuK.
-                var opt = optimizerOverride ?? GetOrCreateBaseOptimizer();
-                // Legacy per-layer update writes weights in place (#1624 OOM-retry gate).
-                MarkTrainMutationStarted();
-                opt.UpdateParameters(Layers);
-                StepSchedulerIfSupported(opt);
+                TrainByLayerRules(input, optimizerOverride ?? GetOrCreateBaseOptimizer());
             }
         }
         finally
         {
             SetTrainingMode(false);
         }
+    }
+
+    /// <summary>
+    /// One training step of a network with no tensor for the tape to train: its layers learn by their own rule, such as
+    /// the spatial pooler's Hebbian update, from the activations this input leaves in them.
+    /// </summary>
+    private void TrainByLayerRules(Tensor<T> input, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        using (new NoGradScope<T>())
+        {
+            ForwardForTraining(input);
+        }
+
+        MarkTrainMutationStarted();
+        var learningRate = NumOps.FromDouble(optimizer.GetCurrentLearningRate());
+        foreach (var layer in Layers)
+        {
+            if (!layer.SupportsTraining) continue;
+            layer.UpdateParameters(learningRate);
+            layer.ClearGradients();
+        }
+        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        StepSchedulerIfSupported(optimizer);
     }
 
     /// <summary>
