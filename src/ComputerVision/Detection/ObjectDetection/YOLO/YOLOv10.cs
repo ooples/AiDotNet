@@ -45,11 +45,11 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     private readonly AiDotNet.ComputerVision.Detection.Losses.TaskAlignedDetectionLoss<T> _detectionLoss;
 
     /// <summary>
-    /// The paper's optimizer (Wang et al. 2024, training hyper-parameters in the appendix): SGD with momentum 0.937 at initial learning rate 0.01.
-    /// Its weight decay (0.0005) is not applied.
+    /// The paper's optimizer (Wang et al. 2024, training hyper-parameters in the appendix): SGD with momentum 0.937 at initial learning rate 0.01,
+    /// with the reference trainer's gradient-norm clipping at 10. Its weight decay (0.0005) is not applied.
     /// </summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperSgdMomentum(0.01, 0.937);
+        => YoloSgdMomentum(0.01, 0.937);
 
     [AiDotNet.Attributes.Scratch]
     private bool _auxHeadShapesResolved;
