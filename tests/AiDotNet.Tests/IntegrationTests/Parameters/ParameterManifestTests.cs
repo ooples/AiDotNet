@@ -3,6 +3,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Regression;
@@ -320,6 +321,7 @@ public class ParameterManifestTests
         var error = Assert.Throws<InvalidOperationException>(() =>
             registry.SetParameters(new Vector<double>(new[] { 1d })));
 
+        // One value and two components that could take it. (An empty vector fits this layout exactly and is accepted.)
         Assert.Contains("at most one resizable", error.Message, StringComparison.Ordinal);
     }
 
@@ -979,10 +981,63 @@ public class ParameterManifestTests
             "VectorAutoRegressionModel<T>::_coefficients", StringComparison.Ordinal));
         Assert.Contains(stableIds, id => id.Contains(
             "VARMAModel<T>::_maCoefficients", StringComparison.Ordinal));
+        // Only coefficients: the residuals, the innovation covariance and the training rows are fitted statistics.
         Assert.Contains(stableIds, id => id.Contains(
-            "VARMAModel<T>::_innovationCovariance", StringComparison.Ordinal));
-        Assert.Equal(7, stableIds.Length);
+            "VectorAutoRegressionModel<T>::_intercepts", StringComparison.Ordinal));
+        Assert.Equal(3, stableIds.Length);
         Assert.Equal(model.ParameterCount, model.GetParameters().Length);
+    }
+
+    /// <summary>
+    /// VARMA forecasts with its innovation covariance, so a parameter vector must neither carry nor change it, while a
+    /// saved model must keep it.
+    /// </summary>
+    [Fact]
+    public async Task Varma_KeepsFittedStatisticsOutOfTheParameterVectorAndInTheCheckpoint()
+    {
+        await Task.Yield();
+        const int n = 200;
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        double previous = 0.0, previousError = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double error = random.NextDouble() - 0.5;
+            previous = 0.6 * previous + error + 0.5 * previousError;
+            previousError = error;
+            x[t, 0] = t;
+            y[t] = previous;
+        }
+
+        VARMAModel<double> Create() => new(new VARMAModelOptions<double> { Lag = 1, MaLag = 1, OutputDimension = 1 });
+        var fields = new[]
+        {
+            (typeof(VARMAModel<double>), "_innovationCovariance"),
+            (typeof(VARMAModel<double>), "_residuals"),
+            (typeof(VectorAutoRegressionModel<double>), "_residuals"),
+            (typeof(VectorAutoRegressionModel<double>), "_observations"),
+        };
+        double[][] Statistics(VARMAModel<double> model) => fields.Select(field => Assert.IsType<Matrix<double>>(
+            field.Item1.GetField(field.Item2, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.GetValue(model)).AsSpan().ToArray()).ToArray();
+
+        var model = Create();
+        model.Train(x, y);
+        double[][] fitted = Statistics(model);
+        double[] predictions = model.Predict(x).ToArray();
+        Assert.All(fitted, values => Assert.NotEmpty(values));
+        // An intercept, one autoregressive and one moving-average coefficient.
+        Assert.Equal(3, model.GetParameters().Length);
+
+        var restored = Create();
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(fitted, Statistics(restored));
+        Assert.Equal(predictions, restored.Predict(x).ToArray());
+
+        model.SetParameters(new Vector<double>(new[] { 0.1, 0.2, 0.3 }));
+        Assert.Equal(new[] { 0.1, 0.2, 0.3 }, model.GetParameters().ToArray());
+        Assert.Equal(fitted, Statistics(model));
     }
 
     [Fact]
