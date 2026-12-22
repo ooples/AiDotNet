@@ -97,6 +97,10 @@ public class SigLIP2TextConditioner<T> : TextConditioningBase<T>
     private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
         Encoder("An attention mask").Encode(tokenIds, attentionMask, null);
 
+    /// <summary>Lower case, which SigLIP 2 was trained on. Its published tokenizer.json does not do this itself: big_vision
+    /// and transformers' <c>Siglip2Tokenizer</c> do it first.</summary>
+    private protected override string PrepareText(string text) => text.ToLowerInvariant();
+
     private ClipTextEncoderLayer<T> Encoder(string use) => Layers.Count == 1 && Layers[0] is ClipTextEncoderLayer<T> encoder
         ? encoder
         : throw new NotSupportedException($"{use} needs the default encoder; this conditioner runs a custom layer list.");
