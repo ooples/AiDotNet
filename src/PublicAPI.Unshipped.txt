@@ -30176,3 +30176,5 @@ AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.get -> double
 AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.set -> void
 override AiDotNet.Audio.Enhancement.CMGAN<T>.SizesLayersFromOptions.get -> bool
 override AiDotNet.Audio.Enhancement.MPSENet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

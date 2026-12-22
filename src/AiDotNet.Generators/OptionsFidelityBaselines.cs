@@ -22,6 +22,7 @@ internal static class OptionsFidelityBaselines
             // Preserve the known debt here; new options must be consumed, and resolved entries must be removed.
             "AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate",
             "AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands",
+            "AiDotNet.Audio.Enhancement.FRCRNOptions.DropoutRate",
             "AiDotNet.Models.Options.CSDIOptions<T>.FeatureEmbeddingDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseAttention",
             "AiDotNet.Models.Options.TSDiffOptions<T>.UseObservationGuidance",

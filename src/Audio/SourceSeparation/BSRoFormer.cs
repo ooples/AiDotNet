@@ -64,7 +64,7 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     #region Fields
 
     private readonly BSRoFormerOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;

@@ -57,7 +57,7 @@ public partial class BasicPitch<T> : AudioNeuralNetworkBase<T>, IMusicTranscribe
     #region Fields
 
     private readonly BasicPitchOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
     private BasicPitchFrontEnd? _frontEnd;

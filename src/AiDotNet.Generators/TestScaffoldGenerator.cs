@@ -8554,6 +8554,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
                     "new AiDotNet.Audio.Enhancement.MPSENetOptions { FFTSize = 64, HopLength = 16, HiddenDim = 8, NumLayers = 1 })";
             }
+            else if (model.ClassName == "FRCRN" && model.TypeParameterCount == 1)
+            {
+                // The published network with three stages over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.FRCRNOptions { FFTSize = 64, HopLength = 32, EncoderChannels = 8, NumStages = 3, LstmHiddenSize = 8 })";
+            }
             else if (model.ClassName == "BandSplitRNNEnhancer" && model.TypeParameterCount == 1)
             {
                 // The enhancer (Yu et al. 2023) reads one channel and also writes a spectrogram to add.
@@ -17739,6 +17748,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 33, 8 };");
+            }
+            else if (model.ClassName == "FRCRN")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
             }
             else if (model.ClassName == "BandSplitRNNEnhancer")
             {

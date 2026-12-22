@@ -63,7 +63,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     #region Fields
 
     private readonly MarbleNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _speechFrameCount;

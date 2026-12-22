@@ -18,6 +18,7 @@ internal sealed class SpectrumEnhancement<T>
     private readonly int _segment;
     private readonly double _exponent;
     private readonly bool _phase;
+    private readonly bool _framed;
 
     /// <summary>Initializes the transform.</summary>
     /// <param name="fft">Samples in a frame.</param>
@@ -25,7 +26,8 @@ internal sealed class SpectrumEnhancement<T>
     /// <param name="segment">Samples the network sees at once.</param>
     /// <param name="exponent">Power of the magnitudes.</param>
     /// <param name="phase">Magnitude and phase with a Hann window (MP-SENet) rather than real and imaginary parts with a Hamming window.</param>
-    internal SpectrumEnhancement(int fft, int hop, int segment, double exponent, bool phase)
+    /// <param name="framed">FRCRN's frames instead: from the first sample on, with the square root of a Hann window, at the recording's own level.</param>
+    internal SpectrumEnhancement(int fft, int hop, int segment, double exponent, bool phase, bool framed = false)
     {
         if (exponent <= 0) throw new ArgumentOutOfRangeException(nameof(exponent), "Magnitudes need a positive power.");
         if (segment <= 0) throw new ArgumentOutOfRangeException(nameof(segment));
@@ -34,7 +36,9 @@ internal sealed class SpectrumEnhancement<T>
         _segment = Math.Max(segment, fft);
         _exponent = exponent;
         _phase = phase;
-        _stft = new ShortTimeFourierTransform<T>(nFft: fft, hopLength: hop, windowFunction: phase ? null : new PeriodicHamming());
+        _framed = framed;
+        _stft = new ShortTimeFourierTransform<T>(nFft: fft, hopLength: hop,
+            windowFunction: framed ? new RootHann() : phase ? null : new PeriodicHamming(), center: !framed);
     }
 
     private static IEngine Engine => AiDotNetEngine.Current;
@@ -43,13 +47,13 @@ internal sealed class SpectrumEnhancement<T>
     internal Tensor<T> Spectrogram(Tensor<T> audio)
     {
         var x = Flat(audio);
-        return Compressed(Scaled(x, Gain(x)), null, out _);
+        return Compressed(Filled(Scaled(x, Gain(x))), null, out _);
     }
 
     /// <summary>The noise's mean magnitude at every frequency.</summary>
     internal Tensor<T> Profile(Tensor<T> noise)
     {
-        _stft.MagnitudeAndPhase(Flat(noise), out var magnitude, out _);
+        _stft.MagnitudeAndPhase(Filled(Flat(noise)), out var magnitude, out _);
         return Engine.ReduceMean(magnitude, new[] { 0 }, keepDims: false);
     }
 
@@ -63,8 +67,8 @@ internal sealed class SpectrumEnhancement<T>
         var x = Flat(audio);
         int samples = x.Length;
         double gain = Gain(x);
-        x = Scaled(x, gain);
-        if (!_phase && samples % _hop != 0)
+        x = Filled(Scaled(x, gain));
+        if (!_phase && !_framed && samples % _hop != 0)
         {
             // CMGAN fills the last hop with the recording's start.
             var picks = Enumerable.Range(0, samples + _hop - (samples % _hop)).Select(i => i % samples).ToArray();
@@ -132,11 +136,29 @@ internal sealed class SpectrumEnhancement<T>
 
     private Tensor<T> Scaled(Tensor<T> x, double by) => Engine.TensorMultiplyScalar(x, _ops.FromDouble(by));
 
+    // Uncentered frames end on the last sample, so silence fills the last one.
+    private Tensor<T> Filled(Tensor<T> x)
+    {
+        if (!_framed) return x;
+        int over = Math.Max(0, x.Length - _fft), missing = _fft + ((over + _hop - 1) / _hop * _hop) - x.Length;
+        return missing == 0 ? x : Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { missing }) }, 0);
+    }
+
     // Brings the root mean square to one; silence stays as it is.
     private double Gain(Tensor<T> x)
     {
+        if (_framed) return 1;
         double power = _ops.ToDouble(Engine.ReduceMean(Engine.TensorSquare(x), new[] { 0 }, keepDims: false).ToArray()[0]);
         return power > 0 ? 1 / Math.Sqrt(power) : 1;
+    }
+
+    private sealed class RootHann : IWindowFunction<T>
+    {
+        public Vector<T> Create(int windowSize) => new Tensor<double>(
+            Enumerable.Range(0, windowSize).Select(n => Math.Sqrt(0.5 - (0.5 * Math.Cos(2 * Math.PI * n / windowSize)))).ToArray(),
+            new[] { windowSize }).Cast<T>().ToVector();
+
+        public WindowFunctionType GetWindowFunctionType() => WindowFunctionType.Hanning;
     }
 
     // torch.hamming_window: HammingWindow alone is the symmetric form.

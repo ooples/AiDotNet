@@ -52,7 +52,7 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     #region Fields
 
     private readonly TitaNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private Features.NeMoLogMelFrontEnd<T>? _frontEnd;
     private bool _useNativeMode;
     private bool _disposed;

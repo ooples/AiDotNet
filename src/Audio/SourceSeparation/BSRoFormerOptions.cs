@@ -219,7 +219,6 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the weight decay of the default optimizer.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the optimizer built from the original options (issue #3176). BSRoFormerPaperTests.WeightDecay_ChangesTraining checks it.")]
     public double WeightDecay { get; set; } = 1e-2;
 
     /// <summary>Gets or sets the window lengths, in samples, that the loss compares spectrograms at.</summary>

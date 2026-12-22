@@ -166,7 +166,6 @@ public class TitaNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the weight decay for regularization.
     /// </summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the optimizer built from the original options (issue #3176). TitaNetPaperTests.WeightDecay_ChangesTraining checks it.")]
     public double WeightDecay { get; set; } = 2e-4;
 
     /// <summary>

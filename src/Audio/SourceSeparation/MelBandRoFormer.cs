@@ -64,7 +64,7 @@ public partial class MelBandRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourc
     #region Fields
 
     private readonly MelBandRoFormerOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;

@@ -20714,38 +20714,8 @@ public static partial class LayerHelper<T>
         int encoderChannels = 64, int numStages = 5, int lstmHiddenSize = 256,
         int numFreqBins = 257, double dropoutRate = 0.05)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Encoder: progressive downsampling
-        int prevCh = numFreqBins;
-        int ch = encoderChannels;
-        for (int s = 0; s < numStages; s++)
-        {
-            yield return new DenseLayer<T>(ch, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            prevCh = ch;
-            ch = Math.Min(ch * 2, 512);
-        }
-
-        // Frequency recurrence (LSTM approximation via dense layers)
-        yield return new DenseLayer<T>(lstmHiddenSize, reluActivation);
-        yield return new DenseLayer<T>(lstmHiddenSize, reluActivation);
-        yield return new DenseLayer<T>(prevCh, identityActivation);
-
-        // Decoder: progressive upsampling (mirror of encoder)
-        for (int s = numStages - 1; s >= 0; s--)
-        {
-            int outCh = s > 0 ? encoderChannels * (int)Math.Pow(2, s - 1) : numFreqBins;
-            if (outCh > 512) outCh = 512;
-            yield return new DenseLayer<T>(outCh, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            prevCh = outCh;
-        }
-
-        // Complex mask output
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
+        // FRCRN has no dropout, so dropoutRate has no effect.
+        yield return new AiDotNet.Audio.Enhancement.FRCRNNetworkLayer<T>(numFreqBins, encoderChannels, numStages, lstmHiddenSize);
     }
 
     /// <summary>

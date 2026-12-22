@@ -63,7 +63,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
     #region Fields
 
     private readonly SCNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;

@@ -62,7 +62,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     #region Fields
 
     private readonly OnsetsAndFramesOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private SlaneyLogMelFrontEnd<T>? _frontEnd;
 
     // librosa.power_to_db's default: nothing is more than 80 dB below the recording's loudest value.

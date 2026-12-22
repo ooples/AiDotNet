@@ -12,13 +12,15 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
     private readonly int _window;
     // The mean of the cosine window: 0.5 for Hann, 0.54 for Hamming.
     private readonly double _edge;
+    // The first frame starts at the first sample and the window is a square root; otherwise frames are centered.
+    private readonly bool _framed;
     private readonly Lazy<Tensor<T>> _synthesis;
 
     /// <summary>Initializes the loss.</summary>
     /// <param name="fft">Length of the spectrograms' transform.</param>
     /// <param name="hop">Samples between the spectrograms' frames.</param>
     /// <param name="window">Samples in the spectrograms' Hann window.</param>
-    protected RecordingLoss(int fft, int hop, int window, bool hamming = false)
+    protected RecordingLoss(int fft, int hop, int window, bool hamming = false, bool framed = false)
     {
         if (fft <= 1) throw new ArgumentOutOfRangeException(nameof(fft));
         if (hop <= 0 || hop > fft) throw new ArgumentOutOfRangeException(nameof(hop));
@@ -27,7 +29,8 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
         _hop = hop;
         _window = window;
         _edge = hamming ? 0.54 : 0.5;
-        _synthesis = new Lazy<Tensor<T>>(() => Synthesis(window, fft, _edge));
+        _framed = framed;
+        _synthesis = new Lazy<Tensor<T>>(() => Synthesis(Window(window, fft, _edge, framed), fft));
     }
 
     /// <inheritdoc />
@@ -57,20 +60,20 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
 
     protected Tensor<T> Recording(Tensor<T> spectra)
     {
-        int frames = spectra.Shape[2], samples = _hop * (frames - 1);
+        int frames = spectra.Shape[2], before = _framed ? 0 : _fft / 2, samples = (_hop * (frames - 1)) + (_framed ? _fft : 0);
         var all = Engine.TensorConvTranspose1D(spectra, _synthesis.Value, _hop, 0, 0);
-        var window = Window(_window, _fft, _edge);
+        var window = Window(_window, _fft, _edge, _framed);
         var envelope = new double[samples];
         for (int t = 0; t < frames; t++)
             for (int n = 0; n < _fft; n++)
             {
-                int at = (t * _hop) + n - (_fft / 2);
+                int at = (t * _hop) + n - before;
                 if (at >= 0 && at < samples) envelope[at] += window[n] * window[n];
             }
 
-        for (int n = 0; n < samples; n++) envelope[n] = 1 / Math.Max(envelope[n], 1e-11);
+        for (int n = 0; n < samples; n++) envelope[n] = 1 / (_framed ? envelope[n] + 1e-8 : Math.Max(envelope[n], 1e-11));
         var shape = new[] { spectra.Shape[0], 1, samples };
-        return Engine.TensorMultiply(Engine.TensorSlice(all, new[] { 0, 0, _fft / 2 }, shape),
+        return Engine.TensorMultiply(Engine.TensorSlice(all, new[] { 0, 0, before }, shape),
             Engine.TensorBroadcastTo(new Tensor<double>(envelope, new[] { 1, 1, samples }).Cast<T>(), shape));
     }
 
@@ -108,18 +111,17 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
         => Enumerable.Range(0, length).Select(n => edge - ((1 - edge) * Math.Cos(2 * Math.PI * n / length))).ToArray();
 
     /// <summary>A Hann window in the middle of <paramref name="length"/> samples.</summary>
-    private static double[] Window(int window, int length, double edge)
+    private static double[] Window(int window, int length, double edge, bool root)
     {
         var padded = new double[length];
-        Cosine(window, edge).CopyTo(padded, (length - window) / 2);
+        (root ? Cosine(window, edge).Select(Math.Sqrt).ToArray() : Cosine(window, edge)).CopyTo(padded, (length - window) / 2);
         return padded;
     }
 
     /// <summary>What each real and imaginary part adds to a windowed frame: <c>[2 x bins, 1, length]</c>.</summary>
-    private static Tensor<T> Synthesis(int windowLength, int length, double edge)
+    private static Tensor<T> Synthesis(double[] window, int length)
     {
         int bins = (length / 2) + 1;
-        var window = Window(windowLength, length, edge);
         var kernel = new double[2 * bins * length];
         for (int k = 0; k < bins; k++)
         {

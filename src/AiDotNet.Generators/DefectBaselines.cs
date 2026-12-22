@@ -121,7 +121,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Enhancement.ConvTasNet<T>",
             "global::AiDotNet.Audio.Enhancement.DCCRN<T>",
             "global::AiDotNet.Audio.Enhancement.DeepFilterNet<T>",
-            "global::AiDotNet.Audio.Enhancement.FRCRN<T>",
             "global::AiDotNet.Audio.Enhancement.FullSubNetPlus<T>",
             "global::AiDotNet.Audio.Enhancement.NeuralNoiseReducer<T>",
             "global::AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>",

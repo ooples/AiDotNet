@@ -209,7 +209,6 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the optional weight decay for custom optimizers.</summary>
-    [AiDotNet.Attributes.OptionBehaviourExempt("The harness keeps the optimizer built from the original options (issue #3176). SCNetPaperTests.WeightDecay_ChangesTraining checks it.")]
     public double WeightDecay { get; set; } = 0.0;
 
     #endregion
