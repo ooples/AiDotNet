@@ -30408,3 +30408,81 @@ AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ThrowOnT
 AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.DecompositionType.set -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.MultinomialLogisticRegressionOptions() -> void
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>.Tolerance.set -> void
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.ClassLabels.get -> System.Collections.Generic.IReadOnlyList<T>!
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.MultinomialLogisticRegression(AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+*REMOVED*AiDotNet.Regression.MultinomialLogisticRegression<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.SupportsParameterInitialization.get -> bool
+*REMOVED*override AiDotNet.Regression.MultinomialLogisticRegression<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Alpha.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.L1Ratio.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.Validate() -> void
+AiDotNet.Regression.LogisticRegression<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.ClassCoefficients.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Regression.LogisticRegression<T>.ClassIntercepts.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.LogisticRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LogisticRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LogisticRegression<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Regression.LogisticRegression<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.Regression.LogisticRegression<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Auto = 0 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Lbfgs = 1 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.NewtonCholesky = 2 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.CoordinateDescent = 3 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Sag = 4 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Saga = 5 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Enums.LogisticSolverType.Custom = 6 -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.get -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.SolverType.set -> void
+AiDotNet.Regression.LogisticRegression<T>.SolverUsed.get -> AiDotNet.Enums.LogisticSolverType
+AiDotNet.Regression.LogisticRegression<T>.Converged.get -> bool
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsL1Penalty.get -> bool
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.SupportsBounds.get -> bool
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.PenaltyFactors.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.PenaltyFactors.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LowerBounds.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.LowerBounds.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.get -> double[]?
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.UpperBounds.set -> void
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.get -> double
+AiDotNet.Models.Options.LogisticRegressionOptions<T>.DecisionThreshold.set -> void
+AiDotNet.Interfaces.IConstrainedFunctionOptimizer<T>.Minimize(AiDotNet.Tensors.LinearAlgebra.Vector<T>! initialParameters, System.Func<AiDotNet.Tensors.LinearAlgebra.Vector<T>!, (T objective, AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient)>! smoothObjectiveAndGradient, AiDotNet.Tensors.LinearAlgebra.Vector<T>! l1Penalties, AiDotNet.Tensors.LinearAlgebra.Vector<T>? lowerBounds, AiDotNet.Tensors.LinearAlgebra.Vector<T>? upperBounds, int maxIterations, T tolerance) -> AiDotNet.Models.Results.FunctionMinimizationResult<T>!
+AiDotNet.Models.Results.FunctionMinimizationResult<T>
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Parameters.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Iterations.get -> int?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.Converged.get -> bool?
+AiDotNet.Regression.LogisticRegression<T>.IterationCount.get -> int?
+AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.Unknown = 0 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.Converged = 1 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.IterationLimit = 2 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.NoProgress = 3 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Enums.SolverStopReason.SolverSpecific = 4 -> AiDotNet.Enums.SolverStopReason
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.FunctionMinimizationResult(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters, int? iterations = null, bool? converged = null, AiDotNet.Enums.SolverStopReason? stopReason = null, string? stopMessage = null, AiDotNet.Tensors.LinearAlgebra.Vector<T>? objectiveHistory = null) -> void
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.StopMessage.get -> string?
+AiDotNet.Models.Results.FunctionMinimizationResult<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Regression.LogisticRegression<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Regression.LogisticRegression<T>.StopMessage.get -> string?
+AiDotNet.Regression.LogisticRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?

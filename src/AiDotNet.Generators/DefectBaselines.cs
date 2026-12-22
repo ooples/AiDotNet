@@ -1144,7 +1144,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Regression.MixedEffectsModel<T>",
             "global::AiDotNet.Regression.MultiOutput.MultiOutputRegressor<T>",
             "global::AiDotNet.Regression.MultilayerPerceptronRegression<T>",
-            "global::AiDotNet.Regression.MultinomialLogisticRegression<T>",
             "global::AiDotNet.Regression.MultipleRegression<T>",
             "global::AiDotNet.Regression.MultivariateRegression<T>",
             "global::AiDotNet.Regression.NGBoostRegression<T>",

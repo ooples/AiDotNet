@@ -521,9 +521,12 @@ public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeighte
         // Restored BEFORE the coefficients below, so a model whose declared state and coefficients
         // describe the same fit ends with the coefficient restore as the last word.
         var declaredState = modelDataObj["DeclaredState"]?.ToObject<string>();
-        if (!string.IsNullOrEmpty(declaredState) && State.Count > 0)
+        if (State.Count > 0)
         {
-            using var stateStream = new MemoryStream(Convert.FromBase64String(declaredState));
+            // A model with declared state always writes the block. A file without it is read as an empty one, so state
+            // that is required is reported as missing instead of leaving a half-restored model.
+            using var stateStream = new MemoryStream(
+                string.IsNullOrEmpty(declaredState) ? BitConverter.GetBytes(0) : Convert.FromBase64String(declaredState));
             using var stateReader = new BinaryReader(stateStream, Encoding.UTF8, leaveOpen: true);
             State.ReadAll(stateReader);
         }
@@ -1322,9 +1325,9 @@ public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeighte
     /// </remarks>
     public virtual void ApplyGradients(Vector<T> gradients, T learningRate)
     {
-        if (gradients.Length != ExpectedParameterCount)
+        if (gradients.Length != ParameterCount)
         {
-            throw new ArgumentException($"Expected {ExpectedParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
+            throw new ArgumentException($"Expected {ParameterCount} gradients, but got {gradients.Length}", nameof(gradients));
         }
 
         // Get current parameters

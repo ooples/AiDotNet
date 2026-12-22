@@ -1232,7 +1232,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MonteCarloOptions<T>",
             "AiDotNet.Models.Options.MuZeroOptions<T>",
             "AiDotNet.Models.Options.MultilayerPerceptronOptions<T, TInput, TOutput>",
-            "AiDotNet.Models.Options.MultinomialLogisticRegressionOptions<T>",
             "AiDotNet.Models.Options.NBEATSModelOptions<T>",
             "AiDotNet.Models.Options.NGBoostClassifierOptions<T>",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>",

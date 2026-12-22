@@ -1,0 +1,504 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
+using Newtonsoft.Json.Linq;
+using Xunit;
+using RowData = AiDotNet.Models.Inputs.TrainingRowData<
+    double, AiDotNet.Tensors.LinearAlgebra.Matrix<double>, AiDotNet.Tensors.LinearAlgebra.Vector<double>>;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Regression;
+
+/// <summary>
+/// Logistic regression against scikit-learn 1.10 (scripts/reference-fixtures/logistic.py), and what it does on its own:
+/// solvers, bounds, a decision threshold, progress reports, saving and the builder.
+/// </summary>
+public class LogisticRegressionReferenceTests
+{
+    private static readonly Lazy<JsonElement> Reference = new(() =>
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            "ModelFamilyTests/Regression/ReferenceData/logistic.json")));
+        return document.RootElement.Clone();
+    });
+
+    public static IEnumerable<object[]> Cases()
+        => Enumerable.Range(0, Reference.Value.GetProperty("cases").GetArrayLength()).Select(i => new object[] { i });
+
+    private static double[] Numbers(JsonElement array) => array.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+    private static double[][] Rows(JsonElement array) => array.EnumerateArray().Select(Numbers).ToArray();
+
+    private static Matrix<double> ToMatrix(double[][] rows)
+    {
+        var x = new Matrix<double>(rows.Length, rows[0].Length);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) x[i, j] = rows[i][j];
+        }
+
+        return x;
+    }
+
+    private static void Close(double expected, double actual, double tolerance, string what)
+        => Assert.True(
+            Math.Abs(expected - actual) <= tolerance * Math.Max(1.0, Math.Abs(expected)),
+            $"{what}: expected {expected:R}, got {actual:R}.");
+
+    private static (Matrix<double> X, Vector<double> Y) Data(string name)
+    {
+        var data = Reference.Value.GetProperty("datasets").GetProperty(name);
+        return (ToMatrix(Rows(data.GetProperty("x"))), new Vector<double>(Numbers(data.GetProperty("y"))));
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void Fit_MatchesScikitLearn(int index)
+    {
+        var expected = Reference.Value.GetProperty("cases")[index];
+        string name = expected.GetProperty("dataset").GetString() ?? string.Empty;
+        var data = Reference.Value.GetProperty("datasets").GetProperty(name);
+        var (x, y) = Data(name);
+        var options = new LogisticRegressionOptions<double>
+        {
+            Alpha = expected.GetProperty("alpha").GetDouble(),
+            L1Ratio = expected.GetProperty("l1Ratio").GetDouble(),
+            UseIntercept = expected.GetProperty("intercept").GetBoolean(),
+            Tolerance = 1e-11,
+            MaxIterations = 5000,
+        };
+        string classWeight = expected.GetProperty("classWeight").GetString() ?? string.Empty;
+        if (classWeight == "balanced") options.ClassWeightMode = ClassWeightMode.Balanced;
+        if (classWeight == "custom")
+        {
+            double[] given = Numbers(data.GetProperty("classWeights"));
+            double[] labels = y.Distinct().OrderBy(v => v).ToArray();
+            options.ClassWeights = labels.Select((label, c) => (label, c)).ToDictionary(p => p.label, p => given[p.c]);
+        }
+
+        var model = new LogisticRegression<double>(options);
+        if (expected.GetProperty("weighted").GetBoolean())
+            model.Train(x, y, new Vector<double>(Numbers(data.GetProperty("weights"))));
+        else
+            model.Train(x, y);
+
+        Assert.True(model.Converged);
+        double[][] coefficients = Rows(expected.GetProperty("coefficients"));
+        double[] intercepts = Numbers(expected.GetProperty("intercepts"));
+        Assert.Equal(coefficients.Length, model.ClassCoefficients.Rows);
+
+        // Where several solutions are equally good, only what they predict can be compared.
+        if (expected.GetProperty("unique").GetBoolean())
+        {
+            for (int c = 0; c < coefficients.Length; c++)
+            {
+                for (int j = 0; j < x.Columns; j++)
+                    Close(coefficients[c][j], model.ClassCoefficients[c, j], 1e-7, $"Coefficient {c},{j}");
+            }
+
+            // Adding one number to every class's intercept changes nothing; this model reports them with mean zero.
+            double shift = intercepts.Length > 1 ? intercepts.Average() : 0.0;
+            for (int c = 0; c < intercepts.Length; c++)
+                Close(intercepts[c] - shift, model.ClassIntercepts[c], 1e-7, $"Intercept {c}");
+        }
+
+        double[][] probabilities = Rows(expected.GetProperty("probabilities"));
+        double[] predicted = Numbers(expected.GetProperty("labels"));
+        var ownProbabilities = model.PredictProbabilities(x);
+        var ownLabels = model.Predict(x);
+        for (int i = 0; i < probabilities.Length; i++)
+        {
+            for (int c = 0; c < probabilities[i].Length; c++)
+                Close(probabilities[i][c], ownProbabilities[i, c], 1e-7, $"Probability {i},{c}");
+            Assert.Equal(predicted[i], ownLabels[i]);
+        }
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Lbfgs, 0.0)]
+    [InlineData(LogisticSolverType.NewtonCholesky, 0.0)]
+    [InlineData(LogisticSolverType.CoordinateDescent, 0.0)]
+    [InlineData(LogisticSolverType.CoordinateDescent, 0.5)]
+    [InlineData(LogisticSolverType.Sag, 0.0)]
+    [InlineData(LogisticSolverType.Saga, 0.0)]
+    [InlineData(LogisticSolverType.Saga, 0.5)]
+    public void EverySolver_ReachesTheSameMinimum_AndReportsTheSearch(LogisticSolverType solver, double l1Ratio)
+    {
+        foreach (string name in new[] { "uncentred", "threeClass" })
+        {
+            var (x, y) = Data(name);
+            var exact = new LogisticRegression<double>(
+                new LogisticRegressionOptions<double> { L1Ratio = l1Ratio, Tolerance = 1e-11, MaxIterations = 1000 });
+            exact.Train(x, y);
+            var options = new LogisticRegressionOptions<double>
+            {
+                L1Ratio = l1Ratio, SolverType = solver, Tolerance = 1e-8, MaxIterations = 20000,
+            };
+            var model = new LogisticRegression<double>(options);
+            Assert.Null(model.IterationCount);
+            Assert.Null(model.StopReason);
+            Assert.Null(model.ObjectiveHistory);
+
+            model.Train(x, y);
+
+            Assert.Equal(solver, model.SolverUsed);
+            Assert.True(model.Converged);
+            Assert.Equal(SolverStopReason.Converged, model.StopReason);
+            Assert.Null(model.StopMessage);
+            var history = model.ObjectiveHistory ?? throw new InvalidOperationException("No history was kept.");
+            Assert.Equal(model.IterationCount + 1, history.Length);
+            Assert.True(history[history.Length - 1] < history[0]);
+            if (solver is LogisticSolverType.Sag or LogisticSolverType.Saga) Assert.NotNull(options.Seed);
+            for (int c = 0; c < exact.ClassCoefficients.Rows; c++)
+            {
+                for (int j = 0; j < x.Columns; j++)
+                    Close(exact.ClassCoefficients[c, j], model.ClassCoefficients[c, j], 1e-4, $"{name} coefficient {c},{j}");
+            }
+        }
+    }
+
+    [Fact]
+    public void AnEarlyStop_IsReported()
+    {
+        var (x, y) = Data("threeClass");
+        var model = new LogisticRegression<double>(
+            new LogisticRegressionOptions<double> { MaxIterations = 1, Tolerance = 1e-12 });
+        model.Train(x, y);
+        Assert.False(model.Converged);
+        Assert.Equal(1, model.IterationCount);
+        Assert.Equal(SolverStopReason.IterationLimit, model.StopReason);
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Lbfgs, true, false)]
+    [InlineData(LogisticSolverType.NewtonCholesky, true, false)]
+    [InlineData(LogisticSolverType.NewtonCholesky, false, true)]
+    [InlineData(LogisticSolverType.Sag, true, false)]
+    [InlineData(LogisticSolverType.Sag, false, true)]
+    public void ASolverThatCannotDoIt_NamesTheOnesThatCan(LogisticSolverType solver, bool l1, bool bounds)
+    {
+        var (x, y) = Data("uncentred");
+        var options = new LogisticRegressionOptions<double> { SolverType = solver, L1Ratio = l1 ? 1.0 : 0.0 };
+        if (bounds) options.LowerBounds = new double[x.Columns];
+        var error = Assert.Throws<NotSupportedException>(() => new LogisticRegression<double>(options).Train(x, y));
+        Assert.Contains("CoordinateDescent", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Saga", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Auto)]
+    [InlineData(LogisticSolverType.Lbfgs)]
+    [InlineData(LogisticSolverType.CoordinateDescent)]
+    [InlineData(LogisticSolverType.Saga)]
+    public void Bounds_HoldAndTheFreeCoefficientsAreOptimal(LogisticSolverType solver)
+    {
+        var (x, y) = Data("threeClass");
+        var free = new LogisticRegression<double>();
+        free.Train(x, y);
+        var options = new LogisticRegressionOptions<double>
+        {
+            SolverType = solver, Tolerance = 1e-8, MaxIterations = 20000,
+            LowerBounds = Enumerable.Repeat(-0.1, x.Columns).ToArray(),
+            UpperBounds = Enumerable.Repeat(0.2, x.Columns).ToArray(),
+        };
+        var model = new LogisticRegression<double>(options);
+        model.Train(x, y);
+
+        Assert.True(model.Converged);
+        Assert.Contains(DoubleArrays.From(free.ClassCoefficients), v => v < -0.1 || v > 0.2);
+        Assert.All(DoubleArrays.From(model.ClassCoefficients), v => Assert.InRange(v, -0.1, 0.2));
+        var other = new LogisticRegression<double>(new LogisticRegressionOptions<double>
+        {
+            SolverType = LogisticSolverType.CoordinateDescent, Tolerance = 1e-10, MaxIterations = 1000,
+            LowerBounds = options.LowerBounds, UpperBounds = options.UpperBounds,
+        });
+        other.Train(x, y);
+        double[] expected = DoubleArrays.From(other.ClassCoefficients), actual = DoubleArrays.From(model.ClassCoefficients);
+        for (int u = 0; u < expected.Length; u++) Close(expected[u], actual[u], 1e-4, $"Coefficient {u}");
+    }
+
+    [Fact]
+    public void PenaltyFactors_ScaleThePenaltyOfTheirFeature()
+    {
+        // A factor f on a column acts like dividing the column by sqrt(f) under the plain penalty.
+        var (x, y) = Data("uncentred");
+        var factors = new[] { 1.0, 4.0, 0.25 };
+        var scaled = new Matrix<double>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) scaled[i, j] = x[i, j] / Math.Sqrt(factors[j]);
+        }
+
+        var own = new LogisticRegression<double>(
+            new LogisticRegressionOptions<double> { PenaltyFactors = factors, Tolerance = 1e-11 });
+        own.Train(x, y);
+        var plain = new LogisticRegression<double>(new LogisticRegressionOptions<double> { Tolerance = 1e-11 });
+        plain.Train(scaled, y);
+
+        for (int j = 0; j < x.Columns; j++)
+            Close(plain.Coefficients[j] / Math.Sqrt(factors[j]), own.Coefficients[j], 1e-8, $"Coefficient {j}");
+    }
+
+    [Fact]
+    public void DecisionThreshold_MovesTheBoundary_AndNeedsTwoClasses()
+    {
+        var (x, y) = Data("uncentred");
+        double[] labels = y.Distinct().OrderBy(v => v).ToArray();
+        foreach (double threshold in new[] { 0.2, 0.8 })
+        {
+            var model = new LogisticRegression<double>(
+                new LogisticRegressionOptions<double> { DecisionThreshold = threshold });
+            model.Train(x, y);
+            var probabilities = model.PredictProbabilities(x);
+            var predicted = model.Predict(x);
+            for (int i = 0; i < x.Rows; i++)
+                Assert.Equal(labels[probabilities[i, 1] >= threshold ? 1 : 0], predicted[i]);
+            Assert.Contains(
+                Enumerable.Range(0, x.Rows), i => probabilities[i, 1] >= threshold != probabilities[i, 1] > 0.5);
+        }
+
+        var (x3, y3) = Data("threeClass");
+        Assert.Throws<InvalidOperationException>(() => new LogisticRegression<double>(
+            new LogisticRegressionOptions<double> { DecisionThreshold = 0.3 }).Train(x3, y3));
+    }
+
+    // Proximal gradient descent, which handles an L1 penalty and bounds and reports what it is told to.
+    private class OwnSolver : IFunctionOptimizer<double>
+    {
+        public Vector<double> Minimize(
+            Vector<double> initialParameters, Func<Vector<double>, (double objective, Vector<double> gradient)> objectiveAndGradient,
+            int maxIterations, double tolerance)
+            => Descend(initialParameters, objectiveAndGradient, new Vector<double>(initialParameters.Length), null, null, maxIterations);
+
+        protected static Vector<double> Descend(
+            Vector<double> start, Func<Vector<double>, (double objective, Vector<double> gradient)> smooth,
+            Vector<double> l1, Vector<double>? lower, Vector<double>? upper, int steps)
+        {
+            var point = start.Clone();
+            for (int step = 0; step < steps; step++)
+            {
+                var gradient = smooth(point).gradient;
+                for (int u = 0; u < point.Length; u++)
+                {
+                    double moved = point[u] - 0.5 * gradient[u];
+                    double shrunk = Math.Sign(moved) * Math.Max(0.0, Math.Abs(moved) - 0.5 * l1[u]);
+                    point[u] = Math.Min(upper?[u] ?? double.MaxValue, Math.Max(lower?[u] ?? double.MinValue, shrunk));
+                }
+            }
+
+            return point;
+        }
+    }
+
+    private sealed class OwnConstrainedSolver : OwnSolver, IConstrainedFunctionOptimizer<double>
+    {
+        public bool SupportsL1Penalty { get; set; } = true;
+
+        public bool SupportsBounds { get; set; } = true;
+
+        public bool? Claim { get; set; } = true;
+
+        public FunctionMinimizationResult<double> Minimize(
+            Vector<double> initialParameters,
+            Func<Vector<double>, (double objective, Vector<double> gradient)> smoothObjectiveAndGradient,
+            Vector<double> l1Penalties, Vector<double>? lowerBounds, Vector<double>? upperBounds, int maxIterations, double tolerance)
+            => new(
+                Descend(initialParameters, smoothObjectiveAndGradient, l1Penalties, lowerBounds, upperBounds, maxIterations),
+                iterations: 42, converged: Claim, stopReason: SolverStopReason.SolverSpecific, stopMessage: "Took every step.",
+                objectiveHistory: new Vector<double>(new[] { 3.0, 2.0 }));
+    }
+
+    [Fact]
+    public void AnOwnSolver_HandlesWhatItDeclares_AndItsReportIsKept()
+    {
+        var (x, y) = Data("uncentred");
+        LogisticRegressionOptions<double> Options(IFunctionOptimizer<double>? solver) => new()
+        {
+            Solver = solver, L1Ratio = 0.5, UpperBounds = new[] { 0.05, 0.5, 0.5 }, MaxIterations = solver is null ? 1000 : 50_000, Tolerance = 1e-7,
+        };
+        var builtIn = new LogisticRegression<double>(Options(null));
+        builtIn.Train(x, y);
+        var own = new LogisticRegression<double>(Options(new OwnConstrainedSolver()));
+        own.Train(x, y);
+
+        Assert.Equal(LogisticSolverType.Custom, own.SolverUsed);
+        Assert.True(own.Converged);
+        Assert.Equal(42, own.IterationCount);
+        Assert.Equal(SolverStopReason.SolverSpecific, own.StopReason);
+        Assert.Equal("Took every step.", own.StopMessage);
+        Assert.Equal(new[] { 3.0, 2.0 }, own.ObjectiveHistory?.ToArray());
+        for (int j = 0; j < x.Columns; j++) Close(builtIn.Coefficients[j], own.Coefficients[j], 1e-4, $"Coefficient {j}");
+
+        foreach (IFunctionOptimizer<double> unable in new IFunctionOptimizer<double>[]
+                 {
+                     new OwnSolver(), new OwnConstrainedSolver { SupportsL1Penalty = false },
+                     new OwnConstrainedSolver { SupportsBounds = false },
+                 })
+        {
+            var error = Assert.Throws<NotSupportedException>(() => new LogisticRegression<double>(Options(unable)).Train(x, y));
+            Assert.Contains("IConstrainedFunctionOptimizer", error.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Converged_IsCheckedByTheModel_NotAssumed()
+    {
+        var (x, y) = Data("uncentred");
+        LogisticRegression<double> Fit(IFunctionOptimizer<double> solver, int steps)
+        {
+            var model = new LogisticRegression<double>(
+                new LogisticRegressionOptions<double> { Solver = solver, MaxIterations = steps, Tolerance = 1e-6 });
+            model.Train(x, y);
+            return model;
+        }
+
+        var silent = Fit(new OwnSolver(), 50_000);
+        Assert.True(silent.Converged);
+        Assert.Null(silent.IterationCount);
+        Assert.Null(silent.StopReason);
+        Assert.Null(silent.ObjectiveHistory);
+        Assert.False(Fit(new OwnSolver(), 1).Converged);
+        Assert.False(Fit(new OwnConstrainedSolver { Claim = true }, 1).Converged);
+        Assert.False(Fit(new OwnConstrainedSolver { Claim = false }, 50_000).Converged);
+    }
+
+    [Theory]
+    [InlineData("uncentred", 0.0)]
+    [InlineData("threeClass", 0.0)]
+    [InlineData("threeClass", 0.5)]
+    public void SaveLoadCloneAndWithParameters_PredictTheSame(string name, double l1Ratio)
+    {
+        var (x, y) = Data(name);
+        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double> { L1Ratio = l1Ratio });
+        model.Train(x, y);
+
+        var loaded = new LogisticRegression<double>();
+        loaded.Deserialize(model.Serialize());
+        var copies = new[]
+        {
+            loaded, (LogisticRegression<double>)model.Clone(), (LogisticRegression<double>)model.DeepCopy(),
+            (LogisticRegression<double>)model.WithParameters(model.GetParameters()),
+        };
+        foreach (var copy in copies)
+        {
+            Assert.Equal(model.Predict(x).ToArray(), copy.Predict(x).ToArray());
+            Assert.Equal(DoubleArrays.From(model.PredictProbabilities(x)), DoubleArrays.From(copy.PredictProbabilities(x)));
+            Assert.Equal(model.ClassLabels, copy.ClassLabels);
+            Assert.Equal(model.IterationCount, copy.IterationCount);
+            Assert.Equal(model.StopReason, copy.StopReason);
+            Assert.Equal(model.ObjectiveHistory?.ToArray(), copy.ObjectiveHistory?.ToArray());
+        }
+    }
+
+    // A file with only a coefficient vector and an intercept, which is what older versions wrote for two classes, and
+    // one with a state block that lacks the class count.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileOfAnOlderVersion_IsRejected(bool dropWholeState)
+    {
+        var (x, y) = Data("uncentred");
+        var model = new LogisticRegression<double>();
+        model.Train(x, y);
+        var file = JObject.Parse(Encoding.UTF8.GetString(model.Serialize()));
+        var inner = JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String((string?)file["ModelData"] ?? string.Empty)));
+        if (dropWholeState)
+        {
+            inner.Remove("DeclaredState");
+        }
+        else
+        {
+            byte[] state = Convert.FromBase64String((string?)inner["DeclaredState"] ?? string.Empty);
+            byte[] entry = Encoding.UTF8.GetBytes("_fittedClasses");
+            int at = Enumerable.Range(0, state.Length - entry.Length)
+                .First(i => state.Skip(i).Take(entry.Length).SequenceEqual(entry));
+            state[at] = (byte)'x';
+            inner["DeclaredState"] = Convert.ToBase64String(state);
+        }
+
+        file["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString()));
+
+        Assert.Throws<InvalidDataException>(
+            () => new LogisticRegression<double>().Deserialize(Encoding.UTF8.GetBytes(file.ToString())));
+    }
+
+    [Theory]
+    [InlineData("uncentred")]
+    [InlineData("threeClass")]
+    public void TheBuilder_TrainsSavesAndLoadsTheSameModel(string name)
+    {
+        var (x, y) = Data(name);
+        var weights = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 1.0 + i % 3).ToArray());
+        var data = new RowData { SampleWeights = weights, ValidationFeatures = x, ValidationLabels = y };
+        var direct = new LogisticRegression<double>();
+        direct.Train(x, y, weights);
+
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new LogisticRegression<double>())
+            .Build(x, y, data);
+        var restored = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(result.Serialize());
+
+        var predicted = result.Predict(x).ToArray();
+        Assert.Equal(predicted, restored.Predict(x).ToArray());
+        Assert.All(predicted, label => Assert.Contains(label, y.ToArray()));
+
+        // The builder orders the rows its own way, which moves the fit by rounding only.
+        int different = predicted.Zip(direct.Predict(x).ToArray(), (a, b) => a == b ? 0 : 1).Sum();
+        Assert.Equal(0, different);
+    }
+
+    [Fact]
+    public void Float_AgreesWithDouble()
+    {
+        var (x, y) = Data("threeClass");
+        var single = new Matrix<float>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) single[i, j] = (float)x[i, j];
+        }
+
+        var model = new LogisticRegression<double>();
+        model.Train(x, y);
+        var floats = new LogisticRegression<float>();
+        floats.Train(single, new Vector<float>(y.Select(v => (float)v).ToArray()));
+
+        Assert.Equal(model.Predict(x).Select(v => (float)v), floats.Predict(single));
+        double[] expected = DoubleArrays.From(model.ClassCoefficients);
+        double[] actual = DoubleArrays.From(floats.ClassCoefficients);
+        for (int u = 0; u < expected.Length; u++) Close(expected[u], actual[u], 1e-4, $"Coefficient {u}");
+    }
+
+    [Fact]
+    public void WrongSettingsAndData_AreRejected()
+    {
+        var (x, y) = Data("uncentred");
+        void Rejects<TError>(LogisticRegressionOptions<double> options)
+            where TError : Exception
+            => Assert.Throws<TError>(() => new LogisticRegression<double>(options).Train(x, y));
+
+        Rejects<InvalidOperationException>(new LogisticRegressionOptions<double> { Alpha = -1.0 });
+        Rejects<InvalidOperationException>(new LogisticRegressionOptions<double> { L1Ratio = 1.5 });
+        Rejects<InvalidOperationException>(new LogisticRegressionOptions<double> { DecisionThreshold = 2.0 });
+        Rejects<InvalidOperationException>(new LogisticRegressionOptions<double> { PenaltyFactors = new[] { 1.0, -1.0, 1.0 } });
+        Rejects<InvalidOperationException>(new LogisticRegressionOptions<double> { SolverType = LogisticSolverType.Custom });
+        Rejects<InvalidOperationException>(
+            new LogisticRegressionOptions<double> { SolverType = LogisticSolverType.Sag, Solver = new OwnSolver() });
+        Rejects<InvalidOperationException>(
+            new LogisticRegressionOptions<double> { LowerBounds = new[] { 1.0, 0, 0 }, UpperBounds = new[] { 0.0, 1, 1 } });
+        Rejects<ArgumentException>(new LogisticRegressionOptions<double> { UpperBounds = new[] { 1.0 } });
+        Assert.ThrowsAny<ArgumentException>(
+            () => new LogisticRegression<double>().Train(x, new Vector<double>(Enumerable.Repeat(1.0, x.Rows).ToArray())));
+        Assert.Throws<InvalidOperationException>(() => new LogisticRegression<double>().Predict(x));
+    }
+}
