@@ -30169,3 +30169,17 @@ AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.get
 AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.set -> void
 AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>
 AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+*REMOVED*AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.PCA(int? nComponents = null, double? varianceRatio = null, bool whiten = false, int[]? columnIndices = null) -> void
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.PCA(int? nComponents = null, double? varianceRatio = null, bool whiten = false, AiDotNet.Preprocessing.DimensionalityReduction.PCASolver solver = AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto, int? seed = null) -> void
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.GetCovariance() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.GetPrecision() -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.NoiseVariance.get -> T
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> T
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Seed.get -> int?
+AiDotNet.Preprocessing.DimensionalityReduction.PCA<T>.Solver.get -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver

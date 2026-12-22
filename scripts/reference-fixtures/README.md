@@ -41,6 +41,13 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
 `TrainingWeightsTests` reads it.
 
+## KMeans, DBSCAN and PCA
+
+`classical_unsupervised.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
+exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
+PCA), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and numpy at the versions above.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:

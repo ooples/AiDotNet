@@ -1,0 +1,207 @@
+"""scikit-learn's exact results for KMeans, DBSCAN and PCA, option by option.
+
+Writes tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json. The
+data is in the file, rounded so that both libraries read the same doubles.
+
+Run with the pinned interpreter (see README.md next to this file):
+    python -I scripts/reference-fixtures/classical_unsupervised.py
+"""
+
+import importlib.metadata as metadata
+import json
+import os
+import sys
+import warnings
+
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+
+import numpy as np
+from sklearn.cluster import DBSCAN, KMeans
+from sklearn.decomposition import PCA
+
+warnings.filterwarnings("ignore")
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUTPUT = os.path.join(ROOT, "tests", "AiDotNet.Tests", "IntegrationTests", "Clustering", "ReferenceData",
+                      "classical_unsupervised_reference.json")
+PINNED = {"scikit-learn": "1.10.0", "scipy": "1.18.1", "numpy": "2.5.5"}
+SEEDS = 1000
+
+
+def check_versions():
+    found = {name: metadata.version(name) for name in PINNED}
+    if found != PINNED:
+        sys.exit(f"unpinned versions: found {found}, pinned {PINNED}")
+    return found
+
+
+def plain(value):
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return np.asarray(value).tolist()
+
+
+def blobs(rng, centers, per, spread):
+    return np.round(np.vstack([rng.normal(c, spread, size=(per, len(c))) for c in centers]), 4)
+
+
+def kmeans_cases(rng):
+    x = blobs(rng, [(0, 0, 0), (4, 1, 0), (0, 5, 2), (3, 4, 4)], 30, 1.1)
+    new = np.round(rng.normal(2, 3, size=(12, 3)), 4)
+    weights = np.round(rng.uniform(0, 3, size=len(x)), 3)
+    weights[::7] = 0.0
+    start = x[[0, 1, 2, 40, 41]]
+    # The last two centers start far away from every row and are empty after the first assignment.
+    emptied = np.vstack([x[[0, 40, 70]], [[90, 90, 90], [-90, 80, 70]]])
+    repeated = np.repeat(np.array([[0.0, 0], [1, 0], [0, 1], [5, 5]]), 4, axis=0)
+
+    def run(name, data, init, weights=None, **options):
+        model = KMeans(n_clusters=len(init), init=init, n_init=1, **options).fit(data, sample_weight=weights)
+        probe = new if data.shape[1] == 3 else data
+        return {
+            "name": name, "data": plain(data), "init": plain(init), "weights": plain(weights),
+            "algorithm": options.get("algorithm", "lloyd"), "maxIterations": options.get("max_iter", 300),
+            "tolerance": options.get("tol", 1e-4), "labels": plain(model.labels_),
+            "centers": plain(model.cluster_centers_), "inertia": float(model.inertia_), "iterations": int(model.n_iter_),
+            "newRows": plain(probe), "predicted": plain(model.predict(probe)),
+            "distances": plain(model.transform(probe)), "score": float(model.score(probe)),
+        }
+
+    cases = []
+    for algorithm in ("lloyd", "elkan"):
+        cases += [
+            run(f"{algorithm}-defaults", x, start, algorithm=algorithm),
+            run(f"{algorithm}-one-iteration", x, start, algorithm=algorithm, max_iter=1),
+            run(f"{algorithm}-loose-tolerance", x, start, algorithm=algorithm, tol=0.05),
+            run(f"{algorithm}-zero-tolerance", x, start, algorithm=algorithm, tol=0.0),
+            run(f"{algorithm}-emptied-clusters", x, emptied, algorithm=algorithm),
+            run(f"{algorithm}-weighted", x, start, weights, algorithm=algorithm),
+            run(f"{algorithm}-weighted-emptied-clusters", x, emptied, weights, algorithm=algorithm),
+        ]
+    cases.append(run("one-cluster", x, x[[3]]))
+    cases.append(run("duplicate-rows", repeated, repeated[[0, 4, 8, 12, 13, 14]]))
+
+    # Overlapping groups, so that different seeds end in different local optima.
+    hard = blobs(rng, rng.uniform(0, 6, size=(12, 2)), 20, 0.8)
+    inertias = {}
+    for init, key in (("k-means++", "kMeansPlusPlus"), ("random", "random")):
+        inertias[key] = sorted(
+            float(KMeans(n_clusters=8, init=init, n_init=1, random_state=seed).fit(hard).inertia_) for seed in range(SEEDS))
+    return {"cases": cases, "seeds": {"data": plain(hard), "inertias": inertias}}
+
+
+def dbscan_cases(rng):
+    angle = np.linspace(0, np.pi, 45)
+    moons = np.vstack([np.c_[np.cos(angle), np.sin(angle)], np.c_[1 - np.cos(angle), 0.4 - np.sin(angle)]])
+    x = np.vstack([moons + rng.normal(0, 0.07, moons.shape), rng.uniform(-2, 3, size=(14, 2))])
+    x = np.round(np.vstack([x, x[:6]]), 4) + 3.0  # the last six rows are duplicates; the shift suits cosine distance
+    x = np.round(x, 4)
+    inverse = np.linalg.inv(np.cov(x.T))
+    weights = np.round(rng.uniform(0, 2.5, size=len(x)), 3)
+    signed = weights.copy()
+    signed[::5] = -1.0
+    metrics = {
+        "euclidean": (0.22, {}), "manhattan": (0.28, {}), "chebyshev": (0.2, {}),
+        "minkowski3": (0.21, {"metric": "minkowski", "p": 3}),
+        "mahalanobis": (0.3, {"metric": "mahalanobis", "metric_params": {"VI": inverse}}), "cosine": (0.00015, {}),
+    }
+    cases = []
+
+    def run(name, metric, eps, weights=None, min_samples=5, data=x, **options):
+        options = {"metric": metric, **options}
+        model = DBSCAN(eps=eps, min_samples=min_samples, algorithm="brute", **options).fit(data, sample_weight=weights)
+        cases.append({
+            "name": name, "metric": metric if name.startswith("default") else name.split("-")[0], "eps": eps,
+            "minSamples": min_samples, "weights": plain(weights), "data": plain(data),
+            "inverseCovariance": plain(options.get("metric_params", {}).get("VI")),
+            "labels": plain(model.labels_), "core": plain(model.core_sample_indices_),
+        })
+
+    for metric, (eps, extra) in metrics.items():
+        extra = dict(extra)
+        run(metric, extra.pop("metric", metric), eps, **extra)
+        run(f"{metric}-weighted", metrics[metric][1].get("metric", metric), eps, weights, **extra)
+    run("euclidean-signed-weights", "euclidean", 0.22, signed)
+    run("euclidean-three-points", "euclidean", 0.22, min_samples=3)
+    run("euclidean-one-point", "euclidean", 0.1, min_samples=1)
+    run("euclidean-all-noise", "euclidean", 0.001, min_samples=4)
+    run("default-options", "euclidean", 0.5)
+    wide = np.round(np.vstack([rng.normal(0, 0.4, (25, 20)), rng.normal(2, 0.4, (25, 20))]), 4)
+    run("euclidean-wide", "euclidean", 2.6, data=wide)
+    return cases
+
+
+def pca_cases(rng):
+    mix = rng.normal(size=(5, 5))
+    tall = np.round(rng.normal(size=(60, 5)) * [5, 3, 1.5, 0.7, 0.2] @ mix + [100, -20, 3, 0, 7], 5)
+    middle = np.round(rng.normal(size=(30, 6)) * [4, 3, 2, 1, 0.5, 0.25] + 1, 5)
+    wide = np.round(rng.normal(size=(8, 20)) * np.linspace(3, 0.3, 20), 5)
+    first_zero = np.round(rng.normal(size=(24, 4)) * [1, 3, 2, 1], 5)
+    first_zero[:, 0] = 0.0
+    first_constant = first_zero.copy()
+    first_constant[:, 0] = 12.5
+    offset = np.round(rng.normal(size=(50, 4)) * [2, 1.2, 0.8, 0.3] + 10000, 3)
+    cases = []
+
+    def run(name, data, solver, components, whiten=False):
+        model = PCA(n_components=components, whiten=whiten, svd_solver=solver).fit(data)
+        unwhitened = PCA(n_components=components, svd_solver=solver).fit(data)
+        projected = model.transform(data)
+        case = {
+            "name": name, "solver": solver, "components": components, "whiten": whiten, "data": plain(data),
+            "axes": plain(model.components_), "mean": plain(model.mean_), "variance": plain(model.explained_variance_),
+            "ratio": plain(model.explained_variance_ratio_), "singular": plain(model.singular_values_),
+            "noise": float(model.noise_variance_), "transformed": plain(projected),
+            "restored": plain(model.inverse_transform(projected)),
+            # PCA(whiten=True).get_covariance() scales the components twice in scikit-learn 1.10.0: with every component
+            # kept it is not np.cov(X), as its documentation says it is. The covariance does not depend on whitening, so
+            # the reference is the model without it.
+            "covariance": plain(unwhitened.get_covariance()),
+        }
+        ranked = np.linalg.eigvalsh(unwhitened.get_covariance())
+        if ranked[0] > 1e-9 * ranked[-1]:
+            case["precision"] = plain(unwhitened.get_precision())
+            case["scores"] = plain(unwhitened.score_samples(data))
+            case["score"] = float(unwhitened.score(data))
+        cases.append(case)
+
+    for solver in ("auto", "full", "covariance_eigh"):
+        run(f"tall-{solver}", tall, solver, None)
+        run(f"tall-{solver}-2", tall, solver, 2)
+        run(f"tall-{solver}-whitened", tall, solver, 3, whiten=True)
+        run(f"tall-{solver}-ratio", tall, solver, 0.9)
+        run(f"middle-{solver}", middle, solver, 4)
+        run(f"offset-{solver}", offset, solver, 2)
+        run(f"first-column-zero-{solver}", first_zero, solver, 3)
+        run(f"first-column-constant-{solver}", first_constant, solver, 2)
+    for solver in ("auto", "full"):
+        run(f"wide-{solver}", wide, solver, None if solver == "full" else 5)
+    run("wide-covariance_eigh", wide, "covariance_eigh", 5)
+    return cases
+
+
+def main():
+    versions = check_versions()
+    document = {
+        "versions": versions,
+        "kmeans": kmeans_cases(np.random.default_rng(11)),
+        "dbscan": dbscan_cases(np.random.default_rng(12)),
+        "pca": pca_cases(np.random.default_rng(13)),
+    }
+    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(document, handle, separators=(",", ":"))
+        handle.write("\n")
+    for case in document["dbscan"]:
+        labels = np.array(case["labels"])
+        print(case["name"], "clusters", labels.max() + 1, "noise", int((labels == -1).sum()), "core", len(case["core"]))
+    for case in document["kmeans"]["cases"]:
+        print(case["name"], case["iterations"], round(case["inertia"], 4), sorted(set(case["labels"])))
+    for key, values in document["kmeans"]["seeds"]["inertias"].items():
+        print(key, values[0], values[len(values) // 2], values[-1])
+    for case in document["pca"]:
+        print(case["name"], len(case["axes"]), case["noise"], "scores" in case)
+
+
+if __name__ == "__main__":
+    main()
