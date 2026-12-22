@@ -36,7 +36,6 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
         IntegratedAttentionLayers = other.IntegratedAttentionLayers;
         PatchSamplingLayers = other.PatchSamplingLayers;
         CointegratedAttentionLayers = other.CointegratedAttentionLayers;
@@ -58,12 +57,6 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     public int PatchLength { get; set; } = 16;
     /// <summary>Width of the model's hidden representations.</summary>
     public int HiddenDimension { get; set; } = 512;
-    /// <summary>
-    /// Not read by the model: <see cref="IntegratedAttentionLayers"/>, <see cref="PatchSamplingLayers"/> and
-    /// <see cref="CointegratedAttentionLayers"/> set the depth, as in the paper, which has no single layer count.
-    /// </summary>
-    public int NumLayers { get; set; } = 6;
-
     /// <summary>Gets or sets the number of Integrated Attention layers, between the patches of one variable.</summary>
     /// <value>Defaults to 1, as in the official code. The paper (Liu et al. 2024, Table 8) uses 3 for ETTh1, ETTh2, ETTm1
     /// and ETTm2, and 1 for Weather, Solar, Electricity and Traffic.</value>

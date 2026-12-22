@@ -30506,3 +30506,9 @@ AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!
 AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.set -> void
 AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize?
 AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.set -> void
+*REMOVED*AiDotNet.Models.Options.TimeBridgeOptions<T>.NumLayers.get -> int
+*REMOVED*AiDotNet.Models.Options.TimeBridgeOptions<T>.NumLayers.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 100, int numFeatures = 1, int hiddenDim = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, int featureEmbeddingDim = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 100, int numFeatures = 1, int hiddenDimension = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(int sequenceLength = 100, int numFeatures = 1, int hiddenDim = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, int featureEmbeddingDim = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(int sequenceLength = 100, int numFeatures = 1, int hiddenDimension = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

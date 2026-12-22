@@ -366,6 +366,26 @@ public class FoundationNumFeaturesTests
     }
 
     [Fact]
+    public void Csdi_AtThePublishedSize_HasItsParameters_AndSurvivesSaving()
+    {
+        // Every network size and the 50 diffusion steps are the defaults; only the number of paths is lower than 100.
+        CSDI<double> Published() => new(Arch(100), new CSDIOptions<double> { NumFeatures = 2, NumSamples = 2, Seed = 3 });
+        using var model = Published();
+        var input = Series(1, 100, 2);
+        model.Train(input, input);
+
+        // The authors' network for K = 2: input 192, feature table 32, step embedding 33024, four blocks of 94016, and
+        // the output layers 4160 + 65.
+        Assert.Equal(192 + 32 + 33024 + 4 * 94016 + 4160 + 65, model.GetParameters().Length);
+
+        using var loaded = Published();
+        loaded.Deserialize(model.Serialize());
+        var forecast = model.Predict(input);
+        Assert.Equal(new[] { 1, 100, 2 }, forecast.Shape.ToArray());
+        Assert.Equal(forecast.ToArray(), loaded.Predict(input).ToArray());
+    }
+
+    [Fact]
     public void Csdi_ReadsNaNAsMissing_InTheHistoryAndTheTarget()
     {
         using var model = CsdiWith(Features);
