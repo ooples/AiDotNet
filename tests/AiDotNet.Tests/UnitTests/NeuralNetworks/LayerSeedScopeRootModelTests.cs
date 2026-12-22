@@ -32,7 +32,7 @@ public class LayerSeedScopeRootModelTests
     // them is armed, and the stale check below removes an entry that no longer applies.
     private static readonly Dictionary<string, string> ComponentsBuiltInsideArmedModels = new()
     {
-        ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv8Neck`1"] = "YOLOv8, YOLOv10 (ObjectDetectorBase)",
+        ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv8Neck`1"] = "YOLOv8 (ObjectDetectorBase)",
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9Neck`1"] = "YOLOv9 (ObjectDetectorBase)",
         ["AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv11Neck`1"] = "YOLOv11 (ObjectDetectorBase)",
         ["AiDotNet.Diffusion.Control.ImageEncoder`1"] = "IPAdapterModel, Zero123Model (DiffusionModelBase)",

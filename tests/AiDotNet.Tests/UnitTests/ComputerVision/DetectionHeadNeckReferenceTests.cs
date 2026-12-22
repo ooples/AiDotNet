@@ -179,7 +179,6 @@ public class DetectionHeadNeckReferenceTests
         Size = ModelSize.Nano,
         NumClasses = 5,
         InputSize = new[] { 64, 64 },
-        UsePretrained = false,
         AgnosticNms = agnostic,
     };
 
@@ -196,23 +195,28 @@ public class DetectionHeadNeckReferenceTests
         Assert.Equal(0, agnostic[0].ClassId);
     }
 
-    // ---- 3. YOLOv10 NMS-free selection is the global top-k ----
+    // ---- 3. YOLOv10 NMS-free selection ----
 
     [Fact]
-    public void YOLOv10_NmsFreeSelection_IsGlobalTopK()
+    public void YOLOv10_NmsFreeSelection_IsTheTopAnchorsThenTheirTopClassPairs()
     {
-        var v10 = new YOLOv10<double>(SmallOptions());
-        var candidates = new List<Detection<double>>();
-        for (int i = 0; i < 150; i++)
-            candidates.Add(new Detection<double>(new BoundingBox<double>(i, 0, i + 10, 10), 0, 0.9 - i * 0.0001));
-        candidates.Add(new Detection<double>(new BoundingBox<double>(0, 0, 5, 5), 1, 0.30));
-        candidates.Add(new Detection<double>(new BoundingBox<double>(0, 0, 6, 6), 2, 0.29));
+        // One 2x2 level, three classes. ultralytics Detect.postprocess with max_det = 2 keeps the two anchors with the
+        // best scores (cells 0 and 3), then the two best (anchor, class) pairs among them: both classes of cell 0.
+        var logits = new Tensor<double>(new[] { 1, 3, 2, 2 });
+        for (int i = 0; i < logits.Length; i++) logits[i] = -9.0;
+        logits[0, 0, 0, 0] = 3.0;
+        logits[0, 2, 0, 0] = 2.0;
+        logits[0, 1, 1, 1] = 1.0;
+        logits[0, 1, 0, 1] = 0.5;
+        var outputs = new List<Tensor<double>> { logits, new(new[] { 1, 64, 2, 2 }) };
 
-        var kept = v10.SelectGlobalTopK(candidates, 100);
+        var pairs = YoloDetections.TopPairs(outputs, new[] { 8 }, 0.25, 2, agnostic: false, Array.Empty<string>());
+        Assert.Equal(new[] { 0, 2 }, pairs.Select(d => d.ClassId).ToArray());
+        Assert.Equal(pairs[0].Box.X1, pairs[1].Box.X1);
+        Assert.Equal(1.0 / (1.0 + Math.Exp(-3.0)), pairs[0].Confidence, 12);
 
-        Assert.Equal(100, kept.Count);
-        Assert.All(kept, d => Assert.Equal(0, d.ClassId));
-        Assert.Equal(0.8901, kept[^1].Confidence, 10);
+        var agnostic = YoloDetections.TopPairs(outputs, new[] { 8 }, 0.25, 2, agnostic: true, Array.Empty<string>());
+        Assert.Equal(new[] { 0, 1 }, agnostic.Select(d => d.ClassId).ToArray());
     }
 
     // ---- 4. YOLOv8Head is the ultralytics Detect head ----

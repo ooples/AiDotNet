@@ -63,7 +63,7 @@ internal static class ObjectDetectionPositiveFixture<T> where T : struct
     {
         detector.SetTrainingMode(false);
         Assert.Equal(2, detector.NumClasses);
-        Assert.Equal(300, detector.MaxDetections); // No candidate is hidden by the cap in these profiles.
+        Assert.True(detector.MaxDetections >= 300); // No candidate is hidden by the cap in these profiles.
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
         var normalized = new Tensor<T>(new[] { 1, 3, 64, 64 });
         for (int channel = 0; channel < 3; channel++)
