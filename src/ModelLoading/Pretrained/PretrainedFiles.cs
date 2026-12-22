@@ -228,12 +228,14 @@ internal sealed class PretrainedFiles
 internal sealed class PretrainedWeights : IDisposable
 {
     private readonly List<TorchCheckpointFile> _files = new();
+    private readonly Func<string, bool> _include;
 
     public PretrainedWeights(IEnumerable<string> paths, Func<string, bool> include)
     {
+        _include = include;
         try
         {
-            foreach (var path in paths) _files.Add(TorchCheckpointFile.Open(path, include: include));
+            foreach (var path in paths) _files.Add(TorchCheckpointFile.Open(path, strictAxes: true, include: include));
         }
         catch
         {
@@ -244,6 +246,14 @@ internal sealed class PretrainedWeights : IDisposable
 
     /// <summary>The tensors of every file, under their published names.</summary>
     public TorchTensorSource Weights => _files.Skip(1).Aggregate((TorchTensorSource)_files[0], (all, next) => all.Or(next));
+
+    /// <summary>Throws when a stored tensor that belongs to the model was never read.</summary>
+    /// <param name="unused">Whether a name is expected to go unread, such as a buffer or a tied copy.</param>
+    /// <exception cref="InvalidDataException">The model has no place for a stored tensor.</exception>
+    public void RequireAllUsed(Func<string, bool>? unused = null)
+    {
+        foreach (var file in _files) file.RequireAllUsed("published", name => !_include(name) || unused?.Invoke(name) == true);
+    }
 
     /// <inheritdoc/>
     public void Dispose()
