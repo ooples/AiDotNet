@@ -9,6 +9,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -439,6 +440,29 @@ public class PointCloudCompiledTrainingTests
         for (int i = 3; i < 9; i++) buckets.Select(new[] { i }, new[] { 60 }, limit);
         Assert.Equal(PointCloudBuckets.MaxBuckets, buckets.Count);
         for (int need = 1; need < 5000; need++) Assert.True(PointCloudBuckets.Round(need) >= need);
+    }
+
+    [Fact]
+    public void Buckets_GrowOnlyTheSizesThatGrew()
+    {
+        var limit = new[] { int.MaxValue, int.MaxValue, int.MaxValue };
+        var buckets = new PointCloudBuckets();
+        var capacity = Array.Empty<int>();
+        foreach (int first in new[] { 100, 1000, 3000, 6000 })
+            capacity = buckets.Select(new[] { 1 }, new[] { first, 100, 100 }, limit);
+
+        int grown = PointCloudBuckets.Round(100) * 3 / 2;
+        Assert.Equal(new[] { PointCloudBuckets.Round(6000) * 3 / 2, grown, grown }, capacity);
+    }
+
+    [Fact]
+    public void Staging_IsLeftToHeadsThatScoreEachPointAlone()
+    {
+        var model = Build("PointTransformerV3");
+        var encoder = model.Layers[0];
+        var dense = new DenseLayer<double>(Classes);
+        Assert.Same(encoder, PointTransformerV3Encoder<double>.StageableIn(new[] { encoder, dense }));
+        Assert.Null(PointTransformerV3Encoder<double>.StageableIn(new ILayer<double>[] { encoder, new BatchNormalizationLayer<double>(), dense }));
     }
 
     [Fact]

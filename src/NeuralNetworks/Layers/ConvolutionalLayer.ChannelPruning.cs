@@ -73,4 +73,22 @@ public partial class ConvolutionalLayer<T> : IChannelPrunableLayer<T>
         _kernelsVelocity = null;
         _biasesVelocity = null;
     }
+
+    void IChannelPrunableLayer<T>.RestoreChannels(IChannelPrunableLayer<T> original)
+    {
+        var full = (ConvolutionalLayer<T>)original;
+        var kernels = full._kernels.Clone();
+        ReplaceTrainableParameter(_kernels, kernels, PersistentTensorRole.Weights);
+        _kernels = kernels;
+        if (UseBias)
+        {
+            var biases = full._biases.Clone();
+            ReplaceTrainableParameter(_biases, biases, PersistentTensorRole.Biases);
+            _biases = biases;
+        }
+        InputDepth = full.InputDepth;
+        OutputDepth = full.OutputDepth;
+        ForgetTrainingState();
+        RestoreDeclaredShapes(full);
+    }
 }
