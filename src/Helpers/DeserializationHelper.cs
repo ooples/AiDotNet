@@ -3074,7 +3074,7 @@ public static class DeserializationHelper
                     $"{genericDef.Name} divisibility violation: numHeads ({numHeads}) must be " +
                     $"a multiple of numKVHeads ({numKVHeads}). Serialized metadata is corrupt.");
             }
-            if (embDim % numHeads != 0)
+            if (embDim % numHeads != 0 && TryGetInt(additionalParams, "HeadDimension") is null)
             {
                 throw new InvalidOperationException(
                     $"{genericDef.Name} divisibility violation: embeddingDimension ({embDim}) " +
@@ -3136,7 +3136,7 @@ public static class DeserializationHelper
             }
 
             if (instance is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> gqaG)
-                RestoreQueryPreAttentionScalar(gqaG, additionalParams);
+                RestoreGroupedQueryConfiguration(gqaG, additionalParams);
         }
         else if (genericDef.Name == "PreLNTransformerBlock`1")
         {
@@ -3160,6 +3160,16 @@ public static class DeserializationHelper
                 throw new InvalidOperationException(
                     $"{genericDef.Name} requires 'Attn.LayerType' metadata to rebuild its attention sublayer.");
             string attnTypePln = attnTypePlnRaw;
+            bool? useFfnBiasPln = TryGetBool(additionalParams, "UseFfnBias");
+            // Only the pretrained decoders (Llama, Mistral, Qwen2, Phi-3, Gemma) saved a gated block over a causal
+            // grouped-query attention before the bias settings existed.
+            if (useFfnBiasPln is null && gatedPln && TryGetBool(additionalParams, "Attn.UseCausalMask") == true
+                && attnTypePln.StartsWith("GroupedQueryAttentionLayer", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException(
+                    "This language model was saved by an earlier version, which gave the decoder biases the published " +
+                    "architecture does not have. Load the original checkpoint again and save it with this version.");
+            }
             int[] attnInPln = TryGetIntArray(additionalParams, "Attn.InputShape") ?? inputShape;
             int[] attnOutPln = TryGetIntArray(additionalParams, "Attn.OutputShape") ?? outputShape;
             var attnParamsPln = new Dictionary<string, object>();
@@ -3182,7 +3192,7 @@ public static class DeserializationHelper
             double normEpsPln = TryGetDouble(additionalParams, "NormEpsilon")
                 ?? NeuralNetworks.Layers.PreLNTransformerBlock<T>.DefaultNormEpsilon;
             instance = new NeuralNetworks.Layers.PreLNTransformerBlock<T>(
-                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln);
+                hsPln, ffPln, attnLayerPln, (IActivationFunction<T>?)ffnActivationPln, gatedPln, normEpsPln, useFfnBiasPln ?? true);
         }
         else if (genericDef.Name == "MesaNetLayer`1")
         {
@@ -4925,16 +4935,19 @@ public static class DeserializationHelper
     }
 
     /// <summary>
-    /// Restores Gemma-2's <c>query_pre_attn_scalar</c>, which the layer takes after construction. Payloads written
-    /// before it was persisted (or with 0) keep the head-dimension scale.
+    /// Restores the settings a grouped-query attention takes after construction. Payloads written before one was persisted
+    /// keep its default: an output bias, the usual padding rule and the head-dimension scale.
     /// </summary>
-    private static void RestoreQueryPreAttentionScalar<T>(
+    private static void RestoreGroupedQueryConfiguration<T>(
         NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> layer,
         Dictionary<string, object>? additionalParams)
     {
         double scalar = TryGetDouble(additionalParams, "QueryPreAttentionScalar") ?? 0.0;
         if (scalar > 0.0)
             layer.ConfigureQueryPreAttentionScalar(scalar);
+        layer.UseOutputBias = TryGetBool(additionalParams, "UseOutputBias") ?? true;
+        layer.UseChatGlmPadding = TryGetBool(additionalParams, "UseChatGlmPadding") ?? false;
+        layer.ConfigureAttentionDropout(TryGetDouble(additionalParams, "AttentionDropoutRate") ?? 0.0);
     }
 
     /// <summary>
@@ -4952,7 +4965,7 @@ public static class DeserializationHelper
         RestoreAttentionSinkFreeGate(layer, additionalParams);
 
         if (layer is NeuralNetworks.Layers.GroupedQueryAttentionLayer<T> groupedQuery)
-            RestoreQueryPreAttentionScalar(groupedQuery, additionalParams);
+            RestoreGroupedQueryConfiguration(groupedQuery, additionalParams);
 
         if (layer is EmbeddingLayer<T> embedding)
         {

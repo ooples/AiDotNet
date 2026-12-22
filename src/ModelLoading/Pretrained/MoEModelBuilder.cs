@@ -118,6 +118,7 @@ public static class MoEModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
             LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
+            LlamaModelBuilder<T>.WithoutAttentionBias(attention, config);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, intermediate, numExperts, topK, new SiLUActivation<T>(),
                 sharedFfnDim: 0, normalizeTopK: normalizeTopK, packedExperts: packed);

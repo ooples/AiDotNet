@@ -59,24 +59,16 @@ public static class LlamaModelBuilder<T>
             throw new ArgumentOutOfRangeException(nameof(warmupSequenceLength));
         var opt = options ?? DecoderOptions<T>.Llama;
 
-        int hidden = config.HiddenSize;
-        int numHeads = config.NumAttentionHeads;
-        int numKVHeads = config.NumKeyValueHeads;
-        // Honor an explicit head_dim (e.g. Gemma-style, where numHeads*headDim != hidden); the attention
-        // layer is built with this head dimension and the projection widths follow from it.
-        int headDim = config.HeadDim;
-        bool explicitHeadDim = headDim != hidden / numHeads;
-        int kvDim = numKVHeads * headDim;
-        int intermediate = config.IntermediateSize;
-        int vocab = config.VocabSize;
-        int maxPos = config.MaxPositionEmbeddings;
-
-        // ---- assemble the canonical servable decoder stack ----
-        // Gemma multiplies token embeddings by sqrt(hidden). Hugging Face does it at runtime, so it is the embedding's
-        // output scale here, not baked into the table: a tied LM head must read the raw weights.
-        var embedding = new EmbeddingLayer<T>(vocab, hidden,
-            outputScale: opt.ScaleEmbeddingBySqrtHidden ? Math.Sqrt(hidden) : 1.0);
-        var layers = new List<ILayer<T>> { embedding };
+        int hidden = config.HiddenSize, intermediate = config.IntermediateSize, vocab = config.VocabSize;
+        int numHeads = config.NumAttentionHeads, numKVHeads = config.NumKeyValueHeads, headDim = config.HeadDim;
+        // Hugging Face scales embeddings at runtime; the table stays raw, because a tied head must read the raw weights.
+        var decoder = DecoderConfiguration.From(config, opt.UseAttentionQkvBias, opt.ScaleEmbeddingBySqrtHidden, opt.RmsNormAddsOne);
+        // The options' default activation stands for the one config.json names.
+        var stack = new DecoderStack<T>(decoder,
+            opt.FfnActivation is SiLUActivation<T> ? HuggingFaceActivations.Create<T>(config.HiddenActivation) : opt.FfnActivation);
+        var embedding = stack.Embedding;
+        var blocks = stack.Blocks;
+        var finalNorm = stack.FinalNorm;
 
         // RoPE convention reconciliation. AiDotNet applies interleaved (GPT-J) RoPE through its numerically
         // stable fused kernel. Raw HuggingFace safetensors store q/k for the half-split (rotate_half) convention,
@@ -87,28 +79,8 @@ public static class LlamaModelBuilder<T>
         // through the Phi-3/DBRX fused-projection adapters to detect a GGUF source behind them).
         bool permuteRopeQK = ShouldPermuteRope(weights);
 
-        var blocks = new PreLNTransformerBlock<T>[config.NumHiddenLayers];
-        for (int i = 0; i < config.NumHiddenLayers; i++)
-        {
-            var attention = new GroupedQueryAttentionLayer<T>(
-                sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
-                headDimension: explicitHeadDim ? headDim : null, useProjectionBias: opt.UseAttentionQkvBias,
-                useCausalMask: true);
-            LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
-
-            // Gated FFN (bias-free): SiLU gate for LLaMA/Mistral/Qwen2/Phi-3, GELU (GeGLU) for Gemma.
-            var block = new PreLNTransformerBlock<T>(
-                hiddenSize: hidden, ffnDim: intermediate, attention: attention,
-                ffnActivation: opt.FfnActivation, gated: true, normEpsilon: config.RmsNormEps);
-            blocks[i] = block;
-            layers.Add(block);
-        }
-
-        var finalNorm = new RMSNormalizationLayer<T>(hidden, config.RmsNormEps);
-        layers.Add(finalNorm);
-
         var lmHead = CreateLmHead(embedding, config.TieWordEmbeddings, vocab);
-        layers.Add(lmHead);
+        var layers = stack.Layers.Append(lmHead).ToList();
 
         var architecture = new NeuralNetworkArchitecture<T>(
             inputType: InputType.OneDimensional,
@@ -137,17 +109,17 @@ public static class LlamaModelBuilder<T>
             LoadGamma(block.Norm1, weights, p + "input_layernorm.weight", hidden, opt.RmsNormAddsOne);
             LoadGamma(block.Norm2, weights, p + "post_attention_layernorm.weight", hidden, opt.RmsNormAddsOne);
 
-            if (opt.UseAttentionQkvBias)
-                LoadAttentionBiased((GroupedQueryAttentionLayer<T>)block.AttentionLayer, weights, p, numHeads, numKVHeads, headDim, hidden, permuteRopeQK);
-            else
-                LoadAttention((GroupedQueryAttentionLayer<T>)block.AttentionLayer, weights, p, numHeads, numKVHeads, headDim, hidden, permuteRopeQK);
+            LoadAttention((GroupedQueryAttentionLayer<T>)block.AttentionLayer, weights, p, numHeads, numKVHeads, headDim, hidden, permuteRopeQK);
 
-            // Gated SwiGLU FFN: gate/up are [intermediate, hidden] → [hidden, intermediate]; down is
-            // [hidden, intermediate] → [intermediate, hidden]. Each DenseLayer stores [in, out] + zero bias.
-            LoadDense(block.FfnGate ?? throw new InvalidOperationException("gated block missing FfnGate"),
-                weights, p + "mlp.gate_proj.weight", outDim: intermediate, inDim: hidden);
-            LoadDense(block.FfnUp, weights, p + "mlp.up_proj.weight", outDim: intermediate, inDim: hidden);
-            LoadDense(block.FfnDown, weights, p + "mlp.down_proj.weight", outDim: hidden, inDim: intermediate);
+            // Gate and up are [intermediate, hidden], down is [hidden, intermediate]; each DenseLayer stores the transpose.
+            void Dense(DenseLayer<T> layer, string name, int outDim, int inDim)
+            {
+                if (layer.UseBias) LoadDenseBiased(layer, weights, p + name + ".weight", p + name + ".bias", outDim, inDim);
+                else LoadDense(layer, weights, p + name + ".weight", outDim, inDim);
+            }
+            Dense(block.FfnGate ?? throw new InvalidOperationException("gated block missing FfnGate"), "mlp.gate_proj", intermediate, hidden);
+            Dense(block.FfnUp, "mlp.up_proj", intermediate, hidden);
+            Dense(block.FfnDown, "mlp.down_proj", hidden, intermediate);
         }
 
         LoadGamma(finalNorm, weights, "model.norm.weight", hidden, opt.RmsNormAddsOne);
@@ -160,22 +132,6 @@ public static class LlamaModelBuilder<T>
 
     internal const string EmbedName = "model.embed_tokens.weight";
     internal const string LmHeadName = "lm_head.weight";
-
-    // Loads a GQA layer's Q/K/V/O projections (HF [out,in] -> layer [in,out]) + zero output bias, in the
-    // layer's SetParameters order (Q, K, V, O, bias). Shared by the dense and MoE decoder builders.
-    internal static void LoadAttention(GroupedQueryAttentionLayer<T> attn, INamedTensorSource weights,
-        string layerPrefix, int numHeads, int numKVHeads, int headDim, int hidden, bool permuteRope = false)
-    {
-        int kvDim = numKVHeads * headDim;
-        // q/k rows are permuted from HF half-split to interleaved layout when permuteRope is set (see Build);
-        // v and o carry no RoPE and are never permuted.
-        var qT = LoadRopeProjection(weights, layerPrefix + "self_attn.q_proj.weight", outDim: numHeads * headDim, inDim: hidden, ropeHeads: numHeads, headDim: headDim, permuteRope: permuteRope);
-        var kT = LoadRopeProjection(weights, layerPrefix + "self_attn.k_proj.weight", outDim: kvDim, inDim: hidden, ropeHeads: numKVHeads, headDim: headDim, permuteRope: permuteRope);
-        var vT = TransposeOutInToInOut(weights, layerPrefix + "self_attn.v_proj.weight", outDim: kvDim, inDim: hidden);
-        var oT = TransposeOutInToInOut(weights, layerPrefix + "self_attn.o_proj.weight", outDim: hidden, inDim: numHeads * headDim);
-        var attnParams = Concat(qT, kT, vT, oT, new T[hidden]); // trailing zeros = output bias
-        attn.SetParameters(new Vector<T>(attnParams));
-    }
 
     /// <summary>
     /// Creates the network a builder loads checkpoint weights into, with automatic weight streaming off. A builder runs a
@@ -259,6 +215,17 @@ public static class LlamaModelBuilder<T>
     };
 
     /// <summary>
+    /// Leaves <paramref name="attention"/> without the output bias these decoders do not have, and refuses a checkpoint whose
+    /// <c>attention_bias</c> gives them biases this builder does not load.
+    /// </summary>
+    internal static void WithoutAttentionBias(GroupedQueryAttentionLayer<T> attention, HuggingFaceConfig config)
+    {
+        if (config.AttentionBias)
+            throw new NotSupportedException($"attention_bias is not supported for '{config.ModelType}' checkpoints.");
+        attention.UseOutputBias = false;
+    }
+
+    /// <summary>
     /// Configures the checkpoint's rotary position encoding on a decoder attention layer: <c>rope_theta</c> and, when the
     /// config declares one, its <c>rope_scaling</c> rule (llama3, longrope, yarn, linear, dynamic) with the attention
     /// factor transformers multiplies cos and sin by. Every pretrained decoder builder configures RoPE through here.
@@ -270,7 +237,6 @@ public static class LlamaModelBuilder<T>
             attention.ConfigureRotaryScaling(scaling);
     }
 
-    // Loads a DenseLayer's weights ([in, out] after transposing HF's [out, in]) and a zero bias.
     /// <summary>
     /// Creates the LM head. A tied checkpoint (<c>tie_word_embeddings</c>) gets a head that shares the embedding's table,
     /// as Hugging Face ties them by reference: a dense copy would break the tie on the first training step and hold a
@@ -279,7 +245,7 @@ public static class LlamaModelBuilder<T>
     internal static ILayer<T> CreateLmHead(EmbeddingLayer<T> embedding, bool tieWordEmbeddings, int vocab, double logitScale = 1.0)
         => tieWordEmbeddings
             ? new TiedEmbeddingHeadLayer<T>(embedding, logitScale)
-            : new DenseLayer<T>(vocab, activationFunction: new IdentityActivation<T>());
+            : new DenseLayer<T>(vocab, activationFunction: new IdentityActivation<T>(), biasMode: BiasMode.Never);
 
     /// <summary>
     /// Loads the LM head. A tied head has no weights of its own (it reads the embedding, loaded separately) and only
@@ -321,17 +287,17 @@ public static class LlamaModelBuilder<T>
     internal static void LoadDense(DenseLayer<T> dense, INamedTensorSource weights, string name, int outDim, int inDim)
         => LoadDense(dense, weights, name, outDim, inDim, scratch: null);
 
-    // The weight, transposed to [in, out], followed by a zero bias. With a scratch buffer the values are decoded
+    // The weight, transposed to [in, out], followed by a zero bias if the layer has one. With a scratch buffer the values are decoded
     // straight into it and copied into the layer, so a load of thousands of weights (an MoE's experts) allocates
     // nothing per weight; without one, a single exact-size array.
     internal static void LoadDense(DenseLayer<T> dense, INamedTensorSource weights, string name, int outDim, int inDim,
         WeightLoadScratch<T>? scratch)
     {
         int weightCount = checked(outDim * inDim);
-        int total = checked(weightCount + outDim);
+        int total = checked(weightCount + (dense.UseBias ? outDim : 0));
         T[] buffer = scratch is null ? new T[total] : scratch.Rent(total);
         DecodeTransposed(weights, name, outDim, inDim, buffer);
-        Array.Clear(buffer, weightCount, outDim); // bias
+        Array.Clear(buffer, weightCount, total - weightCount);
         dense.SetParameters(scratch is null ? new Vector<T>(buffer) : Vector<T>.Wrap(buffer, 0, total));
         InstallQ8IfAvailable(dense, weights, name, outDim, inDim);
     }
@@ -351,10 +317,6 @@ public static class LlamaModelBuilder<T>
         dense.SetQuantizedWeightsQ8_0(qs, scales, inDim, outDim);
     }
 
-    // Reads a bias tensor if present, otherwise returns a zero vector of the given length.
-    internal static T[] OptionalBias(INamedTensorSource weights, string name, int length)
-        => HasTensor(weights, name) ? ReadTensor(weights, name, length) : new T[length];
-
     // Loads a DenseLayer's weights ([in, out]) and its real bias ([out]) — for biased models (StarCoder2).
     internal static void LoadDenseBiased(DenseLayer<T> dense, INamedTensorSource weights, string weightName, string biasName, int outDim, int inDim)
     {
@@ -363,9 +325,8 @@ public static class LlamaModelBuilder<T>
         dense.SetParameters(new Vector<T>(Concat(wInOut, bias)));
     }
 
-    // Loads a GQA layer's Q/K/V/O weights AND their real q/k/v/o biases (StarCoder2), in the layer's
-    // biased SetParameters order (Q, K, V, O weights, then q, k, v biases, then the output bias).
-    internal static void LoadAttentionBiased(GroupedQueryAttentionLayer<T> attn, INamedTensorSource weights,
+    // Loads a GQA layer's Q/K/V/O weights and the biases it has, in the layer's SetParameters order.
+    internal static void LoadAttention(GroupedQueryAttentionLayer<T> attn, INamedTensorSource weights,
         string layerPrefix, int numHeads, int numKVHeads, int headDim, int hidden, bool permuteRope = false)
     {
         int kvDim = numKVHeads * headDim, qDim = numHeads * headDim;
@@ -373,21 +334,26 @@ public static class LlamaModelBuilder<T>
         var kT = LoadRopeProjection(weights, layerPrefix + "self_attn.k_proj.weight", outDim: kvDim, inDim: hidden, ropeHeads: numKVHeads, headDim: headDim, permuteRope: permuteRope);
         var vT = TransposeOutInToInOut(weights, layerPrefix + "self_attn.v_proj.weight", outDim: kvDim, inDim: hidden);
         var oT = TransposeOutInToInOut(weights, layerPrefix + "self_attn.o_proj.weight", outDim: hidden, inDim: qDim);
-        // All projection biases are loaded when present and left zero otherwise (Qwen2 biases q/k/v but not o;
-        // StarCoder2 biases all four). A q/k bias is one value per output row, so it takes the SAME half-split->
-        // interleaved row permutation as its weight when permuteRope is set.
-        var qB = OptionalBias(weights, layerPrefix + "self_attn.q_proj.bias", qDim);
-        var kB = OptionalBias(weights, layerPrefix + "self_attn.k_proj.bias", kvDim);
+        var parts = new List<T[]> { qT, kT, vT, oT };
+        // A bias the layer has must be in the checkpoint: a zero in its place would load a wrong model.
+        if (attn.UseOutputBias) parts.Add(ReadTensor(weights, layerPrefix + "self_attn.o_proj.bias", hidden));
+        if (!attn.UsesProjectionBias)
+        {
+            attn.SetParameters(new Vector<T>(Concat(parts.ToArray())));
+            return;
+        }
+        // A q/k bias is one value per output row, so it takes the same half-split->interleaved permutation as its weight.
+        var qB = ReadTensor(weights, layerPrefix + "self_attn.q_proj.bias", qDim);
+        var kB = ReadTensor(weights, layerPrefix + "self_attn.k_proj.bias", kvDim);
         if (permuteRope)
         {
             qB = PermuteRopeRowsHalfToInterleaved(qB, numHeads, headDim, inDim: 1);
             kB = PermuteRopeRowsHalfToInterleaved(kB, numKVHeads, headDim, inDim: 1);
         }
-        var vB = OptionalBias(weights, layerPrefix + "self_attn.v_proj.bias", kvDim);
-        var oB = OptionalBias(weights, layerPrefix + "self_attn.o_proj.bias", hidden);
+        var vB = ReadTensor(weights, layerPrefix + "self_attn.v_proj.bias", kvDim);
         // The layer's parameter layout is its trainable-field order: Q, K, V, O weights, then the OUTPUT bias, then the
         // q/k/v projection biases.
-        attn.SetParameters(new Vector<T>(Concat(qT, kT, vT, oT, oB, qB, kB, vB)));
+        attn.SetParameters(new Vector<T>(Concat(parts.Concat(new[] { qB, kB, vB }).ToArray())));
     }
 
     // Reads an RMSNorm weight and writes it into the layer's gamma, optionally as (weight + 1) for the

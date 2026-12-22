@@ -178,6 +178,14 @@ internal sealed class RotaryScaling
 
         switch (RopeType)
         {
+            case "partial":
+                Factor = OptionalDouble(ropeScaling, "partial_rotary_factor") is double share && IsFinitePositive(share) && share <= 1.0
+                    ? share
+                    : throw new InvalidDataException("partial rope_scaling requires a partial_rotary_factor in (0, 1].");
+                OriginalMaxPositions = maxPositionEmbeddings;
+                AttentionScaling = 1.0;
+                break;
+
             case "linear":
             case "dynamic":
                 Factor = RequireFactor(factor);
@@ -258,6 +266,13 @@ internal sealed class RotaryScaling
             throw new InvalidDataException($"rope_scaling attention factor must be finite and positive (was {AttentionScaling}).");
     }
 
+    /// <summary>
+    /// ChatGLM's rotary encoding: only the first <paramref name="share"/> of each head is rotated, with the frequencies of a
+    /// head of that width, and the rest carries no position.
+    /// </summary>
+    internal static RotaryScaling Partial(double share, int maxPositions) =>
+        new(new JObject { ["rope_type"] = "partial", ["partial_rotary_factor"] = share }, maxPositions, null);
+
     private static bool IsFinitePositive(double value) => !double.IsNaN(value) && !double.IsInfinity(value) && value > 0;
 
     /// <summary>Restores a scaling from <see cref="Serialize"/>'s text.</summary>
@@ -266,10 +281,10 @@ internal sealed class RotaryScaling
     {
     }
 
-    /// <summary>The normalized rope type: <c>linear</c>, <c>dynamic</c>, <c>yarn</c>, <c>llama3</c> or <c>longrope</c>.</summary>
+    /// <summary>The normalized rope type: <c>partial</c>, <c>linear</c>, <c>dynamic</c>, <c>yarn</c>, <c>llama3</c> or <c>longrope</c>.</summary>
     internal string RopeType { get; }
 
-    /// <summary>The context-extension factor.</summary>
+    /// <summary>The context-extension factor; for <c>partial</c>, the rotated share of each head.</summary>
     internal double Factor { get; }
 
     /// <summary>The config's <c>max_position_embeddings</c>.</summary>
@@ -329,6 +344,16 @@ internal sealed class RotaryScaling
     {
         switch (RopeType)
         {
+            case "partial":
+            {
+                int rotated = (int)Math.Round(dim * Factor);
+                if (rotated < 2 || rotated % 2 != 0)
+                    throw new InvalidDataException($"partial_rotary_factor {Factor} of a head {dim} wide is {rotated}, not a positive even width.");
+                // Frequency 0 leaves the remaining pairs unrotated.
+                var frequencies = new double[dim / 2];
+                RotaryFrequencies.Default(theta, rotated).CopyTo(frequencies, 0);
+                return frequencies;
+            }
             case "linear":
             {
                 var frequencies = RotaryFrequencies.Default(theta, dim);

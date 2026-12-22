@@ -59,6 +59,7 @@ public static class Qwen2MoEModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useProjectionBias: true, useCausalMask: true); // Qwen2 q/k/v biases
             LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
+            attention.UseOutputBias = false;
 
             var moe = new MoEFeedForwardLayer<T>(hidden, routedFfn, numExperts, topK, new SiLUActivation<T>(), sharedFfnDim: sharedFfn,
                 // Qwen2MoeConfig's norm_topk_prob defaults to false (Qwen1.5-MoE-A2.7B, Qwen2-57B-A14B ship false).
@@ -94,7 +95,7 @@ public static class Qwen2MoEModelBuilder<T>
 
             LlamaModelBuilder<T>.LoadGamma(block.Norm1, weights, p + "input_layernorm.weight", hidden, addOne: false);
             LlamaModelBuilder<T>.LoadGamma(block.Norm2, weights, p + "post_attention_layernorm.weight", hidden, addOne: false);
-            LlamaModelBuilder<T>.LoadAttentionBiased((GroupedQueryAttentionLayer<T>)block.AttentionLayer, weights, p, numHeads, numKVHeads, headDim, hidden, LlamaModelBuilder<T>.ShouldPermuteRope(weights));
+            LlamaModelBuilder<T>.LoadAttention((GroupedQueryAttentionLayer<T>)block.AttentionLayer, weights, p, numHeads, numKVHeads, headDim, hidden, LlamaModelBuilder<T>.ShouldPermuteRope(weights));
 
             var moe = block.Moe;
             LlamaModelBuilder<T>.LoadDense(moe.Router, weights, p + "mlp.gate.weight", outDim: numExperts, inDim: hidden);
