@@ -748,7 +748,7 @@ public class PointCloudCompiledTrainingTests
                 Initialize(model, ref start);
                 var cloud = Cloud(1, 0.25);
                 var labels = Labels(50);
-                var weight = model.Layers[1].GetTrainableParameters()[0];
+                var weight = ((ITrainableLayer<double>)model.Layers[1]).GetTrainableParameters()[0];
                 var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
                 double loss = model.TrainWithCustomLoss(cloud, prediction => engine.TensorAdd(CustomLoss(prediction, labels),
                     engine.ReduceMean(engine.TensorMultiply(weight, weight), Enumerable.Range(0, weight.Rank).ToArray(), keepDims: false)));
