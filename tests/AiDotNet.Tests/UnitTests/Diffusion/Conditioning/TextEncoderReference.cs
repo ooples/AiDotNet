@@ -61,6 +61,9 @@ internal sealed class TextEncoderReference : IDisposable
             new Vocabulary(words.Select((word, id) => (word, id)).ToDictionary(p => p.word, p => p.id), "[UNK]"), SpecialTokens.Bert());
     }
 
+    /// <summary>A reference that combines several of the models.</summary>
+    public static JObject Combination(string name) => Required<JObject>(Cases.Value, name);
+
     public static T Required<T>(JObject parent, string name) where T : JToken =>
         parent[name] as T ?? throw new InvalidDataException($"The fixture has no '{name}'.");
 
