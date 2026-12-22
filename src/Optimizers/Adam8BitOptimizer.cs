@@ -585,7 +585,8 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             // Mirror PrepareTapeState: tolerate null parameter slots — skip restoring/updating their
             // tape state but keep advancing parameterIndex so the stable parameter ordering is preserved.
             if (param is null) continue;
-            RestorePendingTapeState(parameterIndex, param);
+            // The recorded index, not the position in this call: a call may hold only part of the step's parameters.
+            RestorePendingTapeState(TryGetTapeParameterIndex(param, out int stableIndex) ? stableIndex : parameterIndex, param);
 
             // True sparse scatter Adam8Bit: dequant + Adam + requant only on the
             // BLOCKS that contain touched indices. The block granularity is
@@ -1186,7 +1187,7 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         bool canUseGpu8Bit = _options.CompressBothMoments
             && _options.QuantizationPercentile >= 100.0
             && !_options.UseStochasticRounding
-            && (_options.FullPrecisionUpdateFrequency <= 0 || (_tapeStep % _options.FullPrecisionUpdateFrequency) != 0);
+            && (_options.FullPrecisionUpdateFrequency <= 0 || (GlobalStep(_tapeStep) % _options.FullPrecisionUpdateFrequency) != 0);
         if (!canUseGpu8Bit)
             return false;
 

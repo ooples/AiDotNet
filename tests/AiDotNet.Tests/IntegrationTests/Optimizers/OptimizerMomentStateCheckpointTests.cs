@@ -24,6 +24,7 @@ public class OptimizerMomentStateCheckpointTests
     private const int Length = 1000;
     private const string V1Marker = "AiDotNet.GradientTapeOptimizerState.v1";
     private const string V2Marker = "AiDotNet.GradientTapeOptimizerState.v2";
+    private const string V3Marker = "AiDotNet.GradientTapeOptimizerState.v3";
 
     [Fact]
     public void MomentStateOverTheInlineLimit_TravelsOutOfBand_AndRestoresBitExactly()
@@ -107,7 +108,7 @@ public class OptimizerMomentStateCheckpointTests
             var (original, param) = Trained<float>(steps: 3);
             byte[] payload = original.Serialize();
             var table = ParseTapeSection(payload);
-            Assert.Equal(V2Marker, table.Marker);
+            Assert.Equal(V3Marker, table.Marker);
             Assert.Equal(sizeof(float), table.ElementWidth);
 
             // The two moments at 4 bytes each, not 8: the table is under 2 x Length x 8 bytes.
@@ -128,7 +129,7 @@ public class OptimizerMomentStateCheckpointTests
             var (original, param) = Trained<double>(steps: 3);
             byte[] payload = original.Serialize();
             var table = ParseTapeSection(payload);
-            Assert.Equal(V2Marker, table.Marker);
+            Assert.Equal(V3Marker, table.Marker);
             Assert.Equal(sizeof(double), table.ElementWidth);
 
             var restored = Optimizer<double>();
@@ -138,16 +139,18 @@ public class OptimizerMomentStateCheckpointTests
         });
     }
 
-    [Fact]
-    public void OldFormatPayload_DoubleWidthInline_StillRestores()
+    [Theory]
+    [InlineData(V1Marker)]
+    [InlineData(V2Marker)]
+    public void OldFormatPayload_StillRestores(string marker)
     {
         RunOnCpu(() =>
         {
             var (original, param) = Trained<float>(steps: 3);
             byte[] current = original.Serialize();
-            byte[] legacy = ToLegacyFormat(current);
+            byte[] legacy = ToLegacyFormat(current, marker);
             Assert.NotEqual(current, legacy);
-            Assert.Equal(V1Marker, ParseTapeSectionMarker(legacy));
+            Assert.Equal(marker, ParseTapeSectionMarker(legacy));
 
             var restored = Optimizer<float>();
             restored.Deserialize(legacy);
@@ -224,6 +227,84 @@ public class OptimizerMomentStateCheckpointTests
         finally { AiDotNetEngine.Current = saved; }
     }
 
+    [Fact]
+    public void ParameterThatMissedSteps_KeepsItsOwnStepCountAcrossACheckpoint()
+    {
+        RunOnCpu(() =>
+        {
+            var (original, original2, both) = TrainedWithMissedSteps();
+            byte[] payload = both.Serialize();
+            var restored = Optimizer<double>();
+            restored.Deserialize(payload);
+            Assert.Equal(payload, restored.Serialize());
+
+            var copies = new[] { Copy(original), Copy(original2) };
+            for (int step = 5; step <= 8; step++)
+            {
+                // Step 6 misses the first parameter this time.
+                StepBoth(both, new[] { original, original2 }, step, step == 6 ? 0 : -1);
+                StepBoth(restored, copies, step, step == 6 ? 0 : -1);
+            }
+
+            Assert.Equal(original.ToArray(), copies[0].ToArray());
+            Assert.Equal(original2.ToArray(), copies[1].ToArray());
+            Assert.Equal(both.Serialize(), restored.Serialize());
+        });
+    }
+
+    [Theory]
+    [InlineData(V1Marker)]
+    [InlineData(V2Marker)]
+    public void OldFormatPayload_GivesEveryParameterTheSavedStep(string marker)
+    {
+        RunOnCpu(() =>
+        {
+            // The payload was written after 4 steps, two of which the second parameter missed. An old one has only the 4.
+            var (first, second, both) = TrainedWithMissedSteps();
+            double m = 0, v = 0, w = second[0];
+            for (int step = 1; step <= 4; step++)
+            {
+                if (step is 2 or 3) continue;
+                double past = Grad<double>(step + 50)[0];
+                m = 0.9 * m + 0.1 * past;
+                v = 0.999 * v + 0.001 * past * past;
+            }
+
+            var restored = Optimizer<double>();
+            restored.Deserialize(ToLegacyFormat(both.Serialize(), marker));
+            StepBoth(restored, new[] { first, second }, step: 5, missing: -1);
+
+            double g = Grad<double>(55)[0];
+            m = 0.9 * m + 0.1 * g;
+            v = 0.999 * v + 0.001 * g * g;
+            w -= 1e-2 * 0.05 * w;
+            w -= 1e-2 * (m / (1 - Math.Pow(0.9, 5))) / (Math.Sqrt(v / (1 - Math.Pow(0.999, 5))) + 1e-8);
+            Assert.Equal(w, second[0], 12);
+        });
+    }
+
+    private static Tensor<double> Copy(Tensor<double> source) => new(new[] { Length }, new Vector<double>(source.ToArray()));
+
+    // Steps 1 to 4 over two parameters; the second gets no gradient on steps 2 and 3.
+    private static (Tensor<double> First, Tensor<double> Second, AdamWOptimizer<double, Matrix<double>, Vector<double>> Optimizer)
+        TrainedWithMissedSteps()
+    {
+        var first = Grad<double>(1000);
+        var second = Grad<double>(1001);
+        var optimizer = Optimizer<double>();
+        for (int step = 1; step <= 4; step++) StepBoth(optimizer, new[] { first, second }, step, step is 2 or 3 ? 1 : -1);
+        return (first, second, optimizer);
+    }
+
+    private static void StepBoth(
+        AdamWOptimizer<double, Matrix<double>, Vector<double>> optimizer, Tensor<double>[] parameters, int step, int missing)
+    {
+        var gradients = new Dictionary<Tensor<double>, Tensor<double>>();
+        for (int i = 0; i < parameters.Length; i++)
+            if (i != missing) gradients[parameters[i]] = Grad<double>(step + 50 * i);
+        optimizer.Step(new TapeStepContext<double>(parameters, gradients, 0.0));
+    }
+
     private static AdamWOptimizer<T, Matrix<T>, Vector<T>> Optimizer<T>()
         => new(null, new AdamWOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
@@ -271,7 +352,7 @@ public class OptimizerMomentStateCheckpointTests
         Assert.Equal(param.ToArray(), restoredParam.ToArray());
     }
 
-    /// <summary>The v2 tape section of a payload: where it starts, its element width and its inline table.</summary>
+    /// <summary>The v3 tape section of a payload: where it starts, its element width and its inline table.</summary>
     private sealed class TapeSection
     {
         public string Marker = string.Empty;
@@ -284,7 +365,7 @@ public class OptimizerMomentStateCheckpointTests
 
     private static int FindMarker(byte[] payload, out string marker)
     {
-        foreach (var candidate in new[] { V2Marker, V1Marker })
+        foreach (var candidate in new[] { V3Marker, V2Marker, V1Marker })
         {
             var needle = new byte[candidate.Length + 1];
             needle[0] = (byte)candidate.Length;
@@ -312,7 +393,7 @@ public class OptimizerMomentStateCheckpointTests
     private static TapeSection ParseTapeSection(byte[] payload)
     {
         var section = new TapeSection { MarkerStart = FindMarker(payload, out string marker), Marker = marker };
-        Assert.Equal(V2Marker, marker);
+        Assert.Equal(V3Marker, marker);
         using var stream = new MemoryStream(payload);
         using var reader = new BinaryReader(stream);
         stream.Position = section.MarkerStart;
@@ -325,6 +406,9 @@ public class OptimizerMomentStateCheckpointTests
             reader.ReadInt32();
         }
         section.TapeStepBytes = payload.Skip((int)tapeStart).Take((int)(stream.Position - tapeStart)).ToArray();
+        reader.ReadInt32();                                     // steps missed by a parameter not listed
+        int counts = reader.ReadInt32();
+        for (int i = 0; i < 2 * counts; i++) reader.ReadInt32(); // parameter index, missed steps
         section.ElementWidth = reader.ReadInt32();
         int tableLength = reader.ReadInt32();
         Assert.True(tableLength >= 0, "the table is out of band");
@@ -334,20 +418,27 @@ public class OptimizerMomentStateCheckpointTests
     }
 
     /// <summary>
-    /// Rewrites a current payload the way earlier versions wrote it: the v1 marker, then the tensor table inline with
-    /// no width or length prefix and every element an 8-byte double. Everything around the section is kept.
+    /// Rewrites a current payload the way earlier versions wrote it, without the per-parameter step counts. v2 is
+    /// otherwise the same; v1 has the tensor table inline with no width or length prefix and every element an 8-byte
+    /// double. Everything around the section is kept.
     /// </summary>
-    private static byte[] ToLegacyFormat(byte[] payload)
+    private static byte[] ToLegacyFormat(byte[] payload, string marker)
     {
         var section = ParseTapeSection(payload);
-        Assert.Equal(sizeof(float), section.ElementWidth);
 
         using var output = new MemoryStream();
         using (var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true))
         {
             writer.Write(payload, 0, section.MarkerStart);
-            writer.Write(V1Marker);
+            writer.Write(marker);
             writer.Write(section.TapeStepBytes);
+            if (marker == V2Marker)
+            {
+                int counts = section.End - sizeof(int) - sizeof(int) - section.Table.Length;
+                writer.Write(payload, counts, payload.Length - counts);
+                writer.Flush();
+                return output.ToArray();
+            }
 
             using var tableStream = new MemoryStream(section.Table);
             using var table = new BinaryReader(tableStream);
@@ -366,7 +457,7 @@ public class OptimizerMomentStateCheckpointTests
                     for (int d = 0; d < rank; d++) writer.Write(table.ReadInt32());
                     int length = table.ReadInt32();
                     writer.Write(length);
-                    for (int i = 0; i < length; i++) writer.Write((double)table.ReadSingle());
+                    for (int i = 0; i < length; i++) writer.Write(section.ElementWidth == sizeof(float) ? table.ReadSingle() : table.ReadDouble());
                 }
             }
             Assert.Equal(tableStream.Length, tableStream.Position);

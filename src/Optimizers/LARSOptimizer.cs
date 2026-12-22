@@ -449,6 +449,10 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private int _tapeStep;
 
     /// <inheritdoc />
+    /// <remarks>LARS has no formula of the step count.</remarks>
+    private protected override bool CountsStepsPerParameter => false;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
