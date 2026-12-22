@@ -41,6 +41,8 @@ namespace AiDotNet.Audio.VoiceActivity;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes [batch, features, frames] before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time)]
 [ResearchPaper("MarbleNet: Deep 1D Time-Channel Separable Convolutional Neural Network for Voice Activity Detection", "https://arxiv.org/abs/2010.13886", Year = 2021, Authors = "Fei Jia, Somshubra Majumdar, Boris Ginsburg")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, Momentum = 0.9, WeightDecay = 0.001,
                 LearningRate = 0.01, MinLearningRate = 0.001,

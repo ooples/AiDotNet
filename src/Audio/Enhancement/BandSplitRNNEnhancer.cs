@@ -45,6 +45,8 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelTask(ModelTask.Denoising)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("High Fidelity Speech Enhancement with Band-split RNN", "https://arxiv.org/abs/2212.00406", Year = 2023, Authors = "Jianwei Yu, Hangting Chen, Yi Luo, Rongzhi Gu, Chao Weng")]
 [ResearchPaper("Music Source Separation with Band-Split RNN", "https://arxiv.org/abs/2209.15174", Year = 2023, Authors = "Yi Luo, Jianwei Yu")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3,
