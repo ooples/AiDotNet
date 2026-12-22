@@ -84,6 +84,50 @@ public class JoinedParameterStepTests
         Assert.Equal(expected.ToArray(), actual.ToArray());
     });
 
+    [Fact]
+    public void Run_AfterLoadingACheckpointOfAnotherSize_ContinuesTheCheckpoint() => OnCpu(() =>
+    {
+        var saved = Adam(0.1);
+        for (int t = 0; t < 4; t++) JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(5, 5, 5));
+        var checkpoint = saved.Serialize();
+        var used = Adam(0.1);
+        JoinedParameterStep<double>.Run(used, V(1, 2), V(1, 1));
+        used.Deserialize(checkpoint);
+
+        var expected = JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(0.01, -0.01, 1));
+        Assert.Equal(expected.ToArray(), JoinedParameterStep<double>.Run(used, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+    });
+
+    [Fact]
+    public void Adam8Bit_StartsOverWithTheJoinedState() => OnCpu(() =>
+    {
+        Adam8BitOptimizer<double, Matrix<double>, Vector<double>> Create() => new(null,
+            new Adam8BitOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = 0.1 });
+        var saved = Create();
+        for (int t = 0; t < 4; t++) JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(5, 5, 5));
+        var restored = Create();
+        restored.Deserialize(saved.Serialize());
+        saved.RestartJoinedState();
+        restored.RestartJoinedState();
+
+        var expected = JoinedParameterStep<double>.Run(Create(), V(1, 2, 3), V(0.01, -0.01, 1)).ToArray();
+        Assert.Equal(expected, JoinedParameterStep<double>.Run(saved, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+        Assert.Equal(expected, JoinedParameterStep<double>.Run(restored, V(1, 2, 3), V(0.01, -0.01, 1)).ToArray());
+    });
+
+    [Fact]
+    public void AdamW_AppliesItsMasksByPosition_WhenMaskParametersNamesOtherTensors() => OnCpu(() =>
+    {
+        AdamWOptimizer<double, Matrix<double>, Vector<double>> Create(IReadOnlyList<Tensor<double>>? named) => new(null,
+            new AdamWOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                InitialLearningRate = 0.1, WeightDecay = 0.5, WeightDecayMask = V(1, 0, 1), MaskParameters = named,
+            });
+        var positional = JoinedParameterStep<double>.Run(Create(null), V(1, 2, 3), V(1, 1, 1));
+        var named = JoinedParameterStep<double>.Run(Create(new[] { new Tensor<double>(new[] { 3 }) }), V(1, 2, 3), V(1, 1, 1));
+        Assert.Equal(positional.ToArray(), named.ToArray());
+    });
+
     private sealed class LambProbe : LAMBOptimizer<double, Matrix<double>, Vector<double>>
     {
         public LambProbe(LAMBOptimizerOptions<double, Matrix<double>, Vector<double>> options) : base(null, options) { }
@@ -383,7 +427,9 @@ public class JoinedParameterStepTests
             for (int i = 0; i < 3; i++) p = optimizer.StepJoined(p, Gradient(p));
         }
 
-        var start = V(-0.3, 0.7, 1.1);
+        // Conjugate gradient restarts from steepest descent where its conjugate direction points uphill, which it does at
+        // the other start after these steps: a restarted step equals a first one whether or not the solver was reset.
+        var start = name == "ConjugateGradient" ? V(0.3, -0.7, 0.1) : V(-0.3, 0.7, 1.1);
         var first = New(name).StepJoined(start, Gradient(start)).ToArray();
         var used = New(name);
         Train(used);
@@ -456,6 +502,8 @@ public class JoinedParameterStepTests
             InitialLearningRate = 1.0,
             UseAdaptiveLearningRate = false,
             MaxIterations = 30,
+            // A vector model otherwise trains with the options' default L2 penalty, whose optimum is not the exact fit.
+            Regularization = new AiDotNet.Regularization.NoRegularization<double, TInput, TOutput>(),
         })
         : new LevenbergMarquardtOptimizer<double, TInput, TOutput>(model, new LevenbergMarquardtOptimizerOptions<double, TInput, TOutput>
         {

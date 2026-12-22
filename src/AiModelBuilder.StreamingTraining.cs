@@ -817,7 +817,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(rank0Error).Throw();
             }
 
-            throw new IOException("Rank 0 failed while writing a distributed checkpoint.");
+            throw new IOException("Rank 0 failed while writing or reading a distributed checkpoint.");
         }
     }
 
@@ -833,6 +833,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator)
     {
         _resumedStreamingQatState = null;
+        _resumedCheckpointId = null;
         if (_checkpointManager is not { } checkpointManager)
         {
             throw new InvalidOperationException(
@@ -911,6 +912,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // After the model state: restoring it can rebuild the layers, which would drop draw counters restored earlier.
         RestoreStochasticCheckpointState(ReadStochasticCheckpointState(metadata), rank: 0, latest.CheckpointId);
         _resumedStreamingQatState = ReadStreamingQatState(metadata);
+        _resumedCheckpointId = latest.CheckpointId;
 
         if (model is NeuralNetworks.NeuralNetworkBase<T> restoredNn)
         {
@@ -1033,6 +1035,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
                     rank0QatState = System.Text.Encoding.UTF8.GetBytes(ReadStreamingQatState(metadata) ?? string.Empty);
                     rngCheckpointId = latest.CheckpointId;
+                    _resumedCheckpointId = latest.CheckpointId;
                     hasMpScale = TryReadMpMetadata(metadata, out mpScale, out mpGrowthTracker, out mpTotalUpdates, out mpSkippedUpdates);
                     status = 1;
                 }
@@ -1275,6 +1278,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int sharedSeed = ReadIntFromU7Chunks(numOps, r, 0);
         int sharedBatchSize = Math.Max(1, ReadIntFromU7Chunks(numOps, r, 5));
         return (sharedSeed, sharedBatchSize);
+    }
+
+    /// <summary>The mean of a scalar over all ranks; the value itself when training is not distributed.</summary>
+    private static T AverageAcrossRanks(DistributedTraining.ICommunicationBackend<T>? distBackend, T value)
+    {
+        if (distBackend is not { WorldSize: > 1 })
+        {
+            return value;
+        }
+
+        var shared = new Vector<T>(1);
+        shared.AsWritableSpan()[0] = value;
+        distBackend.AllReduce(shared, DistributedTraining.ReductionOperation.Average);
+        return shared.AsSpan()[0];
     }
 
     private static bool SynchronizeDistributedStopSignal(
@@ -1790,6 +1807,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int batches = 0;
         double localWeightedLossSum = 0.0;
         long localSampleCount = 0L;
+        // A distillation run that averages its student's weights returns the average, so that is what is validated.
+        var weightAverage = _studentWeightAverage;
+        var trainedWeights = weightAverage?.SwapIn();
         try
         {
             await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
@@ -1848,6 +1868,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            if (trainedWeights is not null) weightAverage?.Restore(trainedWeights);
             if (network is not null && wasTraining)
             {
                 network.SetTrainingMode(true);
@@ -2399,6 +2420,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             paramModel.SetParameters(fakeQuantized);
             return new StreamingQatStep(shadowWeights, fakeQuantized, slices);
         }
+
+        /// <summary>
+        /// Leaves <paramref name="model"/> with the fake-quantized weights the next update's forward pass would use, or as
+        /// it is while quantization is not active yet.
+        /// </summary>
+        internal void QuantizeWeights(IFullModel<T, TInput, TOutput> model) => _ = BeginStep(model);
 
         /// <summary>
         /// Runs one optimizer update on fake-quantized weights: <see cref="BeginStep"/>, the update, then
