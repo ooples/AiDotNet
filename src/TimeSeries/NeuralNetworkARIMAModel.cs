@@ -135,7 +135,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// so you can adjust your aim next time.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -178,7 +178,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     /// Think of it as the answer key for a test that your model is taking.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     /// <summary>

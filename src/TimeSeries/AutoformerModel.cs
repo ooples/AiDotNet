@@ -100,7 +100,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     private readonly List<LayerBase<T>> _layers = new();
     private readonly AutoformerNetwork<T> _network;
     private readonly Random _random;
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // The reference's StandardScaler, fitted on the training series (mean and population standard deviation).
