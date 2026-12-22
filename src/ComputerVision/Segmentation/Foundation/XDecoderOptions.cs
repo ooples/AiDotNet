@@ -13,7 +13,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class XDecoderOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class XDecoderOptions : PanopticSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public XDecoderOptions()
@@ -92,13 +92,5 @@ public class XDecoderOptions : PanopticSegmentationOptions, AiDotNet.Models.ICon
             throw new ArgumentOutOfRangeException(
                 nameof(NumStuffClasses), "NumStuffClasses must be between 1 and NumClasses-1.");
         }
-    }
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (XDecoderOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
-        ArchitectureScale = copy.ArchitectureScale;
     }
 }
