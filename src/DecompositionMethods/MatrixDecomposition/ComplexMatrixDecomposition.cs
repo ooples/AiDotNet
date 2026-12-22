@@ -123,15 +123,9 @@ public class ComplexMatrixDecomposition<T> : MatrixDecompositionBase<Complex<T>>
     /// <returns>The solution vector x that satisfies Ax = b.</returns>
     public override Vector<Complex<T>> Solve(Vector<Complex<T>> b)
     {
-        // VECTORIZED: Extract real parts using vector Select
-        var realB = new Vector<T>(b.Select(c => c.Real));
-
-        // Solve using base decomposition
-        var realSolution = _baseDecomposition.Solve(realB);
-
-        // VECTORIZED: Convert solution to complex using vector Select
-        var complexSolution = new Vector<Complex<T>>(realSolution.Select(val => new Complex<T>(val, _realOps.Zero)));
-
-        return complexSolution;
+        // A is real, so the real and imaginary parts are two independent systems.
+        var real = _baseDecomposition.Solve(new Vector<T>(b.Select(value => value.Real)));
+        var imaginary = _baseDecomposition.Solve(new Vector<T>(b.Select(value => value.Imaginary)));
+        return new Vector<Complex<T>>(real.Zip(imaginary, (re, im) => new Complex<T>(re, im)));
     }
 }

@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
@@ -187,52 +188,101 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
-        // Solve Tx = Q^T b
-        Vector<T> y = QMatrix.Transpose().Multiply(b);
-        Vector<T> x = SolveTridiagonal(y);
+        Guard.NotNull(b);
+        if (b.Length != A.Rows)
+        {
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} values, but the matrix has {A.Rows} rows.", nameof(b));
+        }
 
-        return x;
+        if (b.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // A = Q T Q^T, so x = Q T^-1 Q^T b.
+        return QMatrix.Multiply(SolveTridiagonal(QMatrix.Transpose().Multiply(b)));
     }
 
     /// <summary>
-    /// Solves a tridiagonal linear system of equations Tx = b.
+    /// Solves T y = b by elimination with row exchanges (LAPACK's gtsv), in double precision.
     /// </summary>
-    /// <param name="b">The right-hand side vector</param>
-    /// <returns>The solution vector x</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method efficiently solves equations where T is a tridiagonal matrix
-    /// (a matrix with non-zero values only on the main diagonal and the diagonals directly above and below it).
-    /// It uses a technique called the Thomas algorithm, which is much faster than general equation-solving
-    /// methods. Think of it like taking a shortcut when solving a maze because you know a special property
-    /// about the maze's structure.
-    /// </para>
-    /// </remarks>
+    /// <param name="b">The right-hand side.</param>
+    /// <returns>The solution y.</returns>
+    /// <exception cref="MatrixFactorizationException">Thrown when the matrix is singular.</exception>
     private Vector<T> SolveTridiagonal(Vector<T> b)
     {
         int n = TMatrix.Rows;
-        Vector<T> x = new(n);
-        Vector<T> d = new(n);
-        Vector<T> temp = new(n);
+        double[] y = ToDoubles(Tensor<T>.FromVector(b));
+        double[] diagonal = Band(0);
+        double[] lower = n > 1 ? Band(-1) : Array.Empty<double>();
+        double[] upper = n > 1 ? Band(1) : Array.Empty<double>();
+        var second = new double[n];
 
-        // Forward elimination
-        d[0] = TMatrix[0, 0];
-        x[0] = b[0];
-        for (int i = 1; i < n; i++)
+        for (int i = 0; i < n - 1; i++)
         {
-            temp[i] = NumOps.Divide(TMatrix[i, i - 1], d[i - 1]);
-            d[i] = NumOps.Subtract(TMatrix[i, i], NumOps.Multiply(temp[i], TMatrix[i - 1, i]));
-            x[i] = NumOps.Subtract(b[i], NumOps.Multiply(temp[i], x[i - 1]));
+            if (Math.Abs(diagonal[i]) >= Math.Abs(lower[i]))
+            {
+                if (diagonal[i] == 0.0)
+                {
+                    break;
+                }
+
+                double factor = lower[i] / diagonal[i];
+                diagonal[i + 1] -= factor * upper[i];
+                y[i + 1] -= factor * y[i];
+            }
+            else
+            {
+                // Row i + 1 has the larger pivot: exchange the rows, which adds a second superdiagonal.
+                double factor = diagonal[i] / lower[i];
+                diagonal[i] = lower[i];
+                double next = diagonal[i + 1];
+                diagonal[i + 1] = upper[i] - factor * next;
+                if (i < n - 2)
+                {
+                    second[i] = upper[i + 1];
+                    upper[i + 1] = -factor * second[i];
+                }
+
+                upper[i] = next;
+                (y[i], y[i + 1]) = (y[i + 1], y[i] - factor * y[i + 1]);
+            }
         }
 
-        // Back substitution
-        x[n - 1] = NumOps.Divide(x[n - 1], d[n - 1]);
-        for (int i = n - 2; i >= 0; i--)
+        for (int i = n - 1; i >= 0; i--)
         {
-            x[i] = NumOps.Divide(NumOps.Subtract(x[i], NumOps.Multiply(TMatrix[i, i + 1], x[i + 1])), d[i]);
+            if (diagonal[i] == 0.0)
+            {
+                throw new MatrixFactorizationException("The matrix is singular, so the system has no unique solution.");
+            }
+
+            double rest = y[i];
+            if (i < n - 1)
+            {
+                rest -= upper[i] * y[i + 1];
+            }
+
+            if (i < n - 2)
+            {
+                rest -= second[i] * y[i + 2];
+            }
+
+            y[i] = rest / diagonal[i];
         }
 
-        return x;
+        return new Tensor<double>(y, new[] { n }).Cast<T>().ToVector();
+    }
+
+    private double[] Band(int offset)
+        => ToDoubles(LinalgDispatch<T>.Diagonal(Tensor<T>.FromMatrix(TMatrix), offset));
+
+    private static double[] ToDoubles(Tensor<T> values)
+    {
+        var doubles = values.Cast<double>();
+        var copy = new double[doubles.Length];
+        doubles.AsSpan().CopyTo(copy);
+        return copy;
     }
 
     /// <summary>
@@ -249,38 +299,7 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Matrix<T> Invert()
     {
-        // Invert T
-        Matrix<T> invT = InvertTridiagonal();
-
-        // Compute Q * invT * Q^T
-        return QMatrix.Multiply(invT).Multiply(QMatrix.Transpose());
-    }
-
-    /// <summary>
-    /// Calculates the inverse of the tridiagonal matrix T.
-    /// </summary>
-    /// <returns>The inverse of the tridiagonal matrix T</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method finds the inverse of the tridiagonal matrix by solving
-    /// multiple equation systems. Each column of the inverse is found by solving the system
-    /// Tx = e_j, where e_j is a vector with 1 in position j and 0 elsewhere. This approach
-    /// is more efficient than general matrix inversion methods because it takes advantage of
-    /// the tridiagonal structure.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> InvertTridiagonal()
-    {
-        int n = TMatrix.Rows;
-        Matrix<T> inv = new(n, n);
-
-        for (int j = 0; j < n; j++)
-        {
-            Vector<T> e = Vector<T>.CreateStandardBasis(n, j);
-            inv.SetColumn(j, SolveTridiagonal(e));
-        }
-
-        return inv;
+        return base.Invert();
     }
 
     /// <summary>

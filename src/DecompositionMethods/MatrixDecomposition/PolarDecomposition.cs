@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Exceptions;
 
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
@@ -409,11 +410,28 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
-        // Solve Px = b
-        var x = MatrixSolutionHelper.SolveLinearSystem(P, b, MatrixDecompositionType.Polar);
+        Guard.NotNull(b);
+        if (b.Length != A.Rows)
+        {
+            throw new ArgumentException(
+                $"The right-hand side has {b.Length} values, but the matrix has {A.Rows} rows.", nameof(b));
+        }
 
-        // Compute y = U^T * x (equivalent to solving Uy = x)
-        return U.Transpose().Multiply(x);
+        if (b.Length == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        // A = U P with U orthogonal, so P x = U^T b.
+        var rightHandSide = Engine.TensorMatMul(
+            Engine.TensorTranspose(Tensor<T>.FromMatrix(U)), Tensor<T>.FromVector(b, new[] { b.Length, 1 }));
+        var (solution, info) = LinalgDispatch<T>.SolveEx(Tensor<T>.FromMatrix(P), rightHandSide);
+        if (Engine.TensorCountNonzero(info) > 0)
+        {
+            throw new MatrixFactorizationException("The matrix is singular, so the system has no unique solution.");
+        }
+
+        return solution.Reshape(new[] { b.Length }).ToVector();
     }
 
     /// <summary>

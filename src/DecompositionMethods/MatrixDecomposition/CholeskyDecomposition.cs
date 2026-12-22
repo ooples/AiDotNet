@@ -116,7 +116,7 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     private Matrix<T> ComputeDecomposition(Matrix<T> matrix, CholeskyAlgorithmType algorithm)
     {
         // Validate matrix is symmetric (required for all Cholesky algorithms)
-        ValidateSymmetric(matrix);
+        matrix = Symmetrize(matrix);
 
         // Crout (column order), Banachiewicz (row order), LDL' (square roots last) and the blocked
         // variant all produce the same unique lower factor of an SPD matrix; the engine's Cholesky
@@ -132,17 +132,18 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     /// <summary>
-    /// Validates that the matrix is symmetric.
+    /// Checks that the matrix is symmetric and returns the average of it and its transpose.
     /// </summary>
-    /// <param name="matrix">The matrix to validate.</param>
+    /// <param name="matrix">The matrix to check; it is not changed.</param>
+    /// <returns>A symmetric copy, or the input itself when it is empty or not square.</returns>
     /// <exception cref="ArgumentException">Thrown when the matrix is not symmetric.</exception>
-    private void ValidateSymmetric(Matrix<T> matrix)
+    private Matrix<T> Symmetrize(Matrix<T> matrix)
     {
         int n = matrix.Rows;
         if (n == 0 || matrix.Columns != n)
         {
             // Non-square input is rejected by the factorization with its own message.
-            return;
+            return matrix;
         }
 
         // Use relative tolerance: scale by the largest diagonal magnitude so that
@@ -169,9 +170,9 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
                 $"Asymmetry at [{i},{j}]: {diff:E3} exceeds tolerance {threshold:E3}.");
         }
 
-        // Symmetrize in place: (A + A^T) / 2 leaves the diagonal unchanged and averages each pair.
+        // (A + A^T) / 2 leaves the diagonal unchanged and averages each pair.
         var symmetric = Engine.TensorMultiplyScalar(Engine.TensorAdd(values, transposed), NumOps.FromDouble(0.5));
-        matrix.SetSubMatrix(0, 0, symmetric.ToMatrix());
+        return symmetric.ToMatrix();
     }
 
     /// <summary>
