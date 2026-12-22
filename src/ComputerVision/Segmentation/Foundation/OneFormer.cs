@@ -102,6 +102,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -483,7 +487,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
 
         var layers = new List<LayerBase<T>>();
         _network = new OneFormerNetwork<T>(Engine, layers, Configuration(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }

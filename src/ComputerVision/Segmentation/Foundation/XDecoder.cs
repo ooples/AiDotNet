@@ -362,7 +362,8 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         // lang_encoder.get_text_embeddings(class_names + ["background"]): the encoder's embeddings of the prompted names
         // and of the background text, or the fixed table without an encoder.
         var classEmbeddings = Common.TextEmbeddingClassifier.ClassEmbeddingColumns(_textEncoder, _options.ClassNames,
-            configuration.Classes, XDecoderNetwork<T>.PromptTemplate, XDecoderNetwork<T>.BackgroundText, configuration.TextDim, random);
+            configuration.Classes, XDecoderNetwork<T>.PromptTemplate, XDecoderNetwork<T>.BackgroundText, configuration.TextDim, random,
+            stripDatasetSuffixes: true);
         var layers = new List<LayerBase<T>>();
         _network = new XDecoderNetwork<T>(Engine, layers, configuration, random, classEmbeddings);
         Layers.AddRange(layers);

@@ -89,6 +89,10 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     // The network configuration a derived model (panoptic ODISE) fixes; null derives it from the options.
     private readonly ODISEConfiguration? _configuration;
     private HashSet<ILayer<T>>? _frozenLayers;
@@ -374,7 +378,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         }
 
         var configuration = _configuration ?? Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
-        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        var random = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         Tensor<T> classes;
         if (_textEncoder is not null)
         {

@@ -113,6 +113,10 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // The paper's backbone, deformable pixel decoder and query decoder, held in Layers in that order.
     private readonly Common.MaskDinoNetworkConfiguration _configuration;
     private Common.MaskDinoNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
@@ -315,8 +319,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         bool hasBatch = image.Rank == 4;
         if (hasBatch && image.Shape[0] != 1) throw new ArgumentException("SegmentFromExpression takes one image.", nameof(image));
         var batched = hasBatch ? image : AddBatchDimension(image);
-        Tensor<T> logits;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        // Evaluation mode as in Predict: BERT's dropout would otherwise draw a different encoding on every call.
+        var logits = RunInEvaluationMode(() =>
         {
             IReadOnlyList<Common.MaskDinoPrediction<T>> predictions;
             if (encoder is ITokenTextEncoder<T> tokenEncoder)
@@ -333,6 +337,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 else
                 {
                     (tokenFeatures, tokenMask) = tokenEncoder.EncodeTokens(expression);
+                    ValidTokenCount(tokenMask);
                 }
                 int tokenCount = tokenFeatures.Shape[0];
                 var clsMap = new double[tokenCount];
@@ -353,9 +358,9 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             for (int q = 1; q < scores.Length; q++) if (scores[q] > scores[best]) best = q;
             int hw = final.Height * final.Width;
             var mask = Engine.Reshape(Engine.TensorSlice(final.MaskLogits, new[] { 0, best, 0 }, new[] { 1, 1, hw }), new[] { 1, 1, final.Height, final.Width });
-            logits = Engine.Reshape(AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(Engine, mask, batched.Shape[2], batched.Shape[3]),
+            return Engine.Reshape(AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(Engine, mask, batched.Shape[2], batched.Shape[3]),
                 new[] { 1, batched.Shape[2], batched.Shape[3] });
-        }
+        });
 
         return Common.ReferringSegmentationBase<T>.BuildResult(Engine, NumOps, logits, 0.5, expression);
     }
@@ -430,11 +435,25 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     {
         const string separator = ". ";
         var bert = encoder as AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>;
-        int Valid(Tensor<T> mask) => mask.Cast<double>().ToArray().Count(v => v > 0.5);
         // Content word pieces of a text: the tokenizer's count for BERT, else the encoder's valid tokens less [CLS] and [SEP].
-        int Pieces(string text) => bert is not null ? bert.ContentTokenCount(text) : Valid(encoder.EncodeTokens(text).mask) - 2;
+        int Pieces(string text) => bert is not null ? bert.ContentTokenCount(text) : ValidTokenCount(encoder.EncodeTokens(text).mask) - 2;
         var (tokens, captionMask) = encoder.EncodeTokens(string.Join(separator, names));
-        return (tokens, captionMask, CaptionClassMap(tokens.Shape[0], Valid(captionMask), names, Pieces));
+        return (tokens, captionMask, CaptionClassMap(tokens.Shape[0], ValidTokenCount(captionMask), names, Pieces));
+    }
+
+    /// <summary>
+    /// The number of valid tokens in an attention mask <c>[L]</c>, which must come before every padding token
+    /// (<see cref="ITokenTextEncoder{T}"/>'s layout): the class map and the [CLS] score read tokens by position.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The mask has no valid token, or a valid token after padding.</exception>
+    private static int ValidTokenCount(Tensor<T> mask)
+    {
+        var values = mask.Cast<double>().ToArray();
+        int valid = values.Count(v => v > 0.5);
+        if (valid == 0 || values.Take(valid).Any(v => v <= 0.5))
+            throw new InvalidOperationException(
+                "The token text encoder must return the [CLS] token first and pad on the right; its attention mask has padding before a valid token.");
+        return valid;
     }
 
     /// <summary>The class map <c>[L, K]</c> of a caption of <paramref name="length"/> tokens (<paramref name="valid"/> of
@@ -656,7 +675,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 "UNINEXT's ViT-H backbone (a ViTDet simple feature pyramid over a plain ViT) is not available in this library; " +
                 "use R50 or SwinLarge, supply the backbone through Architecture.Layers, or load an ONNX model.");
         var layers = new List<LayerBase<T>>();
-        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        var random = _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;

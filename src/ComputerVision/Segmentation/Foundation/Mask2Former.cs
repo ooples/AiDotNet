@@ -89,6 +89,10 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     /// <summary>
@@ -372,7 +376,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
 
         var layers = new List<LayerBase<T>>();
         _network = new Common.Mask2FormerNetwork<T>(Engine, layers, Configuration(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
         // Layout 1 is this native network (with the pixel decoder's registered encoder). A checkpoint without the entry

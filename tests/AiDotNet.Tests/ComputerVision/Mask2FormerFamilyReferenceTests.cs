@@ -281,6 +281,20 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(original, cloned, 10);
     }
 
+    // The sampled loss draws its points from the model's generator, so a clone of a trained model continues that stream.
+    [Fact]
+    public void Mask2Former_Clone_ContinuesTheSampledLossStream()
+    {
+        using var model = (Mask2Former<double>)TinyModel("Mask2Former", 23);
+        var x = Image(4);
+        var y = Target();
+        model.Train(x, y);
+        using var clone = (Mask2Former<double>)model.Clone();
+        model.SetTrainingMode(false);
+        clone.SetTrainingMode(false);
+        Assert.Equal(model.SetPredictionLoss(x, y)[0], clone.SetPredictionLoss(x, y)[0], 10);
+    }
+
     [Fact]
     public void DetectronSolver_SwinRelativePositionTables_TakeNoWeightDecay()
     {
@@ -515,6 +529,36 @@ public class Mask2FormerFamilyReferenceTests
         int moved = before.Zip(after, (a, b) => a != b ? 1 : 0).Sum();
         Assert.True(moved > before.Length / 10, $"The panoptic step moved {moved} of {before.Length} cascade parameters.");
         Assert.NotEqual(semanticBefore, model.Predict(FloatImage(3)).ToArray());
+    }
+
+    [Fact]
+    public void U2Seg_PanopticStepWithACallersOptimizer_UpdatesTheCascadeHead()
+    {
+        using var model = TinyPanopticU2Seg();
+        var head = model.Network?.InstanceHead ?? throw new InvalidOperationException("No cascade head.");
+        var optimizer = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(model,
+            new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-3 });
+        var before = head.GetParameters().ToArray();
+        Assert.True(model.TryTrainStepWithOptimizer(FloatImage(3), PanopticTarget(), optimizer, out var declined), declined);
+        var after = head.GetParameters().ToArray();
+        Assert.All(after, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
+        Assert.NotEqual(before, after);
+    }
+
+    [Fact]
+    public void U2Seg_SegmentPanoptic_RunsInEvaluationModeAndRestoresTheMode()
+    {
+        using var model = TinyPanopticU2Seg();
+        var image = FloatImage(5);
+        model.Predict(image);
+        model.SetTrainingMode(true);
+        // The parameter vector includes BatchNorm's running statistics, which a training-mode forward updates.
+        var before = model.GetParameters().ToArray();
+        var first = model.SegmentPanoptic(image);
+        Assert.Equal(before, model.GetParameters().ToArray());
+        Assert.True(model.IsTrainingMode);
+        model.SetTrainingMode(false);
+        Assert.Equal(first.PanopticMap.ToArray(), model.SegmentPanoptic(image).PanopticMap.ToArray());
     }
 
     [Fact]

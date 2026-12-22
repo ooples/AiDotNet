@@ -536,10 +536,13 @@ public partial class ODISE<T> : ODISESegmentation<T>
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         if (batched.Shape[0] != 1)
             throw new ArgumentException("SegmentPanoptic takes a single image.", nameof(image));
-        using var noGrad = new NoGradScope<T>();
-        var final = FinalPrediction(batched, categories);
+        var (final, maskLogits, classProbabilities) = RunInEvaluationMode(() =>
+        {
+            var prediction = FinalPrediction(batched, categories);
+            var (logits, scores) = ClassifyQueries(prediction, text, clipWeights, batched);
+            return (prediction, logits, scores);
+        });
         int h = final.Height, w = final.Width, k = text.Shape[0], n = final.MaskLogits.Shape[1];
-        var (maskLogits, classProbabilities) = ClassifyQueries(final, text, clipWeights, batched);
         var masks = Engine.Reshape(Engine.TensorSigmoid(maskLogits), new[] { n, h, w });
         var probabilities = Engine.Reshape(classProbabilities, new[] { n, k + 1 });
         return Common.MaskClassificationOps.MergeMask2Former(

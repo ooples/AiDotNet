@@ -237,10 +237,45 @@ public class MaskQueryTransformerArchitectureTests
         var first = model.SegmentFromExpression(image, "the object on the left");
         var second = model.SegmentFromExpression(image, "the band along the bottom");
         Assert.Equal(new[] { 1, Size, Size }, first.Masks.Shape.ToArray());
-        Assert.Equal("the object on the left", first.TextResponse);
+        Assert.Contains("matching 'the object on the left'", first.TextResponse);
         Assert.True(first.Masks.ToArray().Zip(second.Masks.ToArray(), (a, b) => a != b).Any() || first.Confidence != second.Confidence,
             "The referred mask ignored the expression.");
         Assert.Equal(first.Masks.ToArray(), model.SegmentFromExpression(image, "the object on the left").Masks.ToArray());
+    }
+
+    // Pads on the left, which the token layout (classification token first, padding last) does not allow.
+    private sealed class LeftPaddingTokenEncoder : AiDotNet.VisionLanguage.Interfaces.ITextEncoder<double>,
+        AiDotNet.VisionLanguage.Interfaces.ITokenTextEncoder<double>
+    {
+        private readonly AiDotNet.Tests.Helpers.DeterministicTextEncoder<double> _pooled = new(16);
+
+        public int MaxSequenceLength => _pooled.MaxSequenceLength;
+
+        public int TextEmbeddingDimension => _pooled.TextEmbeddingDimension;
+
+        public Tensor<double> EncodeText(string text) => _pooled.EncodeText(text);
+
+        public Tensor<double>[] EncodeTexts(string[] texts) => _pooled.EncodeTexts(texts);
+
+        public (Tensor<double> tokens, Tensor<double> mask) EncodeTokens(string text)
+            => (new Tensor<double>(new[] { 4, 16 }), new Tensor<double>(new[] { 0.0, 1.0, 1.0, 1.0 }, new[] { 4 }));
+    }
+
+    [Fact]
+    public void UNINEXT_RejectsATokenEncoderThatPadsBeforeTheText()
+        => Assert.Throws<InvalidOperationException>(() => new UNINEXT<double>(Arch(), new LeftPaddingTokenEncoder(), null, null,
+            new UNINEXTOptions { NumClasses = Classes, ClassNames = new[] { "a", "b", "c" }, ArchitectureOverride = TinyUninext(), Seed = 7 }));
+
+    [Fact]
+    public void ClassEmbeddingColumns_StripsDatasetSuffixesOnlyWhenAsked()
+    {
+        double[] Columns(bool strip) => TextEmbeddingClassifier.ClassEmbeddingColumns<double>(
+            new AiDotNet.Tests.Helpers.DeterministicTextEncoder<double>(16), new[] { "sky", "sky-other" }, 2, "{0}", null, 16,
+            new Random(1), strip).ToArray();                                                              // [16, 2]
+        var given = Columns(false);
+        var stripped = Columns(true);
+        Assert.Contains(Enumerable.Range(0, 16), i => given[2 * i] != given[2 * i + 1]);
+        Assert.All(Enumerable.Range(0, 16), i => Assert.Equal(stripped[2 * i], stripped[2 * i + 1]));
     }
 
     [Fact]

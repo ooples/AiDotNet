@@ -89,6 +89,10 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OMGSegNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -297,7 +301,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         var layers = new List<LayerBase<T>>();
         int seed = _options.Seed ?? 42;
         _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), TextSpaceDim(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }

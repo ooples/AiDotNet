@@ -264,7 +264,8 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         if ((target.Rank != 3 && target.Rank != 4) || target.Shape[target.Rank - 3] != _numClasses + 2) return false;
         var batched = input.Rank == 4 ? input : AddBatchDimension(input);
         var batchedTarget = target.Rank == 4 ? target : AddBatchDimension(target);
-        TrainWithCustomObjective(batched, batchedTarget, PanopticLoss, Optimizer);
+        // The step's own optimizer: one a caller drives the step with, or one configured on the network, outranks the model's.
+        TrainWithCustomObjective(batched, batchedTarget, PanopticLoss, ActiveStepOptimizer ?? Optimizer);
         return true;
     }
 
@@ -315,14 +316,11 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         if (batched.Rank != 4 || batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes one image.", nameof(image));
         int h = batched.Shape[2], w = batched.Shape[3];
-        Tensor<T> logits;
-        (Tensor<int> Masks, int[] Classes, Tensor<T> Scores) detections;
-        using (InferenceMode.Enter())
+        var (logits, detections) = RunInEvaluationMode(() =>
         {
             var fpn = network.Fpn(batched);
-            logits = network.SemanticLogits(fpn, h, w);
-            detections = head.Detect(fpn, h, w);
-        }
+            return (network.SemanticLogits(fpn, h, w), head.Detect(fpn, h, w));
+        });
 
         return CombinePanoptic(logits, detections.Masks, detections.Classes, detections.Scores);
     }

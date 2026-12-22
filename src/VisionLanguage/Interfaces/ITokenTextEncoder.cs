@@ -34,6 +34,7 @@ public interface ITokenTextEncoder<T>
     /// </summary>
     /// <param name="text">The text to encode.</param>
     /// <returns>The token features <c>[L, D]</c> and the attention mask <c>[L]</c> (1 for a real token, 0 for
-    /// padding).</returns>
+    /// padding). The tokens are laid out as BERT's: the classification token first, the text's tokens, the separator
+    /// token, then padding; models read the classification token and the words by position.</returns>
     (Tensor<T> tokens, Tensor<T> mask) EncodeTokens(string text);
 }

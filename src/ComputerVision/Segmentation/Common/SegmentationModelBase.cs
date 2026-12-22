@@ -637,6 +637,31 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
 
     #endregion
 
+    #region Inference
+
+    /// <summary>
+    /// Runs <paramref name="forward"/> as prediction does, for an entry point that calls the network directly instead of
+    /// through <c>Predict</c>: in evaluation mode (dropout off, BatchNorm on its running statistics) and without gradient
+    /// recording. The previous mode is restored afterwards.
+    /// </summary>
+    private protected TResult RunInEvaluationMode<TResult>(Func<TResult> forward)
+    {
+        bool wasTraining = IsTrainingMode;
+        if (wasTraining) SetTrainingMode(false);
+        try
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            using var inference = InferenceMode.Enter();
+            return forward();
+        }
+        finally
+        {
+            if (wasTraining) SetTrainingMode(true);
+        }
+    }
+
+    #endregion
+
     #region Dispose
 
     /// <inheritdoc/>
