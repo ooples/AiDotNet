@@ -87,8 +87,21 @@ public class TripleTextConditionerPaperTests
         await Task.Yield();
         Assert.Throws<ArgumentException>(() => new TripleTextConditioner<double>(null, null, null));
 
+        // Another text encoder in CLIP's place gives its states and pooled text; one without a pooled text is refused there.
+        var own = new SigLIPTextConditioner<double>(TextEncoderReference.Tokenizer(), options: new SigLIPTextConditionerOptions
+        {
+            HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, MaxSequenceLength = 9,
+        });
+        var withOwn = new TripleTextConditioner<double>(own, null, null);
+        var (states, pooledText) = withOwn.EncodeTriple("a cat");
+        var ownStates = own.EncodeText(own.Tokenize("a cat"));
+        Assert.Equal(new[] { 1, 9 + 256, 4096 }, states.Shape.ToArray());
+        Assert.Equal(ownStates.ToArray().Take(12), states.ToArray().Take(12));
+        Assert.Equal(own.GetPooledEmbedding(ownStates).ToArray(), pooledText.ToArray().Take(own.PooledEmbeddingDimension));
+
         using var t5 = new TextEncoderReference("t5_wide");
         var encoder = new T5TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint() });
+        Assert.Throws<ArgumentException>(() => new TripleTextConditioner<double>(encoder, null, null));
         var triple = new TripleTextConditioner<double>(null, null, encoder);
         Assert.Equal(512, encoder.MaxSequenceLength);
         Assert.Equal(new[] { 1, 256 }, triple.Tokenize("a cat").Shape.ToArray());
