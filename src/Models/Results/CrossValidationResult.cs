@@ -1,3 +1,5 @@
+using Newtonsoft.Json;
+
 namespace AiDotNet.Models.Results;
 
 
@@ -29,21 +31,25 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// <summary>
     /// Gets basic statistics (mean, standard deviation, etc.) for R² values across folds.
     /// </summary>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T> R2Stats { get; }
 
     /// <summary>
     /// Gets basic statistics for RMSE values across folds.
     /// </summary>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T> RMSEStats { get; }
 
     /// <summary>
     /// Gets basic statistics for MAE values across folds.
     /// </summary>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T> MAEStats { get; }
 
     /// <summary>
     /// Gets a dictionary of feature importance scores aggregated across all folds.
     /// </summary>
+    [JsonIgnore] // the constructor computes it from the folds
     public Dictionary<string, BasicStats<T>> FeatureImportanceStats { get; }
 
     /// <summary>
@@ -57,6 +63,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// model doesn't perform clustering or if clustering metrics couldn't be calculated.
     /// </para>
     /// </remarks>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T>? SilhouetteScoreStats { get; }
 
     /// <summary>
@@ -69,6 +76,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// model doesn't perform clustering or if the metric couldn't be calculated.
     /// </para>
     /// </remarks>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T>? CalinskiHarabaszIndexStats { get; }
 
     /// <summary>
@@ -82,6 +90,7 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// or if the metric couldn't be calculated.
     /// </para>
     /// </remarks>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T>? DaviesBouldinIndexStats { get; }
 
     /// <summary>
@@ -95,11 +104,13 @@ public class CrossValidationResult<T, TInput, TOutput>
     /// doesn't perform clustering.
     /// </para>
     /// </remarks>
+    [JsonIgnore] // the constructor computes it from the folds
     public BasicStats<T>? AdjustedRandIndexStats { get; }
 
     /// <summary>
     /// Gets the average time taken to train the model across all folds.
     /// </summary>
+    [JsonIgnore] // the constructor computes it from the folds
     public TimeSpan AverageTrainingTime { get; }
 
     /// <summary>
