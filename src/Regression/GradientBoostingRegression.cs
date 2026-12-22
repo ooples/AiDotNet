@@ -104,6 +104,13 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </remarks>
     public override int NumberOfTrees => _trees.Count;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GradientBoostingRegression{T}"/> class.
     /// </summary>
@@ -214,7 +221,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             _trees.Add(tree);
 
             // Every row moves, sampled or not.
-            var step = DecisionTreeRegression<T>.ToDoubles(tree.Predict(x));
+            var step = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
             for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
         }
 

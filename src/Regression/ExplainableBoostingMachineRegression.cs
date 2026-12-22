@@ -174,6 +174,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         _numFeatures = x.Columns;
         int n = x.Rows;
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);

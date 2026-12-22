@@ -94,6 +94,13 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </value>
     public override int NumberOfTrees => _options.NumberOfTrees;
 
+    /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
+    /// UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
+    /// <inheritdoc/>
+    private protected override IEnumerable<DecisionTreeRegression<T>> FittedMemberTrees => _trees;
+
     /// <summary>
     /// Gets the maximum depth of the trees in the forest.
     /// </summary>

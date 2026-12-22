@@ -155,10 +155,26 @@ public class DecisionTreeOptions : ModelOptions
     /// - Default (1.0): Balanced behavior
     ///
     /// Start with 1.0 and adjust if needed. Lower values give predictions closer to traditional
-    /// decision trees but may have numerical stability issues if too low.
+    /// decision trees.
+    /// </para>
+    /// <para>
+    /// The temperature is in the units of the feature a split tests, so features on very different scales blend by
+    /// different amounts; scale them first if that matters. Only prediction is blended, training is not, and a missing
+    /// value goes whole to the side the split learned for it.
     /// </para>
     /// </remarks>
-    public double SoftTreeTemperature { get; set; } = 1.0;
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
+    public double SoftTreeTemperature
+    {
+        get => _softTreeTemperature;
+        set
+        {
+            AiDotNet.Regression.SoftSplit.ValidateTemperature(value);
+            _softTreeTemperature = value;
+        }
+    }
+
+    private double _softTreeTemperature = 1.0;
     /// <summary>
     /// The options of one member tree of an ensemble built from these options: every decision-tree setting
     /// (depth, split and leaf sizes, feature fraction, minimum impurity decrease, split criterion, soft-tree mode and

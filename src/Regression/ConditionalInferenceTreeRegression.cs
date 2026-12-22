@@ -89,6 +89,9 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
+    /// <summary>The tree predicts with sigmoid-gated splits when UseSoftTree is set.</summary>
+    private protected override bool SupportsSoftTree => true;
+
     /// <summary>
     /// The root node of the decision tree.
     /// </summary>
@@ -465,6 +468,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     private T PredictSingle(Vector<T> input)
     {
+        if (UseSoftTree)
+        {
+            return SoftPredict(_root, input);
+        }
+
         var node = _root;
         while (node != null && !node.IsLeaf)
         {
@@ -479,6 +487,32 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         return node != null ? node.Prediction : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// The soft-tree prediction of one row, as documented on <see cref="DecisionTreeOptions.UseSoftTree"/>: at every
+    /// split the row goes left (x &lt;= threshold) with weight <c>sigma((threshold - x[feature]) / temperature)</c>, and
+    /// the leaf values are blended by the products of the gates on their paths.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
+    private T SoftPredict(DecisionTreeNode<T>? node, Vector<T> input)
+    {
+        if (node == null)
+        {
+            return NumOps.Zero;
+        }
+
+        if (node.IsLeaf)
+        {
+            return node.Prediction;
+        }
+
+        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.Threshold), NumOps.ToDouble(input[node.FeatureIndex]),
+            Options.SoftTreeTemperature, missingGoesLeft: false);
+        if (left >= 1.0) return SoftPredict(node.Left, input);
+        if (left <= 0.0) return SoftPredict(node.Right, input);
+        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input))
+            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input)));
     }
 
     /// <summary>
