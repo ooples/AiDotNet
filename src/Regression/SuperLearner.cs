@@ -120,6 +120,9 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     /// </summary>
     private readonly SuperLearnerOptions _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>

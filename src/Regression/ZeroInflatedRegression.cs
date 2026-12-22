@@ -104,6 +104,9 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     private readonly ZeroInflatedRegressionOptions _options;
 
     /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
     /// <summary>

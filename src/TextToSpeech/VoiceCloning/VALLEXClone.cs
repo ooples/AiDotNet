@@ -48,9 +48,9 @@ public partial class VALLEXClone<T> : VALLEX<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         VALLEXCloneOptions? options = null)
-        : base(architecture, modelPath, options ?? new VALLEXCloneOptions())
+        : base(architecture, modelPath, options ??= new VALLEXCloneOptions())
     {
-        _cloneOptions = options ?? new VALLEXCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <summary>Creates the facade over the native VALL-E X paper architecture.</summary>
@@ -58,9 +58,9 @@ public partial class VALLEXClone<T> : VALLEX<T>, IVoiceCloner<T>
         NeuralNetworkArchitecture<T> architecture,
         VALLEXCloneOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, options ?? new VALLEXCloneOptions(), optimizer)
+        : base(architecture, options ??= new VALLEXCloneOptions(), optimizer)
     {
-        _cloneOptions = options ?? new VALLEXCloneOptions();
+        _cloneOptions = options;
     }
 
     /// <inheritdoc />

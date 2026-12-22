@@ -184,9 +184,9 @@ public partial class BayesianStructuralTimeSeriesModel<T> : TimeSeriesModelBase<
     /// usually better to configure it specifically for your data.
     /// </remarks>
     public BayesianStructuralTimeSeriesModel(BayesianStructuralTimeSeriesOptions<T>? options = null)
-    : base(options ?? new BayesianStructuralTimeSeriesOptions<T>())
+    : base(options ??= new BayesianStructuralTimeSeriesOptions<T>())
     {
-        _bayesianOptions = options ?? new BayesianStructuralTimeSeriesOptions<T>();
+        _bayesianOptions = options;
 
         // Initialize model components
         _level = NumOps.FromDouble(_bayesianOptions.InitialLevelValue);

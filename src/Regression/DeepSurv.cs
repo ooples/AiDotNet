@@ -102,6 +102,9 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly DeepSurvOptions<T> _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>

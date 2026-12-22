@@ -26,7 +26,7 @@ namespace AiDotNet.Models.Options;
 /// This gives more accurate predictions and proper uncertainty estimates.
 /// </para>
 /// </remarks>
-public class ZeroInflatedRegressionOptions
+public class ZeroInflatedRegressionOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -79,11 +79,6 @@ public class ZeroInflatedRegressionOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double RegularizationStrength { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 }
 
 /// <summary>

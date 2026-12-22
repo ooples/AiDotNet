@@ -30280,3 +30280,73 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IInputOutputDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+virtual AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.StatefulDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+override AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.InMemoryDataLoader(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+override AiDotNet.Regression.MultipleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultipleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.MultivariateRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultivariateRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.SimpleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.SimpleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.PolynomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PolynomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.RidgeRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.RidgeRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*readonly AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.Maximize -> bool
+AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.Maximize.get -> bool
+AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>.Maximize.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.HyperparameterSearchOptions() -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossValidator.get -> AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossValidator.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.get -> AiDotNet.Enums.MetricType?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.get -> System.Func<TOutput, TOutput, double>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ScorerGreaterIsBetter.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ScorerGreaterIsBetter.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ThrowOnTrialFailure.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ThrowOnTrialFailure.set -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterOptimizer(AiDotNet.Interfaces.IHyperparameterOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.HyperparameterSearchSpace? searchSpace = null, int nTrials = 10, AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.GAMLSSOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.GAMLSSOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.SuperLearnerOptions.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.set -> void
+override AiDotNet.Regression.BetaRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DARTRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DeepHit<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DeepSurv<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.GAMLSSRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.ZeroInflatedRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!

@@ -31,7 +31,7 @@ namespace AiDotNet.Models.Options;
 /// Additive Regression Trees". AISTATS 2015.
 /// </para>
 /// </remarks>
-public class DARTOptions
+public class DARTOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of boosting iterations (trees to build).
@@ -105,11 +105,6 @@ public class DARTOptions
     /// </summary>
     /// <value>Default is 0.0.</value>
     public double MinSplitGain { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to skip dropout during the first k iterations.

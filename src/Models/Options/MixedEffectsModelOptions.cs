@@ -32,7 +32,7 @@ namespace AiDotNet.Models.Options;
 /// The model estimates both the population patterns AND how much groups vary from this pattern.
 /// </para>
 /// </remarks>
-public class MixedEffectsModelOptions
+public class MixedEffectsModelOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -88,11 +88,6 @@ public class MixedEffectsModelOptions
     /// </summary>
     /// <value>Default is false.</value>
     public bool UseRobustStandardErrors { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets whether to center features before fitting.

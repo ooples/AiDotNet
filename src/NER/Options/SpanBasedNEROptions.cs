@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.NER.Options;
@@ -12,7 +13,7 @@ namespace AiDotNet.NER.Options;
 /// each token is independently labeled. Span-based models handle nested entities naturally
 /// because overlapping spans can each have different labels.
 /// </remarks>
-public class SpanBasedNEROptions
+public class SpanBasedNEROptions : ModelOptions
 {
     #region Fields
 
@@ -267,6 +268,7 @@ public class SpanBasedNEROptions
     /// Deep-copy constructor.
     /// </summary>
     public SpanBasedNEROptions(SpanBasedNEROptions other)
+        : base(other)
     {
         _hiddenDimension = other._hiddenDimension;
         _numAttentionHeads = other._numAttentionHeads;

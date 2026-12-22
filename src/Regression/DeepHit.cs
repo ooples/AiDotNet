@@ -147,6 +147,9 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly DeepHitOptions<T> _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>

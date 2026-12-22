@@ -74,6 +74,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         : base(architecture)
     {
         _options = options;
+        Options = _options;
         _options.ModelPath = modelPath;
         _useNativeMode = false;
         _modelName = modelName;
@@ -95,6 +96,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         : base(architecture)
     {
         _options = options;
+        Options = _options;
         _useNativeMode = true;
         _modelName = modelName;
         _paperCitation = paperCitation;

@@ -107,6 +107,9 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private readonly BetaRegressionOptions _options;
 
     /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
     // SupportsParameterInitialization=false is inherited from AsyncDecisionTreeRegressionBase
