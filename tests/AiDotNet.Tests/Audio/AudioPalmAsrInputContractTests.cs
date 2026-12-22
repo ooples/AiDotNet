@@ -20,18 +20,14 @@ public class AudioPalmAsrInputContractTests
     }
 
     [Fact]
-    public void BroadTokenizer_GivesSteadyLevelsDifferentAudioTokens()
+    public void BroadTokenizer_GivesTheGeneratedProbesDifferentAudioTokens()
     {
-        // What AsrOverBroadAudio promises the generated different-inputs tests, whose probes are steady levels.
+        // The two-tone recordings the generated different-inputs tests compare (CreateDistinctProbe at levels 0.1 and 0.9).
+        // Steady levels promise nothing here: the tokens are nearest centroids, and 0.1 and 0.9 can share theirs.
         using var model = AudioPaLMFixture.AsrOverBroadAudio<double>();
-        var quiet = new Tensor<double>(new[] { 4000 });
-        var loud = new Tensor<double>(new[] { 4000 });
-        for (int i = 0; i < quiet.Length; i++)
-        {
-            quiet[i] = 0.1;
-            loud[i] = 0.9;
-        }
+        var low = AudioPaLMFixture.Tones<double>(0.5, 200.0, 500.0);
+        var high = AudioPaLMFixture.Tones<double>(0.5, 360.0, 740.0);
 
-        Assert.NotEqual(model.Core.AudioTokensOf(quiet), model.Core.AudioTokensOf(loud));
+        Assert.NotEqual(model.Core.AudioTokensOf(low), model.Core.AudioTokensOf(high));
     }
 }
