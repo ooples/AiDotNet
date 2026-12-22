@@ -83,7 +83,8 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
         _nFeatures = X.Columns;
 
         // The threshold is calibrated on leave-one-out training scores: each training point's

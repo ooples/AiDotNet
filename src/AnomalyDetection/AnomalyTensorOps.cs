@@ -467,7 +467,17 @@ internal static class AnomalyTensorOps
     /// <summary>Per-column mean and population (divide by n) standard deviation of a matrix.</summary>
     internal static (Vector<T> Means, Vector<T> Stds) ColumnMeanStd<T>(Matrix<T> x, int correction = 0)
     {
-        var (std, mean) = Engine.TensorStdMean(ToTensor(x), new[] { 0 }, correction, false);
+        var engine = Engine;
+        var data = ToTensor(x);
+        var (std, mean) = engine.TensorStdMean(data, new[] { 0 }, correction, false);
+
+        // A constant column has exactly its value as the mean and a zero deviation. Summing and dividing can round
+        // the mean away from the value and leave a deviation around 1e-17, which would turn rounding into scores.
+        var highest = engine.ReduceMax(data, new[] { 0 }, false);
+        var lowest = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(data), new[] { 0 }, false));
+        var constant = engine.TensorEquals(highest, lowest);
+        mean = engine.TensorWhere(constant, highest, mean);
+        std = engine.TensorWhere(constant, Tensor<T>.CreateZeros(new[] { x.Columns }), std);
         return (mean.ToVector(), std.ToVector());
     }
 
@@ -504,8 +514,9 @@ internal static class AnomalyTensorOps
     }
 
     /// <summary>
-    /// Per row, the largest |x_ij - mean_j| / std_j over the columns whose std is non-zero, or 0 when
-    /// there is none. A NaN ratio never wins the comparison.
+    /// Per row, the largest |x_ij - mean_j| / std_j over the columns. In a column whose std is zero a row on the
+    /// mean contributes 0 and any other row the largest finite value, as PyOD's MAD does with
+    /// <c>nan_to_num</c>. A NaN ratio never wins the comparison.
     /// </summary>
     internal static Vector<T> MaxStandardizedDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds)
         => MaxScaledDeviation(x, means, stds, false, MathHelper.GetNumericOperations<T>().One);
@@ -526,11 +537,17 @@ internal static class AnomalyTensorOps
             deviation = engine.TensorMultiplyScalar(deviation, factor);
         }
 
-        // Zero-std columns are skipped: they are divided by 1 instead of 0 (no division by zero for types such
-        // as decimal) and then zeroed; NaN entries (NaN inputs) become 0.
+        // Zero-std columns are divided by 1 instead of 0 (no division by zero for types such as decimal) and then
+        // zeroed; NaN entries (NaN inputs) become 0.
         var nonZeroStd = engine.TensorNotEquals(stdTensor, numOps.Zero);
         var safeStd = engine.TensorAdd(stdTensor, engine.TensorEquals(stdTensor, numOps.Zero));
-        var ratio = MultiplyRow(DivideRow(engine.TensorAbs(deviation), safeStd), nonZeroStd);
+        var magnitude = engine.TensorAbs(deviation);
+        var ratio = MultiplyRow(DivideRow(magnitude, safeStd), nonZeroStd);
+        // A column that never varied in training has no scale: a row on the constant scores 0, and a row off it is
+        // infinitely many deviations away, reported as the largest finite value so that scores stay comparable.
+        var offConstant = MultiplyRow(engine.TensorGreaterThan(magnitude, numOps.Zero),
+            engine.TensorEquals(stdTensor, numOps.Zero));
+        ratio = engine.TensorMaskedFill(ratio, offConstant, numOps.MaxValue);
         ratio = engine.TensorMaskedFill(ratio, engine.TensorIsNan(ratio), numOps.Zero);
         return engine.ReduceMax(ratio, new[] { 1 }, false).ToVector();
     }
@@ -567,6 +584,39 @@ internal static class AnomalyTensorOps
         var counts = engine.ReduceSum(engine.Reshape(mask, new[] { rows, period }), new[] { 0 }, false);
         var numOps = MathHelper.GetNumericOperations<T>();
         return engine.TensorDivide(sums, engine.TensorMax(counts, numOps.One));
+    }
+
+    /// <summary>
+    /// The values of a contiguous tensor as doubles, refusing NaN and infinity: a distance to such a row is not
+    /// defined, and scikit-learn and PyOD refuse them too.
+    /// </summary>
+    internal static double[] ToFiniteDoubles<T>(Tensor<T> values, string parameterName)
+    {
+        var result = ToDoubles(values);
+        foreach (double value in result)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+            {
+                throw new ArgumentException(
+                    "The data contains NaN or infinity. Impute or remove those values first.", parameterName);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>A copy of the values of a contiguous tensor as doubles, in row-major order.</summary>
+    internal static double[] ToDoubles<T>(Tensor<T> values)
+    {
+        var source = values.AsSpan();
+        var result = new double[source.Length];
+        var numOps = MathHelper.GetNumericOperations<T>();
+        for (int i = 0; i < result.Length; i++)
+        {
+            result[i] = numOps.ToDouble(source[i]);
+        }
+
+        return result;
     }
 
     /// <summary>The columns of a matrix as separate 1-D tensors.</summary>
@@ -1014,6 +1064,23 @@ internal static class AnomalyTensorOps
         {
             indices = Tensor<int>.FromVector(Vector<int>.Wrap(new int[0]), new[] { 0, k });
             return Tensor<T>.CreateZeros(new[] { 0, k });
+        }
+
+        if (IsDirectCpu<T>() && IsDirectTensor(query) && IsDirectTensor(reference)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var referenceValues = ToFiniteDoubles(reference, nameof(reference));
+            var queryValues = ReferenceEquals(query, reference) ? referenceValues : ToFiniteDoubles(query, nameof(query));
+            var nearest = NeighborSearch.Find(queryValues, m, referenceValues, n, d, k, excludeSelf, out var rows);
+            var result = new Tensor<T>(new[] { m, k });
+            var target = result.AsWritableSpan();
+            for (int i = 0; i < nearest.Length; i++)
+            {
+                target[i] = numOps.FromDouble(squared ? nearest[i] : Math.Sqrt(nearest[i]));
+            }
+
+            indices = new Tensor<int>(rows, new[] { m, k });
+            return result;
         }
 
         int rowsPerBlock = (int)Math.Max(1, Math.Min(m, PairBlockElements / Math.Max(1L, n)));
