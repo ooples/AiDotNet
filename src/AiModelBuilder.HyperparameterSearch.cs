@@ -108,7 +108,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // A failure that stops the search is tried again: its cause may be gone.
                 if (journal?.Next(values) is { } finished && (finished.Error is null || !options.ThrowOnTrialFailure))
                 {
-                    budget?.KeepReplayed(values);
+                    if (budget?.KeepReplayed(values, new SavedTrial(journal.Current, finished.TrainingNotKept)) is int before)
+                    {
+                        journal.DropTraining(before);
+                    }
+
                     double recorded = finished.ScoreOrThrow();
                     return ops.FromDouble(search.Maximize == scoring.HigherIsBetter ? recorded : -recorded);
                 }
@@ -117,13 +121,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 double score = budget is null
                     ? ScoreTrial(install(values), options.CrossValidator, data, scoring)
                     : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
-                        scoring);
+                        scoring, journal, options.IncludeTrainingData);
                 if (double.IsNaN(score) || double.IsInfinity(score))
                 {
                     throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.");
                 }
 
                 journal?.Record(values, score, error: null);
+                if (budget?.TookNumber is int continued) journal?.DropTraining(continued);
 
                 // The search optimizer looks for the highest or the lowest value, whichever it was built for.
                 return ops.FromDouble(search.Maximize == scoring.HigherIsBetter ? score : -score);
@@ -166,7 +171,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (stopped) firstFailure?.Throw();
-        if (journal is not null && options.ResumeFolder is { } folder) ReportReplayedTrials(journal, folder);
+        if (journal is not null && options.ResumeFolder is { } folder)
+        {
+            journal.DropAllTraining();
+            ReportReplayedTrials(journal, folder);
+        }
+
         if (result.BestTrial is null) throw EveryTrialFailed(firstFailure?.SourceException);
 
         if (search.Maximize != scoring.HigherIsBetter) result = WithNegatedScores(result);

@@ -3649,6 +3649,35 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private bool _adaptiveSchedulerStepsOnFitness;
 
     /// <inheritdoc />
+    internal override bool HasStepped => base.HasStepped || _currentStep > 0 || _tapeStepCount > 0;
+
+    /// <inheritdoc />
+    private protected override void WriteRunState(BinaryWriter writer)
+    {
+        base.WriteRunState(writer);
+        writer.Write(_currentLearningRate);
+        writer.Write(_currentMomentum);
+        writer.Write(_lastSchedulerMetric);
+        writer.Write(_adaptiveSchedulerStepsOnFitness);
+        writer.Write(TapeStepCount);
+        SerializationHelper<T>.SerializeVector(writer, _previousGradient);
+        SerializationHelper<T>.SerializeVector(writer, _lastComputedGradients);
+    }
+
+    /// <inheritdoc />
+    private protected override void ReadRunState(BinaryReader reader)
+    {
+        base.ReadRunState(reader);
+        _currentLearningRate = reader.ReadDouble();
+        _currentMomentum = reader.ReadDouble();
+        _lastSchedulerMetric = reader.ReadDouble();
+        _adaptiveSchedulerStepsOnFitness = reader.ReadBoolean();
+        Interlocked.Exchange(ref _tapeStepCount, reader.ReadInt64());
+        _previousGradient = SerializationHelper<T>.DeserializeVector(reader);
+        _lastComputedGradients = SerializationHelper<T>.DeserializeVector(reader);
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// Captures the fitness so <see cref="StepScheduler"/> can hand it to a metric-driven schedule,
     /// and drives the auto-installed adaptive schedule here so that <c>UseAdaptiveLearningRate</c>

@@ -89,12 +89,28 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// keeps.</para>
     /// <para>The result equals that of an uninterrupted search when training is deterministic: the same machine and number
     /// of threads, and seeds for whatever draws random numbers. A trial of ASHA or Hyperband that is promoted after the
-    /// interruption is trained again from the start, and the build says so.</para>
-    /// <para>The files hold the settings and score of each trial, and hashes of the data. They hold no training rows and
-    /// no model. A hash still shows whether data someone already has is the data that was used. A damaged file costs its
-    /// trial only. Two searches cannot use one folder at the same time.</para>
+    /// interruption goes on with its training, including the optimizer's state and the random numbers of dropout. Where
+    /// that cannot be saved, the trial starts again and the build says why.</para>
+    /// <para><b>What the folder reveals:</b> the settings and score of each trial, the row numbers of cross-validation
+    /// folds, and hashes of the data. A hash shows whether data someone already has is the data that was used. While an
+    /// ASHA or Hyperband search runs, or after it was interrupted, the folder also holds the partly trained models with
+    /// their optimizer state. They contain no training rows unless <see cref="IncludeTrainingData"/> is on, but a fitted
+    /// model can still reveal something about the rows it was trained on. Protect the folder as you would the finished
+    /// model. The models are deleted when the search ends.</para>
+    /// <para>A damaged file costs its trial only. Two searches cannot use one folder at the same time.</para>
     /// </remarks>
     public string? ResumeFolder { get; set; }
+
+    /// <summary>
+    /// Whether partly trained models that may contain training rows are written to <see cref="ResumeFolder"/> too.
+    /// </summary>
+    /// <value>Default <c>false</c>.</value>
+    /// <remarks>
+    /// <para>Neural networks hold weights, not rows, and are always kept. Other models can keep rows as part of what they
+    /// learned. With <c>false</c>, their trials of ASHA or Hyperband that are promoted after an interruption start again
+    /// from the beginning, and the build says so. Has no effect on searches that train every trial once.</para>
+    /// </remarks>
+    public bool IncludeTrainingData { get; set; }
 
     /// <summary>
     /// A text that stands for the code of your own that a search in <see cref="ResumeFolder"/> uses.

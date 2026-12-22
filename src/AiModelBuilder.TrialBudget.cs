@@ -15,7 +15,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private sealed class TrialBudget
     {
         private readonly int _maxResource;
-        private readonly List<(IReadOnlyDictionary<string, object> Values, object? State)> _trained = new();
+        private readonly List<(IReadOnlyDictionary<string, object> Values, object? State, int? Number)> _trained = new();
 
         private TrialBudget(int maxResource) => _maxResource = maxResource;
 
@@ -45,25 +45,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// Remembers a trial that was trained in part: a <see cref="TrialCheckpoint"/>, the runs of its folds, or null
         /// when its training was not kept.
         /// </summary>
-        public void Keep(IReadOnlyDictionary<string, object> values, object? state)
+        /// <param name="number">Its number in the folder of the search, or null.</param>
+        public void Keep(IReadOnlyDictionary<string, object> values, object? state, int? number)
         {
-            if (!IsFull(values)) _trained.Add((values, state));
+            if (!IsFull(values)) _trained.Add((values, state, number));
         }
 
         /// <summary>
-        /// Remembers a trial whose score came from the folder of an interrupted search, which holds no training to go on
-        /// with.
+        /// Remembers a trial whose score came from the folder of an interrupted search. Its training is read when the trial is
+        /// promoted.
         /// </summary>
-        public void KeepReplayed(IReadOnlyDictionary<string, object> values)
+        /// <returns>The number of the trial this one went on with, whose training is no longer needed, or null.</returns>
+        public int? KeepReplayed(IReadOnlyDictionary<string, object> values, SavedTrial trial)
         {
             Take(values, out object? _);
-            if (!IsFull(values)) _trained.Add((values, Interrupted));
+            int? before = TookNumber;
+            Keep(values, trial, trial.Number);
+            return before;
         }
 
-        /// <summary>Whether the last trial that was taken had been trained before the search was interrupted.</summary>
-        public bool TookInterrupted { get; private set; }
+        /// <summary>The last trial that was taken, when it was trained before the search was interrupted.</summary>
+        public SavedTrial? TookSaved { get; private set; }
 
-        private static readonly object Interrupted = new();
+        /// <summary>The number of the last trial that was taken, or null.</summary>
+        public int? TookNumber { get; private set; }
+
+        /// <summary>Forgets the last trial that was taken, before a trial that takes none.</summary>
+        public void TakeNone() => (TookSaved, TookNumber) = (null, null);
 
         /// <summary>Takes what was kept of the longest training with these settings.</summary>
         /// <returns>Whether a smaller budget trained these settings before.</returns>
@@ -83,7 +91,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             object? kept = longest < 0 ? null : _trained[longest].State;
             state = kept as TState;
-            TookInterrupted = ReferenceEquals(kept, Interrupted);
+            TookSaved = kept as SavedTrial;
+            TookNumber = longest < 0 ? null : _trained[longest].Number;
             if (longest >= 0) _trained.RemoveAt(longest);
             return longest >= 0;
         }
@@ -147,16 +156,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private double ScoreBudgetedTrial(
         TrialBudget budget, IReadOnlyDictionary<string, object> values,
         Func<IReadOnlyDictionary<string, object>, (IFullModel<T, TInput, TOutput>, IOptimizer<T, TInput, TOutput>)> install,
-        ICrossValidator<T, TInput, TOutput>? validator, bool restart, SearchData data, TrialScoring scoring)
+        ICrossValidator<T, TInput, TOutput>? validator, bool restart, SearchData data, TrialScoring scoring,
+        SearchJournal? journal, bool includeTrainingData)
     {
+        budget.TakeNone();
         if (validator is not null && !restart)
         {
-            return ScoreBudgetedFolds(budget, values, install, validator, data, scoring);
+            return ScoreBudgetedFolds(budget, values, install, validator, data, scoring, journal, includeTrainingData);
         }
 
         TrialCheckpoint? checkpoint = null;
         bool trainedBefore = !restart && budget.Take(values, out checkpoint);
         var (model, optimizer) = checkpoint is null ? install(values) : Reinstall(checkpoint);
+        string? lost = null;
+        if (budget.TookSaved is { } saved && journal is not null)
+        {
+            var (built, builtOptimizer) = (model, optimizer);
+            lost = saved.NotKept ?? journal.LoadTraining(saved.Number, reader =>
+            {
+                ApplyOptimizerSettings(built, builtOptimizer);
+                checkpoint = LoadTrial(reader, built, builtOptimizer, data);
+            });
+
+            // A failed attempt leaves a model that is partly the saved one.
+            if (lost is not null) checkpoint = null;
+            (model, optimizer) = checkpoint is null ? install(values) : (checkpoint.Model, checkpoint.Optimizer);
+        }
+
         RequireEpochs(model, optimizer, data);
         var optimizerOptions = optimizer.GetOptions();
         int configured = checkpoint?.ConfiguredEpochs ?? optimizerOptions.MaxIterations;
@@ -177,20 +203,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             double restarted = ScoreTrial((model, optimizer), validator, data, scoring);
             if (restart) return restarted;
             if (trainedBefore) ReportRestartedTrial(values, NotPausable(optimizer));
-            budget.Keep(values, state: null);
+            budget.Keep(values, state: null, journal?.Current);
             return restarted;
         }
 
-        if (trainedBefore && budget.TookInterrupted) ReportRestartedTrial(values, TrainingLost);
+        if (lost is not null) ReportRestartedTrial(values, TrainingLost + lost);
         bool stopped = checkpoint?.Stopped ?? false;
         int trainedEpochs = checkpoint?.Epochs ?? 0;
         var trained = checkpoint?.Result ?? Untested(model);
         if (!stopped && epochs > trainedEpochs)
         {
-            if (checkpoint is null && model is IHyperparameterAware<T, TInput, TOutput> aware)
-            {
-                aware.ApplyOptimizerHyperparameters(optimizerOptions);
-            }
+            if (checkpoint is null) ApplyOptimizerSettings(model, optimizer);
 
             if (ownLoop is { } grouped && groups is not null)
             {
@@ -219,15 +242,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         double score = ScoreOnValidationRows(model, trained, data, scoring);
-        budget.Keep(values, new TrialCheckpoint(model, optimizer, trained, trainedEpochs, configured, stopped));
+        var reached = new TrialCheckpoint(model, optimizer, trained, trainedEpochs, configured, stopped);
+        budget.Keep(values, reached, journal?.Current);
+        if (!budget.IsFull(values)) KeepTraining(journal, writer => SaveTrial(writer, reached, includeTrainingData));
         return score;
+    }
+
+    private static void ApplyOptimizerSettings(
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (model is IHyperparameterAware<T, TInput, TOutput> aware) aware.ApplyOptimizerHyperparameters(optimizer.GetOptions());
     }
 
     /// <summary>Scores a trial by cross-validation. Every fold goes on with its own model and its own optimizer.</summary>
     private double ScoreBudgetedFolds(
         TrialBudget budget, IReadOnlyDictionary<string, object> values,
         Func<IReadOnlyDictionary<string, object>, (IFullModel<T, TInput, TOutput>, IOptimizer<T, TInput, TOutput>)> install,
-        ICrossValidator<T, TInput, TOutput> validator, SearchData data, TrialScoring scoring)
+        ICrossValidator<T, TInput, TOutput> validator, SearchData data, TrialScoring scoring,
+        SearchJournal? journal, bool includeTrainingData)
     {
         bool trainedBefore = budget.Take(values, out FoldRuns<T, TInput, TOutput>? kept);
         var (model, optimizer) = install(values);
@@ -236,15 +268,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configured = optimizerOptions.MaxIterations;
         int epochs = budget.EpochsOf(values, configured);
 
+        string? lost = null;
         FoldRuns<T, TInput, TOutput>? folds = null;
         if (optimizer is OptimizerBase<T, TInput, TOutput> { CanContinueRuns: true })
         {
             var template = CopyOptimizer(optimizer, model);
+            OptimizerBase<T, TInput, TOutput> CreateFoldOptimizer(IFullModel<T, TInput, TOutput> foldModel)
+                => (OptimizerBase<T, TInput, TOutput>)PrepareTrialOptimizer(CopyOptimizer(template, foldModel), foldModel);
+
+            if (budget.TookSaved is { } saved && journal is not null)
+            {
+                lost = saved.NotKept ?? journal.LoadTraining(
+                    saved.Number, reader => kept = LoadFolds(reader, model, CreateFoldOptimizer, data));
+                if (lost is not null) kept = null;
+            }
+
             folds = kept ?? new FoldRuns<T, TInput, TOutput>();
-            folds.BeginStage(
-                epochs < configured ? epochs : null,
-                foldModel => (OptimizerBase<T, TInput, TOutput>)PrepareTrialOptimizer(
-                    CopyOptimizer(template, foldModel), foldModel));
+            folds.BeginStage(epochs < configured ? epochs : null, CreateFoldOptimizer);
         }
 
         // The folds above have optimizers of their own, for the whole run. This is for a validator that trains itself.
@@ -257,16 +297,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ? NotPausable(optimizer)
                 : $"{validator.GetType().Name} trains its folds in its own way, which cannot be paused");
         }
-        else if (trainedBefore && budget.TookInterrupted)
+        else if (lost is not null)
         {
-            ReportRestartedTrial(values, TrainingLost);
+            ReportRestartedTrial(values, TrainingLost + lost);
         }
 
-        budget.Keep(values, continues ? folds : null);
+        budget.Keep(values, continues ? folds : null, journal?.Current);
+        if (folds is not null && continues && !budget.IsFull(values))
+        {
+            KeepTraining(journal, writer => SaveFolds(writer, folds, includeTrainingData));
+        }
+
         return score;
     }
 
-    private const string TrainingLost = "the search was interrupted, and its folder holds the scores but not the training";
+    private const string TrainingLost = "the search was interrupted, and ";
 
     private static string NotPausable(IOptimizer<T, TInput, TOutput> optimizer)
         => $"{optimizer.GetType().Name} trains in an epoch loop of its own, which cannot be paused";

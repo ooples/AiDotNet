@@ -1051,6 +1051,71 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
+    /// Writes this layer's seed and the position of every random stream it draws from, without those of its sublayers.
+    /// </summary>
+    internal void SaveRandomStreams(BinaryWriter writer)
+    {
+        WriteNullable(writer, _randomSeed);
+        writer.Write(RandomSeedCameFromConstructionScope);
+        writer.Write(_randomSeedInherited);
+        writer.Write(TakesSeedFromParentOnly);
+        writer.Write(_initWeightsCallCounter);
+        writer.Write(StochasticStream);
+        WriteNullable(writer, StochasticFallbackSeed);
+        WriteNullable(writer, StochasticDrawCounter);
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, _seededRandom);
+        foreach (var field in LayerCloning.RandomStateFields<T>(GetType()))
+        {
+            writer.Write(field.Name);
+            object? value = field.GetValue(this);
+            if (field.FieldType == typeof(Random)) AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, (Random?)value);
+            else writer.Write(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+        }
+
+        static void WriteNullable(BinaryWriter writer, long? value)
+        {
+            writer.Write(value.HasValue);
+            writer.Write(value ?? 0L);
+        }
+    }
+
+    /// <summary>
+    /// Puts back what <see cref="SaveRandomStreams"/> wrote. The weights stay as they are: a seed that arrives this way
+    /// does not draw them again.
+    /// </summary>
+    internal void LoadRandomStreams(BinaryReader reader)
+    {
+        _randomSeed = (int?)ReadNullable(reader);
+        RandomSeedCameFromConstructionScope = reader.ReadBoolean();
+        _randomSeedInherited = reader.ReadBoolean();
+        TakesSeedFromParentOnly = reader.ReadBoolean();
+        _initWeightsCallCounter = reader.ReadInt32();
+        StochasticStream = reader.ReadInt32();
+        StochasticFallbackSeed = (int?)ReadNullable(reader);
+        if (ReadNullable(reader) is long counter) StochasticDrawCounter = counter;
+        _seededRandom = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(_seededRandom));
+        foreach (var field in LayerCloning.RandomStateFields<T>(GetType()))
+        {
+            string name = reader.ReadString();
+            if (name != field.Name)
+            {
+                throw new InvalidDataException($"{GetType().Name} was saved with the random stream {name} instead of {field.Name}.");
+            }
+
+            field.SetValue(this, field.FieldType == typeof(Random)
+                ? AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, name)
+                : Convert.ChangeType(reader.ReadString(), field.FieldType, System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        static long? ReadNullable(BinaryReader reader)
+        {
+            bool present = reader.ReadBoolean();
+            long value = reader.ReadInt64();
+            return present ? value : null;
+        }
+    }
+
+    /// <summary>
     /// Assigns <see cref="RandomSeed"/> from the active
     /// <see cref="LayerInitializationSeedScope"/> when no seed has been set yet.
     /// Called from the root constructors so the seed is in place BEFORE a derived

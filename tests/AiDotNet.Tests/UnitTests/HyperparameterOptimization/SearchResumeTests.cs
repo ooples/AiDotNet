@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.CrossValidators;
@@ -31,6 +33,7 @@ public sealed class SearchResumeTests : IDisposable
 {
     private const int Rows = 40;
     private readonly string _folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+    private bool _dropout;
     private readonly FeedForwardNeuralNetwork<double> _network = new(new NeuralNetworkArchitecture<double>(
         InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
         layers: new List<ILayer<double>>
@@ -77,14 +80,24 @@ public sealed class SearchResumeTests : IDisposable
         y[Rows - 1, 0] += lastTarget;
         var space = new HyperparameterSearchSpace();
         space.AddContinuous("learningrate", 0.001, highestRate, logScale: true);
-        var network = Assert.IsType<FeedForwardNeuralNetwork<double>>(_network.DeepCopy());
+        var network = _dropout ? WithDropout() : Assert.IsType<FeedForwardNeuralNetwork<double>>(_network.DeepCopy());
         return new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(network)
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(network,
-                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 9, BatchSize = 8, UseEarlyStopping = false }))
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 9, BatchSize = 8, Seed = 4, UseEarlyStopping = false }))
             .ConfigureHyperparameterOptimizer(search, space, trials, options)
             .BuildAsync(x, y);
     }
+
+    private static FeedForwardNeuralNetwork<double> WithDropout() => new(new NeuralNetworkArchitecture<double>(
+        InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+        layers: new List<ILayer<double>>
+        {
+            new InputLayer<double>(2),
+            new DenseLayer<double>(8, activationFunction: new TanhActivation<double>()),
+            new DropoutLayer<double>(0.25),
+            new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+        }) { RandomSeed = 7 });
 
     private static HyperparameterOptimizationResult<double> SearchOf(AiModelResult<double, Tensor<double>, Tensor<double>> result)
         => result.HyperparameterOptimizationResult ?? throw new InvalidOperationException("The search left no result.");
@@ -136,6 +149,101 @@ public sealed class SearchResumeTests : IDisposable
         // Everything is in the folder now.
         AssertSame(whole, await Run(Create(kind), Kept()));
         Assert.Equal(0, _scored);
+    }
+
+    /// <summary>Every place at which a search can stop, with and without folds, and a network that draws dropout masks.</summary>
+    [Theory(Timeout = 600000)]
+    [InlineData("asha", false)]
+    [InlineData("asha", true)]
+    [InlineData("hyperband", false)]
+    [InlineData("hyperband", true)]
+    public async Task APromotedTrial_GoesOnWithItsTraining_AfterAnInterruption(string kind, bool folds)
+    {
+        _dropout = true;
+        SearchOptions With(SearchOptions options)
+        {
+            if (folds)
+            {
+                options.CrossValidator = new KFoldCrossValidator<double, Tensor<double>, Tensor<double>>(
+                    new CrossValidationOptions { NumberOfFolds = 2, Seed = 3 });
+            }
+
+            return options;
+        }
+
+        using var restarts = new Restarts();
+        var whole = await Run(Create(kind), With(new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false }));
+        int all = _scored;
+        int paused = 0;
+        for (int stop = 2; stop <= all; stop += 3)
+        {
+            _stopAt = stop;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(Create(kind), With(Kept())));
+            paused = Math.Max(paused, Directory.GetFiles(_folder, "*.training").Length);
+            _stopAt = int.MaxValue;
+            AssertSame(whole, await Run(Create(kind), With(Kept())));
+            Assert.Empty(Directory.GetFiles(_folder, "*.training"));
+            Directory.Delete(_folder, recursive: true);
+        }
+
+        Assert.True(paused > 0, "No training was kept.");
+        Assert.Empty(restarts.Notices);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LostTraining_StartsTheTrialAgain_AndSaysWhy(bool missing)
+    {
+        var whole = await Run(Create("asha"), new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false });
+        _stopAt = _scored;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(Create("asha"), Kept()));
+        foreach (string path in Directory.GetFiles(_folder, "*.training"))
+        {
+            if (missing)
+            {
+                File.Delete(path);
+                continue;
+            }
+
+            byte[] content = File.ReadAllBytes(path);
+            content[content.Length / 2] ^= 1;
+            File.WriteAllBytes(path, content);
+        }
+
+        _stopAt = int.MaxValue;
+        using var restarts = new Restarts();
+        AssertSame(whole, await Run(Create("asha"), Kept()));
+        Assert.Contains(missing ? "not the training" : "damaged", Assert.Single(restarts.Notices));
+    }
+
+    /// <summary>The builds' notices about trials that started again.</summary>
+    private sealed class Restarts : TraceListener
+    {
+        private static readonly AsyncLocal<Restarts?> Listening = new();
+
+        public Restarts()
+        {
+            Listening.Value = this;
+            Trace.Listeners.Add(this);
+        }
+
+        public List<string> Notices { get; } = new();
+
+        public override void Write(string? message)
+        {
+        }
+
+        public override void WriteLine(string? message)
+        {
+            if (Listening.Value == this && message is not null && message.Contains("started again")) Notices.Add(message);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Trace.Listeners.Remove(this);
+            base.Dispose(disposing);
+        }
     }
 
     [Fact(Timeout = 120000)]

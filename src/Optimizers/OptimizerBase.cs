@@ -3048,6 +3048,159 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             previousGradient);
     }
 
+    /// <summary>Whether this optimizer has trained anything since it was created or reset.</summary>
+    internal virtual bool HasStepped => IsPaused || FitnessList.Count > 0;
+
+    /// <summary>
+    /// Writes everything the next <c>Optimize</c> call needs to go on with this training: the state that
+    /// <see cref="Serialize"/> covers, the early-stopping history, the random stream and the paused run. The bound model
+    /// itself is the caller's to save. No training rows are written.
+    /// </summary>
+    /// <param name="saveModel">Writes a model with its random streams.</param>
+    /// <exception cref="NotSupportedException">The run cannot be saved; the message says why.</exception>
+    internal void SaveRun(BinaryWriter writer, Action<BinaryWriter, IFullModel<T, TInput, TOutput>> saveModel)
+    {
+        byte[] state = Serialize();
+        writer.Write(state.Length);
+        writer.Write(state);
+
+        using (var history = new MemoryStream())
+        {
+            using var historyWriter = new BinaryWriter(history);
+            WriteRunState(historyWriter);
+            historyWriter.Flush();
+            writer.Write((int)history.Length);
+            writer.Write(history.ToArray());
+        }
+
+        writer.Write(_pausedRun is not null);
+        if (_pausedRun is not { } run) return;
+        if (run.Best.SelectedFeatureIndices.Where((feature, position) => feature != position).Any())
+        {
+            throw new NotSupportedException("the optimizer selects random features, and the columns it chose are training data");
+        }
+
+        writer.Write(run.InModel);
+        writer.Write(run.NextEpoch);
+        saveModel(writer, run.Solution);
+        writer.Write(run.Best.IsUninitializedPlaceholder);
+        SerializationHelper<T>.WriteValue(writer, run.Best.FitnessScore);
+        if (!run.Best.IsUninitializedPlaceholder) saveModel(writer, run.Best.Solution);
+        writer.Write(run.Previous.IsUninitializedPlaceholder);
+        SerializationHelper<T>.WriteValue(writer, run.Previous.FitnessScore);
+        writer.Write(run.PreviousGradient is not null);
+        if (run.PreviousGradient is not null) SerializationHelper<T>.SerializeVector(writer, run.PreviousGradient);
+    }
+
+    /// <summary>
+    /// Restores what <see cref="SaveRun"/> wrote into a new optimizer with the same options, bound to the restored model.
+    /// </summary>
+    /// <param name="loadModel">Restores a model that <c>saveModel</c> wrote into the untrained copy it is given.</param>
+    /// <param name="inputData">The data of the run, on which the best solution so far is evaluated again.</param>
+    internal void LoadRun(
+        BinaryReader reader, Action<BinaryReader, IFullModel<T, TInput, TOutput>> loadModel,
+        OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        Deserialize(reader.ReadBytes(reader.ReadInt32()));
+        byte[] history = reader.ReadBytes(reader.ReadInt32());
+        void RestoreHistory()
+        {
+            using var historyReader = new BinaryReader(new MemoryStream(history));
+            ReadRunState(historyReader);
+        }
+
+        RestoreHistory();
+        _pausedRun = null;
+        if (!reader.ReadBoolean()) return;
+
+        var model = RequireModel();
+        bool inModel = reader.ReadBoolean();
+        int nextEpoch = reader.ReadInt32();
+        var solution = Load();
+        bool noBest = reader.ReadBoolean();
+        T bestFitness = SerializationHelper<T>.ReadValue(reader);
+        var best = new OptimizationStepData<T, TInput, TOutput>();
+        if (!noBest)
+        {
+            CopyStep(PrepareAndEvaluateSolution(Load(), inputData), best);
+            best.FitnessScore = bestFitness;
+            BestSolutionReference = best.Solution;
+        }
+
+        var previous = new OptimizationStepData<T, TInput, TOutput>
+        {
+            IsUninitializedPlaceholder = reader.ReadBoolean(),
+            FitnessScore = SerializationHelper<T>.ReadValue(reader),
+        };
+        var previousGradient = reader.ReadBoolean() ? SerializationHelper<T>.DeserializeVector(reader) : null;
+        _pausedRun = new PausedRun(model, solution, inModel, nextEpoch, best, previous, previousGradient);
+
+        // The evaluation above drew random numbers and added to the history.
+        RestoreHistory();
+
+        IFullModel<T, TInput, TOutput> Load()
+        {
+            var copy = model.DeepCopy();
+            loadModel(reader, copy);
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// Writes the fields of a run in progress that <see cref="Serialize"/> leaves out, because a new run starts them over.
+    /// </summary>
+    private protected virtual void WriteRunState(BinaryWriter writer)
+    {
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, Random);
+        writer.Write(FitnessList.Count);
+        foreach (T fitness in FitnessList) SerializationHelper<T>.WriteValue(writer, fitness);
+        writer.Write(IterationHistoryList.Count);
+        foreach (var iteration in IterationHistoryList)
+        {
+            writer.Write(iteration.Iteration);
+            SerializationHelper<T>.WriteValue(writer, iteration.Fitness);
+            writer.Write(JsonConvert.SerializeObject(iteration.FitDetectionResult));
+        }
+
+        writer.Write(_plateauReductionsUsed);
+        writer.Write(_earlyStopHistoryFloor);
+        writer.Write(_historyHoldsLosses);
+        writer.Write(_restartBestSolution);
+        writer.Write(RestartRefusedNonFiniteCandidate);
+        writer.Write(IterationsWithoutImprovement);
+        writer.Write(IterationsWithImprovement);
+        SerializationHelper<T>.WriteValue(writer, CurrentLearningRate);
+        SerializationHelper<T>.WriteValue(writer, CurrentMomentum);
+    }
+
+    /// <summary>Reads what <see cref="WriteRunState"/> wrote.</summary>
+    private protected virtual void ReadRunState(BinaryReader reader)
+    {
+        Random = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(Random)) ?? Random;
+        FitnessList.Clear();
+        for (int count = reader.ReadInt32(); count > 0; count--) FitnessList.Add(SerializationHelper<T>.ReadValue(reader));
+        IterationHistoryList.Clear();
+        for (int count = reader.ReadInt32(); count > 0; count--)
+        {
+            IterationHistoryList.Add(new OptimizationIterationInfo<T>
+            {
+                Iteration = reader.ReadInt32(),
+                Fitness = SerializationHelper<T>.ReadValue(reader),
+                FitDetectionResult = JsonConvert.DeserializeObject<FitDetectorResult<T>>(reader.ReadString()) ?? new FitDetectorResult<T>(),
+            });
+        }
+
+        _plateauReductionsUsed = reader.ReadInt32();
+        _earlyStopHistoryFloor = reader.ReadInt32();
+        _historyHoldsLosses = reader.ReadBoolean();
+        _restartBestSolution = reader.ReadBoolean();
+        RestartRefusedNonFiniteCandidate = reader.ReadBoolean();
+        IterationsWithoutImprovement = reader.ReadInt32();
+        IterationsWithImprovement = reader.ReadInt32();
+        CurrentLearningRate = SerializationHelper<T>.ReadValue(reader);
+        CurrentMomentum = SerializationHelper<T>.ReadValue(reader);
+    }
+
     /// <summary>
     /// When true, <see cref="InitializeWorkingSolution"/> refines the bound model's current parameters instead of
     /// seeding parameter-vector models with data-derived random values. Set by internal callers that bind a model

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
@@ -82,6 +83,112 @@ public class PausedRunTests
             Set(options, "LearningRateScheduler", new StepLRScheduler(0.02, stepSize: 2, gamma: 0.5));
             Set(options, "SchedulerStepMode", SchedulerStepMode.StepPerEpoch);
         });
+    }
+
+    /// <summary>A paused run that is written to a file and read into new objects goes on exactly like the one in memory.</summary>
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(Optimizers))]
+    public async Task ASavedRun_GoesOnBitForBit_InDouble(string optimizer)
+    {
+        await Task.Yield();
+        ASavedRunEqualsOneRun<double>(optimizer, Network<double>());
+    }
+
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(Optimizers))]
+    public async Task ASavedRun_GoesOnBitForBit_InFloat_CompiledAndEager(string optimizer)
+    {
+        await Task.Yield();
+        var previous = TensorCodecOptions.Current;
+        try
+        {
+            foreach (bool compiled in new[] { true, false })
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+                ASavedRunEqualsOneRun<float>(optimizer, Network<float>());
+            }
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(previous);
+        }
+    }
+
+    /// <summary>Dropout draws random masks and batch normalization keeps running statistics.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("AdamOptimizer`3")]
+    [InlineData("MomentumOptimizer`3")]
+    public async Task ASavedRun_KeepsDropoutBatchStatisticsAndSchedule(string optimizer)
+    {
+        await Task.Yield();
+        var network = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+            layers: new List<ILayer<double>>
+            {
+                new InputLayer<double>(2),
+                new DenseLayer<double>(8, activationFunction: new TanhActivation<double>()),
+                new BatchNormalizationLayer<double>(),
+                new DropoutLayer<double>(0.3),
+                new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+            }) { RandomSeed = 11 });
+        network.Predict(Data<double>().XTrain);
+        ASavedRunEqualsOneRun(optimizer, network, options =>
+        {
+            Set(options, "LearningRateScheduler", new StepLRScheduler(0.02, stepSize: 2, gamma: 0.5));
+            Set(options, "SchedulerStepMode", SchedulerStepMode.StepPerEpoch);
+        });
+    }
+
+    private static void ASavedRunEqualsOneRun<T>(
+        string name, FeedForwardNeuralNetwork<T> start, Action<object>? configure = null)
+    {
+        var data = Data<T>();
+        var whole = start.DeepCopy();
+        Create<T>(name, whole, configure).Optimize(data);
+
+        var model = start.DeepCopy();
+        var optimizer = Create<T>(name, model, configure);
+        for (int epochs = 3; epochs < Epochs; epochs += 3)
+        {
+            optimizer.PauseAfterEpochs = epochs;
+            optimizer.Optimize(data);
+            Assert.True(optimizer.IsPaused, $"{name} ended before epoch {epochs}.");
+
+            using var file = new MemoryStream();
+            using var writer = new BinaryWriter(file);
+            void Save(BinaryWriter to, IFullModel<T, Tensor<T>, Tensor<T>> saved)
+            {
+                byte[] content = saved.Serialize();
+                to.Write(content.Length);
+                to.Write(content);
+                TrainingState<T>.Save(to, saved, optimizer);
+            }
+
+            Save(writer, model);
+            optimizer.SaveRun(writer, Save);
+            writer.Flush();
+            file.Position = 0;
+
+            using var reader = new BinaryReader(file);
+            void Load(BinaryReader from, IFullModel<T, Tensor<T>, Tensor<T>> loaded)
+            {
+                loaded.Deserialize(from.ReadBytes(from.ReadInt32()));
+                TrainingState<T>.Load(from, loaded);
+            }
+
+            var restored = start.DeepCopy();
+            Load(reader, restored);
+            var next = Create<T>(name, restored, configure);
+            next.LoadRun(reader, Load, data);
+            Assert.Equal(file.Length, file.Position);
+            (model, optimizer) = (restored, next);
+        }
+
+        optimizer.PauseAfterEpochs = null;
+        optimizer.Optimize(data);
+        Assert.False(optimizer.IsPaused);
+        Assert.Equal(Weights<T>(whole), Weights<T>(model));
+        Assert.Equal(whole.Predict(data.XTest).ToArray(), model.Predict(data.XTest).ToArray());
     }
 
     [Fact(Timeout = 120000)]

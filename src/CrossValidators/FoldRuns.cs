@@ -8,8 +8,9 @@ namespace AiDotNet.CrossValidators;
 /// </summary>
 internal sealed class FoldRuns<T, TInput, TOutput>
 {
-    // One list for each time the validator trains a set of folds.
-    private readonly List<List<FoldRun<T, TInput, TOutput>>> _validations = new();
+    /// <summary>One list for each time the validator trains a set of folds.</summary>
+    public List<List<FoldRun<T, TInput, TOutput>>> Validations { get; } = new();
+
     private Func<IFullModel<T, TInput, TOutput>, OptimizerBase<T, TInput, TOutput>>? _createOptimizer;
     private int _next;
 
@@ -30,8 +31,8 @@ internal sealed class FoldRuns<T, TInput, TOutput>
     /// <summary>The folds to go on with; an empty list to fill in the first stage.</summary>
     public List<FoldRun<T, TInput, TOutput>> NextValidation()
     {
-        if (_next == _validations.Count) _validations.Add(new List<FoldRun<T, TInput, TOutput>>());
-        return _validations[_next++];
+        if (_next == Validations.Count) Validations.Add(new List<FoldRun<T, TInput, TOutput>>());
+        return Validations[_next++];
     }
 
     public FoldRun<T, TInput, TOutput> Start(
@@ -65,6 +66,9 @@ internal sealed class FoldRun<T, TInput, TOutput>
 
     /// <summary>The transforms fitted in the first stage and the rows they gave; null when nothing is configured.</summary>
     public PreparedFold<T, TInput, TOutput>? Prepared { get; set; }
+
+    /// <summary>Whether a fold loaded from a file has nothing left to train, so that it only has to be scored.</summary>
+    public bool HasEnded { get; set; }
 
     /// <summary>The scores of a fold that has nothing left to train, or null.</summary>
     public FoldResult<T, TInput, TOutput>? Finished { get; set; }

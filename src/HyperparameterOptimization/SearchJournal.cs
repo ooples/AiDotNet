@@ -13,8 +13,11 @@ namespace AiDotNet.HyperparameterOptimization;
 /// search runs from its beginning, and every trial that is in the folder is answered from there instead of trained.
 /// </para>
 /// <para>
-/// Each file is written under a temporary name and then renamed, and starts with a hash of the rest. A trial whose file is
+/// Each file is written under a temporary name and then renamed, and holds a hash of its contents. A trial whose file is
 /// missing or damaged is trained again.
+/// </para>
+/// <para>
+/// A trial that a search may promote keeps its training in a second file, until the promoted trial has finished.
 /// </para>
 /// </remarks>
 internal sealed class SearchJournal : IDisposable
@@ -25,6 +28,7 @@ internal sealed class SearchJournal : IDisposable
     private readonly ISplitState? _splits;
     private int _next;
     private bool _abandoned;
+    private string? _trainingNotKept;
 
     private SearchJournal(string folder, FileStream folderLock, int seed, ISplitState? splits)
     {
@@ -36,6 +40,9 @@ internal sealed class SearchJournal : IDisposable
 
     /// <summary>The seed the search draws from.</summary>
     public int Seed { get; }
+
+    /// <summary>The trial that <see cref="Next"/> started last.</summary>
+    public int Current => _next - 1;
 
     /// <summary>How many trials were answered from the folder.</summary>
     public int Replayed { get; private set; }
@@ -120,6 +127,7 @@ internal sealed class SearchJournal : IDisposable
     public Trial? Next(IReadOnlyDictionary<string, object> values)
     {
         string path = PathOf(_next++);
+        _trainingNotKept = null;
         if (_abandoned || !File.Exists(path)) return null;
         var trial = Read<Trial>(path);
         if (trial is null) return null;
@@ -143,12 +151,102 @@ internal sealed class SearchJournal : IDisposable
         {
             Settings = Texts(values),
             Splits = _splits?.Save(),
+            TrainingNotKept = _trainingNotKept,
             Score = score.ToString("R", CultureInfo.InvariantCulture),
             Error = error?.Message,
             InvalidSettings = error is ArgumentException,
         });
 
+    /// <summary>
+    /// Keeps the training of the current trial. Call it before <see cref="Record"/>, so that a recorded trial has it.
+    /// </summary>
+    /// <returns>Null, or why it cannot be kept.</returns>
+    public string? SaveTraining(Action<BinaryWriter> write)
+    {
+        string path = TrainingOf(Current);
+        string temporary = path + ".tmp";
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                var writer = new BinaryWriter(file);
+                writer.Write(TrainingFormat);
+                write(writer);
+                writer.Flush();
+                file.Position = 0;
+                byte[] hash = HashOf(file, file.Length);
+                file.Write(hash, 0, hash.Length);
+                file.Flush(flushToDisk: true);
+            }
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
+        {
+            File.Delete(temporary);
+            return _trainingNotKept = ex.Message;
+        }
+
+        MoveOver(temporary, path);
+        return null;
+    }
+
+    /// <summary>Reads the training that <see cref="SaveTraining"/> kept of a trial.</summary>
+    /// <returns>Null, or why there is none.</returns>
+    public string? LoadTraining(int trial, Action<BinaryReader> read)
+    {
+        string path = TrainingOf(trial);
+        if (!File.Exists(path)) return "its folder holds the score but not the training";
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        long length = file.Length - HashLength;
+        if (length <= 0 || !HashOf(file, length).SequenceEqual(new BinaryReader(file).ReadBytes(HashLength)))
+        {
+            return "the file with its training is damaged";
+        }
+
+        file.Position = 0;
+        var reader = new BinaryReader(file);
+        if (reader.ReadString() != TrainingFormat) return "its training was saved by another version";
+        try
+        {
+            read(reader);
+            return null;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        {
+            return $"its training does not fit the model ({ex.Message})";
+        }
+    }
+
+    /// <summary>Removes the training of all trials: the search has ended, so none is promoted any more.</summary>
+    public void DropAllTraining()
+    {
+        foreach (string path in Directory.GetFiles(_folder, "trial-*.training")) File.Delete(path);
+    }
+
+    /// <summary>Removes the training of a trial that another one has gone on with and finished.</summary>
+    public void DropTraining(int trial) => File.Delete(TrainingOf(trial));
+
     public void Dispose() => _lock.Dispose();
+
+    private const string TrainingFormat = "AiDotNet paused training 1";
+    private const int HashLength = 32;
+
+    private static byte[] HashOf(Stream content, long length)
+    {
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        var buffer = new byte[128 * 1024];
+        while (length > 0)
+        {
+            int read = content.Read(buffer, 0, (int)Math.Min(buffer.Length, length));
+            if (read == 0) throw new EndOfStreamException("The file became shorter while it was read.");
+            hash.TransformBlock(buffer, 0, read, null, 0);
+            length -= read;
+        }
+
+        hash.TransformFinalBlock(buffer, 0, 0);
+        return hash.Hash ?? Array.Empty<byte>();
+    }
+
+    private string TrainingOf(int trial) => Path.ChangeExtension(PathOf(trial), ".training");
 
     private string PathOf(int trial) => Path.Combine(_folder, $"trial-{trial.ToString("D5", CultureInfo.InvariantCulture)}.json");
 
@@ -167,6 +265,11 @@ internal sealed class SearchJournal : IDisposable
             file.Flush(flushToDisk: true);
         }
 
+        MoveOver(temporary, path);
+    }
+
+    private static void MoveOver(string temporary, string path)
+    {
         if (File.Exists(path)) File.Replace(temporary, path, destinationBackupFileName: null);
         else File.Move(temporary, path);
     }
@@ -207,6 +310,9 @@ internal sealed class SearchJournal : IDisposable
 
         /// <summary>Where the cross-validator's random numbers stood after the trial.</summary>
         public byte[]? Splits { get; set; }
+
+        /// <summary>Why the training of a trial that may be promoted is not in the folder, or null.</summary>
+        public string? TrainingNotKept { get; set; }
 
         /// <summary>The score in the direction of its metric, as text that gives the same number back.</summary>
         public string Score { get; set; } = string.Empty;

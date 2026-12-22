@@ -245,6 +245,26 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         return training > 0 ? (rows.Take(training).ToArray(), rows.Skip(training).ToArray()) : (rows, rows);
     }
 
+    /// <summary>What a fold gives its optimizer: the prepared rows to train on, and the rows held back for its own choices.</summary>
+    internal static OptimizationInputData<T, TInput, TOutput> OptimizerInput(
+        TInput X, TOutput y, int[] rows, Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>> prepare,
+        out PreparedFold<T, TInput, TOutput> prepared, PreparedFold<T, TInput, TOutput>? known = null)
+    {
+        var (training, validation) = SplitForOptimizer(rows);
+        prepared = known ?? prepare(InputHelper<T, TInput>.GetBatch(X, training), InputHelper<T, TOutput>.GetBatch(y, training));
+        var features = prepared.Features(InputHelper<T, TInput>.GetBatch(X, validation));
+        var targets = prepared.Targets(InputHelper<T, TOutput>.GetBatch(y, validation));
+        return new OptimizationInputData<T, TInput, TOutput>
+        {
+            XTrain = prepared.TrainingFeatures,
+            YTrain = prepared.TrainingTargets,
+            XValidation = features,
+            YValidation = targets,
+            XTest = features,
+            YTest = targets,
+        };
+    }
+
     private CrossValidationResult<T, TInput, TOutput> RunFolds(
         IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
@@ -315,32 +335,18 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 // selection) must not see the outer fold it will later be SCORED on, or the fold score is
                 // optimistic. Carve an inner validation set out of the training indices and hand THAT to the
                 // optimizer; the outer fold (XValidation/yValidation above) is used only for scoring below.
-                var (innerTrainIndices, innerValIndices) = SplitForOptimizer(trainIndices);
-                prepared = run?.Prepared ?? PrepareFold(
-                    InputHelper<T, TInput>.GetBatch(X, innerTrainIndices), InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices));
+                var optimizationInput = OptimizerInput(X, y, trainIndices, PrepareFold, out prepared, run?.Prepared);
                 if (run is not null && _prepareFold is not null)
                 {
                     run.Prepared = prepared;
                     _foldsPrepared = true;
                 }
 
-                var XOptVal = prepared.Features(InputHelper<T, TInput>.GetBatch(X, innerValIndices));
-                var yOptVal = prepared.Targets(InputHelper<T, TOutput>.GetBatch(y, innerValIndices));
-
-                var optimizationInput = new OptimizationInputData<T, TInput, TOutput>
-                {
-                    XTrain = prepared.TrainingFeatures,
-                    YTrain = prepared.TrainingTargets,
-                    XValidation = XOptVal,
-                    YValidation = yOptVal,
-                    XTest = XOptVal,
-                    YTest = yOptVal
-                };
-
                 // Zero-alloc training scope (#1804): reuse Engine-op scratch across this fold's steps.
                 // Scope covers SetParameters so the optimized parameters are copied into the fold
                 // model before the arena's scratch is released (the copied params are plain-heap). A fold that goes on
                 // later trains without it, because its optimizer's state has to outlive this stage.
+                if (run is not { HasEnded: true })
                 using (var __trainArena = run is null ? AiDotNet.Tensors.Helpers.TensorArena.Create() : null)
                 {
                     if (run is not null) run.Optimizer.PauseAfterEpochs = foldRuns?.PauseAfterEpochs;
