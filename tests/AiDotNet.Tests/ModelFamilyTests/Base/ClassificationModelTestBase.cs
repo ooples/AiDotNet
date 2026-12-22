@@ -1061,7 +1061,7 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
 
         // Balanced class weights are n / (K n_c), exactly 1 on equal-sized classes, so the class-weight switch is
         // probed on a 3:1 imbalanced subset where it must reweight the loss.
-        if (string.Equals(option, "UseClassWeights", StringComparison.Ordinal))
+        if (string.Equals(option, "ClassWeightMode", StringComparison.Ordinal))
             (trainX, trainY) = SubsampleToImbalance(trainX, trainY);
 
         var x = ToT(trainX);

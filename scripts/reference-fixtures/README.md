@@ -35,6 +35,12 @@ The script exits if any installed version differs from its `PINNED` table. Notes
 Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
 `ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
 
+## Class weights
+
+`class_weights.py` writes `ModelFamilyTests/Classification/ReferenceData/class_weights.json`: scikit-learn 1.10.0's
+`compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
+`TrainingWeightsTests` reads it.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:

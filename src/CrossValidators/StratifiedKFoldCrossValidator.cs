@@ -1,3 +1,5 @@
+using AiDotNet.Models.Inputs;
+
 namespace AiDotNet.CrossValidators;
 
 /// <summary>
@@ -58,6 +60,10 @@ public class StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata> : Cros
     /// <param name="X">The feature matrix containing the input data.</param>
     /// <param name="y">The target vector containing the output data.</param>
     /// <param name="optimizer">The optimizer to use for training the model on each fold.</param>
+    /// <param name="rowData">
+    /// Sample weights and other per-row training data, or null. Each fold trains on the entries of its own rows; the
+    /// fold scores are not weighted.
+    /// </param>
     /// <returns>A CrossValidationResult containing the results of the validation process.</returns>
     /// <remarks>
     /// <para>
@@ -80,10 +86,10 @@ public class StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata> : Cros
     /// </para>
     /// </remarks>
     public override CrossValidationResult<T, TInput, TOutput> Validate(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
-        IOptimizer<T, TInput, TOutput> optimizer)
+        IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
         var folds = CreateFolds(X, y);
-        return PerformCrossValidation(model, X, y, folds, optimizer);
+        return PerformCrossValidation(model, X, y, folds, optimizer, rowData);
     }
 
     /// <summary>

@@ -351,21 +351,12 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     target.Rows < minimum ? nameof(target) : nameof(x));
         }
 
-        if (options.ClassWeights is not null && options.ClassWeights.Length != NumClasses)
-            throw new ArgumentException(
-                $"ClassWeights has {options.ClassWeights.Length} entries but the labels hold {NumClasses} classes; " +
-                "give one weight per class, in the order of the sorted class labels.", nameof(y));
-
-        // Per-row source weights from ClassWeights / UseClassWeights. Null when every weight is 1, so an
-        // unweighted run performs exactly the update it always did.
-        var classWeights = ComputeClassWeights(y);
-        double[]? rowWeights = null;
-        if (classWeights.Any(w => w != 1.0))
-        {
-            var classIndex = GetClassIndexTensor(y).ToArray();
-            rowWeights = new double[classIndex.Length];
-            for (int i = 0; i < classIndex.Length; i++) rowWeights[i] = classIndex[i] >= 0 ? classWeights[classIndex[i]] : 0.0;
-        }
+        // Per-row source weights from the class weights. Null when every weight is 1, so an unweighted run performs
+        // exactly the update it always did.
+        var classIndex = GetClassIndexTensor(y).ToArray();
+        var classWeights = TrainingWeights.ForClasses(
+            options, ClassLabels.Select(NumOps.ToDouble).ToArray(), classIndex, countingWeights: null);
+        double[]? rowWeights = TrainingWeights.ForRows(null, classWeights, classIndex, allowNegative: false);
         InitializeAuxiliaryParameters(hiddenUnits, NumClasses, random);
         if (adapt) InitializeAlignment(hiddenUnits, NumClasses, random);
 
