@@ -2713,7 +2713,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
-        TInput preparedX, TOutput preparedY,
+        TInput x, TOutput y,
         IOptimizer<T, TInput, TOutput>? optimizer,
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
@@ -2724,7 +2724,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer, rowData);
+            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+                _crossValidator, _model, x, y, optimizer, rowData, FoldPreparation());
         }
         catch (Exception ex)
         {
@@ -6026,6 +6027,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TInput? XTest = default;
         TOutput? yTest = default;
 
+        // The training rows before any transform, for a search that cross-validates and fits the transforms per fold.
+        TInput rawXTrain = x;
+        TOutput rawYTrain = y;
+
         // The row data as the model sees it: for the training rows, and for models that train on every row.
         int[] trainRows = Array.Empty<int>();
         TrainingRowData<T, TInput, TOutput>? trainRowData = null;
@@ -6139,6 +6144,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     embargo: splitEmbargo);
             }
 
+            (rawXTrain, rawYTrain) = (XTrain, yTrain);
+
             // The loader's own transform is fitted on the training rows; from here on every reader sees its output.
             XTrain = FitLoaderTransform(XTrain);
             if (XVal is not null) XVal = ApplyLearnedLoaderTransform(XVal);
@@ -6164,21 +6171,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Apply data preparation (SMOTE, outlier removal, etc.) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (XTrain is Matrix<T> trainMatrix && yTrain is Vector<T> trainVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(trainMatrix, trainVector);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-                else if (XTrain is Tensor<T> trainTensor && yTrain is Tensor<T> trainYTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(trainTensor, trainYTensor);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-            }
+            (XTrain, yTrain) = ResampleTrainingRows(XTrain, yTrain);
 
             // TARGET scaling (ConfigureTargetScaling): fit on TRAINING targets only, transform val/test
             // into the same scaled space so in-build metrics compare like-with-like. Predict inverse-
@@ -6235,95 +6228,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             trainRowData = TrainingRows.Select(fullRowData, trainRows);
         }
 
-        // Resolve the effective augmenter: explicit CustomAugmenter wins,
-        // otherwise fall back to the modality factory which translates the
-        // ImageSettings / TabularSettings / AudioSettings / TextSettings /
-        // VideoSettings blocks into a pipeline of built-in augmenters
-        // (review #1368 C6WKu). The factory returns null when no modality
-        // settings are populated, leaving augmentation disabled — that
-        // preserves the prior no-op behavior for callers who only set
-        // IsEnabled without populating a settings block.
-        object? effectiveAugmenter = null;
-        if (_augmentationConfig is { IsEnabled: true } augCfg)
-        {
-            effectiveAugmenter = augCfg.CustomAugmenter ?? ResolveModalityAugmenter(augCfg);
-        }
-        // Apply ConfigureAugmentation if an augmenter (explicit or
-        // modality-derived) resolved. Applied once before the optimizer
-        // runs (offline data augmentation); per-batch / per-epoch (online)
-        // augmentation would require deeper hooks into the optimizer's
-        // batch loop. Discovered by AiDotNet#1345 Bucket8 ConfigureAugmentation
-        // test.
-        if (effectiveAugmenter is not null && _augmentationConfig is not null)
-        {
-            object customAug = effectiveAugmenter;
-            // Split the cast check + the TInput cast into two separate
-            // branches so the diagnostic can distinguish "augmenter type
-            // mismatch" from "preprocessed input is not the expected
-            // TInput at this point" (review #1368 C4TP1: a correctly-
-            // typed augmenter with a TInput-changing preprocessor was
-            // misleadingly blamed on the augmenter under the prior
-            // combined-conditional).
-            if (customAug is not AiDotNet.Augmentation.IAugmentation<T, TInput> typedAug)
-            {
-                throw new InvalidOperationException(
-                    $"ConfigureAugmentation: CustomAugmenter of type {customAug.GetType().Name} is not " +
-                    $"IAugmentation<{typeof(T).Name}, {typeof(TInput).Name}>. " +
-                    "The augmenter's TData generic argument must match the AiModelBuilder's TInput. " +
-                    "Use AugmentationConfig.SetCustomAugmenter<TNum, TData>(...) or the strongly-typed " +
-                    "AugmentationConfig<T, TInput>.Augmenter property for a compile-time-checked " +
-                    "setter that catches this at the call site.");
-            }
-            // `preprocessedX` is statically `TInput` (declared at L2799), so the
-            // earlier `preprocessedX is not TInput` pattern-match was effectively
-            // an always-false branch for non-null values — the reviewer (review
-            // #1368 C6WKa) correctly flagged it as dead. Keep an explicit null
-            // guard since TInput may be a reference type and a buggy upstream
-            // preprocessing pipeline could legitimately produce null (caught
-            // here at Build time instead of NRE-ing inside the augmenter).
-            if (preprocessedX is null)
-            {
-                throw new InvalidOperationException(
-                    "ConfigureAugmentation: the preprocessing pipeline output is null. " +
-                    "ConfigurePreprocessing transformers must not return null for non-empty input. " +
-                    "Check the configured pipeline's FitTransform implementation.");
-            }
-
-            var augContext = new AiDotNet.Augmentation.AugmentationContext<T>(
-                isTraining: true,
-                seed: _augmentationConfig.Seed);
-            // typedAug is IAugmentation<T, TInput>, so Apply returns
-            // TInput directly — no runtime cast needed (review #1368 C88R8:
-            // prior `augmented is TInput` was trivially true for reference
-            // types and a compile-time-known true for value types).
-            TInput augmented = typedAug.Apply(preprocessedX, augContext);
-            // Update the train-side X with the augmented data so the
-            // optimizer sees the transformed inputs.
-            preprocessedX = augmented;
-            XTrain = augmented;
-            // Emit the two ConfigureAugmentation constraint warnings
-            // ONCE per process (not per Build) so multi-Build / CI
-            // pipelines that exercise ConfigureAugmentation many times
-            // don't get the same two lines in every trace (review
-            // #1368 C4TPM). The flags are static so they're shared
-            // across all AiModelBuilder<T, TInput, TOutput> instances —
-            // the contract is process-wide informational.
-            if (System.Threading.Interlocked.Exchange(ref AugmentationWarningLatch.OfflineEmitted, 1) == 0)
-            {
-                System.Diagnostics.Trace.TraceInformation(
-                    "ConfigureAugmentation: applied a single offline pass to the training set before the optimizer runs. " +
-                    "Per-epoch / per-batch stochastic augmentation is not yet wired into the optimizer batch loop; " +
-                    "non-deterministic augmenters (random crop, noise, masking) will produce one fixed augmented " +
-                    "copy reused every epoch. (This message logs once per process.)");
-            }
-            if (System.Threading.Interlocked.Exchange(ref AugmentationWarningLatch.XOnlyEmitted, 1) == 0)
-            {
-                System.Diagnostics.Trace.TraceInformation(
-                    "ConfigureAugmentation: only transforms training X, not labels y. The configured augmenter " +
-                    "must be 1:1 row-preserving on inputs (no row reorder / drop / N->M expansion). " +
-                    "Non-1:1 augmenters will silently desynchronise X and y. (This message logs once per process.)");
-            }
-        }
+        XTrain = preprocessedX = AugmentTrainingRows(preprocessedX);
 
         // Cross-validation can be performed using the new evaluation framework via AiModelResult.
         // Users can call CrossValidationEngine<T> directly for cross-validation needs.
@@ -6490,7 +6395,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var searchData = new SearchData(
                 OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(XTrain, yTrain, XVal, yVal, XTest, yTest),
                 trainRowData,
-                () => TrySliceFirstSampleForLoRAWarmup(x));
+                () => TrySliceFirstSampleForLoRAWarmup(x),
+                rawXTrain, rawYTrain,
+                rowData is null ? null : TrainingRows.Select(rowData, trainRows));
 #pragma warning restore CS8604
             try
             {
@@ -7472,7 +7379,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer, rowData);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer, rowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);

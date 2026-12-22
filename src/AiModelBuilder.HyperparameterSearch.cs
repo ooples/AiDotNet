@@ -21,11 +21,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         public SearchData(
             OptimizationInputData<T, TInput, TOutput> split, TrainingRowData<T, TInput, TOutput>? rowData,
-            Func<TInput> warmupSample)
+            Func<TInput> warmupSample, TInput foldFeatures, TOutput foldTargets,
+            TrainingRowData<T, TInput, TOutput>? foldRowData)
         {
             Split = split;
             RowData = rowData;
             WarmupSample = warmupSample;
+            FoldFeatures = foldFeatures;
+            FoldTargets = foldTargets;
+            FoldRowData = foldRowData;
         }
 
         public OptimizationInputData<T, TInput, TOutput> Split { get; }
@@ -34,6 +38,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         /// <summary>One raw input, from which a model learns its layer sizes before LoRA adapters are attached.</summary>
         public Func<TInput> WarmupSample { get; }
+
+        /// <summary>The training rows before any transform; cross-validation fits the transforms on each fold.</summary>
+        public TInput FoldFeatures { get; }
+
+        public TOutput FoldTargets { get; }
+
+        public TrainingRowData<T, TInput, TOutput>? FoldRowData { get; }
     }
 
     /// <summary>
@@ -303,11 +314,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return scoring.Score(trained.BestSolution ?? model, validationX, validationY, predictions);
     }
 
-    private static double ScoreFolds(
+    private double ScoreFolds(
         ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model,
         IOptimizer<T, TInput, TOutput> optimizer, SearchData data, TrialScoring scoring)
     {
-        var folds = validator.Validate(model, data.Split.XTrain, data.Split.YTrain, optimizer, data.RowData).FoldResults;
+        var folds = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+            validator, model, data.FoldFeatures, data.FoldTargets, optimizer, data.FoldRowData, FoldPreparation()).FoldResults;
         if (folds.Count == 0) throw new InvalidOperationException("The cross-validator returned no folds.");
         return folds.Average(fold =>
         {
@@ -318,9 +330,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "needs to score them.");
             }
 
-            var x = SelectRows(data.Split.XTrain, rows);
-            return scoring.Score(
-                foldModel, x, SelectRows(data.Split.YTrain, rows), NeuralBatchHelper.PredictMaybeBatched(foldModel, x));
+            var x = SelectRows(data.FoldFeatures, rows);
+            var y = SelectRows(data.FoldTargets, rows);
+            if (fold.Preparation is not { } prepared)
+            {
+                return scoring.ScoreInOriginalUnits(foldModel, x, y, NeuralBatchHelper.PredictMaybeBatched(foldModel, x));
+            }
+
+            x = prepared.Features(x);
+            return scoring.ScoreInOriginalUnits(
+                foldModel, x, prepared.ScoredTargets(y),
+                prepared.ScoredPredictions(NeuralBatchHelper.PredictMaybeBatched(foldModel, x)));
         });
     }
 
@@ -448,6 +468,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 predictions = _targetScaling.InverseTransform(predictions);
             }
 
+            return ScoreInOriginalUnits(model, inputs, targets, predictions);
+        }
+
+        /// <summary>Scores values that the target scaling was already removed from.</summary>
+        public double ScoreInOriginalUnits(
+            IFullModel<T, TInput, TOutput> model, TInput inputs, TOutput targets, TOutput predictions)
+        {
             if (_scorer is not null) return _scorer(targets, predictions);
             return AutoMLModelBase<T, TInput, TOutput>.ScorePredictions(model, inputs, targets, predictions, _task, _metric)
                 ?? throw new NotSupportedException(
