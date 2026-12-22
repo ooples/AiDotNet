@@ -65,6 +65,8 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     private Matrix<T>? _embedding;
     [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _affinityMatrix;
+    [AiDotNet.Attributes.Scratch] // becomes _affinityMatrix when that is asked for or saved
+    private SpectralGraph? _graph;
 
     /// <summary>
     /// Initializes a new SpectralClustering instance.
@@ -84,10 +86,10 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     public Matrix<T>? Embedding => _embedding;
 
     /// <summary>
-    /// Gets the affinity matrix.
+    /// Gets the affinity matrix, with a row and a column for each training row.
     /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
-    public Matrix<T>? AffinityMatrix => _affinityMatrix;
+    public Matrix<T>? AffinityMatrix => _affinityMatrix ??= _graph?.ToMatrix<T>();
 
     /// <inheritdoc />
 
@@ -100,248 +102,206 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
-    private protected override bool ColumnsAreFeatures => _options.Affinity != AffinityType.Precomputed;
+    private protected override bool ColumnsAreFeatures => _options.Affinity is not (AffinityType.Precomputed or AffinityType.PrecomputedNearestNeighbors);
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
         state.Declare("SpectralClustering._embedding", () => WritesTrainingRows ? _embedding : null, value => _embedding = value);
-        state.Declare("SpectralClustering._affinityMatrix", () => WritesTrainingRows ? _affinityMatrix : null, value => _affinityMatrix = value);
+        state.Declare("SpectralClustering._affinityMatrix", () => WritesTrainingRows ? AffinityMatrix : null, value => _affinityMatrix = value);
+        DistanceMetricState.Declare(state, () => _options);
     }
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
+        int n = x.Rows, components = _options.NumComponents ?? _options.NumClusters;
+        ValidateFit(x, components);
         RetainLabelledTrainingRows(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        NumFeatures = d;
+        NumFeatures = x.Columns;
+        NumClusters = _options.NumClusters;
 
-        if (n < _options.NumClusters)
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
+        _graph = BuildGraph(x, rows);
+        _affinityMatrix = null;
+
+        var laplacian = _graph.ToLaplacian(_options.Normalization != LaplacianNormalization.Unnormalized, out var scale);
+        var vectors = SmallestEigenvectors.Find(laplacian, components, _options.EigenSolver, _options.EigenTolerance, random, scale);
+        var embedding = new double[n * components];
+        for (int j = 0; j < components; j++)
         {
-            throw new ArgumentException($"Need at least {_options.NumClusters} samples for {_options.NumClusters} clusters.");
+            for (int i = 0; i < n; i++) embedding[i * components + j] = vectors[j][i];
         }
 
-        // Build affinity matrix
-        _affinityMatrix = BuildAffinityMatrix(x);
+        ScaleRows(embedding, n, components, scale);
 
-        // Compute graph Laplacian (self-affinities are ignored, as in scikit-learn / SciPy's csgraph.laplacian)
-        var (laplacian, sqrtDegree) = ComputeLaplacian(_affinityMatrix, n);
-
-        // Eigenvectors of the k smallest eigenvalues, with scikit-learn's spectral_embedding conventions:
-        // for a normalized Laplacian the eigenvectors of L_sym are mapped back by D^(-1/2) (the eigenvectors
-        // of the random-walk Laplacian), and each vector's sign is fixed so its largest-magnitude entry is positive.
-        _embedding = ComputeEigenvectors(laplacian, n, _options.NumClusters);
-        if (_options.Normalization != LaplacianNormalization.Unnormalized)
+        FlipSigns(embedding, n, components);
+        _embedding = HostDoubles.ToMatrix<T>(embedding, n, components);
+        Labels = ClusteringTensorOps.FromIntArray<T>(_options.AssignLabels switch
         {
-            _embedding = Engine.TensorDivide(
-                Tensor<T>.FromMatrix(_embedding),
-                Engine.TensorBroadcastTo(sqrtDegree, new[] { n, _options.NumClusters })).ToMatrix();
-        }
+            SpectralAssignment.Discretize => EmbeddingAssignment.Discretize(embedding, n, components, random),
+            SpectralAssignment.ClusterQR => EmbeddingAssignment.ClusterQR(embedding, n, components),
+            _ => AssignByKMeans(embedding, n, components, random)
+        });
 
-        _embedding = DeterministicSignFlip(_embedding);
-
-        // Cluster the embedding
-        Labels = ClusterEmbedding(_embedding, n, _options.NumClusters);
-
-        // Compute cluster centers in original space
         ComputeClusterCenters(x);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
         IsTrained = true;
     }
 
-    private Matrix<T> BuildAffinityMatrix(Matrix<T> x)
+    // Shi and Malik (2000) divide by the square roots of the degrees, which gives the eigenvectors of the random walk on
+    // the graph; scikit-learn does the same. Ng, Jordan and Weiss (2002) instead give each row the length 1.
+    private void ScaleRows(double[] embedding, int n, int components, double[] scale)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            double divisor = scale[i];
+            if (_options.Normalization == LaplacianNormalization.Normalized)
+            {
+                double squares = 0;
+                for (int j = 0; j < components; j++) squares += embedding[i * components + j] * embedding[i * components + j];
+                divisor = squares > 0 ? Math.Sqrt(squares) : 1;
+            }
+
+            for (int j = 0; j < components; j++) embedding[i * components + j] /= divisor;
+        }
+    }
+
+    private void ValidateFit(Matrix<T> x, int components)
     {
         int n = x.Rows;
+        if (_options.NumClusters < 1 || _options.NumClusters > n)
+        {
+            throw new ArgumentException($"NumClusters must be between 1 and the number of rows ({n}), not {_options.NumClusters}.");
+        }
 
+        if (components < 1 || components > n)
+        {
+            throw new ArgumentException($"NumComponents must be between 1 and the number of rows ({n}), not {components}.");
+        }
+
+        if (components != _options.NumClusters && _options.AssignLabels != SpectralAssignment.KMeans)
+        {
+            throw new ArgumentException(
+                $"{_options.AssignLabels} makes one cluster per component, so NumComponents must be NumClusters or null.");
+        }
+
+        if (!ColumnsAreFeatures && x.Columns != n)
+        {
+            throw new ArgumentException($"{_options.Affinity} needs a square matrix, not {n} x {x.Columns}.");
+        }
+
+        if (_options.Affinity is AffinityType.NearestNeighbors or AffinityType.PrecomputedNearestNeighbors
+            && (_options.NumNeighbors < 1 || _options.NumNeighbors > n))
+        {
+            throw new ArgumentException(
+                $"NumNeighbors must be between 1 and the number of rows ({n}), not {_options.NumNeighbors}.");
+        }
+
+        if (_options.Gamma is { } gamma && !(gamma >= 0)) throw new ArgumentException($"Gamma must be zero or more, not {gamma}.");
+        if (_options.EigenTolerance is { } tolerance && !(tolerance >= 0))
+        {
+            throw new ArgumentException($"EigenTolerance must be zero or more, not {tolerance}.");
+        }
+    }
+
+    private SpectralGraph BuildGraph(Matrix<T> x, double[] rows)
+    {
+        int n = x.Rows, columns = x.Columns;
         switch (_options.Affinity)
         {
-            case AffinityType.RBF:
-                return BuildRBFAffinity(x, n);
-
-            case AffinityType.NearestNeighbors:
-                return BuildNearestNeighborsAffinity(x, n);
-
             case AffinityType.Precomputed:
-                // Assume x is the affinity matrix
-                return x.GetSubMatrix(0, 0, n, n);
+                return SpectralGraph.Full((double[])rows.Clone(), n);
 
-            default:
-                return BuildRBFAffinity(x, n);
+            // A row counts as its own first neighbor, as in scikit-learn.
+            case AffinityType.PrecomputedNearestNeighbors:
+                return SpectralGraph.FromNeighbors(RowDistances.Nearest(
+                    (row, target) => Array.Copy(rows, row * n, target, 0, n), n, _options.NumNeighbors - 1));
+            case AffinityType.NearestNeighbors:
+                return SpectralGraph.FromNeighbors(RowDistances.Nearest(
+                    RowDistances.Of(x, rows, _options.DistanceMetric), n, _options.NumNeighbors - 1));
         }
+
+        var weights = new double[n * n];
+        double gamma = _options.Gamma ?? ScaledGamma(rows, n, columns);
+        if (_options.Affinity == AffinityType.RBF)
+        {
+            var distances = RowDistances.Of(x, rows, _options.DistanceMetric);
+            Parallel.For(0, n, () => new double[n], (i, _, row) =>
+            {
+                distances(i, row);
+                for (int j = 0; j < n; j++) weights[i * n + j] = i == j ? 1 : Math.Exp(-gamma * row[j] * row[j]);
+                return row;
+            }, _ => { });
+            return SpectralGraph.Full(weights, n);
+        }
+
+        Parallel.For(0, n, i =>
+        {
+            for (int j = 0; j < n; j++)
+            {
+                double product = 0;
+                for (int c = 0; c < columns; c++) product += rows[i * columns + c] * rows[j * columns + c];
+                double value = gamma * product + _options.Coef0;
+                weights[i * n + j] = _options.Affinity == AffinityType.Sigmoid ? Math.Tanh(value) : Math.Pow(value, _options.Degree);
+            }
+        });
+        return SpectralGraph.Full(weights, n);
     }
 
-    private Matrix<T> BuildRBFAffinity(Matrix<T> x, int n)
+    // One over the sum of the variances of the columns, or over the number of columns when all are constant.
+    private static double ScaledGamma(double[] rows, int n, int columns)
     {
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Gamma defaults to 1.0 as in scikit-learn; null asks for the data-scaled "scale" heuristic,
-        // 1 / (sum of the per-feature variances), or 1/n_features when every feature is constant.
-        T gamma;
-        if (_options.Gamma.HasValue)
+        double total = 0;
+        for (int c = 0; c < columns; c++)
         {
-            gamma = NumOps.FromDouble(_options.Gamma.Value);
-        }
-        else
-        {
-            // Sum of the per-feature population variances
-            var centered = ClusteringTensorOps.SubtractRow(x, ClusteringTensorOps.ColumnMeans(x));
-            T totalVar = Engine.TensorSum(Engine.ReduceMean(Engine.TensorSquare(centered), new[] { 0 }, false));
-            gamma = NumOps.GreaterThan(totalVar, NumericTolerance.Of<T>(1e-10))
-                ? NumOps.Divide(NumOps.One, totalVar)
-                : NumOps.Divide(NumOps.One, NumOps.FromDouble(x.Columns));
+            double mean = 0, squares = 0;
+            for (int i = 0; i < n; i++) mean += rows[i * columns + c] / n;
+            for (int i = 0; i < n; i++) squares += (rows[i * columns + c] - mean) * (rows[i * columns + c] - mean);
+            total += squares / n;
         }
 
-        // exp(-gamma * dist^2) off the diagonal, 1 on it
-        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        var similarity = Engine.TensorExp(Engine.TensorNegate(Engine.TensorMultiplyScalar(Engine.TensorSquare(distances), gamma)));
-        return Engine.TensorWhere(Engine.TensorEye<T>(n), Engine.TensorOnesLike(similarity), similarity).ToMatrix();
+        return total > 1e-10 ? 1 / total : 1.0 / columns;
     }
 
-    private Matrix<T> BuildNearestNeighborsAffinity(Matrix<T> x, int n)
+    private int[] AssignByKMeans(double[] embedding, int n, int components, Random random)
     {
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        int k = Math.Min(_options.NumNeighbors, n - 1);
-        if (k <= 0)
+        var kmeans = new KMeans<double>(new KMeansOptions<double>
         {
-            return new Matrix<T>(n, n);
-        }
-
-        // Pairwise distances; a point is never its own neighbour
-        var shape = new[] { n, n };
-        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        var offDiagonal = Engine.ScalarMinusTensor(NumOps.One, Engine.TensorEye<T>(n));
-        var candidates = Engine.TensorWhere(offDiagonal, distances, Engine.TensorFullLike(distances, NumOps.MaxValue));
-
-        // The k nearest per row, ties broken by lower index (stable ordering):
-        // every distance below the k-th smallest, plus the first equal ones needed to reach k
-        var (sorted, _) = Engine.TensorSort(candidates, 1, false);
-        var kth = Engine.TensorBroadcastTo(Engine.TensorSlice(sorted, new[] { 0, k - 1 }, new[] { n, 1 }), shape);
-        var below = Engine.TensorMultiply(Engine.TensorGreaterThan(kth, candidates), offDiagonal);
-        var equal = Engine.TensorMultiply(Engine.TensorEquals(candidates, kth), offDiagonal);
-        var needed = Engine.TensorBroadcastTo(
-            Engine.ScalarMinusTensor(NumOps.FromDouble(k), Engine.ReduceSum(below, new[] { 1 }, true)), shape);
-        var withinNeeded = Engine.TensorGreaterThan(
-            Engine.TensorSubtract(needed, Engine.TensorCumSum(equal, 1)), NumOps.FromDouble(-0.5));
-        var selected = Engine.TensorAdd(below, Engine.TensorMultiply(equal, withinNeeded));
-
-        // Make symmetric
-        return Engine.TensorMax(selected, Engine.TensorTranspose(selected)).ToMatrix();
-    }
-
-    private (Matrix<T> Laplacian, Tensor<T> SqrtDegree) ComputeLaplacian(Matrix<T> affinity, int n)
-    {
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        var shape = new[] { n, n };
-        var identity = Engine.TensorEye<T>(n);
-
-        // Self-loops are dropped (as SciPy's csgraph.laplacian, used by scikit-learn): they cancel in D - W and
-        // must not inflate the degrees that normalize the graph. The matrix is mirrored to be exactly symmetric.
-        var raw = Tensor<T>.FromMatrix(affinity);
-        var symmetric = Engine.TensorMultiplyScalar(Engine.TensorAdd(raw, Engine.TensorTranspose(raw)), NumOps.FromDouble(0.5));
-        var weights = Engine.TensorWhere(identity, Engine.TensorZerosLike(symmetric), symmetric);
-
-        // Degree of each node (sum of each row), as an [n, 1] column; isolated nodes get degree 1
-        var degree = Engine.ReduceSum(weights, new[] { 1 }, true);
-        var safeDegree = Engine.TensorWhere(
-            Engine.TensorLessThan(degree, epsilon), Engine.TensorOnesLike(degree), degree);
-        var sqrtDegree = Engine.TensorSqrt(safeDegree);
-
-        if (_options.Normalization == LaplacianNormalization.Unnormalized)
-        {
-            // L = D - W
-            var unnormalized = Engine.TensorSubtract(
-                Engine.TensorMultiply(identity, Engine.TensorBroadcastTo(degree, shape)), weights).ToMatrix();
-            return (unnormalized, sqrtDegree);
-        }
-
-        // L_sym = I - D^(-1/2) * W * D^(-1/2). The random-walk Laplacian L_rw = I - D^(-1) * W has the same
-        // eigenvalues with eigenvectors D^(-1/2) u, so both use this symmetric matrix and map the vectors back.
-        var scale = Engine.TensorMatMul(sqrtDegree, Engine.TensorTranspose(sqrtDegree));
-        var normalized = Engine.TensorSubtract(identity, Engine.TensorDivide(weights, scale)).ToMatrix();
-        return (normalized, sqrtDegree);
-    }
-
-    private Matrix<T> ComputeEigenvectors(Matrix<T> laplacian, int n, int k)
-    {
-        if (k == 0)
-        {
-            return new Matrix<T>(n, 0);
-        }
-
-        // Exact symmetric eigendecomposition; take the eigenvectors of the k smallest eigenvalues
-        var eigen = new EigenDecomposition<T>(laplacian, EigenAlgorithmType.Jacobi);
-        var (_, order) = Engine.TensorSort(eigen.EigenValues.AsTensor(), 0, descending: false);
-        var smallest = order.ToArray().Take(k).ToArray();
-        return ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(eigen.EigenVectors), smallest).ToMatrix();
+            NumClusters = _options.NumClusters,
+            MaxIterations = _options.MaxIterations,
+            Tolerance = _options.Tolerance,
+            NumInitializations = _options.NumInitializations ?? 10,
+            Seed = random.Next()
+        });
+        kmeans.Train(HostDoubles.ToMatrix<double>(embedding, n, components));
+        return ClusteringTensorOps.ToIntArray(kmeans.Labels ?? throw new InvalidOperationException("K-means gave no labels."));
     }
 
     /// <summary>
     /// Flips the sign of each column so that its first largest-magnitude entry is positive (scikit-learn's
     /// <c>_deterministic_vector_sign_flip</c>), making the embedding independent of the solver's sign choice.
     /// </summary>
-    internal Matrix<T> DeterministicSignFlip(Matrix<T> embedding)
+    internal static void FlipSigns(double[] embedding, int n, int columns)
     {
-        if (embedding.Rows == 0 || embedding.Columns == 0)
+        for (int c = 0; c < columns; c++)
         {
-            return embedding;
-        }
-
-        // Multiply each column by the sign of its first largest-magnitude entry. Comparing max + min against
-        // zero cannot resolve a column such as [-1, 1], whose largest magnitudes tie with opposite signs.
-        var columns = Tensor<T>.FromMatrix(embedding);
-        int k = embedding.Columns;
-        var firstLargest = Engine.TensorArgMax(Engine.TensorAbs(columns), 0).ToArray();
-        var flatIndex = new int[k];
-        for (int j = 0; j < k; j++)
-        {
-            flatIndex[j] = firstLargest[j] * k + j; // row-major position of (firstLargest[j], j)
-        }
-
-        var pivotRow = Engine.Reshape(
-            Engine.TensorGather(Engine.Reshape(columns, new[] { embedding.Rows * k }), new Tensor<int>(flatIndex, new[] { k }), 0),
-            new[] { 1, k });
-        var ones = Engine.TensorOnesLike(pivotRow);
-        var signs = Engine.TensorWhere(Engine.TensorLessThan(pivotRow, NumOps.Zero), Engine.TensorNegate(ones), ones);
-        return Engine.TensorMultiply(columns, Engine.TensorBroadcastTo(signs, new[] { embedding.Rows, embedding.Columns })).ToMatrix();
-    }
-
-    private Vector<T> ClusterEmbedding(Matrix<T> embedding, int n, int k)
-    {
-        if (_options.AssignLabels == SpectralAssignment.KMeans)
-        {
-            // Use K-Means on the embedding
-            var kmeans = new KMeans<T>(new KMeansOptions<T>
+            double largest = 0;
+            for (int i = 0; i < n; i++)
             {
-                NumClusters = k,
-                MaxIterations = _options.MaxIterations,
-                NumInitializations = 10,
-                Seed = Options.Seed ?? 42
-            });
-            kmeans.Train(embedding);
-            return kmeans.Labels ?? new Vector<T>(0);
-        }
-        else
-        {
-            // Discretization method
-            return DiscretizeEmbedding(embedding, n, k);
-        }
-    }
+                double value = embedding[i * columns + c];
+                if (Math.Abs(value) > Math.Abs(largest)) largest = value;
+            }
 
-    private Vector<T> DiscretizeEmbedding(Matrix<T> embedding, int n, int k)
-    {
-        // Simple discretization: assign each point to the cluster
-        // corresponding to its largest eigenvector component (first on ties)
-        if (k == 0)
-        {
-            return new Vector<T>(n);
+            if (largest >= 0) continue;
+            for (int i = 0; i < n; i++) embedding[i * columns + c] = -embedding[i * columns + c];
         }
-
-        return ClusteringTensorOps.FromIntArray<T>(
-            Engine.TensorArgMax(Engine.TensorAbs(Tensor<T>.FromMatrix(embedding)), 1).ToArray());
     }
 
     private void ComputeClusterCenters(Matrix<T> x)

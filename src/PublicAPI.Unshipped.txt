@@ -30513,3 +30513,13 @@ AiDotNet.Clustering.Options.HierarchicalOptions<T>.ConnectivityNeighbors.set -> 
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.BuildFullTree.get -> bool
 AiDotNet.Clustering.Options.HierarchicalOptions<T>.BuildFullTree.set -> void
 AiDotNet.Clustering.Hierarchical.AgglomerativeClustering<T>.ConnectedComponents.get -> int?
+AiDotNet.Clustering.Options.SpectralOptions<T>.NumComponents.get -> int?
+AiDotNet.Clustering.Options.SpectralOptions<T>.NumComponents.set -> void
+AiDotNet.Clustering.Options.SpectralOptions<T>.Degree.get -> double
+AiDotNet.Clustering.Options.SpectralOptions<T>.Degree.set -> void
+AiDotNet.Clustering.Options.SpectralOptions<T>.Coef0.get -> double
+AiDotNet.Clustering.Options.SpectralOptions<T>.Coef0.set -> void
+AiDotNet.Clustering.Options.SpectralOptions<T>.EigenTolerance.get -> double?
+AiDotNet.Clustering.Options.SpectralOptions<T>.EigenTolerance.set -> void
+AiDotNet.Clustering.Options.SpectralAssignment.ClusterQR = 2 -> AiDotNet.Clustering.Options.SpectralAssignment
+AiDotNet.Clustering.Options.AffinityType.PrecomputedNearestNeighbors = 5 -> AiDotNet.Clustering.Options.AffinityType
