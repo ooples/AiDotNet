@@ -1,5 +1,3 @@
-using AiDotNet.Attributes;
-
 namespace AiDotNet.DistributedTraining;
 
 /// <summary>
@@ -156,7 +154,7 @@ internal static class SubgroupCollectives
         DistributedVectorMath.CopyInto(data, DistributedVectorMath.Reduce(members, operation));
     }
 
-    [ScalarKernel("Four digits of one length, not tensor data.")]
+    [AiDotNet.Attributes.ScalarKernel("Four digits of one length, not tensor data.")]
     private static T[] LengthDigits<T>(int length)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -166,7 +164,7 @@ internal static class SubgroupCollectives
         return digits;
     }
 
-    [ScalarKernel("Four digits per rank, not tensor data.")]
+    [AiDotNet.Attributes.ScalarKernel("Four digits per rank, not tensor data.")]
     private static int LongestLength<T>(ReadOnlySpan<T> digits)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
