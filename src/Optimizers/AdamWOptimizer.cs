@@ -687,10 +687,15 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         PrepareTapeState(context);
 
         int flattenedParameterCount = 0;
-        foreach (var parameter in context.Parameters)
+        var stepParameters = AllStepParameters(context);
+        foreach (var parameter in stepParameters)
             flattenedParameterCount = checked(flattenedParameterCount + parameter.Length);
-        // With MaskParameters the masks describe that list, and a step may reach only part of it.
+        // With MaskParameters the masks describe that list, and a step may reach only part of it. Positional masks
+        // describe the whole step, of which this call may get the parameters of one step count.
         var maskOffsets = MaskOffsets();
+        if (maskOffsets is null && !ReferenceEquals(stepParameters, context.Parameters)
+            && (_options.WeightDecayMask is not null || _options.LearningRateMask is not null))
+            maskOffsets = OffsetsOf(stepParameters);
         int maskLength = maskOffsets?.Length ?? flattenedParameterCount;
         var configuredMask = GetValidatedWeightDecayMask(maskLength);
         var rateMask = GetValidatedLearningRateMask(maskLength);
@@ -1162,6 +1167,13 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         var parameters = _options.MaskParameters;
         if (parameters is null) return null;
         if (ReferenceEquals(parameters, _maskOffsetsFor) && _maskOffsets is not null) return _maskOffsets;
+        _maskOffsetsFor = parameters;
+        _maskOffsets = OffsetsOf(parameters);
+        return _maskOffsets;
+    }
+
+    private static (Dictionary<Tensor<T>, int> Offsets, int Length) OffsetsOf(IReadOnlyList<Tensor<T>> parameters)
+    {
         var offsets = new Dictionary<Tensor<T>, int>(TensorReferenceComparer<Tensor<T>>.Instance);
         int length = 0;
         foreach (var p in parameters)
@@ -1169,9 +1181,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             if (!offsets.ContainsKey(p)) offsets[p] = length;
             length = checked(length + p.Length);
         }
-        _maskOffsetsFor = parameters;
-        _maskOffsets = (offsets, length);
-        return _maskOffsets;
+        return (offsets, length);
     }
 
     /// <summary>

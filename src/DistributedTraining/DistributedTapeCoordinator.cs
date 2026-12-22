@@ -74,11 +74,9 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private int[]? _cachedUniqueParameterLengths;
     private int _cachedTotalElements;
     private Tensor<T>[]? _syncedParamSnapshot;
-    private Tensor<T>? _ownedParamShard;
-    private Tensor<T>[]? _ownedParamShardList;
-    private Tensor<T>? _shardGradTensor;
-    private Dictionary<Tensor<T>, Tensor<T>>? _shardGradDict;
-    private Dictionary<Tensor<T>, Tensor<T>>? _shardRegDict;
+    private OwnedSegment[]? _ownedSegments;
+    private Tensor<T>[]? _ownedSegmentValues;
+    private Dictionary<Tensor<T>, Tensor<T>>? _segmentGradients;
     private Tensor<T>[]? _lastShardedParamsRef;
     private int[]? _lastShardedParamVersions;
     private int[]? _lastShardedParamGpuVersions;
@@ -87,8 +85,32 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     private Vector<T>? _gatherSendBuffer;
     private Vector<T>? _gradientGatherSendBuffer;
     private Dictionary<Tensor<float>, (IGpuBuffer Buffer, Tensor<float> BoundTensor)>? _persistentGradBuffers;
-    private (IGpuBuffer Buffer, Tensor<float> BoundTensor)? _shardGradGpuBinding;
     private IDirectGpuBackend? _gpuBufferBackend;
+
+    /// <summary>
+    /// The part of one parameter that lies in this rank's shard. The optimizer steps each part as a tensor of its own,
+    /// so its state (and its step count) belongs to the parameter: a parameter that got no gradient this step is left
+    /// out of the step, as the one-process step leaves it out.
+    /// </summary>
+    private sealed class OwnedSegment
+    {
+        public OwnedSegment(int parameterIndex, int parameterOffset, int shardOffset, int length)
+        {
+            ParameterIndex = parameterIndex;
+            ParameterOffset = parameterOffset;
+            ShardOffset = shardOffset;
+            Length = length;
+            Value = new Tensor<T>(new[] { length });
+            Gradient = new Tensor<T>(new[] { length });
+        }
+
+        public int ParameterIndex { get; }
+        public int ParameterOffset { get; }
+        public int ShardOffset { get; }
+        public int Length { get; }
+        public Tensor<T> Value { get; }
+        public Tensor<T> Gradient { get; }
+    }
 
     private long _stepStartTimestamp;
     private double _stepCommMilliseconds;
@@ -886,21 +908,27 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         int myStart = Rank * shardSize;
         int myValidLen = Math.Max(0, Math.Min(shardSize, totalElements - myStart));
 
-        Tensor<T>? shardGradTensor = null;
-        if (UseReduceScatter && myValidLen > 0)
+        var ownedSegments = IsShardedStrategy
+            ? EnsureOwnedSegments(uniqueParams, myStart, myValidLen)
+            : Array.Empty<OwnedSegment>();
+        if (UseReduceScatter)
         {
-            shardGradTensor = EnsureShardGradTensor(myValidLen);
-            PrepareTensorForFullHostOverwrite(shardGradTensor, AiDotNetEngine.Current as DirectGpuTensorEngine);
-            if (reducedLocalShard is not null && reducedLocalShard.Length >= myValidLen)
+            var shardGpuEngine = AiDotNetEngine.Current as DirectGpuTensorEngine;
+            foreach (var segment in ownedSegments)
             {
-                reducedLocalShard.AsSpan().Slice(0, myValidLen).CopyTo(shardGradTensor.AsWritableSpan());
-            }
-            else
-            {
-                shardGradTensor.AsWritableSpan().Clear();
-            }
+                PrepareTensorForFullHostOverwrite(segment.Gradient, shardGpuEngine);
+                Span<T> target = segment.Gradient.AsWritableSpan();
+                if (reducedLocalShard is not null && reducedLocalShard.Length >= segment.ShardOffset + segment.Length)
+                {
+                    reducedLocalShard.AsSpan().Slice(segment.ShardOffset, segment.Length).CopyTo(target);
+                }
+                else
+                {
+                    target.Clear();
+                }
 
-            shardGradTensor.IncrementVersion();
+                segment.Gradient.IncrementVersion();
+            }
         }
 
         // (b) Mixed-precision unscale (1.0 / scale) + cross-rank NaN/Inf overflow consensus.
@@ -912,9 +940,9 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
 
             if (UseReduceScatter)
             {
-                if (shardGradTensor is not null && shardGradTensor.Length > 0)
+                foreach (var segment in ownedSegments)
                 {
-                    hasOverflow = UnscaleAndDetectOverflow(shardGradTensor, invScale);
+                    hasOverflow |= UnscaleAndDetectOverflow(segment.Gradient, invScale);
                 }
             }
             else
@@ -999,8 +1027,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                             preStepGpuEngine,
                             preStepGpuBackend,
                             (Tensor<float>)(object)p,
-                            (Tensor<float>)(object)grad,
-                            isShardGrad: false);
+                            (Tensor<float>)(object)grad);
                     }
                 }
             }
@@ -1034,16 +1061,15 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
         else
         {
-            if (myValidLen > 0)
+            if (ownedSegments.Length > 0)
             {
-                var (ownedShard, _, shardCreated) = EnsureOwnedParamShard(myValidLen);
                 bool mpRestoredBeforeStep = mixedPrecisionContext is not null && restoreFp32Masters is not null;
-                if (shardCreated || mpRestoredBeforeStep || !IsShardedParameterSliceUpToDate(uniqueParams, myStart, myValidLen))
+                bool upToDate = !mpRestoredBeforeStep && IsShardedParameterSliceUpToDate(uniqueParams, myStart, myValidLen);
+                foreach (var segment in ownedSegments)
                 {
-                    PackParameterSliceIntoShard(uniqueParams, myStart, myValidLen, ownedShard);
+                    if (!upToDate) PackParameterSlice(uniqueParams[segment.ParameterIndex], segment);
+                    EnsureOwnedParamShardGpuResident(segment.Value);
                 }
-
-                EnsureOwnedParamShardGpuResident(ownedShard);
             }
 
             double optClipNorm = gradOptBase is not null && !double.IsNaN(gradOptBase.TapeStepGradientClipNorm)
@@ -1056,12 +1082,15 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             // drift from the one-process run (by about 3e-8 over six steps). The ranks gather the reduced shards
             // into their full gradient tensors, which already hold this step's local gradients, so no rank keeps
             // more than the local backward produced.
+            var segmentGradients = _segmentGradients ??=
+                new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+            segmentGradients.Clear();
             bool clipsFullGradients = Strategy == DistributedStrategy.ZeRO1 || maxGradNorm > 0.0 || optClipNorm > 0.0;
             if (clipsFullGradients)
             {
                 if (Strategy != DistributedStrategy.ZeRO1)
                 {
-                    GatherReducedShardsIntoGradients(uniqueParams, gradients, shardGradTensor, shardSize, myValidLen);
+                    GatherReducedShardsIntoGradients(reducer, uniqueParams, gradients, ownedSegments, shardSize);
                 }
 
                 // Full reduced gradients: regularize and clip globally on full gradients,
@@ -1094,78 +1123,75 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                     }
                 }
 
-                if (myValidLen > 0)
+                foreach (var segment in ownedSegments)
                 {
-                    shardGradTensor = EnsureShardGradTensor(myValidLen);
-                    PackGradientSliceIntoShard(uniqueParams, gradients, myStart, myValidLen, shardGradTensor);
+                    if (gradients.TryGetValue(uniqueParams[segment.ParameterIndex], out var grad)
+                        && grad is not null && grad.Length == uniqueParams[segment.ParameterIndex].Length)
+                    {
+                        PackGradientSlice(grad, segment);
+                        segmentGradients[segment.Value] = segment.Gradient;
+                    }
                 }
             }
             else
             {
                 // ZeRO-2 / FSDP with no clip: each rank regularizes only its ReduceScattered owned gradient shard.
-                shardGradTensor = ApplyShardRegularization(shardGradTensor, regularizeGradients);
-            }
-
-            if (myValidLen > 0 &&
-                _ownedParamShard is not null &&
-                shardGradTensor is not null &&
-                typeof(T) == typeof(float) &&
-                AiDotNetEngine.Current is DirectGpuTensorEngine shardedGpuEngine &&
-                shardedGpuEngine.GetBackend() is { } shardedGpuBackend)
-            {
-                BindHostSynchronizedGpuGradient(
-                    shardedGpuEngine,
-                    shardedGpuBackend,
-                    (Tensor<float>)(object)_ownedParamShard,
-                    (Tensor<float>)(object)shardGradTensor,
-                    isShardGrad: true);
-            }
-
-            if (myValidLen > 0 &&
-                effectiveOptimizer is not null &&
-                _ownedParamShard is not null &&
-                _ownedParamShardList is not null &&
-                shardGradTensor is not null)
-            {
-                var shardGradDict = PopulateShardGradDict(_ownedParamShard, shardGradTensor);
-
-                if (gradOptBase is not null && optClipNorm > 0.0)
+                foreach (var segment in ownedSegments)
                 {
-                    gradOptBase.MarkGradientsClippedAhead(shardGradDict);
+                    if (reducer.ReceivedGradient(segment.ParameterIndex)) segmentGradients[segment.Value] = segment.Gradient;
                 }
 
-                effectiveOptimizer.Step(new TapeStepContext<T>(
-                    _ownedParamShardList,
-                    shardGradDict,
-                    NumOps.FromDouble(LastGlobalLoss)));
+                if (ownedSegments.Length > 0) regularizeGradients?.Invoke(OwnedSegmentValues(ownedSegments), segmentGradients);
             }
-            else if (myValidLen > 0 &&
-                     effectiveOptimizer is null &&
-                     executeFullParameterStep is not null &&
-                     _ownedParamShard is not null &&
-                     _ownedParamShardList is not null &&
-                     shardGradTensor is not null)
-            {
-                var shardGradDict = PopulateShardGradDict(_ownedParamShard, shardGradTensor);
 
-                executeFullParameterStep(new TapeStepContext<T>(
-                    _ownedParamShardList,
-                    shardGradDict,
-                    NumOps.FromDouble(LastGlobalLoss)));
+            if (ownedSegments.Length > 0)
+            {
+                var segmentValues = OwnedSegmentValues(ownedSegments);
+                if (typeof(T) == typeof(float) &&
+                    AiDotNetEngine.Current is DirectGpuTensorEngine shardedGpuEngine &&
+                    shardedGpuEngine.GetBackend() is { } shardedGpuBackend)
+                {
+                    foreach (var value in segmentValues)
+                    {
+                        if (segmentGradients.TryGetValue(value, out var segmentGradient))
+                        {
+                            BindHostSynchronizedGpuGradient(
+                                shardedGpuEngine,
+                                shardedGpuBackend,
+                                (Tensor<float>)(object)value,
+                                (Tensor<float>)(object)segmentGradient);
+                        }
+                    }
+                }
+
+                var shardContext = new TapeStepContext<T>(segmentValues, segmentGradients, NumOps.FromDouble(LastGlobalLoss));
+                if (effectiveOptimizer is not null)
+                {
+                    if (gradOptBase is not null && optClipNorm > 0.0)
+                    {
+                        gradOptBase.MarkGradientsClippedAhead(segmentGradients);
+                    }
+
+                    effectiveOptimizer.Step(shardContext);
+                }
+                else
+                {
+                    executeFullParameterStep?.Invoke(shardContext);
+                }
             }
 
             if (shardSize > 0 && totalElements > 0)
             {
                 if (WorldSize <= 1)
                 {
-                    if (_ownedParamShard is not null)
+                    if (ownedSegments.Length > 0)
                     {
                         if (_gatherSendBuffer is null || _gatherSendBuffer.Length < totalElements)
                         {
                             _gatherSendBuffer = new Vector<T>(totalElements);
                         }
 
-                        CopyOwnedParamShardToVector(_ownedParamShard, totalElements, _gatherSendBuffer);
+                        CopyOwnedSegmentsToVector(ownedSegments, _gatherSendBuffer);
                         UnpackVectorIntoParameters(
                             _gatherSendBuffer.AsSpan().Slice(0, totalElements),
                             uniqueParams,
@@ -1180,10 +1206,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                         _gatherSendBuffer = new Vector<T>(shardSize);
                     }
 
-                    if (myValidLen > 0 && _ownedParamShard is not null)
-                    {
-                        CopyOwnedParamShardToVector(_ownedParamShard, myValidLen, _gatherSendBuffer);
-                    }
+                    CopyOwnedSegmentsToVector(ownedSegments, _gatherSendBuffer);
 
                     if (myValidLen < shardSize)
                     {
@@ -1277,6 +1300,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         int myStart = Rank * shardSize;
         int myValidLen = Math.Max(0, Math.Min(shardSize, totalElements - myStart));
 
+        var ownedSegments = EnsureOwnedSegments(uniqueParams, myStart, myValidLen);
         string[] stateKeys = gradOpt.GetSortedTapeStateKeyNames();
         var consolidatedPerField = Rank == 0
             ? new Dictionary<string, Dictionary<int, Tensor<T>>>(stateKeys.Length, StringComparer.Ordinal)
@@ -1285,84 +1309,91 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         for (int f = 0; f < stateKeys.Length; f++)
         {
             string stateKey = stateKeys[f];
-            Tensor<T>? localShardState = gradOpt.TryExtractShardTapeStateTensor(
-                stateKey,
-                _ownedParamShard,
-                myValidLen,
-                out bool disposeLocal);
-            try
+            var localShard = new Vector<T>(WorldSize <= 1 ? totalElements : shardSize);
+            bool hasLocal = CopySegmentStates(gradOpt, stateKey, ownedSegments, localShard);
+            if (!(WorldSize > 1 ? AllReduceAnyRankFlag(hasLocal) : hasLocal))
             {
-                bool hasLocal = localShardState is not null;
-                bool anyHasState = WorldSize > 1 ? AllReduceAnyRankFlag(hasLocal) : hasLocal;
-
-                if (!anyHasState)
-                {
-                    continue;
-                }
-
-                Vector<T> fullMoment;
-                if (WorldSize <= 1)
-                {
-                    fullMoment = new Vector<T>(totalElements);
-                    if (localShardState is not null)
-                    {
-                        int copyLen = Math.Min(totalElements, localShardState.Length);
-                        localShardState.AsSpan().Slice(0, copyLen).CopyTo(fullMoment.AsWritableSpan().Slice(0, copyLen));
-                    }
-                }
-                else
-                {
-                    var paddedShard = new Vector<T>(shardSize);
-                    Span<T> sendSpan = paddedShard.AsWritableSpan();
-                    if (localShardState is not null && myValidLen > 0)
-                    {
-                        int copyLen = Math.Min(myValidLen, localShardState.Length);
-                        localShardState.AsSpan().Slice(0, copyLen).CopyTo(sendSpan.Slice(0, copyLen));
-                        if (copyLen < shardSize)
-                        {
-                            sendSpan.Slice(copyLen, shardSize - copyLen).Clear();
-                        }
-                    }
-                    else
-                    {
-                        sendSpan.Clear();
-                    }
-
-                    fullMoment = Backend.AllGather(paddedShard);
-                }
-
-                if (Rank == 0 && consolidatedPerField is not null)
-                {
-                    ReadOnlySpan<T> gatheredSpan = fullMoment.AsSpan();
-                    var perParamDict = new Dictionary<int, Tensor<T>>(uniqueParams.Length);
-                    int offset = 0;
-                    for (int pIdx = 0; pIdx < uniqueParams.Length; pIdx++)
-                    {
-                        var param = uniqueParams[pIdx];
-                        var paramMoment = new Tensor<T>(param._shape);
-                        gatheredSpan.Slice(offset, param.Length).CopyTo(paramMoment.AsWritableSpan());
-                        perParamDict[pIdx] = paramMoment;
-                        offset += param.Length;
-                    }
-
-                    consolidatedPerField[stateKey] = perParamDict;
-                }
+                continue;
             }
-            finally
+
+            Vector<T> fullMoment = WorldSize > 1 ? Backend.AllGather(localShard) : localShard;
+            if (Rank == 0 && consolidatedPerField is not null)
             {
-                if (disposeLocal && localShardState is not null)
+                ReadOnlySpan<T> gatheredSpan = fullMoment.AsSpan();
+                var perParamDict = new Dictionary<int, Tensor<T>>(uniqueParams.Length);
+                int offset = 0;
+                for (int pIdx = 0; pIdx < uniqueParams.Length; pIdx++)
                 {
-                    localShardState.Dispose();
+                    var param = uniqueParams[pIdx];
+                    var paramMoment = new Tensor<T>(param._shape);
+                    gatheredSpan.Slice(offset, param.Length).CopyTo(paramMoment.AsWritableSpan());
+                    perParamDict[pIdx] = paramMoment;
+                    offset += param.Length;
                 }
+
+                consolidatedPerField[stateKey] = perParamDict;
             }
         }
+
+        var missedSteps = ConsolidateMissedSteps(gradOpt, ownedSegments, uniqueParams.Length);
 
         if (WorldSize > 1 && Rank != 0)
         {
             return Array.Empty<byte>();
         }
 
-        return gradOpt.SerializeWithConsolidatedTapeStates(consolidatedPerField);
+        return gradOpt.SerializeWithConsolidatedTapeStates(consolidatedPerField, missedSteps);
+    }
+
+    // Writes the state tensors of this rank's segments into the shard's layout, zeros where a segment has none yet.
+    private static bool CopySegmentStates(
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer,
+        string stateKey,
+        OwnedSegment[] segments,
+        Vector<T> shard)
+    {
+        bool any = false;
+        Span<T> target = shard.AsWritableSpan();
+        target.Clear();
+        for (int s = 0; s < segments.Length; s++)
+        {
+            var segment = segments[s];
+            var state = optimizer.TryExtractShardTapeStateTensor(stateKey, segment.Value, s, segment.Length, out bool dispose);
+            if (state is null) continue;
+            try
+            {
+                state.AsSpan().Slice(0, segment.Length).CopyTo(target.Slice(segment.ShardOffset, segment.Length));
+                any = true;
+            }
+            finally
+            {
+                if (dispose) state.Dispose();
+            }
+        }
+
+        return any;
+    }
+
+    // Every rank knows the step counts of the parameters its shard touches; ranks sharing a parameter agree on it.
+    private Dictionary<int, int> ConsolidateMissedSteps(
+        GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, OwnedSegment[] segments, int parameterCount)
+    {
+        const int chunks = 5;
+        var encoded = new Vector<T>(checked(parameterCount * chunks));
+        Span<T> target = encoded.AsWritableSpan();
+        target.Clear();
+        for (int s = 0; s < segments.Length; s++)
+        {
+            WriteIntAsU7Chunks(
+                target, segments[s].ParameterIndex * chunks, optimizer.MissedStepsOf(segments[s].Value, s));
+        }
+
+        if (WorldSize > 1) Backend.AllReduce(encoded, ReductionOperation.Max);
+
+        var missed = new Dictionary<int, int>(parameterCount);
+        ReadOnlySpan<T> gathered = encoded.AsSpan();
+        for (int p = 0; p < parameterCount; p++) missed[p] = ReadIntFromU7Chunks(gathered, p * chunks);
+        return missed;
     }
 
     private bool AllReduceAnyRankFlag(bool hasLocal)
@@ -1447,18 +1478,13 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         int myStart = Rank * shardSize;
         int myValidLen = Math.Max(0, Math.Min(shardSize, totalElements - myStart));
 
-        ReleaseOwnedParamShard();
-        if (myValidLen > 0)
-        {
-            // Allocate a fresh shard tensor reference on checkpoint restore so any per-tensor
-            // backing-array or compressed-slot cache in the optimizer cannot alias pre-restore moments.
-            _ownedParamShard = new Tensor<T>(new[] { myValidLen });
-            _ownedParamShardList = new[] { _ownedParamShard };
-            _lastShardedParamsRef = null;
-            PackParameterSliceIntoShard(uniqueParams, myStart, myValidLen, _ownedParamShard);
-        }
-
-        gradOpt.ReshardPendingTapeStatesForLocalSlice(uniqueParams, myStart, myValidLen);
+        // Allocate fresh segment tensors on checkpoint restore so any per-tensor backing-array or compressed-slot cache
+        // in the optimizer cannot alias pre-restore moments. The next step packs the parameters into them.
+        ReleaseOwnedSegments();
+        var ownedSegments = EnsureOwnedSegments(uniqueParams, myStart, myValidLen);
+        gradOpt.ReshardPendingTapeStates(
+            uniqueParams,
+            ownedSegments.Select(segment => (segment.ParameterIndex, segment.ParameterOffset, segment.Length)).ToArray());
     }
 
     private static void WriteIntAsU7Chunks(Span<T> dst, int offset, int value)
@@ -1553,47 +1579,16 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
     }
 
-    private Dictionary<Tensor<T>, Tensor<T>> PopulateShardGradDict(Tensor<T> paramShard, Tensor<T> gradShard)
-    {
-        _shardGradDict ??= new Dictionary<Tensor<T>, Tensor<T>>(1, TensorReferenceComparer<Tensor<T>>.Instance);
-        _shardGradDict.Clear();
-        _shardGradDict[paramShard] = gradShard;
-        return _shardGradDict;
-    }
-
-    private Tensor<T>? ApplyShardRegularization(
-        Tensor<T>? shardGradTensor,
-        Action<IReadOnlyList<Tensor<T>>, Dictionary<Tensor<T>, Tensor<T>>>? regularizeGradients)
-    {
-        if (regularizeGradients is null ||
-            shardGradTensor is null ||
-            shardGradTensor.Length == 0 ||
-            _ownedParamShard is null ||
-            _ownedParamShardList is null)
-        {
-            return shardGradTensor;
-        }
-
-        _shardRegDict ??= new Dictionary<Tensor<T>, Tensor<T>>(1, TensorReferenceComparer<Tensor<T>>.Instance);
-        _shardRegDict.Clear();
-        _shardRegDict[_ownedParamShard] = shardGradTensor;
-
-        regularizeGradients(_ownedParamShardList, _shardRegDict);
-        return _shardRegDict.TryGetValue(_ownedParamShard, out var updated) && updated is not null
-            ? updated
-            : shardGradTensor;
-    }
-
     /// <summary>
     /// Gathers every rank's reduce-scattered gradient shard and writes the full reduced gradient into
     /// <paramref name="gradients"/>, one tensor per parameter in canonical parameter order.
     /// </summary>
     private void GatherReducedShardsIntoGradients(
+        GradientBucketReducer<T> reducer,
         Tensor<T>[] uniqueParams,
         Dictionary<Tensor<T>, Tensor<T>> gradients,
-        Tensor<T>? shardGradTensor,
-        int shardSize,
-        int myValidLen)
+        OwnedSegment[] ownedSegments,
+        int shardSize)
     {
         if (_gradientGatherSendBuffer is null || _gradientGatherSendBuffer.Length != shardSize)
         {
@@ -1601,14 +1596,11 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         Span<T> send = _gradientGatherSendBuffer.AsWritableSpan();
-        int valid = 0;
-        if (myValidLen > 0 && shardGradTensor is not null && shardGradTensor.Length >= myValidLen)
+        send.Clear();
+        foreach (var segment in ownedSegments)
         {
-            shardGradTensor.AsSpan().Slice(0, myValidLen).CopyTo(send);
-            valid = myValidLen;
+            segment.Gradient.AsSpan().CopyTo(send.Slice(segment.ShardOffset, segment.Length));
         }
-
-        send.Slice(valid).Clear();
 
         Vector<T> gathered = _gradientGatherSendBuffer;
         if (WorldSize > 1)
@@ -1627,6 +1619,13 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         for (int i = 0; i < uniqueParams.Length; i++)
         {
             int length = uniqueParams[i].Length;
+            if (!reducer.ReceivedGradient(i))
+            {
+                gradients.Remove(uniqueParams[i]);
+                offset += length;
+                continue;
+            }
+
             // A rank with no local samples this step (the tail of an uneven epoch) brings no gradient tensors, yet it
             // owns a shard of the reduced gradient: give every parameter a destination so that shard is not dropped.
             if (!gradients.TryGetValue(uniqueParams[i], out var grad) || grad is null || grad.Length != length)
@@ -2075,29 +2074,25 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         return created;
     }
 
-    private void ReleaseOwnedParamShard()
+    private void ReleaseOwnedSegments()
     {
-        if (_ownedParamShard is { } oldShard)
+        if (_ownedSegments is not { } segments) return;
+        _ownedSegments = null;
+        _ownedSegmentValues = null;
+        _segmentGradients = null;
+        _lastShardedParamsRef = null;
+        foreach (var segment in segments)
         {
-            _ownedParamShard = null;
-            _ownedParamShardList = null;
-            _lastShardedParamsRef = null;
-            DisposeInternalCoordinatorTensor(oldShard, invalidateResidentWeight: true);
-        }
-    }
+            if (_persistentGradBuffers is not null
+                && (object)segment.Value is Tensor<float> key
+                && _persistentGradBuffers.TryGetValue(key, out var binding))
+            {
+                _persistentGradBuffers.Remove(key);
+                DetachAndDisposeGpuBinding(binding.Buffer, binding.BoundTensor);
+            }
 
-    private void ReleaseShardGradTensor()
-    {
-        if (_shardGradGpuBinding is { } shardBinding)
-        {
-            DetachAndDisposeGpuBinding(shardBinding.Buffer, shardBinding.BoundTensor);
-            _shardGradGpuBinding = null;
-        }
-
-        if (_shardGradTensor is { } oldGrad)
-        {
-            _shardGradTensor = null;
-            DisposeInternalCoordinatorTensor(oldGrad, invalidateResidentWeight: false);
+            DisposeInternalCoordinatorTensor(segment.Value, invalidateResidentWeight: true);
+            DisposeInternalCoordinatorTensor(segment.Gradient, invalidateResidentWeight: false);
         }
     }
 
@@ -2122,44 +2117,61 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         tensor.Dispose();
     }
 
-    private (Tensor<T> Shard, Tensor<T>[] ShardList, bool Created) EnsureOwnedParamShard(int validLength)
+    /// <summary>
+    /// The segments of <c>[shardStart, shardStart + shardLength)</c> of the concatenated parameters, one per parameter
+    /// it touches. They are kept while the layout stays the same, because the optimizer's state is keyed by them.
+    /// </summary>
+    private OwnedSegment[] EnsureOwnedSegments(Tensor<T>[] uniqueParams, int shardStart, int shardLength)
     {
-        if (_ownedParamShard is { } existingShard &&
-            existingShard.Length == validLength &&
-            _ownedParamShardList is { } existingList)
+        var layout = new List<(int ParameterIndex, int ParameterOffset, int ShardOffset, int Length)>();
+        int shardEnd = shardStart + Math.Max(0, shardLength);
+        int parameterStart = 0;
+        for (int i = 0; i < uniqueParams.Length && parameterStart < shardEnd; i++)
         {
-            return (existingShard, existingList, false);
+            int parameterEnd = parameterStart + uniqueParams[i].Length;
+            int from = Math.Max(parameterStart, shardStart);
+            int to = Math.Min(parameterEnd, shardEnd);
+            if (to > from) layout.Add((i, from - parameterStart, from - shardStart, to - from));
+            parameterStart = parameterEnd;
         }
 
-        ReleaseOwnedParamShard();
-        var createdShard = new Tensor<T>(new[] { validLength });
-        var createdList = new[] { createdShard };
-        _ownedParamShard = createdShard;
-        _ownedParamShardList = createdList;
-        _lastShardedParamsRef = null;
-        return (createdShard, createdList, true);
+        if (_ownedSegments is { } existing && existing.Length == layout.Count)
+        {
+            bool same = true;
+            for (int s = 0; s < existing.Length && same; s++)
+            {
+                same = (existing[s].ParameterIndex, existing[s].ParameterOffset, existing[s].ShardOffset, existing[s].Length)
+                    == layout[s];
+            }
+
+            if (same) return existing;
+        }
+
+        ReleaseOwnedSegments();
+        var created = new OwnedSegment[layout.Count];
+        for (int s = 0; s < created.Length; s++)
+        {
+            created[s] = new OwnedSegment(
+                layout[s].ParameterIndex, layout[s].ParameterOffset, layout[s].ShardOffset, layout[s].Length);
+        }
+
+        _ownedSegments = created;
+        return created;
     }
 
-    private Tensor<T> EnsureShardGradTensor(int validLength)
-    {
-        if (_shardGradTensor is null || _shardGradTensor.Length != validLength)
-        {
-            ReleaseShardGradTensor();
-            _shardGradTensor = new Tensor<T>(new[] { validLength });
-        }
+    // One list instance per layout: the optimizer's step keys its index fast path on it.
+    private Tensor<T>[] OwnedSegmentValues(OwnedSegment[] segments)
+        => _ownedSegmentValues ??= Array.ConvertAll(segments, segment => segment.Value);
 
-        return _shardGradTensor;
+    private void CopyOwnedSegmentsToVector(OwnedSegment[] segments, Vector<T> destination)
+    {
+        foreach (var segment in segments) CopySegmentToVector(segment.Value, segment.ShardOffset, segment.Length, destination);
     }
 
-    private void CopyOwnedParamShardToVector(Tensor<T> ownedParamShard, int validLength, Vector<T> destination)
+    private void CopySegmentToVector(Tensor<T> value, int destinationOffset, int length, Vector<T> destination)
     {
-        if (validLength <= 0)
-        {
-            return;
-        }
-
         if (typeof(T) == typeof(float) &&
-            (object)ownedParamShard is Tensor<float> pf &&
+            (object)value is Tensor<float> pf &&
             (object)destination is Vector<float> dstFloat &&
             pf.HasPendingGpuData &&
             pf._gpuBuffer is { } shardBuf &&
@@ -2168,7 +2180,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             pf._gpuBufferVersion == pf.GpuCacheVersion)
         {
             int srcOffset = pf._storageOffset;
-            int required = Math.Max(srcOffset + validLength, shardBuf.Size);
+            int required = Math.Max(srcOffset + length, shardBuf.Size);
             lock (_slotSync)
             {
                 if (_slotDownloadScratch is null || _slotDownloadScratch.Length < required)
@@ -2177,13 +2189,13 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 }
 
                 gpuBack.DownloadBuffer(shardBuf, _slotDownloadScratch);
-                _slotDownloadScratch.AsSpan(srcOffset, validLength).CopyTo(dstFloat.AsWritableSpan().Slice(0, validLength));
+                _slotDownloadScratch.AsSpan(srcOffset, length).CopyTo(dstFloat.AsWritableSpan().Slice(destinationOffset, length));
             }
 
             return;
         }
 
-        ownedParamShard.AsSpan().Slice(0, validLength).CopyTo(destination.AsWritableSpan().Slice(0, validLength));
+        value.AsSpan().Slice(0, length).CopyTo(destination.AsWritableSpan().Slice(destinationOffset, length));
     }
 
     private bool IsShardedParameterSliceUpToDate(Tensor<T>[] uniqueParams, int shardStart, int shardLength)
@@ -2277,8 +2289,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         DirectGpuTensorEngine gpuEngine,
         IDirectGpuBackend gpuBackend,
         Tensor<float> keyOwner,
-        Tensor<float> gradFloat,
-        bool isShardGrad)
+        Tensor<float> gradFloat)
     {
         if (_gpuBufferBackend is { } existingBackend && !ReferenceEquals(existingBackend, gpuBackend))
         {
@@ -2305,49 +2316,26 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         IGpuBuffer persistentBuf;
-        if (isShardGrad)
+        _persistentGradBuffers ??= new Dictionary<Tensor<float>, (IGpuBuffer Buffer, Tensor<float> BoundTensor)>(
+            TensorReferenceComparer<Tensor<float>>.Instance);
+
+        if (_persistentGradBuffers.TryGetValue(keyOwner, out var existingEntry) &&
+            existingEntry.Buffer.Handle != IntPtr.Zero &&
+            existingEntry.Buffer.Size == gradFloat.Length)
         {
-            if (_shardGradGpuBinding is { } existingShard &&
-                existingShard.Buffer.Handle != IntPtr.Zero &&
-                existingShard.Buffer.Size == gradFloat.Length)
-            {
-                persistentBuf = existingShard.Buffer;
-            }
-            else
-            {
-                if (_shardGradGpuBinding is { } oldShard)
-                {
-                    DetachAndDisposeGpuBinding(oldShard.Buffer, oldShard.BoundTensor);
-                }
-
-                persistentBuf = gpuBackend.AllocateBuffer(gradFloat.Length);
-            }
-
-            _shardGradGpuBinding = (persistentBuf, gradFloat);
+            persistentBuf = existingEntry.Buffer;
         }
         else
         {
-            _persistentGradBuffers ??= new Dictionary<Tensor<float>, (IGpuBuffer Buffer, Tensor<float> BoundTensor)>(
-                TensorReferenceComparer<Tensor<float>>.Instance);
-
-            if (_persistentGradBuffers.TryGetValue(keyOwner, out var existingEntry) &&
-                existingEntry.Buffer.Handle != IntPtr.Zero &&
-                existingEntry.Buffer.Size == gradFloat.Length)
+            if (existingEntry.Buffer is not null)
             {
-                persistentBuf = existingEntry.Buffer;
-            }
-            else
-            {
-                if (existingEntry.Buffer is not null)
-                {
-                    DetachAndDisposeGpuBinding(existingEntry.Buffer, existingEntry.BoundTensor);
-                }
-
-                persistentBuf = gpuBackend.AllocateBuffer(gradFloat.Length);
+                DetachAndDisposeGpuBinding(existingEntry.Buffer, existingEntry.BoundTensor);
             }
 
-            _persistentGradBuffers[keyOwner] = (persistentBuf, gradFloat);
+            persistentBuf = gpuBackend.AllocateBuffer(gradFloat.Length);
         }
+
+        _persistentGradBuffers[keyOwner] = (persistentBuf, gradFloat);
 
         gpuBackend.UploadBufferInPlace(hostArr, persistentBuf);
         gpuEngine.BindResidentBuffer(gradFloat, persistentBuf, gpuBackend);
@@ -2387,12 +2375,6 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
 
     private void ReleasePersistentGpuBuffers()
     {
-        if (_shardGradGpuBinding is { } shardBinding)
-        {
-            DetachAndDisposeGpuBinding(shardBinding.Buffer, shardBinding.BoundTensor);
-            _shardGradGpuBinding = null;
-        }
-
         if (_persistentGradBuffers is not null)
         {
             foreach (var kvp in _persistentGradBuffers)
@@ -2422,93 +2404,33 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         gpuEngine?.InvalidateResidentWeightBuffer(tensor);
     }
 
-    private static void PackParameterSliceIntoShard(
-        Tensor<T>[] uniqueParams,
-        int shardStart,
-        int shardLength,
-        Tensor<T> destinationShard)
+    private static void PackParameterSlice(Tensor<T> parameter, OwnedSegment segment)
     {
-        if (destinationShard._storageOffset == 0 && destinationShard._storage.Length == destinationShard.Length)
+        var destination = segment.Value;
+        if (destination._storageOffset == 0 && destination._storage.Length == destination.Length)
         {
-            if (destinationShard.GetBackingArrayForCacheLookupUnsafe() is { } shardBacking)
+            if (destination.GetBackingArrayForCacheLookupUnsafe() is { } shardBacking)
             {
                 AiDotNet.Tensors.Helpers.HostSync.Remove(shardBacking);
             }
 
-            AiDotNet.Tensors.Helpers.HostSync.Remove(destinationShard.DataVector);
-            destinationShard.Device = AiDotNet.Tensors.TensorDevice.CPU;
+            AiDotNet.Tensors.Helpers.HostSync.Remove(destination.DataVector);
+            destination.Device = AiDotNet.Tensors.TensorDevice.CPU;
         }
 
-        Span<T> dstSpan = destinationShard.AsWritableSpan();
-        int shardEnd = shardStart + shardLength;
-        int paramOffset = 0;
-
-        for (int i = 0; i < uniqueParams.Length; i++)
-        {
-            var param = uniqueParams[i];
-            int paramLen = param.Length;
-            int paramEnd = paramOffset + paramLen;
-
-            int overlapStart = Math.Max(paramOffset, shardStart);
-            int overlapEnd = Math.Min(paramEnd, shardEnd);
-            if (overlapEnd > overlapStart)
-            {
-                int count = overlapEnd - overlapStart;
-                param.AsSpan()
-                    .Slice(overlapStart - paramOffset, count)
-                    .CopyTo(dstSpan.Slice(overlapStart - shardStart, count));
-            }
-
-            paramOffset = paramEnd;
-        }
-
-        destinationShard.IncrementVersion();
+        parameter.AsSpan().Slice(segment.ParameterOffset, segment.Length).CopyTo(destination.AsWritableSpan());
+        destination.IncrementVersion();
         if (typeof(T) != typeof(float) && AiDotNetEngine.Current is DirectGpuTensorEngine gpuEngine)
         {
-            gpuEngine.InvalidateResidentWeightBuffer(destinationShard);
+            gpuEngine.InvalidateResidentWeightBuffer(destination);
         }
     }
 
-    private static void PackGradientSliceIntoShard(
-        Tensor<T>[] uniqueParams,
-        Dictionary<Tensor<T>, Tensor<T>> gradients,
-        int shardStart,
-        int shardLength,
-        Tensor<T> destinationShard)
+    private static void PackGradientSlice(Tensor<T> gradient, OwnedSegment segment)
     {
-        var gradGpuEngine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        PrepareTensorForFullHostOverwrite(destinationShard, gradGpuEngine);
-
-        Span<T> dstSpan = destinationShard.AsWritableSpan();
-        int shardEnd = shardStart + shardLength;
-        int paramOffset = 0;
-
-        for (int i = 0; i < uniqueParams.Length; i++)
-        {
-            var param = uniqueParams[i];
-            int paramLen = param.Length;
-            int paramEnd = paramOffset + paramLen;
-
-            int overlapStart = Math.Max(paramOffset, shardStart);
-            int overlapEnd = Math.Min(paramEnd, shardEnd);
-            if (overlapEnd > overlapStart)
-            {
-                int count = overlapEnd - overlapStart;
-                Span<T> targetSlice = dstSpan.Slice(overlapStart - shardStart, count);
-                if (gradients.TryGetValue(param, out var grad) && grad is not null && grad.Length == paramLen)
-                {
-                    grad.AsSpan().Slice(overlapStart - paramOffset, count).CopyTo(targetSlice);
-                }
-                else
-                {
-                    targetSlice.Clear();
-                }
-            }
-
-            paramOffset = paramEnd;
-        }
-
-        destinationShard.IncrementVersion();
+        PrepareTensorForFullHostOverwrite(segment.Gradient, AiDotNetEngine.Current as DirectGpuTensorEngine);
+        gradient.AsSpan().Slice(segment.ParameterOffset, segment.Length).CopyTo(segment.Gradient.AsWritableSpan());
+        segment.Gradient.IncrementVersion();
     }
 
     private static void UnpackVectorIntoParameters(
@@ -2743,10 +2665,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             _slotDownloadScratch = null;
         }
 
-        ReleaseOwnedParamShard();
-        ReleaseShardGradTensor();
-        _shardGradDict = null;
-        _shardRegDict = null;
+        ReleaseOwnedSegments();
         _lastShardedParamsRef = null;
         _lastShardedParamVersions = null;
         _lastShardedParamGpuVersions = null;

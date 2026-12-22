@@ -45,7 +45,7 @@ namespace AiDotNet.Optimizers;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
-public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
+public abstract partial class GradientBasedOptimizerBase<T, TInput, TOutput> : OptimizerBase<T, TInput, TOutput>, IGradientBasedOptimizer<T, TInput, TOutput>, IFunctionOptimizer<T>
 {
     /// <summary>
     /// Whether <paramref name="backing"/> holds all <paramref name="length"/> elements from <paramref name="offset"/>.
@@ -249,6 +249,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <see cref="TapeStateExtensionMarker"/> (8-byte doubles, always inline); earlier readers reject it as unknown.
     /// </summary>
     private const string TapeStateExtensionMarkerV2 = "AiDotNet.GradientTapeOptimizerState.v2";
+
+    /// <summary>
+    /// The v2 layout with the per-parameter step counts after the step counter. The counter of a v1 or v2 payload applies
+    /// to every parameter.
+    /// </summary>
+    private const string TapeStateExtensionMarkerV3 = "AiDotNet.GradientTapeOptimizerState.v3";
 
     /// <summary>
     /// A block length written in place of the bytes when the block travels outside the payload under an explicit index,
@@ -986,6 +992,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 {
                     for (int i = 0; i < _stepFields.Length; i++)
                         _stepFields[i].SetValue(_owner, _stepFieldSnapshot[i]);
+                    if (_stepFields.Length > 0) _owner._stepCounterAfterLastStep = _stepFieldSnapshot[0];
                     Interlocked.Exchange(ref _owner._tapeStepCount, _tapeStepCountSnapshot);
                 }
 
@@ -3469,8 +3476,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <param name="planParameters">The parameter order of the plan that wrote the state (its canonical order).</param>
     /// <param name="eagerParameters">The order the eager step indexes its state by; <c>null</c> when it is the same.</param>
     /// <exception cref="InvalidOperationException">The state has no exact eager representation: moments stored in
-    /// reduced precision, a parameter whose update count differs from the optimizer step (the eager optimizer
-    /// bias-corrects every parameter with one step count), or a trained parameter the eager step does not have.</exception>
+    /// reduced precision, a trained parameter the eager step does not have, or a parameter whose update count differs
+    /// from the optimizer step when this optimizer counts steps once for all parameters.</exception>
     internal void MaterializePendingFusedOptimizerStateToEager(
         IReadOnlyList<Tensor<T>> planParameters,
         IReadOnlyList<Tensor<T>>? eagerParameters = null)
@@ -3522,13 +3529,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
             if (state.AcceptedUpdates == 0)
                 continue;
-            if (state.AcceptedUpdates != checkpoint.OptimizerStep)
+            if (state.AcceptedUpdates != checkpoint.OptimizerStep && !CountsStepsPerParameter)
             {
                 throw new InvalidOperationException(
                     $"{GetType().Name} was restored from a compiled-plan checkpoint in which parameter {p} was updated " +
-                    $"{state.AcceptedUpdates} times but the optimizer took {checkpoint.OptimizerStep} steps. The eager path " +
-                    "bias-corrects every parameter with one step count, so it cannot continue this state exactly. Resume on " +
-                    "the compiled path.");
+                    $"{state.AcceptedUpdates} times but the optimizer took {checkpoint.OptimizerStep} steps. On the eager " +
+                    "path this optimizer counts steps once for all parameters, so it cannot continue this state exactly. " +
+                    "Resume on the compiled path.");
             }
             if (!eagerIndex.ContainsKey(planParameters[p]))
             {
@@ -3570,8 +3577,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return map;
         }
 
+        var missedByIndex = new Dictionary<int, int>(planParameters.Count);
+        for (int p = 0; p < planParameters.Count; p++)
+        {
+            if (eagerIndex.TryGetValue(planParameters[p], out int index))
+                missedByIndex[index] = checked((int)(checkpoint.OptimizerStep - checkpoint.Parameters[p].AcceptedUpdates));
+        }
+
         lock (_tapeStateSync)
         {
+            RestoreStepCounts(missedByIndex, checkpoint.OptimizerStep);
             if (firstMomentField is not null && Moments(s => s.MFloat, s => s.MDouble) is { Count: > 0 } mMap)
                 _pendingTapeTensorStates[firstMomentField.Name] = mMap;
             if (secondMomentField is not null && Moments(s => s.VFloat, s => s.VDouble) is { Count: > 0 } vMap)
@@ -3597,7 +3612,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         get
         {
-            lock (_tapeStateSync) return _pendingTapeTensorStates.Count > 0;
+            lock (_tapeStateSync) return _pendingTapeTensorStates.Count > 0 || HasPendingMissedSteps;
         }
     }
 
@@ -3606,7 +3621,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Guard.NotNull(eagerParameters);
         lock (_tapeStateSync)
         {
-            if (_pendingTapeTensorStates.Count == 0)
+            if (_pendingTapeTensorStates.Count == 0 && !HasPendingMissedSteps)
                 return;
             RebuildTapeParameterIndex(eagerParameters);
         }
@@ -3687,9 +3702,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             for (int p = 0; p < parameters.Length; p++)
             {
                 var state = checkpoint.Parameters[p];
-                // The eager optimizer bias-corrects every parameter with its one step count.
-                state.AcceptedUpdates = step;
                 var parameter = parameters[p];
+                state.AcceptedUpdates = UpdatesOf(parameter, step);
                 if (m is not null && m.TryGetValue(parameter, out var mp))
                 {
                     if (isFloat) state.MFloat = (float[])(object)mp.AsSpan().ToArray();
@@ -4031,6 +4045,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         lock (_tapeStateSync)
         {
             _inIncrementalStreamingStep = true;
+            BeginStreamingStepCounts();
             if (modelParameters is { Count: > 0 })
             {
                 _activeIncrementalModelParamCount = modelParameters.Count;
@@ -4047,6 +4062,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         lock (_tapeStateSync)
         {
+            if (_inIncrementalStreamingStep) EndStreamingStepCounts();
             _inIncrementalStreamingStep = false;
             _activeIncrementalModelParamCount = 0;
         }
@@ -4067,6 +4083,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     protected void PrepareTapeState(TapeStepContext<T> context)
     {
         Guard.NotNull(context);
+        // The whole step was prepared before it was split; indexing a group would drop the other parameters.
+        if (_steppingParameterGroup) return;
         if (_pendingFusedPlanState is not null)
         {
             throw new InvalidOperationException(
@@ -4117,14 +4135,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private void EnsureTapeParameterIndexLocked(IReadOnlyList<Tensor<T>> parameters)
     {
         int count = parameters.Count;
-        if (_pendingTapeTensorStates.Count == 0
+        bool nothingPending = _pendingTapeTensorStates.Count == 0 && !HasPendingMissedSteps;
+        if (nothingPending
             && count == _tapeIndexedParameterCount
             && ReferenceEquals(parameters, _tapeIndexedParametersRef))
         {
             return;
         }
 
-        if (_pendingTapeTensorStates.Count == 0 && count == _tapeIndexedParameterCount && count > 0)
+        if (nothingPending && count == _tapeIndexedParameterCount && count > 0)
         {
             int nonNullParameterCount = 0;
             bool mapMatchesCurrentParameters = true;
@@ -4521,7 +4540,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 if (ComputeGradientNormEveryStep && !GradientsClippedAhead && !(TapeStepGradientClipNorm > 0.0))
                     TapeClipNormThreadCache.LastPreClipNormSq = MonitoringGlobalGradientSquaredNorm(context);
                 if (!ClipsGradientsInStepCore && !GradientsClippedAhead) ApplyConfiguredTapeGradientClipping(context);
-                StepCore(context);
+                StepWithParameterCounts(context);
                 ApplyLearningRateGroups(learningRateGroups);
                 gpuStepBatch.Commit();
             }
@@ -4783,7 +4802,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// <inheritdoc />
     private protected override void SerializeExtensionData(BinaryWriter writer)
     {
-        writer.Write(TapeStateExtensionMarkerV2);
+        writer.Write(TapeStateExtensionMarkerV3);
 
         var tapeStepFields = EnumerateOptimizerFields()
             .Where(field => field.Name == "_tapeStep" && field.FieldType == typeof(int))
@@ -4809,6 +4828,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             writer.Write(field.Name);
             writer.Write((int)(field.GetValue(this) ?? 0));
         }
+        WriteStepCounts(writer);
 
         // The moment tensors, at T's native width, as one length-prefixed table. Written to a chunked buffer first: for a
         // few hundred million parameters the table passes what one array (and so the MemoryStream behind this writer)
@@ -4947,6 +4967,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private sealed class ParsedExtensionPayload
     {
         public (string Name, int Value)? TapeStep;
+        public (Dictionary<int, int> MissedByIndex, int MissedByUnseen)? StepCounts;
         public readonly List<(string FieldName, Dictionary<int, Tensor<T>> Entries)> TensorStates = new();
         public bool HasSchedulerSection;
         public PreparedScheduler? Scheduler;
@@ -4989,7 +5010,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         var parsed = new ParsedExtensionPayload();
         string marker = reader.ReadString();
-        bool nativeWidthTable = string.Equals(marker, TapeStateExtensionMarkerV2, StringComparison.Ordinal);
+        bool perParameterCounts = string.Equals(marker, TapeStateExtensionMarkerV3, StringComparison.Ordinal);
+        bool nativeWidthTable = perParameterCounts || string.Equals(marker, TapeStateExtensionMarkerV2, StringComparison.Ordinal);
         if (!nativeWidthTable && !string.Equals(marker, TapeStateExtensionMarker, StringComparison.Ordinal))
         {
             throw new InvalidOperationException($"Unknown optimizer extension payload '{marker}'.");
@@ -5013,6 +5035,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             parsed.RestoredEagerMoments |= value > 0;
             parsed.TapeStep = (fieldName, value);
         }
+        if (perParameterCounts) parsed.StepCounts = ReadStepCounts(reader, Math.Max(0, parsed.TapeStep?.Value ?? 0));
 
         if (!nativeWidthTable)
         {
@@ -5180,6 +5203,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             foreach (var (fieldName, entries) in parsed.TensorStates)
                 _pendingTapeTensorStates[fieldName] = entries;
+            if (parsed.StepCounts is { } counts) RestoreStepCounts(counts.MissedByIndex, counts.MissedByUnseen);
         }
 
         // Whatever plan was running this optimizer is now out of date: release it, so the next fused step configures
@@ -5318,7 +5342,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     internal Tensor<T>? TryExtractShardTapeStateTensor(
         string stateKey,
-        Tensor<T>? ownedParamShard,
+        Tensor<T> ownedParamShard,
+        int shardIndex,
         int expectedShardLength,
         out bool disposeReturnedTensor)
     {
@@ -5339,20 +5364,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
                 if (candidate.GetValue(this) is ConcurrentDictionary<Tensor<T>, Tensor<T>> activeDict)
                 {
-                    if (ownedParamShard is not null && activeDict.TryGetValue(ownedParamShard, out var shardTensor))
+                    if (activeDict.TryGetValue(ownedParamShard, out var shardTensor))
                     {
                         return shardTensor;
-                    }
-
-                    if (activeDict.Count == 1)
-                    {
-                        foreach (var kvp in activeDict)
-                        {
-                            if (kvp.Value.Length == expectedShardLength)
-                            {
-                                return kvp.Value;
-                            }
-                        }
                     }
                 }
 
@@ -5360,21 +5374,18 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
 
             if (_pendingTapeTensorStates.TryGetValue(stateKey, out var pendingByIndex) &&
-                pendingByIndex.TryGetValue(0, out var pendingShard) &&
+                pendingByIndex.TryGetValue(shardIndex, out var pendingShard) &&
                 pendingShard.Length == expectedShardLength)
             {
                 return pendingShard;
             }
 
-            if (ownedParamShard is { } paramShard)
+            foreach (var item in TransientTapeTensorStates(stateKey))
             {
-                foreach (var item in TransientTapeTensorStates(stateKey))
+                if (ReferenceEquals(item.Parameter, ownedParamShard))
                 {
-                    if (ReferenceEquals(item.Parameter, paramShard))
-                    {
-                        disposeReturnedTensor = true;
-                        return item.Create();
-                    }
+                    disposeReturnedTensor = true;
+                    return item.Create();
                 }
             }
         }
@@ -5383,10 +5394,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     internal byte[] SerializeWithConsolidatedTapeStates(
-        IReadOnlyDictionary<string, Dictionary<int, Tensor<T>>>? consolidatedStates)
+        IReadOnlyDictionary<string, Dictionary<int, Tensor<T>>>? consolidatedStates,
+        Dictionary<int, int>? consolidatedMissedSteps = null)
     {
         lock (_tapeStateSync)
         {
+            var savedPendingMissedSteps = _pendingMissedSteps;
+            int savedMissedByUnseen = _missedByUnseenParameter;
             var savedIndices = new List<KeyValuePair<Tensor<T>, int>>(_tapeParameterIndices);
             var savedPending = new Dictionary<string, Dictionary<int, Tensor<T>>>(_pendingTapeTensorStates, StringComparer.Ordinal);
             int savedIndexedCount = _tapeIndexedParameterCount;
@@ -5398,6 +5412,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _tapeIndexedParameterCount = -1;
                 _tapeIndexedParametersRef = null;
                 _pendingTapeTensorStates.Clear();
+                // Without counts for the canonical parameters, each one has taken every step.
+                _pendingMissedSteps = consolidatedMissedSteps;
+                if (consolidatedMissedSteps is null) _missedByUnseenParameter = 0;
 
                 if (consolidatedStates is not null)
                 {
@@ -5411,6 +5428,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
             finally
             {
+                _pendingMissedSteps = savedPendingMissedSteps;
+                _missedByUnseenParameter = savedMissedByUnseen;
                 _pendingTapeTensorStates.Clear();
                 foreach (var kvp in savedPending)
                 {
@@ -5430,90 +5449,75 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
     }
 
-    internal void ReshardPendingTapeStatesForLocalSlice(
+    /// <summary>
+    /// Re-indexes restored state from canonical parameters to the segments of them that one rank owns:
+    /// <paramref name="segments"/> names, in the order the rank steps them, each segment's parameter, its offset in that
+    /// parameter and its length.
+    /// </summary>
+    internal void ReshardPendingTapeStates(
         IReadOnlyList<Tensor<T>> uniqueParams,
-        int myStart,
-        int myValidLen)
+        IReadOnlyList<(int ParameterIndex, int ParameterOffset, int Length)> segments)
     {
         lock (_tapeStateSync)
         {
-            if (_pendingTapeTensorStates.Count == 0)
+            if (_pendingMissedSteps is { } missedByParameter)
             {
-                return;
-            }
-
-            if (myValidLen <= 0)
-            {
-                _pendingTapeTensorStates.Clear();
-                return;
-            }
-
-            var fieldNames = new List<string>(_pendingTapeTensorStates.Keys);
-            for (int f = 0; f < fieldNames.Count; f++)
-            {
-                string fieldName = fieldNames[f];
-                var perParamEntries = _pendingTapeTensorStates[fieldName];
-                if (perParamEntries.Count == 0)
+                var missedBySegment = new Dictionary<int, int>(segments.Count);
+                for (int s = 0; s < segments.Count; s++)
                 {
-                    _pendingTapeTensorStates.Remove(fieldName);
-                    continue;
+                    if (missedByParameter.TryGetValue(segments[s].ParameterIndex, out int missed)) missedBySegment[s] = missed;
                 }
 
-                if (uniqueParams.Count > 1 &&
+                _pendingMissedSteps = missedBySegment;
+            }
+
+            int shardLength = 0;
+            for (int s = 0; s < segments.Count; s++) shardLength += segments[s].Length;
+
+            foreach (string fieldName in new List<string>(_pendingTapeTensorStates.Keys))
+            {
+                var perParamEntries = _pendingTapeTensorStates[fieldName];
+                _pendingTapeTensorStates.Remove(fieldName);
+                if (perParamEntries.Count == 0 || segments.Count == 0) continue;
+
+                // A payload one rank wrote for itself before states were kept per segment holds its flat shard.
+                var flatShard = uniqueParams.Count > 1 &&
                     perParamEntries.Count == 1 &&
                     perParamEntries.TryGetValue(0, out var singleEntry) &&
-                    singleEntry.Length == myValidLen &&
-                    singleEntry.Length != uniqueParams[0].Length)
+                    singleEntry.Length == shardLength &&
+                    singleEntry.Length != uniqueParams[0].Length
+                    ? singleEntry
+                    : null;
+
+                var perSegment = new Dictionary<int, Tensor<T>>(segments.Count);
+                int shardOffset = 0;
+                for (int s = 0; s < segments.Count; s++)
                 {
-                    continue;
-                }
-
-                var shardMoment = new Tensor<T>(new[] { myValidLen });
-                Span<T> dstSpan = shardMoment.AsWritableSpan();
-                int paramOffset = 0;
-                int myEnd = myStart + myValidLen;
-
-                for (int pIdx = 0; pIdx < uniqueParams.Count; pIdx++)
-                {
-                    int paramLen = uniqueParams[pIdx].Length;
-                    int paramEnd = paramOffset + paramLen;
-
-                    int overlapStart = Math.Max(paramOffset, myStart);
-                    int overlapEnd = Math.Min(paramEnd, myEnd);
-                    if (overlapEnd > overlapStart)
+                    var (parameterIndex, parameterOffset, length) = segments[s];
+                    var source = flatShard;
+                    int sourceOffset = shardOffset;
+                    shardOffset += length;
+                    if (source is null)
                     {
-                        int count = overlapEnd - overlapStart;
-                        int dstIndex = overlapStart - myStart;
-                        int srcIndex = overlapStart - paramOffset;
-
-                        if (perParamEntries.TryGetValue(pIdx, out var paramState) && paramState is not null)
+                        if (!perParamEntries.TryGetValue(parameterIndex, out source) || source is null) continue;
+                        sourceOffset = parameterOffset;
+                        if (source.Length != uniqueParams[parameterIndex].Length)
                         {
-                            if (paramState.Length != paramLen)
-                            {
-                                throw new InvalidOperationException(
-                                    $"Consolidated optimizer state for '{fieldName}[{pIdx}]' has length {paramState.Length}, " +
-                                    $"expected parameter length {paramLen}.");
-                            }
-
-                            paramState.AsSpan().Slice(srcIndex, count).CopyTo(dstSpan.Slice(dstIndex, count));
-                        }
-                        else
-                        {
-                            dstSpan.Slice(dstIndex, count).Clear();
+                            throw new InvalidOperationException(
+                                $"Consolidated optimizer state for '{fieldName}[{parameterIndex}]' has length {source.Length}, " +
+                                $"expected parameter length {uniqueParams[parameterIndex].Length}.");
                         }
                     }
 
-                    paramOffset = paramEnd;
+                    var state = new Tensor<T>(new[] { length });
+                    source.AsSpan().Slice(sourceOffset, length).CopyTo(state.AsWritableSpan());
+                    perSegment[s] = state;
                 }
 
-                _pendingTapeTensorStates[fieldName] = new Dictionary<int, Tensor<T>>(1)
-                {
-                    [0] = shardMoment
-                };
+                if (perSegment.Count > 0) _pendingTapeTensorStates[fieldName] = perSegment;
             }
         }
     }
-
 
     private Dictionary<int, Tensor<T>> ReadTapeTensorStateDictionary(BinaryReader reader, int elementWidth)
     {
@@ -5745,6 +5749,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private void RestorePendingTapeTensorStates(int parameterIndex, Tensor<T> parameter)
     {
+        BindPendingMissedSteps(parameterIndex, parameter);
+
         // Fast path: pending tape-tensor state only exists transiently after a checkpoint Deserialize
         // and is consumed as parameters are rebound. In steady-state training the dictionary is empty,
         // so bail before the EnumerateTapeTensorStateFields() reflection walk (Type.GetFields over the
@@ -5798,6 +5804,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _tapeIndexedParameterCount = -1;
             _tapeIndexedParametersRef = null;
             _pendingTapeTensorStates.Clear();
+            ClearStepCounts();
 
             foreach (var field in EnumerateTapeTensorStateFields())
             {

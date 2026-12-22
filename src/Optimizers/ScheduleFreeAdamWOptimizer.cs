@@ -83,6 +83,13 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The reference implementation (facebookresearch/schedule_free) keeps one step count per parameter group: the
+    /// warmup, the averaging weight and the bias correction all follow it.
+    /// </remarks>
+    private protected override bool CountsStepsPerParameter => false;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);

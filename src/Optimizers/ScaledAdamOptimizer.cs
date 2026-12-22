@@ -41,6 +41,8 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         public double ParamRms;
         public double ScaleExpAvgSq;
         public double[] ScaleGrads = Array.Empty<double>();
+        // The updates this parameter has taken; a step without its gradient does not count.
+        public int Step;
     }
 
     private readonly ConcurrentDictionary<Tensor<T>, State> _state = new(TensorReferenceComparer<Tensor<T>>.Instance);
@@ -70,6 +72,10 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
 
     /// <inheritdoc />
     public override OptimizationAlgorithmOptions<T, TInput, TOutput> GetOptions() => _options;
+
+    /// <inheritdoc />
+    /// <remarks>Each parameter's <see cref="State"/> holds its count; the recent model norms follow the global step.</remarks>
+    private protected override bool CountsStepsPerParameter => false;
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -224,14 +230,14 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
             {
                 double scaleGrad = 0;
                 for (int i = 0; i < values.Length; i++) scaleGrad += values[i] * (gradient[i] * clipping);
-                state.ScaleGrads[_step % period] = scaleGrad;
-                if (_step % period == period - 1)
+                state.ScaleGrads[state.Step % period] = scaleGrad;
+                if (state.Step % period == period - 1)
                 {
                     state.ParamRms = Rms(values);
-                    if (_step > 0) SizeUpdate(values, state, lr);
+                    if (state.Step > 0) SizeUpdate(values, state, lr);
                 }
                 // _step
-                double biasCorrection2 = 1 - Math.Pow(beta2, _step + 1);
+                double biasCorrection2 = 1 - Math.Pow(beta2, state.Step + 1);
                 double alpha = -lr * (1 - beta1) * Math.Max(state.ParamRms, o.ParameterMinRms);
                 for (int i = 0; i < values.Length; i++)
                 {
@@ -247,12 +253,13 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
                 // _step_scalar
                 double g = gradient[0];
                 state.ExpAvgSq[0] = beta2 * state.ExpAvgSq[0] + (1 - beta2) * g * g;
-                double biasCorrection2 = 1 - Math.Pow(beta2, _step + 1);
+                double biasCorrection2 = 1 - Math.Pow(beta2, state.Step + 1);
                 double denominator = Math.Sqrt(state.ExpAvgSq[0] / biasCorrection2) + eps;
                 state.Delta[0] += g / denominator * (-lr * o.ScalarLearningRateScale * (1 - beta1));
                 values[0] = Math.Min(Math.Max(values[0], -o.ScalarMax), o.ScalarMax);
                 values[0] += state.Delta[0];
             }
+            state.Step++;
         }
         _step++;
     }
@@ -265,7 +272,7 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         double sizeLr = lr * o.ScalarLearningRateScale;
         double beta2Corrected = Math.Pow(o.Beta2, period);
         state.ScaleExpAvgSq = state.ScaleExpAvgSq * beta2Corrected + state.ScaleGrads.Average(s => s * s) * (1 - beta2Corrected);
-        int sizeStep = (_step + 1) / period;
+        int sizeStep = (state.Step + 1) / period;
         double biasCorrection2 = 1 - Math.Pow(beta2Corrected, sizeStep);
         double denominator = Math.Sqrt(state.ScaleExpAvgSq) + o.Epsilon;
         double scaleStep = -sizeLr * Math.Sqrt(biasCorrection2) * state.ScaleGrads.Sum() / denominator;
