@@ -351,7 +351,7 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// typically converges faster than standard gradient descent.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -490,7 +490,7 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
         var pv = context.GetFlatParameters();
         var gv = context.GetFlatGradients();
-        var updated = UpdateParameters(pv, gv);
+        var updated = SolverStep(pv, gv);
         context.SetFlatParameters(updated);
 
         // BFGS gives a direction; the step length along it is the line search's job (Nocedal & Wright,

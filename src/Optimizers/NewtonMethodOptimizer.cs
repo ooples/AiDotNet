@@ -446,13 +446,8 @@ public partial class NewtonMethodOptimizer<T, TInput, TOutput> : GradientBasedOp
         else
         {
             // No re-evaluation means no Hessian-vector products, and without those there is no Newton step
-            // to take. This used to fall through to UpdateParameters, which — with no override on this class
-            // — resolved to GradientBasedOptimizerBase's plain `theta -= lr * g`. So a caller who selected
-            // Newton's method on a context that cannot re-evaluate silently received gradient descent: a
-            // first-order method wearing a second-order name, converging plausibly and never saying so.
-            //
-            // Refuse instead. Newton needs curvature; if the context cannot supply it, that is a fact the
-            // caller has to know, not one to paper over with a different algorithm.
+            // to take. Newton needs curvature; if the context cannot supply it, that is a fact the caller has to
+            // know, not one to paper over with a first-order step.
             throw new NotSupportedException(
                 "NewtonMethodOptimizer requires a training context that supports loss re-evaluation, so it " +
                 "can form Hessian-vector products for the Newton-CG step. This context does not " +

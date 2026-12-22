@@ -282,16 +282,6 @@ internal sealed class ResetTrackingOptimizer : IGradientBasedOptimizer<double, M
         ResetCount++;
     }
 
-    public Matrix<double> UpdateParameters(Matrix<double> parameters, Matrix<double> gradient)
-    {
-        return parameters;
-    }
-
-    public Vector<double> UpdateParameters(Vector<double> parameters, Vector<double> gradient)
-    {
-        return parameters;
-    }
-
     public byte[] Serialize()
     {
         return Array.Empty<byte>();

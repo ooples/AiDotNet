@@ -408,7 +408,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
         // and for embedding params that already have a dense entry.
         SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
 
-        var updated = UpdateParameters(context.GetFlatParameters(), context.GetFlatGradients());
+        var updated = SolverStep(context.GetFlatParameters(), context.GetFlatGradients());
         context.SetFlatParameters(updated);
     }
 
@@ -454,7 +454,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
     /// parameter count from, and <see cref="Step"/> has only the flat vector.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {

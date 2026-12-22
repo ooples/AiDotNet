@@ -35,7 +35,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     /// <remarks>
     /// <para>
     /// Maps to <see cref="Tensors.Engines.Compilation.OptimizerType.SGDMomentum"/> with the Nesterov flag
-    /// set, which runs exactly the three lines <see cref="Step"/> and <see cref="UpdateParameters"/> run:
+    /// set, which runs exactly the three lines <see cref="Step"/> runs:
     /// <c>v = mu*v + g; update = g + mu*v; p -= lr*update</c>.
     /// </para>
     /// <para>
@@ -74,11 +74,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     /// <summary>Read from the single instance OptimizerBase.Options holds, so there is
     /// no second copy that could disagree with it.</summary>
     private NesterovAcceleratedGradientOptimizerOptions<T, TInput, TOutput> _options => (NesterovAcceleratedGradientOptimizerOptions<T, TInput, TOutput>)Options;
-
-    /// <summary>
-    /// The velocity vector used in the NAG algorithm.
-    /// </summary>
-    private Vector<T>? _velocity;
 
     /// <summary>
     /// Initializes a new instance of the NesterovAcceleratedGradientOptimizer class.
@@ -191,7 +186,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _velocity = new Vector<T>(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
@@ -253,65 +247,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
         return StepJoinedSolution(currentSolution, velocity);
     }
 
-    /// <summary>
-    /// Updates a vector of parameters using the Nesterov Accelerated Gradient algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// NAG uses a lookahead mechanism where it evaluates the gradient at a predicted future position,
-    /// then uses that gradient to update velocity. This lookahead gives NAG better convergence properties
-    /// than standard momentum.
-    /// </para>
-    /// <para><b>For Beginners:</b> NAG is like looking ahead while skiing - you peek at the slope
-    /// ahead before making your move, which helps you make smarter adjustments to your speed and direction.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_velocity == null || _velocity.Length != parameters.Length)
-        {
-            _velocity = new Vector<T>(parameters.Length);
-        }
-
-        // Nesterov look-ahead, in the Sutskever et al. (2013) reformulation that PyTorch's
-        // nesterov=True uses:
-        //
-        //     v      = momentum*v + g
-        //     update = g + momentum*v          <- the look-ahead term
-        //     theta -= lr*update
-        //
-        // This class previously applied v = momentum*v + lr*g; theta -= v, which is CLASSICAL
-        // momentum, not Nesterov — an optimizer named for an algorithm it did not implement. The
-        // divergence was already recorded in a comment here: the CUDA nag_update kernel does the true
-        // look-ahead, so the GPU path was left unwired rather than reconcile the two. Reconciling in
-        // the other direction — making the CPU formula correct — removes the divergence AND lets this
-        // optimizer reach the fused SGDMomentum kernel with nesterov set, which implements exactly
-        // these three lines.
-        //
-        // Note lr is no longer folded into the velocity. That matters beyond tidiness: with lr inside
-        // v, a moving learning rate rescales the whole accumulated history rather than just the
-        // current step, so a schedule would silently change the meaning of the stored state.
-        // v = mu * v + g ; update = g + mu * v ; p -= lr * update
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var velocityState = _velocity.AsTensor();
-        var velocity = engine.TensorAdd(engine.TensorMultiplyScalar(velocityState, CurrentMomentum), g);
-        engine.TensorCopy(velocity, velocityState);
-        var update = engine.TensorAdd(g, engine.TensorMultiplyScalar(velocity, CurrentMomentum));
-        var step = engine.TensorMultiplyScalar(update, CurrentLearningRate);
-        return engine.TensorSubtract(parameters.AsTensor(), step).AsVector();
-    }
-
     // Per-parameter velocity for tape-based NAG training
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
@@ -356,7 +291,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             var vel = GetOrCreateShapedOptimizerStateTensor(_tapeVelocity, param, gpuActive);
 
-            // Nesterov look-ahead, matching UpdateParameters and the fused SGDMomentum kernel's
+            // Nesterov look-ahead, matching the fused SGDMomentum kernel's
             // nesterov branch exactly:
             //     v      = momentum*v + g
             //     update = g + momentum*v

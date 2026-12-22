@@ -1,10 +1,16 @@
 #nullable disable
+using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Regularization;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tests.IntegrationTests.MetaLearning;
 using Xunit;
 using System.Threading.Tasks;
 
@@ -1795,14 +1801,24 @@ public class GradientBasedOptimizerIntegrationTests
         // Act - Newton method should converge fast on simple quadratic
         for (int iter = 0; iter < 50; iter++)
         {
-            var gradient = SphereGradient(x);
-            var parameters = new Vector<double>(x);
-            var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var point = new Tensor<double>(new[] { x.Length }, new Vector<double>((double[])x.Clone()));
+            var context = new TapeStepContext<double>(
+                parameters: new[] { point },
+                gradients: new Dictionary<Tensor<double>, Tensor<double>>
+                {
+                    [point] = new Tensor<double>(new[] { x.Length }, new Vector<double>(SphereGradient(x))),
+                },
+                loss: SphereFunction(x),
+                input: new Tensor<double>(new[] { 1 }),
+                target: new Tensor<double>(new[] { 1 }),
+                forwardFn: (_, _) => point,
+                lossFn: (w, _) => AiDotNetEngine.Current.ReduceSum(
+                    AiDotNetEngine.Current.TensorMultiply(w, w), new[] { 0 }, keepDims: false));
+            optimizer.Step(context);
 
             for (int i = 0; i < x.Length; i++)
             {
-                x[i] = updated[i];
+                x[i] = point[i];
             }
         }
 
@@ -2390,7 +2406,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2411,30 +2427,35 @@ public class GradientBasedOptimizerIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task LevenbergMarquardt_ConvergesOnSphereFunction()
     {
-        var options = new LevenbergMarquardtOptimizerOptions<double, Vector<double>, Vector<double>>
-        {
-            InitialLearningRate = 0.1,
-            InitialDampingFactor = 0.001
-        };
-        var optimizer = new LevenbergMarquardtOptimizer<double, Vector<double>, Vector<double>>(null, options);
-
-        var x = new double[] { 5.0, -3.0, 2.0 };
-        double initialLoss = SphereFunction(x);
-
-        for (int iter = 0; iter < 100; iter++)
-        {
-            var gradient = SphereGradient(x);
-            var parameters = new Vector<double>(x);
-            var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
-
-            for (int i = 0; i < x.Length; i++)
+        // As least squares: one sample per coordinate, so the residuals are the distances to the centre. The last sample
+        // is the model's intercept alone.
+        double[] centre = { 1.0, 2.0, 4.0, 0.0 };
+        var samples = new Matrix<double>(4, 3);
+        for (int i = 0; i < 3; i++) samples[i, i] = 1.0;
+        var targets = new Vector<double>(centre);
+        var model = new LinearVectorModel(3);
+        model.SetParameters(new Vector<double>(new[] { 5.0, -3.0, 2.0, 0.0 }));
+        var optimizer = new LevenbergMarquardtOptimizer<double, Matrix<double>, Vector<double>>(
+            model,
+            new LevenbergMarquardtOptimizerOptions<double, Matrix<double>, Vector<double>>
             {
-                x[i] = updated[i];
-            }
-        }
+                InitialLearningRate = 0.1,
+                InitialDampingFactor = 0.001,
+                MaxIterations = 100,
+            });
+        double Loss(IFullModel<double, Matrix<double>, Vector<double>> solution) =>
+            SphereFunction(solution.Predict(samples).ToArray().Zip(centre, (w, target) => w - target).ToArray());
+        double initialLoss = Loss(model);
 
-        double finalLoss = SphereFunction(x);
+        var result = optimizer.Optimize(new OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = samples, YTrain = targets,
+            XValidation = samples, YValidation = targets,
+            XTest = samples, YTest = targets,
+        });
+
+        Assert.NotNull(result.BestSolution);
+        double finalLoss = Loss(result.BestSolution);
 
         Assert.True(finalLoss < initialLoss * 0.5,
             $"Levenberg-Marquardt should reduce loss. Initial: {initialLoss}, Final: {finalLoss}");

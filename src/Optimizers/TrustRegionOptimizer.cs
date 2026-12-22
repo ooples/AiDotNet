@@ -38,7 +38,7 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
     /// <para>
     /// The Cauchy point with B = I (Nocedal &amp; Wright, Algorithm 4.1 / eq. 4.11) is
     /// <c>alpha = min(radius/‖g‖, lr); x -= alpha*g</c> — the same update
-    /// <see cref="UpdateParameters(Vector{T}, Vector{T})"/> computes, including the learning-rate cap. The
+    /// <see cref="SolverStep"/> computes, including the learning-rate cap. The
     /// norm couples every parameter, so it is a global reduction followed by an elementwise step: not a
     /// per-element kernel, but exactly the two-phase shape the plan already runs for HypergradientSGD, and
     /// <see cref="Tensors.Engines.Compilation.OptimizerType.TrustRegion"/> implements it.
@@ -191,7 +191,7 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
     /// the trust region radius. The trust region radius is adapted based on the
     /// success of previous steps.
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -670,17 +670,17 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
         var original = context.GetFlatParameters();
         var gradient = context.GetFlatGradients();
 
-        // Snapshot the radius: UpdateParameters adapts it from a gradient-norm proxy because the flat-vector
-        // path has no loss to measure. Here there IS one, so the proxy is replaced by the real ratio test
+        // Snapshot the radius: SolverStep adapts it from a gradient-norm proxy because it
+        // has no loss to measure. Here there IS one, so the proxy is replaced by the real ratio test
         // rather than compounded with it.
         T radiusBeforeStep = _trustRegionRadius;
 
-        var updated = UpdateParameters(original, gradient);
+        var updated = SolverStep(original, gradient);
         context.SetFlatParameters(updated);
 
         if (!_options.AdaptTrustRegionRadius || !context.SupportsReevaluation)
         {
-            // Restore, do not just return. UpdateParameters adapts the radius unconditionally from its
+            // Restore, do not just return. SolverStep adapts the radius unconditionally from its
             // gradient-norm proxy, so leaving it be would let the radius drift on a path that has
             // adaptation switched OFF — and the fused spec hands the kernel a constant
             // InitialTrustRegionRadius on the strength of that switch, so the eager and fused paths would

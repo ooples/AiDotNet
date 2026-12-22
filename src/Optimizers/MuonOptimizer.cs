@@ -63,13 +63,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeAdamSecondMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private int _tapeStep;
 
-    // Flat-vector / matrix standalone API state
-    private Vector<T> _flatM1 = Vector<T>.Empty();
-    private Vector<T> _flatM2 = Vector<T>.Empty();
-    private Vector<T>? _lastFlatAppliedDelta;
-    private int _flatStep;
-    private Tensor<T>? _matrixMomentum;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="MuonOptimizer{T, TInput, TOutput}"/> class.
     /// </summary>
@@ -405,73 +398,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     }
 
     /// <inheritdoc />
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
-        if (gradient is null) throw new ArgumentNullException(nameof(gradient));
-        if (parameters.Rows != gradient.Rows || parameters.Columns != gradient.Columns)
-        {
-            throw new ArgumentException(
-                $"Parameter matrix shape ({parameters.Rows}x{parameters.Columns}) must match gradient matrix shape ({gradient.Rows}x{gradient.Columns}).",
-                nameof(gradient));
-        }
-
-        int m = parameters.Rows;
-        int n = parameters.Columns;
-        var paramTensor = Tensor<T>.FromMatrix(parameters);
-        var gradTensor = Tensor<T>.FromMatrix(gradient);
-
-        if (ShouldOrthogonalizeShape(paramTensor.Shape))
-        {
-            if (_matrixMomentum is null || _matrixMomentum.Shape.Length != 2
-                || _matrixMomentum.Shape[0] != m || _matrixMomentum.Shape[1] != n)
-            {
-                _matrixMomentum = new Tensor<T>([m, n]);
-            }
-
-            double lr = GetCurrentLearningRate();
-            double wd = _options.WeightDecay;
-            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0);
-            return paramTensor.ToMatrix();
-        }
-
-        var updatedFlat = UpdateParameters(parameters.ToVector(), gradient.ToVector());
-        return updatedFlat.Reshape(m, n);
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
-        if (gradient is null) throw new ArgumentNullException(nameof(gradient));
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_flatM1.Length != parameters.Length)
-        {
-            _flatM1 = new Vector<T>(parameters.Length);
-            _flatM2 = new Vector<T>(parameters.Length);
-            _flatStep = 0;
-        }
-
-        _flatStep++;
-        double lr = GetCurrentLearningRate();
-        double wd = _options.WeightDecay;
-
-        var pTensor = parameters.Clone().AsTensor();
-        var gTensor = gradient.AsTensor();
-        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0);
-
-        var updatedVec = pTensor.AsVector();
-        _lastFlatAppliedDelta = (Vector<T>)Engine.Subtract(parameters, updatedVec);
-        return updatedVec;
-    }
-
-    /// <inheritdoc />
     public override void Reset()
     {
         base.Reset();
@@ -484,11 +410,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         _tapeAdamFirstMoment.Clear();
         _tapeAdamSecondMoment.Clear();
         _tapeStep = 0;
-        _flatM1 = Vector<T>.Empty();
-        _flatM2 = Vector<T>.Empty();
-        _lastFlatAppliedDelta = null;
-        _flatStep = 0;
-        _matrixMomentum = null;
     }
 
     /// <inheritdoc />

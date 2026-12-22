@@ -90,16 +90,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private LAMBOptimizerOptions<T, TInput, TOutput> _options => (LAMBOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (moving average of gradients).
-    /// </summary>
-    private Vector<T> _m;
-
-    /// <summary>
-    /// The second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<T> _v;
-
-    /// <summary>
     /// The current time step (iteration count).
     /// </summary>
     private int _t;
@@ -108,21 +98,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// The total number of warmup steps.
     /// </summary>
     private int _warmupSteps;
-
-    /// <summary>
-    /// Previous first moment for reverse updates.
-    /// </summary>
-    private Vector<T>? _previousM;
-
-    /// <summary>
-    /// Previous second moment for reverse updates.
-    /// </summary>
-    private Vector<T>? _previousV;
-
-    /// <summary>
-    /// Previous step count for reverse updates.
-    /// </summary>
-    private int _previousT;
 
     /// <summary>
     /// Initializes a new instance of the LAMBOptimizer class.
@@ -143,8 +118,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         LAMBOptimizerOptions<T, TInput, TOutput>? options = null)
         : base(model, options ?? new())
     {
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
         _t = 0;
         _warmupSteps = 0;
 
@@ -207,9 +180,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // Initialize with random solution
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _v = new Vector<T>(parameters.Length);
         _t = 0;
 
         // Calculate warmup steps based on data size and batch size
@@ -308,94 +278,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         }
 
         return StepJoinedSolution(currentSolution, gradient, _options.LayerBoundaries, _options.SkipTrustRatioLayers);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the LAMB optimization algorithm.
-    /// </summary>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _v == null || _m.Length != parameters.Length || _v.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _previousM = new Vector<T>(parameters.Length);
-            _previousV = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // Save pre-update state
-        if (_previousM == null || _previousM.Length != parameters.Length)
-        {
-            _previousM = new Vector<T>(parameters.Length);
-        }
-        if (_previousV == null || _previousV.Length != parameters.Length)
-        {
-            _previousV = new Vector<T>(parameters.Length);
-        }
-        _m.AsSpan().CopyTo(_previousM.AsWritableSpan());
-        _v.AsSpan().CopyTo(_previousV.AsWritableSpan());
-        _previousT = _t;
-
-        _t++;
-
-        var effectiveLr = GetWarmupLearningRate();
-        return UpdateParametersLAMB(parameters, gradient, effectiveLr);
-    }
-
-    /// <summary>
-    /// Internal LAMB parameter update.
-    /// </summary>
-    private Vector<T> UpdateParametersLAMB(Vector<T> parameters, Vector<T> gradient, double effectiveLr)
-    {
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        T baseLr = NumOps.FromDouble(effectiveLr);
-        T maxTrustRatio = NumOps.FromDouble(_options.MaxTrustRatio);
-
-        // Bias correction
-        T biasCorrection1 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta1, _t))
-            : NumOps.One;
-        T biasCorrection2 = _options.UseBiasCorrection
-            ? NumOps.FromDouble(1.0 - Math.Pow(_options.Beta2, _t))
-            : NumOps.One;
-
-        // First pass: update moments in place and use the returned vector as temporary storage for
-        // the full Adam-plus-decay update. LAMB needs its norm before it can apply the trust ratio.
-        var engine = Engine;
-        var p = parameters.AsTensor();
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrection1);
-        var vHat = engine.TensorDivideScalar(v, biasCorrection2);
-        var adamUpdate = engine.TensorDivide(mHat, engine.TensorAddScalar(engine.TensorSqrt(vHat), epsilon));
-        var fullUpdate = engine.TensorAdd(adamUpdate, engine.TensorMultiplyScalar(p, weightDecay));
-
-        // Trust ratio ||w|| / ||r||, then w - (lr * trust_ratio) * r.
-        T stepScale = LambStepScale(baseLr, VectorHelper.L2Norm(parameters), VectorHelper.L2Norm(fullUpdate.AsVector()),
-            maxTrustRatio);
-        return engine.TensorSubtract(p, engine.TensorMultiplyScalar(fullUpdate, stepScale)).AsVector();
     }
 
     /// <summary>
@@ -585,52 +467,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates a matrix of parameters using the LAMB optimization algorithm.
-    /// </summary>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        int totalSize = parameters.Rows * parameters.Columns;
-
-        if (_m == null || _v == null || _m.Length != totalSize)
-        {
-            _m = new Vector<T>(totalSize);
-            _v = new Vector<T>(totalSize);
-            _t = 0;
-        }
-
-        _t++;
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        // Apply LAMB update
-        var updatedVec = UpdateParametersLAMB(paramVec, gradVec, GetWarmupLearningRate());
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
-    }
-
-    /// <summary>
-    /// Extracts a layer's parameters from the full parameter vector.
-    /// </summary>
-    private Vector<T> ExtractLayerVector(Vector<T> fullVector, int start, int length)
-    {
-        return Vector<T>.FromSpan(fullVector.AsSpan().Slice(start, length));
-    }
-
-    /// <summary>
-    /// Updates a layer's values in the full parameter vector.
-    /// </summary>
-    private void UpdateLayerVector(Vector<T> fullVector, Vector<T> layerVector, int start, int length)
-    {
-        layerVector.AsSpan().Slice(0, length).CopyTo(fullVector.AsWritableSpan().Slice(start, length));
-    }
-
-    /// <summary>
     /// Gets the size of the training data.
     /// </summary>
     private int GetDataSize(OptimizationInputData<T, TInput, TOutput> inputData)
@@ -652,10 +488,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override void Reset()
     {
         base.Reset();
-        _m = Vector<T>.Empty();
-        _v = Vector<T>.Empty();
-        _previousM = null;
-        _previousV = null;
         _t = 0;
     }
 

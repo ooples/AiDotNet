@@ -681,40 +681,6 @@ public partial class ProximalGradientDescentOptimizer<T, TInput, TOutput> : Grad
         return $"{baseKey}_PGD_{_options.InitialLearningRate}_{_regularization.GetType().Name}_{_options.Tolerance}_{_iteration}";
     }
 
-    /// <summary>
-    /// Applies one proximal-gradient step to a flat parameter vector: a gradient step, then the proximal
-    /// operator.
-    /// </summary>
-    /// <param name="parameters">The current parameters.</param>
-    /// <param name="gradient">The gradient at those parameters.</param>
-    /// <returns>The updated parameters.</returns>
-    /// <remarks>
-    /// <para>
-    /// Without this override the vector path inherited the base class's plain <c>param -= lr*grad</c> and
-    /// never applied the proximal operator at all — so a caller who asked for proximal gradient descent got
-    /// gradient descent, silently, with the regularizer they configured having no effect on the result. The
-    /// prox is not an add-on to PGD; it is the half of the algorithm that makes it PGD.
-    /// </para>
-    /// <para>
-    /// This is the same update <see cref="Step"/> applies on the tape path, so both eager paths and the fused
-    /// kernel now agree.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        var gradientStep = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var stepped = (Vector<T>)Engine.Subtract(parameters, gradientStep);
-
-        return _regularization.Regularize(stepped);
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

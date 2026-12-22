@@ -36,7 +36,7 @@ public class AdamWWeightDecayMaskTests
         // nothing, so whatever moves a parameter is decay and only decay.
         var parameters = new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 });
         var gradient = new Vector<double>(new[] { 0.0, 0.0, 0.0, 0.0 });
-        return optimizer.UpdateParameters(parameters, gradient);
+        return optimizer.StepJoined(parameters, gradient);
     }
 
     [Fact]
@@ -144,7 +144,7 @@ public class AdamWWeightDecayMaskTests
         options.WeightDecayMask = mutableMask;
         mutableMask[0] = double.NaN;
         var optimizer = new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options);
-        Assert.Throws<ArgumentOutOfRangeException>(() => optimizer.UpdateParameters(
+        Assert.Throws<ArgumentOutOfRangeException>(() => optimizer.StepJoined(
             new Vector<double>(new[] { 1.0 }), new Vector<double>(new[] { 0.0 })));
     }
 
@@ -157,7 +157,7 @@ public class AdamWWeightDecayMaskTests
         };
         var optimizer = new AdamWOptimizer<double, Matrix<double>, Vector<double>>(null, options);
 
-        var error = Assert.Throws<ArgumentException>(() => optimizer.UpdateParameters(
+        var error = Assert.Throws<ArgumentException>(() => optimizer.StepJoined(
             new Vector<double>(new[] { 1.0, 2.0, 3.0 }),
             new Vector<double>(new[] { 0.0, 0.0, 0.0 })));
 
@@ -166,7 +166,7 @@ public class AdamWWeightDecayMaskTests
         // A rejected shape must not advance the bias-correction step or allocate moments. Once the
         // mask is corrected, this must behave exactly like the optimizer's first accepted update.
         options.WeightDecayMask = new Vector<double>(new[] { 1.0, 0.0, 1.0 });
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 1.0, 1.0, 1.0 }),
             new Vector<double>(new[] { 0.0, 0.0, 0.0 }));
         Assert.Equal(1.0 - options.InitialLearningRate * options.WeightDecay, updated[0], 12);

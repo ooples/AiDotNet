@@ -352,7 +352,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     }
 
     /// <summary>
-    /// The parameters from the previous iteration for UpdateParameters method.
+    /// The parameters from the previous iteration for SolverStep.
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T>? _previousParameters;
@@ -377,7 +377,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// typically converges faster than standard gradient descent.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -420,7 +420,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
             }
         }
 
-        // Ensure learning rate is initialized (guard against calling UpdateParameters before Optimize)
+        // Ensure learning rate is initialized (guard against calling SolverStep before Optimize)
         if (NumOps.Equals(_adaptiveLearningRate, NumOps.Zero))
         {
             _adaptiveLearningRate = NumOps.FromDouble(_options.InitialLearningRate);
@@ -460,7 +460,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
 
         var pv = context.GetFlatParameters();
         var gv = context.GetFlatGradients();
-        var updated = UpdateParameters(pv, gv);
+        var updated = SolverStep(pv, gv);
         context.SetFlatParameters(updated);
 
         // Nocedal and Wright, section 6.1. The method gives a direction; the step length along it is the line search's job, and a
