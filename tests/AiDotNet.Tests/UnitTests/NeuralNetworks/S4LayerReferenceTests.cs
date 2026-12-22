@@ -256,13 +256,13 @@ public class S4LayerReferenceTests
         Assert.NotEqual(unstable, inner.NormalA.ToArray());
     }
 
-    private sealed class Composite : LayerBase<double>, IShapeContract
+    [AiDotNet.Attributes.ElementWiseShape]
+    private sealed class Composite : LayerBase<double>
     {
         private readonly S4Layer<double> _inner;
         public Composite(S4Layer<double> inner) : base(new[] { 8, 2 }, new[] { 8, 2 }) { _inner = inner; RegisterSubLayer(inner); }
         public override bool SupportsTraining => true;
         protected override Tensor<double> ForwardTraced(Tensor<double> input) => _inner.Forward(input);
-        public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => null;
         public override void ResetState() { }
     }
 
