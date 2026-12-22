@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
+using AiDotNet.WindowFunctions;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
@@ -140,8 +142,8 @@ public class SpectralAnalysisIssue2841Tests
         Assert.Contains("Retrain", error.Message);
     }
 
-    // Eight alternating 1, -1 samples with NFFT = 4 and no taper: the periodogram analyses the first four (mean 0)
-    // and normalises by their four unit weights, so the Nyquist bin is |4|^2 / 4 = 4 (it was 16 / 8 = 2).
+    // Eight alternating 1, -1 samples with NFFT = 4 and no taper: three half-overlapping segments of mean 0, each normalised
+    // by its four unit weights, so the Nyquist bin is |4|^2 / 4 = 4 (it was 16 / 8 = 2).
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task A_truncated_segment_is_normalised_by_its_own_samples()
     {
@@ -154,21 +156,127 @@ public class SpectralAnalysisIssue2841Tests
         Assert.Equal(4.0, power[2], 1e-12);
     }
 
-    // A two-sample Hann window is [0, 0]; the two samples are analysed with a rectangular window instead, so the
-    // spectrum is finite: X_k = 1 - exp(-2 pi i k / 512), P_k = 2 |X_k|^2 / 2 = 2 - 2 cos(2 pi k / 512) inside the
-    // band and |X_256|^2 / 2 = 2 at Nyquist.
+    // The periodic two-sample Hann window is [0, 1], so one sample is left and its spectrum is flat, as in
+    // scipy.signal.welch([1, -1], nperseg=2, nfft=512).
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task Two_samples_with_the_default_Hann_window_give_a_finite_spectrum()
     {
         await System.Threading.Tasks.Task.Yield();
-        var model = Alternating(2, new SpectralAnalysisOptions<double> { LagOrder = 0, SeasonalPeriod = 0 });
+        var model = Alternating(2, new SpectralAnalysisOptions<double> { NFFT = 512 });
         var power = model.GetPeriodogram();
         Assert.Equal(257, power.Length);
-        Assert.Equal(0.0, power[0], 1e-12);
-        Assert.Equal(2.0 - 2.0 * Math.Cos(2 * Math.PI * 64 / 512), power[64], 1e-12);
+        Assert.Equal(1.0, power[0], 1e-12);
+        Assert.Equal(2.0, power[64], 1e-12);
         Assert.Equal(2.0, power[128], 1e-12);
-        Assert.Equal(2.0, power[256], 1e-12);
-        Assert.All(power.ToArray(), p => Assert.False(double.IsNaN(p) || double.IsInfinity(p)));
+        Assert.Equal(1.0, power[256], 1e-12);
+    }
+
+    // scipy 1.x: signal.welch(y, fs, window='hann', nperseg, noverlap, detrend='constant') on 700 values. The old code
+    // analysed only the first 512 of them, and OverlapPercentage changed nothing.
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(WelchCases))]
+    public async System.Threading.Tasks.Task The_spectrum_is_that_of_scipy(int nfft, int overlap, double rate, int[] bins, double[] frequencies, double[] power)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = new SpectralAnalysisOptions<double> { NFFT = nfft, OverlapPercentage = overlap, SamplingRate = rate };
+        var model = new SpectralAnalysisModel<double>(options);
+        var (x, y) = LongSeries(700);
+        model.Train(x, y);
+
+        Assert.Equal(nfft, options.NFFT);
+        Assert.Equal((nfft == 0 ? 700 : nfft) / 2 + 1, model.GetPeriodogram().Length);
+        for (int i = 0; i < bins.Length; i++)
+        {
+            Assert.Equal(frequencies[i], model.GetFrequencies()[bins[i]], 1e-12);
+            Assert.True(Math.Abs(model.GetPeriodogram()[bins[i]] / power[i] - 1.0) < 1e-8, $"bin {bins[i]}: {model.GetPeriodogram()[bins[i]]:R} vs {power[i]:R}");
+        }
+    }
+
+    public static IEnumerable<object[]> WelchCases() => new[]
+    {
+        new object[] { 0, 50, 1.0, new[] { 1, 5, 57, 58, 59 }, new[] { 1 / 700.0, 5 / 700.0, 57 / 700.0, 58 / 700.0, 59 / 700.0 },
+            new[] { 0.021671900498676597, 2.329397577070169e-05, 148.09971614162916, 1818.049378361429, 1162.9857325575824 } },
+        new object[] { 256, 50, 1.0, new[] { 0, 1, 5, 64, 128 }, new[] { 0.0, 0.00390625, 0.01953125, 0.25, 0.5 },
+            new[] { 0.13071415367878159, 0.0721530884415944, 0.04066007738848937, 0.33063468951189157, 0.013257523305352518 } },
+        new object[] { 64, 25, 1.0, new[] { 0, 1, 5, 16, 32 }, new[] { 0.0, 0.015625, 0.078125, 0.25, 0.5 },
+            new[] { 0.5778561592439739, 0.3770282133878643, 166.01272272007913, 0.15098873510408928, 0.03279959126924116 } },
+        new object[] { 64, 0, 4.0, new[] { 0, 1, 5, 16, 32 }, new[] { 0.0, 0.0625, 0.3125, 1.0, 2.0 },
+            new[] { 0.14190059462735585, 0.09101245265311877, 41.316583128622426, 0.03922074085063994, 0.00894922942464263 } },
+        new object[] { 45, 50, 1.0, new[] { 0, 1, 5, 11, 22 }, new[] { 0.0, 1 / 45.0, 5 / 45.0, 11 / 45.0, 22 / 45.0 },
+            new[] { 0.6506870440553907, 0.4482130789560177, 14.061401610159958, 0.21115446257042045, 0.06610784019000014 } },
+    };
+
+    // The scores are those of the predictions; they used to compare two periodograms.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Evaluation_scores_the_predictions()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = LongSeries(700);
+        var model = new SpectralAnalysisModel<double>();
+        model.Train(x, y);
+        var future = new Matrix<double>(24, 1);
+        var actual = new Vector<double>(24);
+        for (int i = 0; i < 24; i++) { future[i, 0] = 700 + i; actual[i] = LongValue(700 + i); }
+
+        var predicted = model.Predict(future);
+        double mse = Enumerable.Range(0, 24).Average(i => Math.Pow(predicted[i] - actual[i], 2));
+        Assert.Equal(mse, model.EvaluateModel(future, actual)["MSE"], 1e-9);
+        Assert.InRange(mse, 0.01, 1.0);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(1, 50, 1.0)]
+    [InlineData(-4, 50, 1.0)]
+    [InlineData(0, 100, 1.0)]
+    [InlineData(0, -1, 1.0)]
+    [InlineData(0, 50, 0.0)]
+    public async System.Threading.Tasks.Task Unusable_settings_are_refused(int nfft, int overlap, double rate)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = LongSeries(100);
+        var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double> { NFFT = nfft, OverlapPercentage = overlap, SamplingRate = rate });
+        Assert.Throws<ArgumentException>(() => model.Train(x, y));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_missing_value_is_refused()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = LongSeries(100);
+        y[40] = double.NaN;
+        Assert.Contains("missing", Assert.Throws<ArgumentException>(() => new SpectralAnalysisModel<double>().Train(x, y)).Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_float_model_and_a_clone_give_the_same_spectrum()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = LongSeries(300);
+        var options = new SpectralAnalysisOptions<double> { NFFT = 64, OverlapPercentage = 25, WindowFunction = new BlackmanWindow<double>() };
+        var model = new SpectralAnalysisModel<double>(options);
+        model.Train(x, y);
+        var clone = (SpectralAnalysisModel<double>)model.DeepCopy();
+        Assert.Equal(model.GetPeriodogram().ToArray(), clone.GetPeriodogram().ToArray());
+        clone.Train(x, y);
+        Assert.Equal(model.GetPeriodogram().ToArray(), clone.GetPeriodogram().ToArray());
+
+        var xf = new Matrix<float>(300, 1);
+        var yf = new Vector<float>(300);
+        for (int t = 0; t < 300; t++) { xf[t, 0] = t; yf[t] = (float)y[t]; }
+        var single = new SpectralAnalysisModel<float>(new SpectralAnalysisOptions<float> { NFFT = 64, OverlapPercentage = 25, WindowFunction = new BlackmanWindow<float>() });
+        single.Train(xf, yf);
+        double peak = model.GetPeriodogram().ToArray().Max();
+        for (int k = 0; k < 33; k++) Assert.Equal(model.GetPeriodogram()[k], single.GetPeriodogram()[k], 1e-5 * peak);
+    }
+
+    private static double LongValue(int t) => 10 + 3 * Math.Sin(2 * Math.PI * t / 12) + t * 7919 % 101 / 50.0;
+
+    private static (Matrix<double> X, Vector<double> Y) LongSeries(int n)
+    {
+        var x = new Matrix<double>(n, 1);
+        var y = new Vector<double>(n);
+        for (int t = 0; t < n; t++) { x[t, 0] = t; y[t] = LongValue(t); }
+        return (x, y);
     }
 
     // TotalPower integrates the density (sum times fs / NFFT): four alternating samples carry unit power whether
