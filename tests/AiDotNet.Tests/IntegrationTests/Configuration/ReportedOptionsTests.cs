@@ -50,6 +50,35 @@ public class ReportedOptionsTests
             "Model options that do not derive from ModelOptions:\n  " + string.Join("\n  ", unreportable));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task NoModelTakesASecondOptionsObjectThatItCannotReport()
+    {
+        await Task.Yield();
+        var hidden = new List<string>();
+        foreach (var type in Models(includeAbstract: false))
+        {
+            foreach (var constructor in type.GetConstructors())
+            {
+                var settings = constructor.GetParameters()
+                    .Where(parameter => typeof(ModelOptions).IsAssignableFrom(parameter.ParameterType)
+                        && !ReportedOptions.IsOptimizerOptions(parameter.ParameterType)
+                        && DeclaresSettings(parameter.ParameterType))
+                    .Select(parameter => parameter.ParameterType.Name)
+                    .ToList();
+                if (settings.Count > 1)
+                {
+                    hidden.Add($"{type.Name}({string.Join(", ", settings)})");
+                }
+            }
+        }
+
+        Assert.True(hidden.Count == 0,
+            "GetOptions() can report only one of the options objects of:\n  " + string.Join("\n  ", hidden.Distinct()));
+    }
+
+    private static bool DeclaresSettings(Type options) =>
+        options.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly).Any(property => property.CanWrite);
+
     [Fact(Timeout = 300000)]
     public async Task EveryModelBuiltFromDefaultsReportsTheOptionsItUses()
     {

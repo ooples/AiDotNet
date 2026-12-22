@@ -20,7 +20,7 @@ public sealed class MgieEditTrainingTests
     [Fact]
     public void PublishedTrainingRecipe_IsTheDefault()
     {
-        var options = new MGIEOptions();
+        var options = new MGIEOptions<float>();
         Assert.Equal(0.05, options.ConditionDropoutProbability); // 5% of data drops v, U or both.
         Assert.Equal(1.0, options.InstructionLossWeight);        // L_all = L_ins + 0.5 L_edit.
         Assert.Equal(0.5, options.EditLossWeight);
@@ -169,13 +169,13 @@ public sealed class MgieEditTrainingTests
     }
 
     [Theory]
-    [InlineData(nameof(MGIEOptions.ConditionDropoutProbability), 1.5)]
-    [InlineData(nameof(MGIEOptions.EditLossWeight), double.NaN)]
-    [InlineData(nameof(MGIEOptions.InstructionLossWeight), -1.0)]
+    [InlineData(nameof(MGIEOptions<float>.ConditionDropoutProbability), 1.5)]
+    [InlineData(nameof(MGIEOptions<float>.EditLossWeight), double.NaN)]
+    [InlineData(nameof(MGIEOptions<float>.InstructionLossWeight), -1.0)]
     public void InvalidTrainingOptions_AreRejectedAtConstruction(string property, double value)
     {
         var options = CreateOptions();
-        var info = typeof(MGIEOptions).GetProperty(property);
+        var info = typeof(MGIEOptions<float>).GetProperty(property);
         Assert.NotNull(info);
         info.SetValue(options, value);
         using var unet = new RecordingUnet();

@@ -81,7 +81,7 @@ internal static class ReportedOptions
         type.GetInterfaces().FirstOrDefault(contract => contract.IsGenericType
             && contract.GetGenericTypeDefinition().FullName == "AiDotNet.Interfaces.IConfigurableModel`1");
 
-    private static bool IsOptimizerOptions(Type type)
+    internal static bool IsOptimizerOptions(Type type)
     {
         for (var current = type; current is not null; current = current.BaseType)
         {
