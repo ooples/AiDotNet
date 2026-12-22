@@ -100,6 +100,9 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     // The order the fit used: later changes of the options do not reach a fitted model.
     private int _fittedDifferenceOrder;
 
+    // How many observations the error model needed, when there were too few and only the regression was fitted; otherwise 0.
+    private int _rowsNeeded;
+
     // Whether the state above belongs to one completed fit.
     private bool _forecastReady;
 
@@ -268,13 +271,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
 
         DynamicRegressionEstimation.Fit fit = DynamicRegressionEstimation.Estimate(
             series, Columns(x, x.Columns, nameof(x)), p, d, q, Penalty(), SearchIterations, SearchTolerance, TrainingCancellationToken);
-        if (fit.ErrorsLeftOut)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"[AiDotNet] Warning: {y.Length} observations are too few to estimate an ARIMA({p}, {d}, {q}) error model with " +
-                $"{x.Columns} regressors. Only the regression was fitted; its errors are taken as unrelated.");
-        }
-
+        _rowsNeeded = fit.ErrorsLeftOut ? fit.RowsNeeded : 0;
         _intercept = NumOps.FromDouble(fit.Mean);
         _regressionCoefficients = ArimaEstimation.ToVector<T>(fit.Slopes);
         _arCoefficients = ArimaEstimation.ToVector<T>(fit.Ar);
@@ -285,7 +282,17 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         _trainingRegressors = x.Clone();
         _trained = null;
         _forecastReady = true;
+        if (TrainingNotice is { } notice) System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {notice}");
     }
+
+    // Differencing gives up the first values: their level is unknown.
+    internal override int StartUpRows => _fittedDifferenceOrder;
+
+    internal override string? TrainingNotice => _rowsNeeded == 0
+        ? null
+        : $"The dynamic regression fitted only its regression, not the ARIMA model of the errors: that needs {_rowsNeeded} " +
+          $"observations, and there were {_trainingSeries.ToArray().Count(value => !double.IsNaN(NumOps.ToDouble(value)))}. " +
+          "Train on more observations, or lower AROrder, MAOrder or DifferenceOrder.";
 
     // The strength of the penalty on the regression coefficients and the share of it on their absolute values, or null
     // without one. The library's regularizers ignore the Type of their options, so their class decides here too.
@@ -406,6 +413,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         _trainingRegressors = new Matrix<T>(0, 0);
         _innovationVariance = 0.0;
         _fittedDifferenceOrder = 0;
+        _rowsNeeded = 0;
         _forecastReady = false;
         _trained = null;
     }
@@ -452,21 +460,31 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         => new DynamicRegressionWithARIMAErrors<T>(_arimaOptions);
 
     /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata() => new()
+    /// <remarks>
+    /// <para>The entry <c>ErrorModelFitted</c> is false when the series was too short for the ARIMA part and only the regression
+    /// was fitted; <c>Notice</c> then says how many observations it needs.</para>
+    /// </remarks>
+    public override ModelMetadata<T> GetModelMetadata()
     {
-        AdditionalInfo = new Dictionary<string, object>
+        var metadata = new ModelMetadata<T>
         {
-            // Copies: a caller's write must not reach the coefficients the model forecasts with.
-            { "RegressionCoefficients", _regressionCoefficients.Clone() },
-            { "ARCoefficients", _arCoefficients.Clone() },
-            { "MACoefficients", _maCoefficients.Clone() },
-            { "Intercept", NumOps.ToDouble(_intercept) },
-            { "InnovationVariance", _innovationVariance },
-            { "AROrder", _arimaOptions.AROrder },
-            { "MAOrder", _arimaOptions.MAOrder },
-            { "DifferenceOrder", _arimaOptions.DifferenceOrder },
-            { "Regularization", _arimaOptions.Regularization?.GetType().Name ?? "None" }
-        },
-        ModelDataProvider = () => SerializeForMetadata()
-    };
+            AdditionalInfo = new Dictionary<string, object>
+            {
+                // Copies: a caller's write must not reach the coefficients the model forecasts with.
+                { "RegressionCoefficients", _regressionCoefficients.Clone() },
+                { "ARCoefficients", _arCoefficients.Clone() },
+                { "MACoefficients", _maCoefficients.Clone() },
+                { "Intercept", NumOps.ToDouble(_intercept) },
+                { "InnovationVariance", _innovationVariance },
+                { "ErrorModelFitted", _forecastReady && _rowsNeeded == 0 },
+                { "AROrder", _arimaOptions.AROrder },
+                { "MAOrder", _arimaOptions.MAOrder },
+                { "DifferenceOrder", _arimaOptions.DifferenceOrder },
+                { "Regularization", _arimaOptions.Regularization?.GetType().Name ?? "None" }
+            },
+            ModelDataProvider = () => SerializeForMetadata()
+        };
+        if (TrainingNotice is { } notice) metadata.AdditionalInfo["Notice"] = notice;
+        return metadata;
+    }
 }
