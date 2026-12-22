@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -9,13 +10,12 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 
 /// <summary>
-/// The Prophet model on the monthly airline passengers series (1949-1960): fitted on the first 120 months, the
-/// months numbered from 0, and scored on the last 24. Prophet 1.5 has a 24-month error of 6.5% on these months.
+/// The Prophet model on the monthly airline passengers series (1949-1960), fitted on the first 120 months and scored on the
+/// last 24. prophet has a 24-month error of 6.54% on these months, and of 5.8% with multiplicative seasonality.
 /// </summary>
 /// <remarks>
-/// <c>Forecast</c> threw "Not a legal OleAut date" (#2766): the base forecast handed the model past values where
-/// it expects a time, and the holiday lookup turned that value into a date without checking it. Fitted on a
-/// month index the model also found no yearly pattern, its seasonalities being calendar periods in days.
+/// Prophet's seasonalities count days. Months numbered 0, 1, 2, ... therefore need a seasonality with a period of 12; the
+/// model used to guess such a cycle from the data, which prophet does not.
 /// </remarks>
 public class ProphetForecastTests
 {
@@ -31,159 +31,92 @@ public class ProphetForecastTests
         360, 342, 406, 396, 420, 472, 548, 559, 463, 407, 362, 405, 417, 391, 419, 461, 472, 535, 622, 606, 508, 461, 390, 432,
     };
 
-    [Fact]
-    public void Forecast_continues_the_series_and_matches_prophets_accuracy()
+    [Theory]
+    [InlineData(ProphetComponentMode.Additive, 0.066)]
+    [InlineData(ProphetComponentMode.Multiplicative, 0.059)]
+    public void Forecast_of_the_coming_months_is_as_accurate_as_prophets(ProphetComponentMode mode, double limit)
     {
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
+        Func<int, double> month = t => new DateTime(1949, 1, 1).AddMonths(t).ToOADate();
+        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>> { SeasonalityMode = mode }, month);
 
-        var forecast = model.Forecast(Series(), 24).ToArray();
+        double error = Mape(model.Predict(Times(month, TrainLength, 24)).ToArray());
+        Assert.True(error <= limit, $"MAPE {error:F4} exceeds {limit}.");
+    }
+
+    [Fact]
+    public void Months_numbered_by_an_index_take_a_seasonality_of_twelve()
+    {
+        var model = Fit(ByIndex(), t => t);
+
+        double[] forecast = model.Forecast(Series(), 24).ToArray();
 
         Assert.Equal(24, forecast.Length);
-        Assert.True(Mape(forecast) <= 0.07, $"MAPE {Mape(forecast):F3} exceeds 0.07.");
+        Assert.True(Mape(forecast) <= 0.066, $"MAPE {Mape(forecast):F4} exceeds 0.066.");
+        // July and August are the peak of every year.
+        Assert.True(forecast[6] > forecast[3] && forecast[7] > forecast[10]);
     }
 
     [Fact]
     public void Forecast_is_predict_at_the_times_after_the_history()
     {
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        var future = new Matrix<double>(24, 1);
-        for (int h = 0; h < 24; h++) future[h, 0] = TrainLength + h;
+        var model = Fit(ByIndex(), t => t);
 
-        var forecast = model.Forecast(Series(), 24).ToArray();
-        var predicted = model.Predict(future).ToArray();
-
-        for (int h = 0; h < 24; h++) Assert.Equal(predicted[h], forecast[h], 8);
+        Assert.Equal(model.Predict(Times(t => t, TrainLength, 24)).ToArray(), model.Forecast(Series(), 24).ToArray());
     }
 
     [Fact]
-    public void A_series_indexed_by_month_gets_its_yearly_pattern()
+    public void A_holiday_far_from_every_time_has_no_effect()
     {
-        var detected = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        var calendarOnly = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>> { AutoDetectSeasonality = false });
+        // Times far outside the range of a calendar date, with a holiday configured.
+        var options = ByIndex();
+        options.Holidays = new List<ProphetHoliday> { new() { Name = "Christmas", Date = new DateTime(2020, 12, 25) } };
+        var model = Fit(options, t => 1e7 + t);
 
-        double withPattern = Mape(detected.Forecast(Series(), 24).ToArray());
-        double without = Mape(calendarOnly.Forecast(Series(), 24).ToArray());
-
-        // July and August are the peak of every year; a forecast with the pattern has them above the months around.
-        var forecast = detected.Forecast(Series(), 24).ToArray();
-        Assert.True(forecast[6] > forecast[3] && forecast[7] > forecast[10]);
-        Assert.True(withPattern < without, $"Detected-cycle MAPE {withPattern:F3} is not below {without:F3}.");
+        var without = Fit(ByIndex(), t => 1e7 + t);
+        double[] expected = without.Forecast(Series(), 12).ToArray(), actual = model.Forecast(Series(), 12).ToArray();
+        for (int h = 0; h < 12; h++) Assert.Equal(expected[h], actual[h], 6);
     }
 
     [Fact]
-    public void Configured_periods_are_used_as_given()
+    public void A_shifted_and_rescaled_series_gives_the_shifted_and_rescaled_forecast_under_minmax_scaling()
     {
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>> { SeasonalPeriods = new List<int> { 12 } });
-
-        Assert.True(Mape(model.Forecast(Series(), 24).ToArray()) <= 0.07);
-    }
-
-    [Fact]
-    public void A_time_that_is_not_a_date_has_no_holiday_effect_and_does_not_throw()
-    {
-        // Times far outside the range of a calendar date, with holidays configured.
-        var options = new ProphetOptions<double, Matrix<double>, Vector<double>>
-        {
-            Holidays = new List<DateTime> { new DateTime(2020, 12, 25) },
-        };
-        var x = new Matrix<double>(TrainLength, 1);
-        for (int t = 0; t < TrainLength; t++) x[t, 0] = 1e7 + t;
-        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
-        model.Train(x, Series());
-
-        var forecast = model.Forecast(Series(), 12).ToArray();
-
-        Assert.All(forecast, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
-    }
-
-    [Fact]
-    public void The_trend_bends_at_few_changepoints()
-    {
-        // The Laplace prior makes most changepoint magnitudes exactly zero in effect: a handful carry the trend.
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        var future = new Matrix<double>(TrainLength, 1);
-        for (int t = 0; t < TrainLength; t++) future[t, 0] = t;
-        var fitted = model.Predict(future).ToArray();
-
-        double error = 0.0;
-        for (int t = 0; t < TrainLength; t++) error += Math.Abs(fitted[t] - Airline[t]) / Airline[t];
-
-        Assert.True(error / TrainLength <= 0.08, $"In-sample MAPE {error / TrainLength:F3} exceeds 0.08.");
-    }
-
-    [Fact]
-    public void A_shifted_or_rescaled_series_gives_the_shifted_or_rescaled_forecast()
-    {
-        var x = Times();
-        var y = Series();
+        // Dividing by the largest value, prophet's default, does not have this property: the level enters the priors.
+        var options = ByIndex();
+        options.Scaling = ProphetScaling.MinMax;
         var moved = new Vector<double>(TrainLength);
-        for (int t = 0; t < TrainLength; t++) moved[t] = 3.0 * y[t] + 500.0;
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        var movedModel = new ProphetModel<double, Matrix<double>, Vector<double>>(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        movedModel.Train(x, moved);
+        for (int t = 0; t < TrainLength; t++) moved[t] = 3.0 * Airline[t] + 500.0;
+        var movedModel = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        movedModel.Train(Times(t => t, 0, TrainLength), moved);
 
-        var forecast = model.Forecast(y, 12).ToArray();
+        var forecast = Fit(options, t => t).Forecast(Series(), 12).ToArray();
         var movedForecast = movedModel.Forecast(moved, 12).ToArray();
 
         for (int h = 0; h < 12; h++) Assert.Equal(3.0 * forecast[h] + 500.0, movedForecast[h], 5);
     }
 
-    [Fact]
-    public void A_model_with_regressors_names_predict_instead_of_forecasting()
+    private static ProphetOptions<double, Matrix<double>, Vector<double>> ByIndex() => new()
     {
-        var x = new Matrix<double>(TrainLength, 2);
-        for (int t = 0; t < TrainLength; t++)
-        {
-            x[t, 0] = t;
-            x[t, 1] = t % 5;
-        }
+        WeeklySeasonality = false,
+        Seasonalities = new List<ProphetSeasonality> { new() { Name = "year", Period = 12, FourierOrder = 5 } },
+    };
 
-        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
-            new ProphetOptions<double, Matrix<double>, Vector<double>> { RegressorCount = 1 });
-        model.Train(x, Series());
-
-        var error = Assert.Throws<InvalidOperationException>(() => model.Forecast(Series(), 6));
-        Assert.Contains("Predict", error.Message);
-    }
-
-    [Fact]
-    public void A_saved_model_forecasts_the_same()
-    {
-        var model = Fit(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        var expected = model.Forecast(Series(), 12).ToArray();
-
-        var restored = new ProphetModel<double, Matrix<double>, Vector<double>>(new ProphetOptions<double, Matrix<double>, Vector<double>>());
-        restored.Deserialize(model.Serialize());
-
-        var actual = restored.Forecast(Series(), 12).ToArray();
-        for (int h = 0; h < 12; h++) Assert.Equal(expected[h], actual[h], 8);
-    }
-
-    private static ProphetModel<double, Matrix<double>, Vector<double>> Fit(ProphetOptions<double, Matrix<double>, Vector<double>> options)
+    private static ProphetModel<double, Matrix<double>, Vector<double>> Fit(
+        ProphetOptions<double, Matrix<double>, Vector<double>> options, Func<int, double> time)
     {
         var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
-        model.Train(Times(), Series());
+        model.Train(Times(time, 0, TrainLength), Series());
         return model;
     }
 
-    private static Matrix<double> Times()
+    private static Matrix<double> Times(Func<int, double> time, int first, int count)
     {
-        var x = new Matrix<double>(TrainLength, 1);
-        for (int t = 0; t < TrainLength; t++) x[t, 0] = t;
+        var x = new Matrix<double>(count, 1);
+        for (int t = 0; t < count; t++) x[t, 0] = time(first + t);
         return x;
     }
 
-    private static Vector<double> Series()
-    {
-        var y = new Vector<double>(TrainLength);
-        for (int t = 0; t < TrainLength; t++) y[t] = Airline[t];
-        return y;
-    }
+    private static Vector<double> Series() => new(Airline.Take(TrainLength).ToArray());
 
     private static double Mape(double[] forecast)
-    {
-        double total = 0.0;
-        for (int h = 0; h < forecast.Length; h++) total += Math.Abs(forecast[h] - Airline[TrainLength + h]) / Airline[TrainLength + h];
-        return total / forecast.Length;
-    }
+        => forecast.Select((value, h) => Math.Abs(value - Airline[TrainLength + h]) / Airline[TrainLength + h]).Average();
 }

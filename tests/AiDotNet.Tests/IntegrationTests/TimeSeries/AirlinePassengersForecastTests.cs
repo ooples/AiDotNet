@@ -115,10 +115,10 @@ public class AirlinePassengersForecastTests
     [Fact]
     public void Prophet_ForecastFromHistory_UsesTimeIndexAndMatchesProphet()
     {
-        // prophet.Prophet() fit on the 120 training months, predicted on the 24 test months
+        // prophet.Prophet() fit on the dates of the 120 training months, predicted on the 24 test months
         const double prophetMape = 0.0654;
         var (x, y) = TrainingData();
-        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        var model = ProphetWithYear(12.0);
         model.Train(x, y);
 
         var forecast = model.Forecast(y, Horizon);
@@ -142,6 +142,14 @@ public class AirlinePassengersForecastTests
         Assert.True(mape <= prophetMape + Tolerance, $"MAPE {mape:F4} vs Prophet {prophetMape:F4}");
     }
 
+    // Prophet's seasonalities count in units of the time column, so a year of month numbers needs its period.
+    private static ProphetModel<double, Matrix<double>, Vector<double>> ProphetWithYear(double period)
+        => new(new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            WeeklySeasonality = false,
+            Seasonalities = new System.Collections.Generic.List<ProphetSeasonality> { new() { Name = "year", Period = period, FourierOrder = 5 } },
+        });
+
     [Fact]
     public void Prophet_Forecast_ContinuesNonUnitTimeAxis_AfterSerialization()
     {
@@ -152,7 +160,7 @@ public class AirlinePassengersForecastTests
             x[i, 0] = 1000 + 2 * i;
         }
 
-        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        var model = ProphetWithYear(24.0);
         model.Train(x, y);
         var future = new Matrix<double>(Horizon, 1);
         for (int i = 0; i < Horizon; i++)
