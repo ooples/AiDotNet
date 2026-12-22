@@ -225,6 +225,33 @@ public class ODISEAndOMGLLaVAArchitectureTests
     }
 
     [Fact]
+    public void ODISEPanoptic_TestWidthNetwork_SurvivesSerializationAndClone()
+    {
+        // A non-paper configuration (the test-width override): the saved state, the unconditional context among it, is
+        // sized for the network that was built, and a clone must rebuild that network rather than the paper's.
+        var architecture = Architecture(32, 3);
+        using var model = new ODISE<double>(architecture, new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: TinyPanopticODISE(3));
+        var network = model.Network ?? throw new InvalidOperationException("ODISE built no native network.");
+        var image = Pattern(1, 3, 32, 32);
+        var context = network.UnconditionalContext.ToArray();
+        var prediction = model.Predict(image).ToArray();
+
+        using var restored = new ODISE<double>(architecture, new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: TinyPanopticODISE(3));
+        restored.Deserialize(model.Serialize());
+        var restoredNetwork = restored.Network ?? throw new InvalidOperationException("The restored ODISE has no native network.");
+        Assert.Equal(context, restoredNetwork.UnconditionalContext.ToArray());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = Assert.IsType<ODISE<double>>(model.Clone());
+        var cloneNetwork = clone.Network ?? throw new InvalidOperationException("The cloned ODISE has no native network.");
+        Assert.Equal(model.GetParameterCount(), clone.GetParameterCount());
+        Assert.Equal(context, cloneNetwork.UnconditionalContext.ToArray());
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
+    }
+
+    [Fact]
     public void OMGLLaVA_PaperConfiguration_MatchesTheReference()
     {
         var c = OMGLLaVA<double>.Configuration(new OMGLLaVAOptions());
