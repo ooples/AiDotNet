@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -35,8 +36,7 @@ public class MultiScalePINNPrecisionTests
             architecture,
             new ConstantResidualPDE(),
             Array.Empty<IBoundaryCondition<double>>(),
-            options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 300 },
-            trainingOptions: new MultiScaleTrainingOptions<double> { UseAdaptiveScaleWeighting = false },
+            options: new MultiScalePINNOptions { NumCollocationPointsPerScale = 300, UseAdaptiveScaleWeighting = false },
             optimizer: optimizer.Object);
 
         var history = pinn.Solve(epochs: 1, verbose: false);
@@ -47,13 +47,64 @@ public class MultiScalePINNPrecisionTests
         Assert.Equal(1.0, history.Losses[0], 12);
     }
 
+    private static double[] TwoScaleLosses(MultiScalePINNOptions options, int epochs)
+    {
+        options.NumCollocationPointsPerScale = 8;
+        var pinn = new MultiScalePINN<double>(
+            new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
+            new ConstantResidualPDE(scales: 2, coupling: 3.0),
+            Array.Empty<IBoundaryCondition<double>>(),
+            optimizer: new Mock<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>().Object,
+            options: options);
+        Assert.Same(options, pinn.GetOptions());
+        return pinn.Solve(epochs, verbose: false).Losses.ToArray();
+    }
+
     /// <summary>
-    /// Single-scale PDE whose residual is identically 1, making every batch loss exactly 1.
+    /// Two scales with a residual of 1 each and a coupling residual of 3, so the loss is w1 + w2 + 9 * coupling weight.
+    /// </summary>
+    [Fact]
+    public void Solve_WeighsTheScalesAndTheirCouplingAsConfigured()
+    {
+        // The coupling loss used to be off by default for double and float, and given weights were ignored.
+        Assert.Equal(new[] { 11.0 }, TwoScaleLosses(new MultiScalePINNOptions(), 1));
+        Assert.Equal(new[] { 2.0 }, TwoScaleLosses(new MultiScalePINNOptions { CouplingWeight = 0.0 }, 1));
+        Assert.Equal(new[] { 2.0 + 5.0 + 4.5 }, TwoScaleLosses(
+            new MultiScalePINNOptions { CouplingWeight = 0.5, ManualScaleWeights = new[] { 2.0, 5.0 } }, 1));
+        Assert.Throws<ArgumentException>(
+            () => TwoScaleLosses(new MultiScalePINNOptions { ManualScaleWeights = new[] { 1.0 } }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => TwoScaleLosses(new MultiScalePINNOptions { CouplingWeight = double.NaN }, 1));
+    }
+
+    [Fact]
+    public void Solve_AddsTheNextScaleAfterThePretrainingEpochs()
+    {
+        MultiScalePINNOptions Sequential(int pretraining)
+            => new() { UseSequentialScaleTraining = true, ScalePretrainingEpochs = pretraining };
+
+        Assert.Equal(new[] { 1.0, 1.0, 11.0, 11.0, 11.0, 11.0, 11.0 }, TwoScaleLosses(Sequential(2), 7));
+
+        // Too few epochs for the pretraining: equal shares.
+        Assert.Equal(new[] { 1.0, 1.0, 11.0, 11.0 }, TwoScaleLosses(Sequential(100), 4));
+    }
+
+    /// <summary>
+    /// PDE whose residual is identically 1 on every scale, making every single-scale batch loss exactly 1.
     /// </summary>
     private sealed class ConstantResidualPDE : IMultiScalePDE<double>
     {
-        public int NumberOfScales => 1;
-        public double[] ScaleCharacteristicLengths => new[] { 1.0 };
+        private readonly double _coupling;
+
+        public ConstantResidualPDE(int scales = 1, double coupling = 0.0)
+        {
+            NumberOfScales = scales;
+            _coupling = coupling;
+        }
+
+        public int NumberOfScales { get; }
+        public double[] ScaleCharacteristicLengths => Enumerable.Repeat(1.0, NumberOfScales).ToArray();
         public int InputDimension => 1;
         public int OutputDimension => 1;
         public string Name => "Constant residual";
@@ -71,7 +122,7 @@ public class MultiScalePINNPrecisionTests
             Tensor<double> coarseOutputs,
             Tensor<double> fineOutputs,
             PDEDerivatives<double> coarseDerivatives,
-            PDEDerivatives<double> fineDerivatives) => new Tensor<double>(new[] { inputs.Shape[0] });
+            PDEDerivatives<double> fineDerivatives) => Tensor<double>.CreateDefault(new[] { inputs.Shape[0] }, _coupling);
 
         public double GetScaleLossWeight(int scaleIndex) => 1.0;
 
