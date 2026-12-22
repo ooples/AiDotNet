@@ -389,13 +389,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
     }
 
     /// <inheritdoc />
-    private protected override bool NetworkDropoutActive
-    {
-        get => _network?.Llm.Training ?? false;
-        set { if (_network is not null) _network.Llm.Training = value; }
-    }
-
-    /// <inheritdoc />
     protected override void ResolveLazyLayerShapes()
     {
     }
