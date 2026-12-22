@@ -377,7 +377,7 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             // bit-identical with the dense code. Weight decay also takes the dense path: coupled decay adds
             // WeightDecay * param to every row and decoupled decay scales the whole tensor, so neither is sparse, and the
             // sparse helper would skip it.
-            if (!_options.UseBFloat16MomentStorage && weightDecay <= 0.0
+            if (!_options.UseBFloat16MomentStorage && WeightDecayOf(param, weightDecay) <= 0.0
                 && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
                 // Lazily allocate quantized state at the parameter's actual length —
@@ -450,7 +450,8 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
                 grad = Engine.Reshape(grad, param._shape);
             }
 
-            if (canBatchFp32Gpu && state.FullPrecisionMoments && param.Length > 0 && param.Length == grad.Length)
+            // The batch decays every parameter alike; an exempt one is stepped by itself.
+            if (canBatchFp32Gpu && WeightDecayOf(param, weightDecay) == weightDecay && state.FullPrecisionMoments && param.Length > 0 && param.Length == grad.Length)
             {
                 var paramRef = param;
                 var pFloat = Unsafe.As<Tensor<T>, Tensor<float>>(ref paramRef);
@@ -489,11 +490,12 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
 
         void ApplyResolvedAdam8BitParameter(Tensor<T> param, Tensor<T> grad, QuantizedTapeState state)
         {
+            double parameterDecay = WeightDecayOf(param, weightDecay);
             if (gpuEngine is not null && param.Length > 0 && TryStepParameterOnGpu(
                 gpuEngine, param, grad, state,
                 (float)lrDouble, (float)beta1Double, (float)beta2Double,
                 (float)_options.Epsilon, (float)bc1Double, (float)bc2Double,
-                (float)weightDecay, decoupledWeightDecay))
+                (float)parameterDecay, decoupledWeightDecay))
             {
                 return;
             }
@@ -510,12 +512,12 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             // recurrence below needs about ten parameter-sized tensors for the same arithmetic.
             if (_options.UseBFloat16MomentStorage && TryFusedHostBf16Step(
                     param, grad, state, lrDouble, beta1Double, beta2Double, bc1Double, bc2Double,
-                    weightDecay, decoupledWeightDecay))
+                    parameterDecay, decoupledWeightDecay))
             {
                 return;
             }
 
-            if (weightDecay > 0.0)
+            if (parameterDecay > 0.0)
             {
                 if (decoupledWeightDecay)
                 {

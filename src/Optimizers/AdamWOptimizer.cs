@@ -431,7 +431,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             bool uniformParameterMasks = TryGetUniformMaskMultiplier(configuredMask, parameterMaskOffset, param.Length, out double paramDecayMultiplier)
                 && TryGetUniformMaskMultiplier(rateMask, parameterMaskOffset, param.Length, out paramRateMultiplier);
             double effectiveLr = uniformParameterMasks ? learningRateValue * paramRateMultiplier : learningRateValue;
-            double effectiveWeightDecay = uniformParameterMasks ? _options.WeightDecay * paramDecayMultiplier : _options.WeightDecay;
+            double parameterWeightDecay = WeightDecayOf(param, _options.WeightDecay);
+            double effectiveWeightDecay = uniformParameterMasks ? parameterWeightDecay * paramDecayMultiplier : parameterWeightDecay;
             // Cheap presence check — defer sparse→dense materialization until after
             // the sparse fast path declines, so a sparse-only embedding param isn't
             // ToDense'd into a full [vocab, dim] tensor that the scatter path below
@@ -617,15 +618,16 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             // belonging to this tensor. GPU and sparse scalar-decay fast paths are deliberately
             // bypassed above when a mask is present because neither can express elementwise decay.
             Tensor<T> decayTerm;
+            T parameterDecayScale = WeightDecayOf(param, 1.0) == 0.0 ? NumOps.Zero : decayScale;
             if (configuredMask is null)
             {
-                decayTerm = Engine.TensorMultiplyScalar(param, decayScale);
+                decayTerm = Engine.TensorMultiplyScalar(param, parameterDecayScale);
             }
             else
             {
                 var parameterMask = Engine.Reshape(
                     Vector<T>.FromSpan(configuredMask.AsSpan().Slice(parameterMaskOffset, param.Length)).AsTensor(), param._shape);
-                using var parameterDecayMultiplier = Engine.TensorMultiplyScalar(parameterMask, decayScale);
+                using var parameterDecayMultiplier = Engine.TensorMultiplyScalar(parameterMask, parameterDecayScale);
                 decayTerm = Engine.TensorMultiply(param, parameterDecayMultiplier);
             }
 

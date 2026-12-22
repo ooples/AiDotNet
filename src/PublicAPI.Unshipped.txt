@@ -30295,3 +30295,11 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.Restore
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
 *REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.get -> double?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.set -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.get -> bool?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.set -> void
+virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!

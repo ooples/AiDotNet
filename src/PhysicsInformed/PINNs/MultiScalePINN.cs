@@ -586,7 +586,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 ExtraParameters = null,
                 Selection = null,
                 ModelGradientClip = MaxGradNormValue,
-                ExcludesParametersFromWeightDecay = () => DecayExcludedParameters().Count > 0,
+                ExcludesParametersFromWeightDecay = () => DecayExcludedParameters(stepOptimizer).Count > 0,
                 RegularizeGradients = GetDistributedOptimizerRegularizer(stepOptimizer),
                 GraphBreakReason = graphBreakReason,
                 ClosureGraphBreakPolicy = layerGraphBreak is not null && FusedSession.IsCommitted

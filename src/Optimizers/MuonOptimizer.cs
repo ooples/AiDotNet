@@ -223,8 +223,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         var gpuBackend = gpuEngine?.GetBackend();
 
         double lr = GetCurrentLearningRate();
-        double wd = _options.WeightDecay;
-        bool hasWd = wd > 0.0;
 
         // Embedding tables and the output head take the AdamW step (Jordan et al.; Liu et al. section 2): their rows
         // are looked up or read out one at a time, which the whole-matrix orthogonalization does not suit.
@@ -239,6 +237,9 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
 
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
+
+            double wd = WeightDecayOf(param, _options.WeightDecay);
+            bool hasWd = wd > 0.0;
 
             if ((adamOnly is null || !adamOnly.Contains(param)) && ShouldOrthogonalizeShape(param.Shape))
             {

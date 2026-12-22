@@ -674,6 +674,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         AttachLossAttribution(result);
         result.ReturnedEpoch = _returnedEpoch;
+        if (_model is NeuralNetworkBase<T> { LayerwiseDecayNotice: { } decayNotice } && !_trainingNotices.Contains(decayNotice))
+            _trainingNotices.Add(decayNotice);
         result.TrainingNotices = _trainingNotices.ToArray();
         return result;
     }

@@ -71,6 +71,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        CopyParameterGroupSettingsFrom(other);
     }
 
     /// <summary>
@@ -167,6 +168,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         WolfeCurvatureConstant = other.WolfeCurvatureConstant;
         LineSearchMaxZoomSteps = other.LineSearchMaxZoomSteps;
         LineSearchMaxStep = other.LineSearchMaxStep;
+        CopyParameterGroupSettingsFrom(other);
     }
 
     /// <summary>
@@ -294,8 +296,89 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (source is GradientBasedOptimizerOptions<T, TInput, TOutput> other)
         {
             RegularizationExplicitlySet = other.RegularizationExplicitlySet;
+            CopyParameterGroupSettingsFrom(other);
         }
     }
+
+    private void CopyParameterGroupSettingsFrom(GradientBasedOptimizerOptions<T, TInput, TOutput> other)
+    {
+        _layerwiseLearningRateDecay = other._layerwiseLearningRateDecay;
+        ExcludeBiasAndNormFromWeightDecay = other.ExcludeBiasAndNormFromWeightDecay;
+        PaperLayerwiseLearningRateDecay = other.PaperLayerwiseLearningRateDecay;
+        PaperExcludesBiasAndNormFromWeightDecay = other.PaperExcludesBiasAndNormFromWeightDecay;
+    }
+
+    private double? _layerwiseLearningRateDecay;
+
+    /// <summary>
+    /// Gets or sets the factor by which the learning rate shrinks for every layer further from the output.
+    /// </summary>
+    /// <value>
+    /// <c>null</c> (the default) uses the value the model's paper states, if any; <c>1</c> switches the decay off; any
+    /// other value must be greater than 0 and at most 1.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// With <c>n</c> depth groups (the embeddings, then each block), group <c>k</c> trains at
+    /// <c>decay^(n - k)</c> times the learning rate and everything after the blocks trains at the full rate. This is the
+    /// rule of BEiT (Bao et al. 2022) and MAE (He et al. 2022). The learning-rate schedule still applies to every group, and
+    /// a layer's own learning-rate scale multiplies with it.
+    /// </para>
+    /// <para>
+    /// The model says which parameters are at which depth
+    /// (<see cref="NeuralNetworks.NeuralNetworkBase{T}.GetLearningRateDepthGroups"/>). Setting a decay here for a model
+    /// that does not say so is an error, because the setting could not take effect.
+    /// </para>
+    /// <para><b>For Beginners:</b> When you fine-tune a model that was already trained, its early layers hold general
+    /// knowledge you want to keep. A decay of 0.75 makes each earlier layer learn a little more slowly than the next.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is not greater than 0 and at most 1.</exception>
+    public double? LayerwiseLearningRateDecay
+    {
+        get => _layerwiseLearningRateDecay;
+        set
+        {
+            if (value is { } decay && !(decay > 0.0 && decay <= 1.0))
+                throw new ArgumentOutOfRangeException(nameof(value), decay,
+                    "The layer-wise learning-rate decay must be greater than 0 and at most 1.");
+            _layerwiseLearningRateDecay = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets whether biases and normalization parameters are left out of weight decay.
+    /// </summary>
+    /// <value>
+    /// <c>null</c> (the default) uses what the model's paper states, if anything; otherwise the optimizer's own behavior.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// These are the parameters with at most one dimension, the rule BEiT, MAE and timm use. It applies to decoupled decay
+    /// (AdamW, LAMB, Lion) and to L2 regularization alike.
+    /// </para>
+    /// <para><b>For Beginners:</b> Weight decay pulls weights toward zero to prevent overfitting. Biases and normalization
+    /// scales are few and need their exact size, so many papers leave them alone.</para>
+    /// </remarks>
+    public bool? ExcludeBiasAndNormFromWeightDecay { get; set; }
+
+    /// <summary>The decay the model's paper states; <see cref="LayerwiseLearningRateDecay"/> wins over it.</summary>
+    [JsonProperty]
+    internal double? PaperLayerwiseLearningRateDecay { get; set; }
+
+    /// <summary>Whether the paper exempts biases and norms; <see cref="ExcludeBiasAndNormFromWeightDecay"/> wins over it.</summary>
+    [JsonProperty]
+    internal bool? PaperExcludesBiasAndNormFromWeightDecay { get; set; }
+
+    /// <summary>The decay in force: the caller's, else the paper's, else 1 (none).</summary>
+    [JsonIgnore]
+    internal double EffectiveLayerwiseLearningRateDecay
+        => _layerwiseLearningRateDecay ?? PaperLayerwiseLearningRateDecay ?? 1.0;
+
+    /// <summary>The exemption in force: the caller's, else the paper's, else none.</summary>
+    [JsonIgnore]
+    internal bool EffectiveExcludeBiasAndNormFromWeightDecay
+        => ExcludeBiasAndNormFromWeightDecay ?? PaperExcludesBiasAndNormFromWeightDecay ?? false;
 
     /// <summary>Copies <paramref name="other"/>'s regularization together with whether it was explicitly chosen.</summary>
     private protected void CopyRegularizationFrom(GradientBasedOptimizerOptions<T, TInput, TOutput> other)
