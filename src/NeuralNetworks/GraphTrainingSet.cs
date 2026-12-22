@@ -21,6 +21,7 @@ internal sealed class GraphTrainingSet<T>
 
     private readonly List<Part> _graphs;
     private readonly GraphTrainingOptions _options;
+    private readonly Func<Tensor<T>, Tensor<T>> _graphForSampling;
     private readonly Random _random;
 
     // Node rows when there is one graph, graph numbers when there are several.
@@ -40,7 +41,7 @@ internal sealed class GraphTrainingSet<T>
 
     internal GraphTrainingSet(
         IReadOnlyList<GraphData<T>> graphs, GraphTrainingOptions options, int? modelSeed, bool hideHeldOutNodes,
-        bool wholeGraphs, Tensor<T>? graphLabels)
+        bool wholeGraphs, Tensor<T>? graphLabels, Func<Tensor<T>, Tensor<T>> graphForSampling)
     {
         if (graphs.Count == 0) throw new InvalidOperationException("The graph data loader holds no graphs.");
         if (wholeGraphs && options.NodeBatchSize is not null)
@@ -59,6 +60,7 @@ internal sealed class GraphTrainingSet<T>
         // Asked for by the caller, not taken from the paper: then the test nodes do not take part in validation either.
         _hideTestNodesInValidation = options.HideHeldOutNodes == true;
         _options = options;
+        _graphForSampling = graphForSampling;
         int? seed = options.Seed ?? modelSeed;
         _random = seed is int value ? RandomHelper.CreateSeededRandom(value) : RandomHelper.CreateSecureRandom();
         _graphs = graphs.Select((graph, index) => Read(graph, index, graphs.Count, wholeGraphs, graphLabels)).ToList();
@@ -116,7 +118,7 @@ internal sealed class GraphTrainingSet<T>
             {
                 _samplingGraph = _trainingGraph ?? Join(_train);
                 _samplingNodes = _samplingGraph.LabelledRows ?? Enumerable.Range(0, _samplingGraph.Features.Shape[0]).ToArray();
-                _sampler = new GraphNeighborSampler<T>(_samplingGraph.Graph);
+                _sampler = new GraphNeighborSampler<T>(_graphForSampling(_samplingGraph.Graph));
             }
 
             var source = _samplingGraph;
@@ -127,7 +129,7 @@ internal sealed class GraphTrainingSet<T>
                 // The batch's own nodes come first. A sampled neighbour is only aggregated: its label is not used.
                 yield return new Part(
                     BatchGather.Rows(source.Features, nodes), graph, BatchGather.Rows(source.Labels, nodes),
-                    Enumerable.Range(0, targets.Length).ToArray(), [nodes.Length]);
+                    Enumerable.Range(0, targets.Length).ToArray(), [nodes.Length], isSampled: true);
             }
         }
         else if (_trainingGraph is not null)
@@ -359,7 +361,7 @@ internal sealed class GraphTrainingSet<T>
     }
 
     /// <summary>One graph with its labels, as a step or a prediction takes it.</summary>
-    internal sealed class Part(Tensor<T> features, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] sizes)
+    internal sealed class Part(Tensor<T> features, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] sizes, bool isSampled = false)
     {
         internal Tensor<T> Features { get; } = features;
         internal Tensor<T> Graph { get; } = graph;
@@ -370,6 +372,9 @@ internal sealed class GraphTrainingSet<T>
 
         /// <summary>The number of nodes of each graph joined into this one.</summary>
         internal int[] Sizes { get; } = sizes;
+
+        /// <summary>Whether the graph was drawn by the neighbour sampler, whose rows list the nodes each node collects from.</summary>
+        internal bool IsSampled { get; } = isSampled;
     }
 }
 

@@ -37,6 +37,7 @@ public class GraphAttentionNetworkOptions : GraphEncoderOptions
         Seed = other.Seed;
         NumHeads = other.NumHeads;
         NumLayers = other.NumLayers;
+        CopyDirectionsFrom(other);
         DropoutRate = other.DropoutRate;
         HiddenSize = other.HiddenSize;
         MaxGradNorm = other.MaxGradNorm;

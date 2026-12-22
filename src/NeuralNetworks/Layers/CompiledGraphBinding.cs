@@ -55,23 +55,35 @@ internal struct CompiledBindingTracker
 /// </summary>
 internal static class GraphStepAdjacency<T>
 {
-    [System.ThreadStatic] private static Tensor<T>? t_current;
+    [System.ThreadStatic] private static IReadOnlyList<Tensor<T>>? t_current;
 
-    /// <summary>True when <paramref name="adjacency"/> is the current training step's adjacency.</summary>
-    public static bool IsStepData(Tensor<T>? adjacency) => adjacency is not null && ReferenceEquals(adjacency, t_current);
+    /// <summary>True when <paramref name="adjacency"/> is an adjacency of the current training step.</summary>
+    public static bool IsStepData(Tensor<T>? adjacency)
+    {
+        if (adjacency is null || t_current is not { } current) return false;
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (ReferenceEquals(adjacency, current[i])) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>Marks <paramref name="adjacency"/> as step data until the returned scope is disposed.</summary>
-    public static Scope Enter(Tensor<T> adjacency)
+    public static Scope Enter(Tensor<T> adjacency) => Enter(new[] { adjacency });
+
+    /// <summary>Marks every graph of a step whose layers use different ones.</summary>
+    public static Scope Enter(IReadOnlyList<Tensor<T>> adjacencies)
     {
         var previous = t_current;
-        t_current = adjacency;
+        t_current = adjacencies;
         return new Scope(previous);
     }
 
     public readonly struct Scope : System.IDisposable
     {
-        private readonly Tensor<T>? _previous;
-        internal Scope(Tensor<T>? previous) => _previous = previous;
+        private readonly IReadOnlyList<Tensor<T>>? _previous;
+        internal Scope(IReadOnlyList<Tensor<T>>? previous) => _previous = previous;
         public void Dispose() => t_current = _previous;
     }
 }

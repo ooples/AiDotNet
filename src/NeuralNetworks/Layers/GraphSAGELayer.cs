@@ -49,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>, IDirectedGraphLayer
 {
     /// <inheritdoc />
     /// <remarks>
@@ -85,6 +85,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     private readonly bool _useBias;
     private readonly int _poolingHiddenSize;
     private readonly int _lstmHiddenSize;
+    private readonly GraphAggregationDirection _aggregationDirection;
 
     // The width of the node's part and of the neighbourhood's part.
     private int BranchFeatures => _concatenate ? _outputFeatures / 2 : _outputFeatures;
@@ -158,7 +159,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null)
         : this(inputFeatures, outputFeatures, aggregatorType, normalize, concatenate: false, useBias: true,
-            poolingHiddenSize: 0, lstmHiddenSize: 128, activationFunction, initializationStrategy)
+            poolingHiddenSize: 0, lstmHiddenSize: 128, GraphAggregationDirection.EdgeTargets, activationFunction, initializationStrategy)
     {
     }
 
@@ -171,6 +172,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     /// <param name="useBias">Whether the layer adds a bias.</param>
     /// <param name="poolingHiddenSize">The width of the pooling aggregators' dense layer; 0 pools the features as they are.</param>
     /// <param name="lstmHiddenSize">The state width of the Lstm aggregator.</param>
+    /// <param name="aggregationDirection">Which neighbours a node collects from.</param>
     /// <param name="activationFunction">The activation; null for none.</param>
     /// <param name="initializationStrategy">The weight initialization; null for the default.</param>
     internal GraphSAGELayer(
@@ -182,6 +184,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         [LayerState] bool useBias,
         [LayerState] int poolingHiddenSize,
         [LayerState] int lstmHiddenSize,
+        [LayerState] GraphAggregationDirection aggregationDirection,
         IActivationFunction<T>? activationFunction,
         IInitializationStrategy<T>? initializationStrategy)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
@@ -207,6 +210,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         _useBias = useBias;
         _poolingHiddenSize = poolingHiddenSize;
         _lstmHiddenSize = lstmHiddenSize;
+        _aggregationDirection = aggregationDirection;
 
         _selfWeights = new Tensor<T>([_inputFeatures, BranchFeatures]);
         _neighborWeights = HasNeighborWeights ? new Tensor<T>([AggregatedFeatures, BranchFeatures]) : new Tensor<T>([0]);
@@ -263,6 +267,8 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         InitializeLayerWeights(tensor, fanIn, fanOut);
     }
 
+    GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
+
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
@@ -309,6 +315,10 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
+        var graph = GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
+            ? _adjacencyMatrix
+            : GraphNeighborhood<T>.Directed(_adjacencyMatrix, _aggregationDirection);
+
         // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
@@ -351,23 +361,23 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         // Ensure adjacency matrix has matching rank for batch operation
         // If adjacency is 2D [nodes, nodes] and input is 3D [batch, nodes, features], reshape to 3D
         Tensor<T> adjForBatch;
-        if (_adjacencyMatrix.Shape.Length == 2 && processInput.Shape.Length == 3)
+        if (graph.Shape.Length == 2 && processInput.Shape.Length == 3)
         {
             // Reshape 2D adjacency [nodes, nodes] to 3D [1, nodes, nodes] and broadcast to [batchSize, nodes, nodes]
             if (batchSize == 1)
             {
-                adjForBatch = Engine.Reshape(_adjacencyMatrix, [1, numNodes, numNodes]);
+                adjForBatch = Engine.Reshape(graph, [1, numNodes, numNodes]);
             }
             else
             {
                 // Broadcast: repeat adjacency matrix for each batch item using Engine.TensorTile
-                var adjReshaped = Engine.Reshape(_adjacencyMatrix, [1, numNodes, numNodes]);
+                var adjReshaped = Engine.Reshape(graph, [1, numNodes, numNodes]);
                 adjForBatch = Engine.TensorTile(adjReshaped, [batchSize, 1, 1]);
             }
         }
         else
         {
-            adjForBatch = _adjacencyMatrix;
+            adjForBatch = graph;
         }
 
 

@@ -40,6 +40,7 @@ public class GraphIsomorphismNetworkOptions : GraphEncoderOptions
 
         Seed = other.Seed;
         NumLayers = other.NumLayers;
+        CopyDirectionsFrom(other);
         MaxGradNorm = other.MaxGradNorm;
         HiddenSize = other.HiddenSize;
         MlpHiddenDim = other.MlpHiddenDim;

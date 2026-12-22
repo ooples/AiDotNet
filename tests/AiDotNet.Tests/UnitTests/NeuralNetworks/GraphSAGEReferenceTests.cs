@@ -147,6 +147,7 @@ public class GraphSAGEReferenceTests
         int features = Int("features"), nodes = Int("nodes");
         var layer = new GraphSAGELayer<double>(features, Int("hidden"), aggregator, reference.GetProperty("normalize").GetBoolean(),
             concatenate: false, useBias: true, poolingHiddenSize: project ? features : 0, lstmHiddenSize: features,
+            aggregationDirection: GraphAggregationDirection.EdgeTargets,
             activationFunction: null, initializationStrategy: null);
         layer.SetParameters(new Vector<double>(Values(reference.GetProperty("weights"))));
         var graph = new Tensor<double>([nodes, nodes]);

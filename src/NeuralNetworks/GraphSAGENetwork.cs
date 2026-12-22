@@ -356,11 +356,22 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
-    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes)
+    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes,
+        bool graphIsDirected)
     {
         _cachedAdjacencyMatrix = graph;
-        TrainRows(nodeFeatures, labels, labelledRows);
+        _graphIsDirected = graphIsDirected;
+        try
+        {
+            TrainRows(nodeFeatures, labels, labelledRows);
+        }
+        finally
+        {
+            _graphIsDirected = false;
+        }
     }
+
+    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
     T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
         => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
@@ -379,6 +390,9 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
 
     // The rows of the target that the current step scores; null for all.
     private int[]? _labelledRows;
+
+    // Whether the rows of the current step's graph already list the nodes each node collects from.
+    private bool _graphIsDirected;
 
     private void TrainRows(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows)
     {
@@ -412,7 +426,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
                 Layers,
                 () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
                 nodes, EnsureAdjacencyMatrix(nodes), target, _labelledRows,
-                features => RunLayers(features, Layers.Count), loss),
+                features => RunLayers(features, Layers.Count), loss, _graphIsDirected),
         ];
     }
 
@@ -450,11 +464,12 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
             throw new ArgumentException("The training nodes must be a non-empty list of node indices.", nameof(trainIndices));
 
         var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
-        var sampler = new GraphNeighborSampler<T>(adjacencyMatrix);
+        var sampler = new GraphNeighborSampler<T>(GraphModelGraph<T>.ForSampling(Layers, adjacencyMatrix));
         var trainable = (IGraphTrainable<T>)this;
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(_options.NeighborSampleSizes, trainable.GraphLayerCount);
         var order = trainIndices.Distinct().ToArray();
 
+        _graphIsDirected = true;
         try
         {
             for (int epoch = 0; epoch < epochs; epoch++)
@@ -481,6 +496,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
         }
         finally
         {
+            _graphIsDirected = false;
             SetAdjacencyMatrix(adjacencyMatrix);
         }
     }

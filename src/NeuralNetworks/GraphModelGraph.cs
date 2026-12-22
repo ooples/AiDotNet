@@ -74,9 +74,10 @@ internal static class GraphModelGraph<T>
         Tensor<T> target,
         int[]? labelledRows,
         Func<Tensor<T>, Tensor<T>> forward,
-        AiDotNet.LossFunctions.LossFunctionBase<T> loss)
+        AiDotNet.LossFunctions.LossFunctionBase<T> loss,
+        bool graphIsDirected = false)
     {
-        var data = new List<Tensor<T>> { features, graph };
+        var data = new List<Tensor<T>> { features };
         if (labelledRows is null)
         {
             data.Add(target);
@@ -87,21 +88,37 @@ internal static class GraphModelGraph<T>
             data.Add(RowSelection(labelledRows, target.Shape[0]));
         }
 
+        var graphs = new GraphStepGraphs<T>(layers, graph, graphIsDirected, data);
         return new AiDotNet.Training.TrainingObjective<T>(
             data,
             step =>
             {
-                using var stepGraph = GraphStepAdjacency<T>.Enter(step[1]);
-                Install(layers, step[1]);
+                using var stepGraphs = graphs.Install(step);
                 var prediction = forward(step[0]);
                 if (labelledRows is not null)
-                    prediction = AiDotNetEngine.Current.TensorMatMul(step[3], prediction);
-                return loss.ComputeTapeLoss(prediction, step[2]);
+                    prediction = AiDotNetEngine.Current.TensorMatMul(step[2], prediction);
+                return loss.ComputeTapeLoss(prediction, step[1]);
             })
         {
             Parameters = parameters,
             AfterStep = () => Install(layers, graph),
         };
+    }
+
+    /// <summary>
+    /// The graph whose rows list the nodes each node collects from, for a sampler that follows one direction.
+    /// </summary>
+    internal static Tensor<T> ForSampling(IEnumerable<ILayer<T>> layers, Tensor<T> graph)
+    {
+        var directions = layers.OfType<IGraphConvolutionLayer<T>>().Select(GraphStepGraphs<T>.DirectionOf).Distinct().ToList();
+        if (directions.Count > 1)
+        {
+            throw new NotSupportedException(
+                "Sampled neighbours follow one direction, but the graph layers use different ones. Train on the whole graph, or "
+                + "use the same direction in every layer.");
+        }
+
+        return directions.Count == 0 ? graph : GraphNeighborhood<T>.Directed(graph, directions[0]);
     }
 
     /// <summary>The rows a mask selects, in order.</summary>

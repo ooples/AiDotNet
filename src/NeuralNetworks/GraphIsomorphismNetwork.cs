@@ -496,6 +496,9 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
     private int[]? _labelledRows;
     private int[]? _stepGraphSizes;
 
+    // Whether the rows of the current step's graph already list the nodes each node collects from.
+    private bool _graphIsDirected;
+
     private void TrainStep(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows, int[]? graphSizes)
     {
         if (LossFunction is not LossFunctionBase<T> && (rows is not null || graphSizes is not null))
@@ -534,22 +537,24 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
             return
             [
                 GraphModelGraph<T>.Objective(
-                    Layers, Parameters, nodes, graph, nodeLabels, _labelledRows, features => Run(features, null, equalGraphs), loss),
+                    Layers, Parameters, nodes, graph, nodeLabels, _labelledRows, features => Run(features, null, equalGraphs), loss,
+                    _graphIsDirected),
             ];
         }
 
         var labels = target.Rank == 1 && target.Length % sizes.Length == 0
             ? target.Reshape([sizes.Length, target.Length / sizes.Length])
             : target;
+        var data = new List<Tensor<T>> { nodes, labels, membership };
+        var graphs = new GraphStepGraphs<T>(Layers, graph, _graphIsDirected, data);
         return
         [
             new AiDotNet.Training.TrainingObjective<T>(
-                new List<Tensor<T>> { nodes, graph, labels, membership },
+                data,
                 step =>
                 {
-                    using var stepGraph = GraphStepAdjacency<T>.Enter(step[1]);
-                    GraphModelGraph<T>.Install(Layers, step[1]);
-                    return loss.ComputeTapeLoss(Run(step[0], step[3], equalGraphs), step[2]);
+                    using var stepGraphs = graphs.Install(step);
+                    return loss.ComputeTapeLoss(Run(step[0], step[2], equalGraphs), step[1]);
                 })
             {
                 Parameters = Parameters,
@@ -633,11 +638,21 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
     void IGraphTrainable<T>.TrainOnGraphStep(
-        Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes)
+        Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes, bool graphIsDirected)
     {
         _cachedAdjacencyMatrix = graph;
-        TrainStep(nodeFeatures, labels, labelledRows, graphSizes);
+        _graphIsDirected = graphIsDirected;
+        try
+        {
+            TrainStep(nodeFeatures, labels, labelledRows, graphSizes);
+        }
+        finally
+        {
+            _graphIsDirected = false;
+        }
     }
+
+    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
     T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
         => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
