@@ -342,10 +342,9 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         var degrees = Engine.ReduceSum(adjForBatch, [2], keepDims: false); // [batch, nodes]
         SaveForBackward(ref _lastDegrees, degrees);
 
-        // Clamp degrees to minimum of 1 to avoid division by zero
-        var oneTensor = new Tensor<T>(degrees._shape);
-        oneTensor.Fill(NumOps.One);
-        var safeDegrees = Engine.TensorMax(degrees, oneTensor);
+        // Only an isolated node divides by 1. Clamping at 1 would also catch fractional edge weights that sum to less
+        // than 1, whose neighbourhood would then not be averaged.
+        var safeDegrees = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
 
         // Step 2: Aggregate neighbor features using vectorized operations
         var aggregated = ComputeVectorizedAggregation(processInput, safeDegrees, batchSize, numNodes, adjForBatch);
