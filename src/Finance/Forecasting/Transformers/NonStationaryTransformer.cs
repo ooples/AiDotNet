@@ -680,6 +680,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         // The native forward applies the per-row, per-variable stationarization and its reverse itself.
         if (_useNativeMode)
             return ForecastNative(historicalData, _predictionHorizon);

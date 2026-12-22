@@ -115,6 +115,28 @@ public class TSMixerOptions<T> : ModelOptions
     public bool UseRevIN { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets whether the model forecasts a negative binomial distribution instead of single values.
+    /// Default: false.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Off, TSMixer gives point forecasts trained with <c>LossFunction</c>, and quantile requests are refused. On, it
+    /// outputs the parameters of a negative binomial distribution per step and feature, trains on that distribution's
+    /// likelihood (Chen et al. 2023, Section 4.2 and the M5 experiments), returns its mean as the point forecast and
+    /// answers any quantile.
+    /// </para>
+    /// <para>
+    /// The input is then divided by each series' mean, as in the paper's M5 setup, instead of being normalized by
+    /// RevIN, so <c>UseRevIN</c> has no effect. Training targets must be counts: whole numbers of at least 0.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Turn this on to forecast counts, such as units sold per day, when you need a range and not
+    /// just one number. Leave it off for measurements that can be negative or fractional.
+    /// </para>
+    /// </remarks>
+    public bool UseNegativeBinomialOutput { get; set; } = false;
+
+    /// <summary>
     /// Gets or sets whether to use batch normalization.
     /// Default: false.
     /// </summary>

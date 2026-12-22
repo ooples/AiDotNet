@@ -497,49 +497,26 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-
-        // If quantiles are requested, return the point forecast
-        // (TimeMachine doesn't natively support quantile forecasting)
-        return output;
+        RejectQuantiles(quantiles);
+        return _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <summary>
-    /// Generates forecasts with prediction intervals for uncertainty quantification.
+    /// Not supported: the published model gives point forecasts only, so it has no prediction intervals.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batch, context, features].</param>
-    /// <param name="confidenceLevel">Confidence level for intervals (e.g., 0.95).</param>
-    /// <returns>Tuple of (point forecast, lower bound, upper bound).</returns>
+    /// <param name="input">Input tensor.</param>
+    /// <param name="confidenceLevel">Confidence level (e.g., 0.95).</param>
+    /// <returns>Never returns.</returns>
+    /// <exception cref="NotSupportedException">Always. The message names the conformal prediction alternative.</exception>
     /// <remarks>
-    /// <para><b>For Beginners:</b> In addition to point predictions, this method
-    /// provides uncertainty bounds. TimeMachine uses Monte Carlo dropout to estimate
-    /// prediction uncertainty by running multiple forward passes with different
-    /// dropout masks.
+    /// <para><b>For Beginners:</b> Use <c>Forecast</c> for the point forecast. For an interval around it, configure
+    /// conformal prediction with calibration data on the <c>AiModelBuilder</c>.
     /// </para>
     /// </remarks>
     public (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ForecastWithIntervals(
         Tensor<T> input,
         double confidenceLevel = 0.95)
-    {
-        if (!_useNativeMode)
-        {
-            var forecast = ForecastOnnx(input);
-            return (forecast, forecast, forecast);
-        }
-
-        // Use Monte Carlo dropout for uncertainty estimation
-        const int numSamples = 30;
-        var samples = new List<Tensor<T>>();
-
-        SetTrainingMode(true); // Enable dropout
-        for (int i = 0; i < numSamples; i++)
-        {
-            samples.Add(Forward(input));
-        }
-        SetTrainingMode(false);
-
-        return ComputePredictionIntervals(samples, confidenceLevel);
-    }
+        => throw QuantilesNotSupported();
 
     /// <summary>
     /// Performs autoregressive forecasting step by step.
@@ -1041,78 +1018,6 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         return flattened;
     }
 
-    /// <summary>
-    /// Computes prediction intervals from Monte Carlo samples.
-    /// </summary>
-    /// <param name="samples">List of forecast samples from MC dropout.</param>
-    /// <param name="confidenceLevel">Confidence level for intervals.</param>
-    /// <returns>Tuple of (mean forecast, lower bound, upper bound).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> By running the model multiple times with
-    /// dropout enabled, we get different predictions. The spread of these
-    /// predictions indicates uncertainty:
-    /// - Mean: The point forecast
-    /// - Lower/Upper: Bounds containing the true value with specified confidence
-    /// </para>
-    /// </remarks>
-    private (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ComputePredictionIntervals(
-        List<Tensor<T>> samples,
-        double confidenceLevel)
-    {
-        int horizonLength = samples[0].Data.Length;
-        var mean = new Tensor<T>(new[] { horizonLength });
-        var lower = new Tensor<T>(new[] { horizonLength });
-        var upper = new Tensor<T>(new[] { horizonLength });
-
-        double alpha = 1.0 - confidenceLevel;
-        int lowerIdx = (int)(samples.Count * alpha / 2);
-        int upperIdx = samples.Count - 1 - lowerIdx;
-
-        if (horizonLength > 0 && lowerIdx >= 0 && upperIdx >= 0 && lowerIdx < samples.Count && upperIdx < samples.Count)
-        {
-            // Stack the samples, average them, and read the sorted rows at the two interval indices.
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var rows = new Tensor<T>[samples.Count];
-            for (int s = 0; s < samples.Count; s++)
-                rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, horizonLength);
-            var grid = Engine.TensorStack(rows, 0);
-            if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) == 0)
-            {
-                // Any infinite mean (a T sum that overflowed, e.g. float samples near 1e38) takes the reference
-                // path, which accumulates in double: it keeps a finite mean finite and an infinite one infinite.
-                var meanForecast = Engine.TensorDivideScalar(Engine.ReduceSum(grid, new[] { 0 }, false), NumOps.FromDouble(samples.Count));
-                if (Engine.TensorCountNonzero(Engine.TensorIsInf(meanForecast)) == 0)
-                {
-                    var sorted = Engine.TensorSort(grid, 0, false).Values;
-                    return (
-                        meanForecast,
-                        Engine.Reshape(Engine.TensorNarrow(sorted, 0, lowerIdx, 1).Contiguous(), new[] { horizonLength }),
-                        Engine.Reshape(Engine.TensorNarrow(sorted, 0, upperIdx, 1).Contiguous(), new[] { horizonLength }));
-                }
-            }
-        }
-
-        // NaN samples (sorted first by the double ordering) or out-of-range indices: the reference path.
-        for (int t = 0; t < horizonLength; t++)
-        {
-            var values = new List<double>();
-            double sum = 0;
-
-            foreach (var sample in samples)
-            {
-                double val = NumOps.ToDouble(sample.Data.Span[t]);
-                values.Add(val);
-                sum += val;
-            }
-
-            values.Sort();
-            mean.Data.Span[t] = NumOps.FromDouble(sum / samples.Count);
-            lower.Data.Span[t] = NumOps.FromDouble(values[lowerIdx]);
-            upper.Data.Span[t] = NumOps.FromDouble(values[upperIdx]);
-        }
-
-        return (mean, lower, upper);
-    }
 
     /// <summary>
     /// Concatenates multiple prediction tensors into a single tensor.

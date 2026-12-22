@@ -700,15 +700,41 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
 
     #region IForecastingModel Implementation
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Forecasts every step of the horizon at the trained quantile levels, or at the requested ones.
+    /// </summary>
+    /// <param name="historicalData">The history.</param>
+    /// <param name="quantiles">
+    /// The levels to return, each one of <see cref="Quantiles"/>; null returns every trained level.
+    /// </param>
+    /// <returns>The values [batch, horizon x levels], the levels of one step next to each other.</returns>
+    /// <exception cref="ArgumentException">A requested level was not trained.</exception>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the MQCNN model, Forecast produces predictions from input data. This is the main inference step of the MQCNN architecture.
+    /// <b>For Beginners:</b> MQCNN learns one output per quantile level, so it can only answer for the levels it was
+    /// trained on. Set <c>MQCNNOptions.Quantiles</c> before training to the levels you need.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        if (quantiles is { Length: > 0 })
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+        var prediction = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        return quantiles is { Length: > 0 } ? SelectQuantiles(prediction, quantiles) : prediction;
+    }
+
+    /// <summary>The columns of [batch, horizon x trained levels] that belong to the requested levels.</summary>
+    private Tensor<T> SelectQuantiles(Tensor<T> prediction, double[] quantiles)
+    {
+        int perRow = _forecastHorizon * _quantiles.Length;
+        if (prediction.Length == 0 || prediction.Length % perRow != 0)
+            throw new InvalidOperationException(
+                $"MQCNN produced {prediction.Length} values, which is not whole rows of {_forecastHorizon} steps x {_quantiles.Length} levels.");
+        int rows = prediction.Length / perRow;
+        var grid = Engine.Reshape(prediction.Contiguous(), new[] { rows, _forecastHorizon, _quantiles.Length });
+        var selected = ForecastQuantiles<T>.SelectTrained(grid, _quantiles, quantiles).Contiguous();
+        int width = _forecastHorizon * quantiles.Length;
+        return Engine.Reshape(selected, prediction.Rank == 1 ? new[] { width } : new[] { rows, width });
     }
 
     /// <inheritdoc/>

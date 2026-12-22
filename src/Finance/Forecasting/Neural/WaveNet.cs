@@ -12,6 +12,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Helpers;
 using Microsoft.ML.OnnxRuntime;
+using MuLaw = AiDotNet.TextToSpeech.Vocoders.MuLaw;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 using AiDotNet.Finance.Base;
@@ -56,6 +57,12 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 /// - Receptive field: 2 * (2^8 - 1) + 1 = 511 time steps
 /// </para>
 /// <para>
+/// <b>Output:</b> as in the paper, a softmax over mu-law classes (256 by default) of the next value given all earlier
+/// ones, trained by maximum likelihood. A forecast samples future paths one value at a time, feeding each sampled value
+/// back in: the point forecast is their median, and quantiles are read from them. The paper covers one series; with
+/// several features each feature is forecast as its own series with shared weights.
+/// </para>
+/// <para>
 /// <b>Reference:</b> van den Oord et al., "WaveNet: A Generative Model for Raw Audio", 2016.
 /// https://arxiv.org/abs/1609.03499
 /// </para>
@@ -79,7 +86,7 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("WaveNet: A Generative Model for Raw Audio", "https://arxiv.org/abs/1609.03499", Year = 2016, Authors = "Aaron van den Oord, Sander Dieleman, Heiga Zen, Karen Simonyan, Oriol Vinyals, Alex Graves, Nal Kalchbrenner, Andrew Senior, Koray Kavukcuoglu")]
 [DistinctImplementationOf(typeof(AiDotNet.TextToSpeech.Vocoders.WaveNet<>), "the paper's dilated causal convolution stack applied to time-series forecasting; the vocoder is the audio network with mu-law output and mel conditioning")]
-public partial class WaveNet<T> : ForecastingModelBase<T>
+public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
 
@@ -142,6 +149,24 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     private bool _useGatedActivations;
     private double _dropout;
 
+    /// <summary>The number of mu-law classes the softmax covers.</summary>
+    private int _muLawLevels;
+
+    /// <summary>The number of future paths sampled per series.</summary>
+    private int _numSamples;
+
+    /// <summary>How a series is brought into [-1, 1].</summary>
+    private MuLawScaling _muLawScaling;
+
+    /// <summary>How far [-1, 1] reaches, in units of the scaling.</summary>
+    private double _muLawScalingRange;
+
+    /// <summary>Paths sampled in one batch: more rows are split, so the step caches stay small.</summary>
+    private const int MaximumPathsPerBatch = 2048;
+
+    /// <summary>The seed of the forecast's sampling when the options name none.</summary>
+    private const int DefaultForecastSeed = 0x5EED;
+
     #endregion
 
     #region IForecastingModel Properties
@@ -178,7 +203,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
     /// <param name="options">Configuration options for the model.</param>
     /// <param name="optimizer">Optional optimizer for fine-tuning.</param>
-    /// <param name="lossFunction">Optional loss function.</param>
+    /// <param name="lossFunction">
+    /// Not used by <c>Train</c>, which maximizes the likelihood of the mu-law classes as the paper does.
+    /// </param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> In the WaveNet model, WaveNet sets up the architecture and options. This prepares the model for training or inference.
@@ -224,6 +251,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
         _kernelSize = options.KernelSize;
         _useGatedActivations = options.UseGatedActivations;
         _dropout = options.DropoutRate;
+        _muLawLevels = options.MuLawLevels;
+        _numSamples = options.NumSamples;
+        _muLawScaling = options.MuLawScaling;
+        _muLawScalingRange = options.MuLawScalingRange;
     }
 
     /// <summary>
@@ -232,7 +263,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="options">Configuration options for the model.</param>
     /// <param name="optimizer">Optional optimizer.</param>
-    /// <param name="lossFunction">Optional loss function.</param>
+    /// <param name="lossFunction">
+    /// Not used by <c>Train</c>, which maximizes the likelihood of the mu-law classes as the paper does.
+    /// </param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Use this constructor to train a new WaveNet model.
@@ -276,6 +309,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
         _kernelSize = options.KernelSize;
         _useGatedActivations = options.UseGatedActivations;
         _dropout = options.DropoutRate;
+        _muLawLevels = options.MuLawLevels;
+        _numSamples = options.NumSamples;
+        _muLawScaling = options.MuLawScaling;
+        _muLawScalingRange = options.MuLawScalingRange;
 
         InitializeLayers();
     }
@@ -305,8 +342,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
+            // Every feature is its own one-channel series, and the head gives one logit per mu-law class at every step.
             Layers.AddRange(LayerHelper<T>.CreateDefaultWaveNetLayers(
-                _lookbackWindow, _forecastHorizon, _numFeatures,
+                _lookbackWindow, _muLawLevels, 1,
                 _residualChannels, _skipChannels, _dilationDepth, _numStacks, _dropout, _kernelSize));
 
             ExtractLayerReferences();
@@ -401,6 +439,14 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
             errors.Add("NumStacks must be at least 1.");
         if (options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
+        if (options.MuLawLevels < 2)
+            errors.Add("MuLawLevels must be at least 2.");
+        if (options.NumSamples < 1)
+            errors.Add("NumSamples must be at least 1.");
+        if (options.MuLawScaling is not (MuLawScaling.StandardDeviation or MuLawScaling.MaximumAbsolute or MuLawScaling.None))
+            errors.Add("MuLawScaling must be StandardDeviation, MaximumAbsolute or None.");
+        if (!(options.MuLawScalingRange > 0) || double.IsInfinity(options.MuLawScalingRange))
+            errors.Add("MuLawScalingRange must be positive and finite.");
 
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid options: {string.Join(", ", errors)}");
@@ -425,14 +471,52 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Training-mode forward: routes through <see cref="Forward"/>
-    /// directly so WaveNet's dropout between dilated causal-conv blocks
-    /// stays active during backprop. The default path goes through
-    /// <c>ForecastNative</c>, which flips to inference mode.
+    /// The differentiable forecast: the path that feeds back the expected value of each step's distribution, with
+    /// dropout active. <c>Train</c> uses the likelihood of <see cref="DefineTrainingObjectives"/> instead.
     /// </summary>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+        => ExpectedPath(input);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The mean cross-entropy of every value's mu-law class given all earlier values (van den Oord et al. 2016,
+    /// Eq. 1 and Section 2.2), over the input window and the target horizon.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        return Forward(input);
+        if (!_useNativeMode)
+            return null;
+        var (previous, classes) = TrainingRows(input, target);
+        return new[] { new Training.TrainingObjective<T>(new[] { previous, classes }, data => ClassLoss(data[0], data[1])) };
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (previous, classes) = TrainingRows(input, target);
+        return InInferenceMode(() => Engine.TensorSum(ClassLoss(previous, classes)));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the layout of the output head. A model saved before the head gave mu-law classes (version 0) holds
+    /// point forecast weights that mean something else, so it is refused.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("WaveNet.$muLawOutputLayout", 1, saved =>
+        {
+            if (saved < 1)
+                throw new InvalidDataException(
+                    "This WaveNet model was saved by a version whose output held point forecasts instead of mu-law class "
+                    + "probabilities, so it cannot be loaded. Train the model again and save it with this version.");
+        });
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -459,6 +543,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
                 { "DilationDepth", _dilationDepth },
                 { "NumStacks", _numStacks },
                 { "ReceptiveField", receptiveField },
+                { "MuLawLevels", _muLawLevels },
+                { "NumSamples", _numSamples },
+                { "MuLawScaling", _muLawScaling.ToString() },
+                { "MuLawScalingRange", _muLawScalingRange },
                 { "UseGatedActivations", _useGatedActivations },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -494,12 +582,26 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the WaveNet model, Forecast produces predictions from input data. This is the main inference step of the WaveNet architecture.
+    /// The point forecast is the median of <c>NumSamples</c> sampled paths, [batch, horizon, features]; quantile levels
+    /// return the quantiles of the same paths, [batch, horizon, features x levels], the levels of one feature next to
+    /// each other. A forecast is repeatable: the paths come from a generator seeded with the options' <c>Seed</c>.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> WaveNet plays out the future many times, one step after another. The middle of those
+    /// futures is the forecast, and their spread shows how sure it is.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        if (quantiles is not { Length: > 0 })
+            return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "WaveNet does not support quantile forecasting from an ONNX graph, which holds the point forecast only. "
+                + "Pass null for a point forecast, or use the native model.");
+        return SampledForecast(historicalData, _forecastHorizon, quantiles);
     }
 
     /// <inheritdoc/>
@@ -510,6 +612,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
+        // The native model generates one value at a time, so any number of steps is one run.
+        if (_useNativeMode)
+            return InInferenceMode(() => SampledForecast(input, steps, Median));
+
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
 
@@ -588,10 +694,15 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     #region Forward/Backward Pass
 
     /// <summary>
-    /// Performs the forward pass through WaveNet.
+    /// The logits of the class of the value that follows each step.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batch, lookback_window * features].</param>
-    /// <returns>Output tensor of shape [batch, forecast_horizon].</returns>
+    /// <param name="previous">Companded values [rows, steps, 1].</param>
+    /// <param name="history">
+    /// For every block the residual values just before <paramref name="previous"/>, [rows, (kernel - 1) x dilation,
+    /// channels], replaced by those that end this call; null for a series start, whose history is zero.
+    /// </param>
+    /// <param name="activations">Receives the output of every block.</param>
+    /// <returns>The logits [rows, steps, classes].</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The WaveNet forward pass:
@@ -607,100 +718,326 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     ///    f. Compute skip output: skip_layer(gated)
     ///    g. Accumulate skip: total_skip += skip
     ///
-    /// 3. <b>Output</b>: Apply ReLU and project skip sum to forecast
+    /// 3. <b>Output</b>: Apply ReLU and project the skip sum to one score per mu-law class
     /// </para>
     /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
-
-    private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
+    private Tensor<T> Logits(Tensor<T> previous, Tensor<T>[]? history = null, Dictionary<string, Tensor<T>>? activations = null)
     {
-        // [batch, steps, features]: the dilated convolutions run along the steps axis.
-        Tensor<T> residual = AsSequence(input);
+        if (_inputProjection is null || _output1 is null || _output2 is null || _waveNetBlocks.Count == 0)
+            throw new InvalidOperationException(
+                "WaveNet has no input projection, dilated blocks or output layers to run: custom Architecture.Layers are not bound to them.");
 
-        if (_inputProjection is not null)
-        {
-            residual = _inputProjection.Forward(residual);
-            activations?.Add("InputProjection", residual.Clone());
-        }
+        var residual = _inputProjection.Forward(previous);
+        activations?.Add("InputProjection", residual.Clone());
 
-        // Initialize skip accumulator
         Tensor<T>? totalSkip = null;
-
-        // Process each WaveNet block
         for (int blockIndex = 0; blockIndex < _waveNetBlocks.Count; blockIndex++)
         {
             var block = _waveNetBlocks[blockIndex];
-            if (block.Count < 4) continue;
+            if (block.Count < 4)
+                throw new InvalidOperationException(
+                    $"WaveNet block {blockIndex} has {block.Count} layers; it needs a filter, a gate, a residual and a skip layer.");
 
-            // Extract layers from block
-            var filterLayer = block[0];
-            var gateLayer = block[1];
-            var residualLayer = block[2];
-            var skipLayer = block[3];
-
-            // Every stack repeats the dilations 1, 2, ..., 2^(dilationDepth - 1).
-            int leftPadding = (_kernelSize - 1) * (1 << (blockIndex % _dilationDepth));
+            // The convolutions see the block's own past and nothing later. Both are built without padding.
+            int past = BlockHistoryLength(blockIndex);
+            var before = history is null ? new Tensor<T>(new[] { residual.Shape[0], past, _residualChannels }) : history[blockIndex];
+            var extended = Engine.TensorConcatenate(new[] { before, residual }, 1);
+            if (history is not null)
+                history[blockIndex] = Engine.TensorNarrow(extended, 1, extended.Shape[1] - past, past).Contiguous();
 
             // Gated activation: tanh(W_f * x) * sigmoid(W_g * x), both causal dilated convolutions (Eq. 2)
-            var filterOutput = filterLayer is Conv1DLayer<T>
-                ? CausalConv1D(filterLayer, residual, leftPadding)
-                : filterLayer.Forward(residual);
-            var gateOutput = gateLayer is Conv1DLayer<T>
-                ? CausalConv1D(gateLayer, residual, leftPadding)
-                : gateLayer.Forward(residual);
-
-            // Element-wise multiplication for gating
-            var gated = MultiplyTensors(filterOutput, gateOutput);
-
-            // Residual connection
-            var residualOutput = residualLayer.Forward(gated);
-            residual = AddTensors(residual, residualOutput);
-
-            // Skip connection
-            var skipOutput = skipLayer.Forward(gated);
-
-            if (totalSkip is null)
-            {
-                totalSkip = skipOutput;
-            }
-            else
-            {
-                totalSkip = AddTensors(totalSkip, skipOutput);
-            }
+            var gated = Engine.TensorMultiply(CausalConv1D(block[0], extended, 0), CausalConv1D(block[1], extended, 0));
+            residual = Engine.TensorAdd(residual, block[2].Forward(gated));
+            var skip = block[3].Forward(gated);
+            totalSkip = totalSkip is null ? skip : Engine.TensorAdd(totalSkip, skip);
 
             // Apply dropout if present
             if (block.Count > 4)
-            {
                 residual = block[4].Forward(residual);
-            }
-
             activations?.Add($"ResidualBlock_{blockIndex}", residual.Clone());
         }
 
         // Output layers: relu(sum of skips) -> 1x1 -> relu -> 1x1 (Sec. 2.4, Fig. 4)
-        var output = totalSkip is null ? residual : Engine.ReLU(totalSkip);
-
-        if (_output1 is not null)
-        {
-            output = _output1.Forward(output);
-        }
-
-        if (_output2 is not null)
-        {
-            output = _output2.Forward(output);
-        }
-
-        // The output head maps every step to the horizon; the forecast is the last step's, whose causal receptive
-        // field NumStacks * (k - 1) * (2^DilationDepth - 1) + 1 spans the window (van den Oord et al. 2016 predict
-        // the next sample from the last position).
-        var forecast = LastTimeStep(output);
-        if (IsUnbatchedSeries(input))
-            forecast = Engine.Reshape(forecast, new[] { forecast.Length });
-        activations?.Add("Forecast", forecast.Clone());
-        return forecast;
+        var logits = _output2.Forward(_output1.Forward(Engine.ReLU(totalSkip ?? residual)));
+        if (logits.Rank != 3 || logits.Shape[2] != _muLawLevels)
+            throw new InvalidOperationException(
+                $"WaveNet's output layer gives [{string.Join(", ", logits.Shape.ToArray())}], but it needs {_muLawLevels} values per step, "
+                + "one per mu-law class.");
+        activations?.Add("ClassLogits", logits.Clone());
+        return logits;
     }
 
-    /// <summary>A bare series <c>[steps]</c> or one <c>[steps, features]</c> window, forecast as <c>[horizon]</c>.</summary>
+    /// <summary>The past steps block <paramref name="blockIndex"/> convolves over: every stack repeats the dilations
+    /// 1, 2, ..., 2^(dilationDepth - 1).</summary>
+    private int BlockHistoryLength(int blockIndex) => (_kernelSize - 1) * (1 << (blockIndex % _dilationDepth));
+
+    private static readonly double[] Median = { 0.5 };
+
+    /// <summary>
+    /// A window as one row of raw values per batch entry and feature, with the center and scale of each row:
+    /// amplitude = (value - center) / scale.
+    /// </summary>
+    private (double[] Values, int Rows, int Steps, double[] Center, double[] Scale) SeriesRows(Tensor<T> input)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var sequence = AsSequence(input);
+        if (sequence.Rank != 3 || sequence.Shape[1] == 0 || sequence.Shape[2] != _numFeatures)
+            throw new ArgumentException(
+                $"WaveNet expects [batch, time, {_numFeatures}] input, got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+
+        int rows = sequence.Shape[0] * _numFeatures, steps = sequence.Shape[1];
+        double[] values = Engine.TensorPermute(sequence, new[] { 0, 2, 1 }).Contiguous().Cast<double>().ToArray();
+        var center = new double[rows];
+        var scale = new double[rows];
+        for (int r = 0; r < rows; r++)
+            (center[r], scale[r]) = AmplitudeScale(new ReadOnlySpan<double>(values, r * steps, steps));
+        return (values, rows, steps, center, scale);
+    }
+
+    /// <summary>The center and scale of one window under the configured scaling. A window without spread gets the scale 1.</summary>
+    private (double Center, double Scale) AmplitudeScale(ReadOnlySpan<double> window)
+    {
+        double sum = 0, largest = 0;
+        foreach (double value in window)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new ArgumentException("WaveNet needs finite input values.", nameof(window));
+            sum += value;
+            largest = Math.Max(largest, Math.Abs(value));
+        }
+
+        if (_muLawScaling == MuLawScaling.None)
+            return (0, 1);
+        if (_muLawScaling == MuLawScaling.MaximumAbsolute)
+            return (0, largest > 0 ? _muLawScalingRange * largest : 1);
+
+        double mean = sum / window.Length, squares = 0;
+        foreach (double value in window)
+            squares += (value - mean) * (value - mean);
+        double deviation = Math.Sqrt(squares / window.Length);
+        // A constant window's deviation is rounding noise relative to its values.
+        return (mean, deviation > 1e-12 * largest ? _muLawScalingRange * deviation : 1);
+    }
+
+    /// <summary>The mu-law companded amplitude sign(x) ln(1 + mu |x|) / ln(1 + mu), limited to [-1, 1].</summary>
+    private double Compand(double amplitude)
+    {
+        double mu = _muLawLevels - 1, x = Math.Max(-1, Math.Min(1, amplitude));
+        return Math.Sign(x) * Math.Log(1 + mu * Math.Abs(x)) / Math.Log(1 + mu);
+    }
+
+    private double[] CompandedRows(double[] values, int steps, double[] center, double[] scale)
+    {
+        var companded = new double[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            companded[i] = Compand((values[i] - center[i / steps]) / scale[i / steps]);
+        return companded;
+    }
+
+    /// <summary>The companded value in the middle of a class.</summary>
+    private double CompandedClass(int index) => 2.0 * index / (_muLawLevels - 1) - 1;
+
+    /// <summary>
+    /// The network input of a series that starts with these values: a zero, then every companded value but the last
+    /// <paramref name="omitted"/>, so step t holds the value before step t. [rows, 1 + steps - omitted, 1].
+    /// </summary>
+    private Tensor<T> PreviousValues(double[] companded, int rows, int omitted)
+    {
+        int steps = companded.Length / rows, width = 1 + steps - omitted;
+        var shifted = new double[rows * width];
+        for (int r = 0; r < rows; r++)
+            Array.Copy(companded, r * steps, shifted, r * width + 1, width - 1);
+        return new Tensor<double>(shifted, new[] { rows, width, 1 }).Cast<T>();
+    }
+
+    /// <summary>
+    /// The training data of a batch of windows and the values that followed them: the companded value before every
+    /// step [rows, steps, 1] and the class of the value at that step [rows, steps, 1].
+    /// </summary>
+    private (Tensor<T> Previous, Tensor<T> Classes) TrainingRows(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (values, rows, window, center, scale) = SeriesRows(input);
+        if (target.Length != rows * _forecastHorizon)
+            throw new ArgumentException(
+                $"The target holds {target.Length} values, but {rows / _numFeatures} window(s) x {_forecastHorizon} steps x {_numFeatures} "
+                + $"feature(s) need {rows * _forecastHorizon}.", nameof(target));
+        var byStep = Engine.Reshape(target.Contiguous(), new[] { rows / _numFeatures, _forecastHorizon, _numFeatures });
+        double[] future = Engine.TensorPermute(byStep, new[] { 0, 2, 1 }).Contiguous().Cast<double>().ToArray();
+
+        int steps = window + _forecastHorizon;
+        var companded = new double[rows * steps];
+        var classes = new double[rows * steps];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int t = 0; t < steps; t++)
+            {
+                double value = t < window ? values[r * window + t] : future[r * _forecastHorizon + t - window];
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                    throw new ArgumentException("WaveNet needs finite target values.", nameof(target));
+                double amplitude = (value - center[r]) / scale[r];
+                companded[r * steps + t] = Compand(amplitude);
+                classes[r * steps + t] = MuLaw.Encode(amplitude, _muLawLevels);
+            }
+        }
+
+        return (PreviousValues(companded, rows, omitted: 1), new Tensor<double>(classes, new[] { rows, steps, 1 }).Cast<T>());
+    }
+
+    /// <summary>The mean cross-entropy of the classes [rows, steps, 1] under the network's softmax.</summary>
+    private Tensor<T> ClassLoss(Tensor<T> previous, Tensor<T> classes)
+    {
+        var logProbability = Engine.TensorLogSoftmax(Logits(previous), axis: -1);                       // [R, S, K]
+        // One-hot rows from class numbers: 1 - |class - k| is 1 at the class and at most 0 everywhere else.
+        var distance = Engine.TensorAbs(Engine.TensorBroadcastSubtract(classes, ClassAxis(k => k)));
+        var oneHot = Engine.ReLU(Engine.TensorAddScalar(Engine.TensorNegate(distance), NumOps.One));
+        var picked = Engine.ReduceSum(Engine.TensorMultiply(oneHot, logProbability), null, keepDims: false);
+        return Engine.TensorNegate(Engine.TensorDivideScalar(picked, NumOps.FromDouble(classes.Length)));
+    }
+
+    /// <summary>One number per class, [1, 1, classes].</summary>
+    private Tensor<T> ClassAxis(Func<int, double> value)
+        => new Tensor<double>(Enumerable.Range(0, _muLawLevels).Select(value).ToArray(), new[] { 1, 1, _muLawLevels }).Cast<T>();
+
+    /// <summary>Runs the window and keeps every block's history, ready to continue one value at a time.</summary>
+    /// <returns>The logits of the first forecast step [rows, 1, classes], and the histories.</returns>
+    private (Tensor<T> Logits, Tensor<T>[] History) Encode(double[] values, int rows, double[] center, double[] scale)
+    {
+        int steps = values.Length / rows;
+        var history = new Tensor<T>[_waveNetBlocks.Count];
+        for (int block = 0; block < history.Length; block++)
+            history[block] = new Tensor<T>(new[] { rows, BlockHistoryLength(block), _residualChannels });
+        var logits = Logits(PreviousValues(CompandedRows(values, steps, center, scale), rows, omitted: 0), history);
+        return (Engine.TensorNarrow(logits, 1, steps, 1).Contiguous(), history);
+    }
+
+    /// <summary>
+    /// The quantiles of sampled future paths, laid out like the input: [batch, steps, features x levels] for a batch
+    /// with a feature axis, [batch, steps x levels] for a batch of single series, and a flat vector for one series.
+    /// </summary>
+    private Tensor<T> SampledForecast(Tensor<T> input, int steps, double[] quantiles)
+    {
+        if (steps < 1)
+            throw new ArgumentOutOfRangeException(nameof(steps), steps, "At least one step must be forecast.");
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (values, rows, window, center, scale) = SeriesRows(input);
+        var samples = new double[rows * steps * _numSamples];
+        int rowsPerBatch = Math.Max(1, MaximumPathsPerBatch / _numSamples);
+        for (int first = 0; first < rows; first += rowsPerBatch)
+        {
+            int count = Math.Min(rowsPerBatch, rows - first);
+            SamplePaths(
+                values.Skip(first * window).Take(count * window).ToArray(), count,
+                center.Skip(first).Take(count).ToArray(), scale.Skip(first).Take(count).ToArray(),
+                steps, new Span<double>(samples, first * steps * _numSamples, count * steps * _numSamples));
+        }
+
+        var levels = ForecastQuantiles<T>.OfSamples(
+            new Tensor<double>(samples, new[] { rows, steps, _numSamples }).Cast<T>(), quantiles);        // [B x F, H, Q]
+        int batch = rows / _numFeatures, width = _numFeatures * quantiles.Length;
+        var byFeature = Engine.Reshape(levels.Contiguous(), new[] { batch, _numFeatures, steps, quantiles.Length });
+        var byStep = Engine.TensorPermute(byFeature, new[] { 0, 2, 1, 3 }).Contiguous();                    // [B, H, F, Q]
+        return Engine.Reshape(byStep, IsUnbatchedSeries(input)
+            ? new[] { steps * width }
+            : input.Rank == 2 ? new[] { batch, steps * width } : new[] { batch, steps, width });
+    }
+
+    /// <summary>
+    /// Samples <c>NumSamples</c> paths per row into <paramref name="samples"/> [rows, steps, paths], in the units of the
+    /// input. Every row has its own generator with the same seed, so a series' forecast does not depend on its batch.
+    /// </summary>
+    private void SamplePaths(double[] values, int rows, double[] center, double[] scale, int steps, Span<double> samples)
+    {
+        var generators = new Random[rows];
+        for (int r = 0; r < rows; r++)
+            generators[r] = RandomHelper.CreateSeededRandom(_options.Seed ?? DefaultForecastSeed);
+
+        var (logits, history) = Encode(values, rows, center, scale);
+        int paths = rows * _numSamples;
+        for (int h = 0; h < steps; h++)
+        {
+            double[] probabilities = Engine.Softmax(logits, axis: -1).Contiguous().Cast<double>().ToArray();
+            int distributions = probabilities.Length / _muLawLevels;      // one per row at first, then one per path
+            var drawn = new double[paths];
+            for (int path = 0; path < paths; path++)
+            {
+                int row = path / _numSamples;
+                int source = distributions == rows ? row : path;
+                int index = DrawClass(
+                    new ReadOnlySpan<double>(probabilities, source * _muLawLevels, _muLawLevels), generators[row].NextDouble());
+                drawn[path] = CompandedClass(index);
+                samples[(row * steps + h) * _numSamples + path % _numSamples] =
+                    center[row] + scale[row] * MuLaw.Decode(index, _muLawLevels);
+            }
+
+            if (h == steps - 1)
+                break;
+            if (h == 0 && _numSamples > 1)
+                for (int block = 0; block < history.Length; block++)
+                    history[block] = Engine.TensorRepeatInterleave(history[block], _numSamples, 0);
+            logits = Logits(new Tensor<double>(drawn, new[] { paths, 1, 1 }).Cast<T>(), history);
+        }
+    }
+
+    /// <summary>The class whose share of the cumulative probability holds <paramref name="uniform"/>.</summary>
+    private static int DrawClass(ReadOnlySpan<double> probabilities, double uniform)
+    {
+        double total = 0;
+        foreach (double probability in probabilities)
+            total += probability;
+        if (double.IsNaN(total) || double.IsInfinity(total))
+            throw new InvalidOperationException(
+                "WaveNet's class probabilities are not finite, so no forecast can be sampled. The model has probably diverged in training.");
+
+        double threshold = uniform * total, cumulative = 0;
+        int last = 0;
+        for (int k = 0; k < probabilities.Length; k++)
+        {
+            if (probabilities[k] <= 0) continue;
+            last = k;
+            cumulative += probabilities[k];
+            if (cumulative > threshold) return k;
+        }
+
+        return last;
+    }
+
+    /// <summary>
+    /// The path [batch, horizon, features] that feeds back each step's expected companded value and returns its expected
+    /// amplitude, recorded for training.
+    /// </summary>
+    private Tensor<T> ExpectedPath(Tensor<T> input)
+    {
+        var (values, rows, _, center, scale) = SeriesRows(input);
+        var amplitudes = ClassAxis(k => MuLaw.Decode(k, _muLawLevels));
+        var companded = ClassAxis(CompandedClass);
+        var (logits, history) = Encode(values, rows, center, scale);
+
+        var steps = new Tensor<T>[_forecastHorizon];
+        for (int h = 0; h < _forecastHorizon; h++)
+        {
+            var probabilities = Engine.Softmax(logits, axis: -1);
+            steps[h] = Engine.ReduceSum(Engine.TensorBroadcastMultiply(probabilities, amplitudes), new[] { 2 }, keepDims: true);
+            if (h == _forecastHorizon - 1) break;
+            logits = Logits(
+                Engine.ReduceSum(Engine.TensorBroadcastMultiply(probabilities, companded), new[] { 2 }, keepDims: true), history);
+        }
+
+        var path = Engine.Reshape(steps.Length == 1 ? steps[0] : Engine.TensorConcatenate(steps, 1), new[] { rows, _forecastHorizon });
+        var restored = Engine.TensorBroadcastAdd(
+            Engine.TensorBroadcastMultiply(path, new Tensor<double>(scale, new[] { rows, 1 }).Cast<T>()),
+            new Tensor<double>(center, new[] { rows, 1 }).Cast<T>());
+
+        int batch = rows / _numFeatures;
+        var byStep = Engine.TensorPermute(
+            Engine.Reshape(restored, new[] { batch, _numFeatures, _forecastHorizon }), new[] { 0, 2, 1 }).Contiguous();
+        return Engine.Reshape(byStep, IsUnbatchedSeries(input)
+            ? new[] { _forecastHorizon * _numFeatures }
+            : input.Rank == 2 ? new[] { batch, _forecastHorizon } : new[] { batch, _forecastHorizon, _numFeatures });
+    }
+
+    /// <summary>A bare series <c>[steps]</c> or one <c>[steps, features]</c> window, forecast as one vector.</summary>
     private bool IsUnbatchedSeries(Tensor<T> input)
         => input.Rank == 1 || (input.Rank == 2 && (_numFeatures != 1 || input.Shape[1] == 1));
 
@@ -721,14 +1058,20 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>The layers are not a plain chain: the filter and gate convolutions run causally on the steps axis,
-    /// and every block adds its residual and skip. The activations are those of <see cref="Forward(Tensor{T})"/>.</remarks>
+    /// and every block adds its residual and skip. The activations are those of one run over the window, one row per
+    /// batch entry and feature.</remarks>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         var activations = new Dictionary<string, Tensor<T>>();
         if (!_useNativeMode || Layers.Count == 0)
             return activations;
-        InInferenceMode(() => Forward(input, activations));
+        InInferenceMode(() =>
+        {
+            var (values, rows, steps, center, scale) = SeriesRows(input);
+            var companded = CompandedRows(values, steps, center, scale);
+            return Logits(PreviousValues(companded, rows, omitted: 0), activations: activations);
+        });
         return activations;
     }
 
@@ -744,7 +1087,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
     {
         // No training-mode switch here: Forecast, PredictCore and the sampling loops run this in inference mode,
         // and a training forward that reaches it must keep dropout and batch normalization in training mode.
-        return Forward(input);
+        return SampledForecast(input, _forecastHorizon, Median);
     }
 
     /// <summary>
@@ -786,65 +1129,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>
 
     #region Helper Methods
 
-    /// <summary>
-    /// Element-wise addition of two tensors.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the WaveNet model, AddTensors performs a supporting step in the workflow. It keeps the WaveNet architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
-    {
-        if (a.Length != b.Length)
-        {
-            // Add over the shared prefix, keep a's tail; a detached result shaped like a, as before.
-            int minLen = Math.Min(a.Length, b.Length);
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            if (minLen == 0)
-                return a.Clone();
-            var aFlat = Engine.Reshape(a.Contiguous(), new[] { a.Length });
-            var bFlat = Engine.Reshape(b.Contiguous(), new[] { b.Length });
-            var head = Engine.TensorAdd(Engine.TensorNarrow(aFlat, 0, 0, minLen), Engine.TensorNarrow(bFlat, 0, 0, minLen));
-            var summed = minLen == a.Length
-                ? head
-                : Engine.TensorConcatenate(new[] { head, Engine.TensorNarrow(aFlat, 0, minLen, a.Length - minLen) }, 0);
-            return Engine.Reshape(summed, a._shape);
-        }
 
-        return Engine.TensorAdd(a, b);
-    }
-
-    /// <summary>
-    /// Element-wise multiplication of two tensors (for gating).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This implements the core of gated activation:
-    /// output[i] = tanh_output[i] * sigmoid_output[i]
-    /// The sigmoid "gates" which features from tanh pass through.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> MultiplyTensors(Tensor<T> a, Tensor<T> b)
-    {
-        if (a.Length != b.Length)
-        {
-            // Product over the shared prefix, zeros after it; a detached result shaped like a, as before.
-            int minLen = Math.Min(a.Length, b.Length);
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            if (minLen == 0)
-                return new Tensor<T>(a._shape);
-            var head = Engine.TensorMultiply(
-                Engine.TensorNarrow(Engine.Reshape(a.Contiguous(), new[] { a.Length }), 0, 0, minLen),
-                Engine.TensorNarrow(Engine.Reshape(b.Contiguous(), new[] { b.Length }), 0, 0, minLen));
-            var product = minLen == a.Length
-                ? head
-                : Engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { a.Length - minLen }) }, 0);
-            return Engine.Reshape(product, a._shape);
-        }
-
-        return Engine.TensorMultiply(a, b);
-    }
 
     /// <summary>
     /// Shifts the input tensor by incorporating new predictions.

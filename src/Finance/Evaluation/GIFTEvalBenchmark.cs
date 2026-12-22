@@ -225,6 +225,10 @@ public class GIFTEvalBenchmark<T>
     /// <b>For Beginners:</b> This runs the full benchmark pipeline: for each test series,
     /// it feeds the context to the model, gets a forecast, and computes both point metrics
     /// (MASE) and probabilistic metrics (CRPS).
+    /// <para>
+    /// A model that refuses quantile requests with <see cref="NotSupportedException"/> is scored on MASE only: its CRPS
+    /// is NaN and <c>NumCRPSEvaluated</c> is 0.
+    /// </para>
     /// </remarks>
     public Dictionary<string, double> RunBenchmark(
         ITimeSeriesFoundationModel<T> model,
@@ -253,6 +257,7 @@ public class GIFTEvalBenchmark<T>
         // losses and the absolute targets are summed across every scored series before dividing.
         var levelLosses = new List<Tensor<double>>();
         var absoluteTargets = new List<double>();
+        bool hasQuantiles = true;
         int numQ = quantileLevels.Length;
         using var levelRow = new Tensor<double>(new[] { 1, numQ }, new Vector<double>(quantileLevels.ToArray()));
 
@@ -286,8 +291,20 @@ public class GIFTEvalBenchmark<T>
             double mase = ComputeMASE(predSlice, actualSlice, context, seasonalPeriod);
             maseScores.Add(mase);
 
-            // Compute CRPS from quantile forecasts (single call with all quantile levels)
-            var allQuantileForecast = model.Forecast(context, quantileLevels);
+            // Compute CRPS from quantile forecasts (single call with all quantile levels). A model that gives point
+            // forecasts only keeps its MASE and has no CRPS.
+            if (!hasQuantiles)
+                continue;
+            Tensor<T> allQuantileForecast;
+            try
+            {
+                allQuantileForecast = model.Forecast(context, quantileLevels);
+            }
+            catch (NotSupportedException)
+            {
+                hasQuantiles = false;
+                continue;
+            }
 
             // Output layout: [horizon * numQuantiles] with quantile as inner dimension. A forecast that does
             // not cover the whole [evalLen, numQ] grid is not scored: GIFT-Eval needs every level at every

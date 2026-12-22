@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -170,22 +171,40 @@ public class PatchTSTOptions<T> : ModelOptions
     #region Normalization
 
     /// <summary>
-    /// Gets or sets whether to use instance normalization (RevIN).
-    /// Default: true.
+    /// Gets or sets how each series of the input window is scaled before the network. The forecast is scaled back.
+    /// Default: StandardDeviation, as in the paper.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Instance normalization (RevIN) helps handle distribution shift in time series data
-    /// by normalizing each instance to zero mean and unit variance, then denormalizing
-    /// the predictions.
+    /// <c>StandardDeviation</c> is reversible instance normalization (RevIN). <c>MeanAbsolute</c> divides by the mean
+    /// absolute value without a shift, which suits counts and the negative binomial output. <c>None</c> uses the raw
+    /// values.
     /// </para>
     /// <para>
-    /// <b>For Beginners:</b> Time series data often has changing statistics over time
-    /// (e.g., stock prices going from $100 to $500). RevIN normalizes each input sequence
-    /// so the model sees standardized data, then "un-normalizes" the output predictions.
+    /// <b>For Beginners:</b> Time series data often has changing statistics over time (e.g., stock prices going from
+    /// $100 to $500). Scaling each input window by its own statistics lets the model see comparable data, and the
+    /// output is turned back into the original units.
     /// </para>
     /// </remarks>
-    public bool UseInstanceNormalization { get; set; } = true;
+    public ForecastInputScaling InputScaling { get; set; } = ForecastInputScaling.StandardDeviation;
+
+    /// <summary>
+    /// Gets or sets the distribution the model outputs for every future value.
+    /// Default: None, a point forecast.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The paper gives point forecasts. The distributions follow Hugging Face's PatchTST: the head outputs the
+    /// distribution's parameters, training minimizes the negative log-likelihood, the point forecast is the
+    /// distribution's mean, and any quantile can be requested. With <c>None</c>, quantile requests are refused and
+    /// training uses the loss function.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Choose <c>StudentT</c> for most real-valued data, <c>Normal</c> for data without big
+    /// surprises and <c>NegativeBinomial</c> for counts, such as units sold per day.
+    /// </para>
+    /// </remarks>
+    public ForecastDistribution DistributionOutput { get; set; } = ForecastDistribution.None;
 
     /// <summary>
     /// Gets or sets whether to use pre-norm (LayerNorm before attention/FFN) or post-norm.

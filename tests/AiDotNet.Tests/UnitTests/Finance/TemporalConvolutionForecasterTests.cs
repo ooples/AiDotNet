@@ -19,6 +19,10 @@ public class TemporalConvolutionForecasterTests
     private static double[] Sine(int length) =>
         Enumerable.Range(0, length).Select(i => Math.Sin(2 * Math.PI * i / 12) + 2).ToArray();
 
+    /// <summary>The window divided by 10, which brings the sines and bumps here into [-1, 1].</summary>
+    private static Tensor<double> Scaled(Tensor<double> window) =>
+        new(window.ToArray().Select(v => v / 10).ToArray(), window.Shape.ToArray());
+
     private static NeuralNetworkArchitecture<double> Univariate(int horizon) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: horizon);
 
@@ -62,10 +66,20 @@ public class TemporalConvolutionForecasterTests
     [InlineData(126)]
     public void WaveNet_ForecastDependsOnEarlierSteps(int bumpedStep)
     {
-        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 511 for the defaults, over a 128-step window.
-        var model = new WaveNet<double>(Univariate(24), new WaveNetOptions<double> { Seed = 42 });
+        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 511 for the defaults, over a 128-step window. The class scores
+        // of the first forecast step are compared, not sampled values, and without window scaling, so the change can
+        // only come through the convolutions.
+        var model = new WaveNet<double>(Univariate(24),
+            new WaveNetOptions<double> { Seed = 42, MuLawScaling = MuLawScaling.None });
 
-        Assert.True(MaxChange(x => model.Predict(x), 128, bumpedStep) > 1e-9,
+        Tensor<double> NextValueScores(Tensor<double> window)
+        {
+            var scores = model.GetNamedLayerActivations(Scaled(window))["ClassLogits"];               // [1, 129, 256]
+            Assert.Equal(new[] { 1, 129, 256 }, scores.Shape.ToArray());
+            return new Tensor<double>(scores.ToArray().Skip(128 * 256).ToArray(), new[] { 256 });
+        }
+
+        Assert.True(MaxChange(NextValueScores, 128, bumpedStep) > 1e-9,
             $"Changing step {bumpedStep} did not change the WaveNet forecast: the convolution does not see it.");
     }
 

@@ -488,12 +488,22 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Forecast returns the mean of the state space model's predictive distribution for each
-    /// future step.
+    /// future step. With quantile levels it returns the exact quantiles of that Gaussian distribution,
+    /// [batch, horizon, features x levels], the levels of one feature next to each other. The 0.5 quantile equals the
+    /// point forecast.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        if (quantiles is not { Length: > 0 })
+            return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "DeepState does not support quantile forecasting from an ONNX graph, which holds the point forecast only. "
+                + "Pass null for a point forecast, or use the native model.");
+        return ForecastQuantilesNative(historicalData, quantiles);
     }
 
     /// <inheritdoc/>
@@ -826,25 +836,91 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// The mean forecast [rows, horizon] of the scaled series: the predicted state after the lookback window, carried
-    /// forward by F, read through a and shifted by the last step's residual.
+    /// The mean [rows, horizon] of the Gaussian forecast distribution of each step, in the scaled units of
+    /// <paramref name="scaledRows"/>, and its variance when <paramref name="withVariance"/> is set.
     /// </summary>
-    private Tensor<T> MeanForecast(Tensor<T> scaledRows)
+    /// <remarks>
+    /// The forecast distribution given the history is Gaussian (Rangapuram et al. 2018, Section 4.2). With the state
+    /// filtered to N(m, P), the observation h steps ahead has mean a^T m + b and variance a^T P a + sigma^2, and the state
+    /// moves on by m = F m, P = F P F^T + g g^T. The parameters after the last observation are held over the horizon, as in
+    /// training.
+    /// </remarks>
+    private (Tensor<T> Mean, Tensor<T>? Variance) ForecastDistribution(Tensor<T> scaledRows, bool withVariance)
     {
         var parameters = StepParameters(scaledRows);
         var (transitionT, emission) = StructureMatrices();
         int length = scaledRows.Shape[1];
-        var (_, mean, _) = Filter(scaledRows, parameters, length + 1, transitionT, emission);
-        var residual = Step(parameters.Residual, length);
+        var (_, mean, covariance) = Filter(scaledRows, parameters, length + 1, transitionT, emission);
+        return Project(mean, covariance, Step(parameters.Residual, length), Step(parameters.Noise, length),
+            Step(parameters.Innovation, length), transitionT, emission, withVariance);
+    }
 
-        var steps = new Tensor<T>[_forecastHorizon];
+    /// <summary>
+    /// The mean and variance [rows, horizon] of the observations that follow a state N(mean, covariance), with the
+    /// parameters of one step held over the horizon.
+    /// </summary>
+    private (Tensor<T> Mean, Tensor<T>? Variance) Project(
+        Tensor<T> mean, Tensor<T> covariance, Tensor<T> residual, Tensor<T> noise, Tensor<T> innovation,
+        Tensor<T> transitionT, Tensor<T> emission, bool withVariance)
+    {
+        int rows = mean.Shape[0];
+        var noiseVariance = Engine.TensorMultiply(noise, noise);
+
+        var means = new Tensor<T>[_forecastHorizon];
+        var variances = new Tensor<T>[withVariance ? _forecastHorizon : 0];
         for (int h = 0; h < _forecastHorizon; h++)
         {
-            steps[h] = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), residual);                 // [rows, 1]
-            mean = Engine.TensorMatMul(mean, transitionT);
+            means[h] = Engine.TensorAdd(Engine.TensorMatMul(mean, emission), residual);                 // [rows, 1]
+            if (!withVariance)
+            {
+                mean = Engine.TensorMatMul(mean, transitionT);
+                continue;
+            }
+
+            var pa = Engine.Reshape(Engine.TensorBatchMatMul(covariance, emission), new[] { rows, _latentDimension });
+            variances[h] = Engine.TensorAdd(Engine.ReLU(Engine.TensorMatMul(pa, emission)), noiseVariance);
+            (mean, covariance) = PredictState(mean, covariance, innovation, transitionT);
         }
 
-        return _forecastHorizon == 1 ? steps[0] : Engine.TensorConcatenate(steps, 1);
+        return (JoinSteps(means), withVariance ? JoinSteps(variances) : null);
+    }
+
+    private Tensor<T> JoinSteps(Tensor<T>[] steps)
+        => steps.Length == 1 ? steps[0] : Engine.TensorConcatenate(steps, 1);
+
+    /// <summary>
+    /// The exact quantiles mean + z x standard deviation of the Gaussian forecast distribution, z being the standard
+    /// normal quantile: [batch, horizon, features x levels] with the levels of one feature next to each other, laid out
+    /// like the point forecast for a lower-rank input.
+    /// </summary>
+    private Tensor<T> ForecastQuantilesNative(Tensor<T> input, double[] quantiles)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (rows, batch, rank) = SeriesRows(input, nameof(input));
+        var scale = SeriesScale(rows);
+        var (mean, variance) = ForecastDistribution(Engine.TensorDivide(rows, scale), withVariance: true);
+        if (variance is null)
+            throw new InvalidOperationException("DeepState computed no forecast variance.");
+        var deviation = Engine.TensorSqrt(variance);
+
+        var levels = new Tensor<T>[quantiles.Length];
+        for (int q = 0; q < quantiles.Length; q++)
+        {
+            T z = NumOps.FromDouble(StatisticalSpecialFunctions.InverseNormal(quantiles[q]));
+            var values = Engine.TensorMultiply(Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(deviation, z)), scale);
+            levels[q] = Engine.Reshape(values.Contiguous(), new[] { values.Shape[0], _forecastHorizon, 1 });
+        }
+
+        // [batch x features, horizon] per level -> [batch, features, horizon, levels] -> [batch, horizon, features, levels].
+        var stacked = Engine.Reshape(
+            Engine.TensorConcatenate(levels, 2).Contiguous(), new[] { batch, _numFeatures, _forecastHorizon, quantiles.Length });
+        var ordered = Engine.TensorPermute(stacked, new[] { 0, 2, 1, 3 }).Contiguous();
+        int width = _numFeatures * quantiles.Length;
+        return rank == 3
+            ? Engine.Reshape(ordered, new[] { batch, _forecastHorizon, width })
+            : rank == 2
+                ? Engine.Reshape(ordered, new[] { batch, _forecastHorizon * width })
+                : Engine.Reshape(ordered, new[] { _forecastHorizon * width });
     }
 
     /// <summary>
@@ -855,7 +931,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     {
         var (rows, batch, rank) = SeriesRows(input, nameof(input));
         var scale = SeriesScale(rows);
-        var forecast = Engine.TensorMultiply(MeanForecast(Engine.TensorDivide(rows, scale)), scale);   // [B*F, H]
+        var forecast = Engine.TensorMultiply(ForecastDistribution(Engine.TensorDivide(rows, scale), withVariance: false).Mean, scale);   // [B*F, H]
         var shaped = Engine.TensorPermute(
             Engine.Reshape(forecast, new[] { batch, _numFeatures, _forecastHorizon }), new[] { 0, 2, 1 }); // [B, H, F]
         if (rank == 3)

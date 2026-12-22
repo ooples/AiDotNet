@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using System;
 
 namespace AiDotNet.Models.Options;
@@ -74,6 +75,10 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
         LearningRate = other.LearningRate;
         Epochs = other.Epochs;
         BatchSize = other.BatchSize;
+        MuLawLevels = other.MuLawLevels;
+        NumSamples = other.NumSamples;
+        MuLawScaling = other.MuLawScaling;
+        MuLawScalingRange = other.MuLawScalingRange;
     }
 
     /// <summary>
@@ -202,4 +207,49 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>The batch size, defaulting to 32.</value>
     public int BatchSize { get; set; } = 32;
+
+    /// <summary>
+    /// Gets or sets the number of mu-law classes a value can fall into.
+    /// </summary>
+    /// <value>The number of classes, defaulting to 256 (van den Oord et al. 2016, Section 2.2).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> WaveNet does not output a number. It outputs a probability for each of these classes,
+    /// and every class stands for a small range of values. More classes give finer forecasts but need more data to train.
+    /// </para>
+    /// </remarks>
+    public int MuLawLevels { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets the number of future paths sampled per series. The point forecast is their median, and quantiles are
+    /// read from them.
+    /// </summary>
+    /// <value>The number of paths, defaulting to 100.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The model plays out the future this many times. More paths give steadier quantiles,
+    /// above all extreme ones such as 0.01 and 0.99, and take longer.
+    /// </para>
+    /// </remarks>
+    public int NumSamples { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets how a series is brought into the [-1, 1] range that mu-law companding needs.
+    /// </summary>
+    /// <value>The scaling, defaulting to the mean and standard deviation of the input window.</value>
+    /// <remarks>
+    /// <para>The paper models audio, which already lies in [-1, 1], and gives no rule for other series.</para>
+    /// </remarks>
+    public MuLawScaling MuLawScaling { get; set; } = MuLawScaling.StandardDeviation;
+
+    /// <summary>
+    /// Gets or sets how far the [-1, 1] range reaches, in units of the scaling: standard deviations from the mean for
+    /// <c>StandardDeviation</c>, multiples of the largest absolute value for <c>MaximumAbsolute</c>. Not used by
+    /// <c>None</c>.
+    /// </summary>
+    /// <value>The range, defaulting to 10.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The model cannot forecast values outside this range. Make it larger for series that
+    /// trend strongly. Mu-law keeps most of its precision near the center, so a wide range costs little.
+    /// </para>
+    /// </remarks>
+    public double MuLawScalingRange { get; set; } = 10.0;
 }

@@ -250,10 +250,11 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     public int NumBases => _numBases;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation.
+    /// Gets the number of samples for uncertainty estimation. Not used.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> For probabilistic forecasting with MC Dropout.
+    /// <para>
+    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
     /// </para>
     /// </remarks>
     public int NumSamples => _numSamples;
@@ -776,33 +777,26 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            var samples = GenerateSamples(historicalData, _numSamples);
-            return ComputeQuantiles(samples, quantiles);
-        }
-
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <summary>
-    /// Generates forecasts with prediction intervals.
+    /// Not supported: the published model gives point forecasts only, so it has no prediction intervals.
     /// </summary>
     /// <param name="input">Input tensor.</param>
     /// <param name="confidenceLevel">Confidence level (e.g., 0.95).</param>
-    /// <returns>Tuple of (forecast, lower bound, upper bound).</returns>
+    /// <returns>Never returns.</returns>
+    /// <exception cref="NotSupportedException">Always. The message names the conformal prediction alternative.</exception>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Uses MC Dropout to generate multiple forecasts,
-    /// then computes prediction intervals from the sample distribution.
+    /// <para><b>For Beginners:</b> Use <c>Forecast</c> for the point forecast. For an interval around it, configure
+    /// conformal prediction with calibration data on the <c>AiModelBuilder</c>.
     /// </para>
     /// </remarks>
     public (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ForecastWithIntervals(
         Tensor<T> input,
         double confidenceLevel = 0.95)
-    {
-        var samples = GenerateSamples(input, _numSamples);
-        return ComputePredictionIntervals(samples, confidenceLevel);
-    }
+        => throw QuantilesNotSupported();
 
     /// <summary>
     /// Performs autoregressive forecasting for extended horizons.
@@ -1112,106 +1106,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         return flattened;
     }
 
-    /// <summary>
-    /// Generates MC Dropout samples for uncertainty estimation.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="numSamples">Number of samples.</param>
-    /// <returns>List of sample forecasts.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> MC Dropout keeps dropout active during inference,
-    /// generating multiple different predictions. The variation between predictions
-    /// indicates model uncertainty.
-    /// </para>
-    /// </remarks>
-    private List<Tensor<T>> GenerateSamples(Tensor<T> input, int numSamples)
-    {
-        var samples = new List<Tensor<T>>();
 
-        for (int i = 0; i < numSamples; i++)
-        {
-            SetTrainingMode(true);
-            var sample = Forward(input);
-            samples.Add(sample);
-        }
-
-        SetTrainingMode(false);
-        return samples;
-    }
-
-    /// <summary>
-    /// Computes quantiles from samples.
-    /// </summary>
-    /// <param name="samples">List of sample forecasts.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Tensor with quantile forecasts.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Sorts the samples at each position and extracts
-    /// values at the requested quantile positions.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeQuantiles(List<Tensor<T>> samples, double[] quantiles)
-    {
-        if (samples.Count == 0)
-            return new Tensor<T>(new[] { _numNodes, _forecastHorizon });
-
-        int dataLength = samples[0].Data.Length;
-        var result = new T[dataLength * quantiles.Length];
-
-        for (int i = 0; i < dataLength; i++)
-        {
-            var values = samples.Select(s => NumOps.ToDouble(s.Data.Span[i])).OrderBy(v => v).ToArray();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = (int)(quantiles[q] * (values.Length - 1));
-                idx = Math.Max(0, Math.Min(values.Length - 1, idx));
-                result[q * dataLength + i] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return new Tensor<T>(new[] { quantiles.Length, _numNodes, _forecastHorizon },
-            new Vector<T>(result));
-    }
-
-    /// <summary>
-    /// Computes prediction intervals from samples.
-    /// </summary>
-    /// <param name="samples">List of sample forecasts.</param>
-    /// <param name="confidenceLevel">Confidence level (e.g., 0.95).</param>
-    /// <returns>Tuple of (mean forecast, lower bound, upper bound).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Computes the mean prediction and bounds that
-    /// contain the specified percentage of samples.
-    /// </para>
-    /// </remarks>
-    private (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ComputePredictionIntervals(
-        List<Tensor<T>> samples,
-        double confidenceLevel)
-    {
-        double alpha = (1 - confidenceLevel) / 2;
-        var quantiles = new[] { alpha, 0.5, 1 - alpha };
-        var quantileTensor = ComputeQuantiles(samples, quantiles);
-
-        int dataLength = samples[0].Data.Length;
-        var lower = new T[dataLength];
-        var median = new T[dataLength];
-        var upper = new T[dataLength];
-
-        for (int i = 0; i < dataLength; i++)
-        {
-            lower[i] = quantileTensor.Data.Span[i];
-            median[i] = quantileTensor.Data.Span[dataLength + i];
-            upper[i] = quantileTensor.Data.Span[2 * dataLength + i];
-        }
-
-        var shape = new[] { _numNodes, _forecastHorizon };
-        return (
-            new Tensor<T>(shape, new Vector<T>(median)),
-            new Tensor<T>(shape, new Vector<T>(lower)),
-            new Tensor<T>(shape, new Vector<T>(upper))
-        );
-    }
 
     /// <summary>
     /// Shifts the input window by appending a prediction.

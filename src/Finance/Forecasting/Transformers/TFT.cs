@@ -68,7 +68,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting", "https://arxiv.org/abs/1912.09363", Year = 2021, Authors = "Bryan Lim, Sercan O. Arik, Nicolas Loeff, Tomas Pfister")]
-public partial class TFT<T> : ForecastingModelBase<T>
+public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
 
@@ -300,7 +300,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
         _numHeads = options.NumAttentionHeads;
         _numLayers = options.NumLayers;
         _dropout = options.DropoutRate;
-        _quantileLevels = options.QuantileLevels;
+        _quantileLevels = ValidatedLevels(options.QuantileLevels);
         _useVariableSelection = options.UseVariableSelection;
         _staticCovariateSize = options.StaticCovariateSize;
         _useInstanceNormalization = true;
@@ -312,7 +312,9 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="options">Configuration options for the model.</param>
     /// <param name="optimizer">Optional optimizer.</param>
-    /// <param name="lossFunction">Optional loss function.</param>
+    /// <param name="lossFunction">
+    /// Not used by <c>Train</c>, which minimizes the paper's quantile loss over <c>QuantileLevels</c>.
+    /// </param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Use this constructor to train a new TFT model from scratch.
@@ -352,7 +354,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
         _numHeads = options.NumAttentionHeads;
         _numLayers = options.NumLayers;
         _dropout = options.DropoutRate;
-        _quantileLevels = options.QuantileLevels;
+        _quantileLevels = ValidatedLevels(options.QuantileLevels);
         _useVariableSelection = options.UseVariableSelection;
         _staticCovariateSize = options.StaticCovariateSize;
         _useInstanceNormalization = true;
@@ -361,6 +363,15 @@ public partial class TFT<T> : ForecastingModelBase<T>
     }
 
     #endregion
+
+    /// <summary>A copy of the levels, refused unless there is at least one and each lies strictly between 0 and 1.</summary>
+    private static double[] ValidatedLevels(double[]? levels)
+    {
+        if (levels is not { Length: > 0 })
+            throw new ArgumentException("TFT needs at least one level in QuantileLevels.", nameof(levels));
+        ForecastQuantiles<T>.ValidateLevels(levels);
+        return (double[])levels.Clone();
+    }
 
     #region Initialization
 
@@ -390,8 +401,9 @@ public partial class TFT<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
+            // One linear output per feature and quantile level (Lim et al. 2021, Eq. 23).
             Layers.AddRange(LayerHelper<T>.CreateDefaultTFTLayers(
-                _sequenceLength, _predictionHorizon, _numFeatures,
+                _sequenceLength, _predictionHorizon, _numFeatures * _quantileLevels.Length,
                 _hiddenSize, _numHeads, _numLayers, _dropout));
 
             ExtractLayerReferences();
@@ -474,6 +486,50 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The quantile loss of Lim et al. 2021 (Eq. 24-25): the pinball losses of all levels summed, averaged over the
+    /// forecast values.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => _useNativeMode
+            ? new[] { new Training.TrainingObjective<T>(new[] { input, target }, data => QuantileObjective(data[0], data[1])) }
+            : null;
+
+    private Tensor<T> QuantileObjective(Tensor<T> input, Tensor<T> target)
+    {
+        var loss = ForecastQuantiles<T>.PinballLoss(QuantileGrid(input), target, _quantileLevels);
+        return Engine.TensorDivideScalar(Engine.ReduceSum(loss, null, keepDims: false), NumOps.FromDouble(target.Length));
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return InInferenceMode(() => Engine.TensorSum(QuantileObjective(input, target)));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the layout of the output head. A model saved before the head had one output per quantile level (version
+    /// 0) holds a point forecast that was never trained for quantiles, so it is refused.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("TFT.$quantileHead", 1, saved =>
+        {
+            if (saved < 1)
+                throw new InvalidDataException(
+                    "This TFT model was saved by a version whose output held one point forecast instead of one value per "
+                    + "quantile level, so it cannot be loaded. Train the model again and save it with this version.");
+        });
+    }
+
     // Predict and the training forward are deliberately NOT overridden. The base routes Predict through Forecast and the
     // training forward through ForecastChecked, so all three reach ForecastCore and share its RevIN normalization: the
     // network always sees normalized input and its output is always compared and returned in the de-normalized space.
@@ -536,23 +592,69 @@ public partial class TFT<T> : ForecastingModelBase<T>
 
     #region IForecastingModel Implementation
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Forecasts the horizon: the trained level nearest the median, or the requested quantiles.
+    /// </summary>
+    /// <param name="historicalData">The history [batch, time, features].</param>
+    /// <param name="quantiles">
+    /// The levels to return, each one of the options' <c>QuantileLevels</c>; null for a point forecast.
+    /// </param>
+    /// <returns>
+    /// [batch, horizon, features], or [batch, horizon, features x levels] with the levels of one feature next to each
+    /// other.
+    /// </returns>
+    /// <exception cref="ArgumentException">A requested level was not trained.</exception>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the TFT model, Forecast produces predictions from input data. This is the main inference step of the TFT architecture.
+    /// <b>For Beginners:</b> TFT learns one output per quantile level, so it can only answer for the levels it was
+    /// trained on. Each level is learned on its own, as in the paper, so neighboring levels can cross.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The single normalization path: Predict (through Forecast), Forecast and the training forward (through
-        // ForecastChecked) all arrive here, so the network always sees RevIN-normalized input and returns, and is
-        // trained in, the de-normalized output space. RevIN's statistics are per (instance, feature) over the time
-        // axis, so they need [batch, time, features] input; any other rank runs un-normalized, and the statistics of
-        // an earlier call are dropped so they cannot de-normalize this forecast.
-        bool normalize = _useInstanceNormalization && historicalData.Rank == 3;
-        if (normalize)
+        if (quantiles is { Length: > 0 })
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+
+        var grid = QuantileGrid(historicalData, out bool pointOnly);                                     // [B, H, F, Q]
+        int batch = grid.Shape[0], horizon = grid.Shape[1], features = grid.Shape[2];
+        if (quantiles is not { Length: > 0 })
         {
-            historicalData = ApplyInstanceNormalization(historicalData);
+            var point = pointOnly ? grid : Engine.TensorNarrow(grid, 3, MedianLevelIndex(), 1).Contiguous();
+            return Engine.Reshape(point, new[] { batch, horizon, features });
+        }
+
+        if (pointOnly)
+            throw new NotSupportedException(
+                "This TFT ONNX graph does not support quantile forecasting: it returns one value per step and feature, not "
+                + "one per level in QuantileLevels. Pass null for a point forecast.");
+        var selected = ForecastQuantiles<T>.SelectTrained(grid, _quantileLevels, quantiles).Contiguous();
+        return Engine.Reshape(selected, new[] { batch, horizon, features * quantiles.Length });
+    }
+
+    /// <summary>The index of the trained level nearest 0.5, the point forecast.</summary>
+    private int MedianLevelIndex()
+    {
+        int best = 0;
+        for (int q = 1; q < _quantileLevels.Length; q++)
+            if (Math.Abs(_quantileLevels[q] - 0.5) < Math.Abs(_quantileLevels[best] - 0.5)) best = q;
+        return best;
+    }
+
+    private Tensor<T> QuantileGrid(Tensor<T> history) => QuantileGrid(history, out _);
+
+    /// <summary>
+    /// The forecast of every trained level, [batch, horizon, features, levels], in the units of the history. An ONNX
+    /// graph that returns point forecasts gives a last axis of 1 and sets <paramref name="pointOnly"/>.
+    /// </summary>
+    private Tensor<T> QuantileGrid(Tensor<T> history, out bool pointOnly)
+    {
+        // The single normalization path: Predict (through Forecast), Forecast, the training forward and the training
+        // objective all arrive here, so the network always sees RevIN-normalized input and returns, and is trained in,
+        // the de-normalized output space. RevIN's statistics are per (instance, feature) over the time axis.
+        history = AsBatch(history);
+        if (_useInstanceNormalization)
+        {
+            history = ApplyInstanceNormalization(history);
         }
         else
         {
@@ -560,12 +662,40 @@ public partial class TFT<T> : ForecastingModelBase<T>
             _instanceStd = null;
         }
 
-        var forecast = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        var output = _useNativeMode ? ForecastNative(history) : ForecastOnnx(history);
+        int batch = history.Shape[0], point = batch * _predictionHorizon * _numFeatures;
+        pointOnly = !_useNativeMode && output.Length == point;
+        int levels = pointOnly ? 1 : _quantileLevels.Length;
+        if (output.Length != point * levels)
+            throw new InvalidOperationException(
+                $"TFT's output holds {output.Length} values, but {batch} window(s) x {_predictionHorizon} steps x {_numFeatures} "
+                + $"feature(s) x {levels} quantile level(s) need {point * levels}.");
 
-        if (normalize)
-            forecast = ApplyRevIN(forecast, normalize: false);
+        var grid = Engine.Reshape(output.Contiguous(), new[] { batch, _predictionHorizon, _numFeatures, levels });
+        if (!_useInstanceNormalization)
+            return grid;
 
-        return forecast;
+        // RevIN's reverse broadcasts over axis 1 with the features last: [B, H, F, Q] -> [B, H x Q, F] and back.
+        var featuresLast = Engine.TensorPermute(grid, new[] { 0, 1, 3, 2 }).Contiguous();
+        var restored = ApplyRevIN(
+            Engine.Reshape(featuresLast, new[] { batch, _predictionHorizon * levels, _numFeatures }), normalize: false);
+        return Engine.TensorPermute(
+            Engine.Reshape(restored, new[] { batch, _predictionHorizon, levels, _numFeatures }), new[] { 0, 1, 3, 2 }).Contiguous();
+    }
+
+    /// <summary>
+    /// The history as [batch, time, features]. A rank-1 history is one window; a rank-2 history is one window
+    /// [time, features], or [batch, time] windows of a one-feature model.
+    /// </summary>
+    private Tensor<T> AsBatch(Tensor<T> history)
+    {
+        if (history.Rank == 3) return history;
+        if (history.Rank == 2 && _numFeatures == 1 && history.Shape[1] != 1)
+            return Engine.Reshape(history.Contiguous(), new[] { history.Shape[0], history.Shape[1], 1 });
+        if (history.Rank is 1 or 2 && history.Length % _numFeatures == 0)
+            return Engine.Reshape(history.Contiguous(), new[] { 1, history.Length / _numFeatures, _numFeatures });
+        throw new ArgumentException(
+            $"TFT expects [batch, time, {_numFeatures}] input, got [{string.Join(", ", history.Shape.ToArray())}].", nameof(history));
     }
 
     /// <inheritdoc/>
@@ -655,7 +785,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// Performs the forward pass through the TFT network.
     /// </summary>
     /// <param name="input">Input tensor of shape [batch, sequence_length, features].</param>
-    /// <returns>Output tensor of shape [batch, prediction_horizon, features].</returns>
+    /// <returns>Output tensor of shape [batch, prediction_horizon x features x quantile levels].</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The TFT forward pass has several stages:
@@ -708,20 +838,9 @@ public partial class TFT<T> : ForecastingModelBase<T>
             current = _outputProjection.Forward(current);
         }
 
-        // The output head projects each token to a flat predictionHorizon*numFeatures
-        // vector. Aggregate over the token axis and reshape into the forecast grid
-        // [batch, predictionHorizon, numFeatures] so AdjustToPredictionHorizon and
-        // the per-feature RevIN denorm align (otherwise the flat head left a wide
-        // feature axis that fell through to the manual, graph-detaching denorm
-        // path and zeroed all gradients). Tape-connected (ReduceMean + Reshape).
-        if (current.Rank == 3)
-        {
-            int batch = current.Shape[0];
-            current = Engine.ReduceMean(current, new[] { 1 }, keepDims: false);
-            current = Engine.Reshape(current, new[] { batch, _predictionHorizon, _numFeatures });
-        }
-
-        return AdjustToPredictionHorizon(current);
+        // The output head projects each token to a flat horizon x features x levels vector. Aggregate over the token
+        // axis: [batch, horizon x features x levels]. Tape-connected.
+        return current.Rank == 3 ? Engine.ReduceMean(current, new[] { 1 }, keepDims: false) : current;
     }
 
     /// <summary>
@@ -927,32 +1046,6 @@ public partial class TFT<T> : ForecastingModelBase<T>
 
             return Engine.Reshape(denormalized, input._shape);
         }
-    }
-
-    /// <summary>
-    /// Adjusts output to match prediction horizon.
-    /// </summary>
-    /// <param name="output">Output from network.</param>
-    /// <returns>Adjusted output with correct prediction horizon size.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The network might output a different sequence length
-    /// than the desired prediction horizon. This adjusts the output to match.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> AdjustToPredictionHorizon(Tensor<T> output)
-    {
-        int currentLen = output.Shape[1];
-        if (currentLen == _predictionHorizon)
-            return output;
-
-        // Tape-connected length adjustment along the time axis (the manual copy
-        // detached the graph before the loss + crashed on non-rank-3 input).
-        if (currentLen > _predictionHorizon)
-            return Engine.TensorNarrow(output, dim: 1, start: 0, length: _predictionHorizon);
-
-        var pad = new Tensor<T>(new[] { output.Shape[0], _predictionHorizon - currentLen, output.Shape[2] });
-        return Engine.Concat(new[] { output, pad }, 1);
     }
 
     #endregion
