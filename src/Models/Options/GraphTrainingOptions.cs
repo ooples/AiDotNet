@@ -25,6 +25,7 @@ public class GraphTrainingOptions : ModelOptions
         NodeBatchSize = other.NodeBatchSize;
         NeighborSampleSizes = other.NeighborSampleSizes is null ? null : [.. other.NeighborSampleSizes];
         Shuffle = other.Shuffle;
+        HideHeldOutNodes = other.HideHeldOutNodes;
     }
 
     /// <summary>
@@ -44,6 +45,24 @@ public class GraphTrainingOptions : ModelOptions
     /// Gets or sets whether the nodes or graphs come in a new order each epoch. Default: null, which means true.
     /// </summary>
     public bool? Shuffle { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the validation and test nodes of a single graph are absent from training, together with their
+    /// features and connections. Default: null, which follows the model's paper.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// GraphSAGE hides them, because its paper learns on one part of a graph and predicts on nodes it has never seen. Set
+    /// this to false to let training see their features and connections, as GCN does in its paper. Their labels are never
+    /// used for training either way.
+    /// </para>
+    /// <para>
+    /// Validation and prediction always use the full graph. The choice of the best epoch therefore depends on the validation
+    /// nodes and on the features around them, whatever this is set to. Nodes that no mask selects stay in training without
+    /// their labels. Several graphs are held out as a whole, so this changes nothing for them.
+    /// </para>
+    /// </remarks>
+    public bool? HideHeldOutNodes { get; set; }
 
     /// <summary>Checks the values.</summary>
     /// <exception cref="ArgumentException">A value is out of range or needs another one that is not set.</exception>

@@ -1817,8 +1817,8 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <para>
     /// A single graph trains on the nodes of its <c>TrainMask</c>. <c>ValMask</c> chooses the best epoch and drives early
     /// stopping, and <c>TestMask</c> gives the test score. Without any mask the nodes are split 70/15/15 at random; setting
-    /// only some of the masks is an error. The connections and features of all nodes are visible in training, the labels
-    /// outside <c>TrainMask</c> are not. Several graphs are split 70/15/15 graph by graph and trained in batches.
+    /// only some of the masks is an error. Labels outside <c>TrainMask</c> are never trained on, and
+    /// <see cref="GraphTrainingOptions.HideHeldOutNodes"/> says whether training sees the other nodes at all. Several graphs are split 70/15/15 graph by graph and trained in batches.
     /// </para>
     /// <para><b>For Beginners:</b> Use this for data made of connected things, such as papers that cite each other. The
     /// result predicts on the training graph; use <c>PredictOnGraph</c> for another one.</para>

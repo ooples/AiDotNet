@@ -60,6 +60,11 @@ namespace AiDotNet.NeuralNetworks;
 /// - For large-scale graphs where full-batch training is infeasible
 /// - Social networks, recommendation systems, dynamic graphs
 /// </para>
+/// <para>
+/// A build from a graph data loader hides the validation and test nodes with their connections during training, as the
+/// authors do, and uses the full graph for validation and prediction. Set <c>GraphTrainingOptions.HideHeldOutNodes</c> to
+/// false to train on the full graph.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -343,6 +348,9 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
     int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
 
     int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => _options.NeighborSampleSizes;
+
+    // minibatch.py, construct_adj: held-out nodes and every edge that touches one are left out of the training graph.
+    bool IGraphTrainable<T>.HidesHeldOutNodes => true;
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 

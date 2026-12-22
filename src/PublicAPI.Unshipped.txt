@@ -30331,6 +30331,8 @@ override AiDotNet.Data.Loaders.InMemoryGraphDataLoader<T>.UnloadDataCore() -> vo
 AiDotNet.Models.Options.GraphTrainingOptions
 AiDotNet.Models.Options.GraphTrainingOptions.GraphTrainingOptions() -> void
 AiDotNet.Models.Options.GraphTrainingOptions.GraphTrainingOptions(AiDotNet.Models.Options.GraphTrainingOptions! other) -> void
+AiDotNet.Models.Options.GraphTrainingOptions.HideHeldOutNodes.get -> bool?
+AiDotNet.Models.Options.GraphTrainingOptions.HideHeldOutNodes.set -> void
 AiDotNet.Models.Options.GraphTrainingOptions.NeighborSampleSizes.get -> int[]?
 AiDotNet.Models.Options.GraphTrainingOptions.NeighborSampleSizes.set -> void
 AiDotNet.Models.Options.GraphTrainingOptions.NodeBatchSize.get -> int?

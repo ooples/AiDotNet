@@ -27,11 +27,15 @@ internal sealed class GraphTrainingSet<T>
     private readonly int[] _validation;
     private readonly int[] _test;
 
+    // What training sees of a single graph: its features, connections and labels, and the rows whose labels count.
+    private readonly Part? _trainingGraph;
+
     private Part? _samplingGraph;
     private int[] _samplingNodes = [];
     private GraphNeighborSampler<T>? _sampler;
 
-    internal GraphTrainingSet(IReadOnlyList<GraphData<T>> graphs, GraphTrainingOptions options, int? modelSeed)
+    internal GraphTrainingSet(
+        IReadOnlyList<GraphData<T>> graphs, GraphTrainingOptions options, int? modelSeed, bool hideHeldOutNodes)
     {
         if (graphs.Count == 0) throw new InvalidOperationException("The graph data loader holds no graphs.");
         _options = options;
@@ -57,6 +61,9 @@ internal sealed class GraphTrainingSet<T>
         else
         {
             (_train, _validation, _test) = SplitNodes(graphs[0], _graphs[0].Features.Shape[0]);
+            _trainingGraph = hideHeldOutNodes
+                ? WithoutHeldOutNodes(_graphs[0])
+                : new Part(_graphs[0].Features, _graphs[0].Graph, _graphs[0].Labels, _train);
         }
     }
 
@@ -87,8 +94,8 @@ internal sealed class GraphTrainingSet<T>
         {
             if (_samplingGraph is null)
             {
-                _samplingGraph = HasSeveralGraphs ? Join(_train) : _graphs[0];
-                _samplingNodes = HasSeveralGraphs ? Enumerable.Range(0, _samplingGraph.Features.Shape[0]).ToArray() : [.. _train];
+                _samplingGraph = _trainingGraph ?? Join(_train);
+                _samplingNodes = _samplingGraph.LabelledRows ?? Enumerable.Range(0, _samplingGraph.Features.Shape[0]).ToArray();
                 _sampler = new GraphNeighborSampler<T>(_samplingGraph.Graph);
             }
 
@@ -103,14 +110,14 @@ internal sealed class GraphTrainingSet<T>
                     Enumerable.Range(0, targets.Length).ToArray());
             }
         }
-        else if (HasSeveralGraphs)
+        else if (_trainingGraph is not null)
         {
-            foreach (var batch in Chunks(_train, graphBatchSize))
-                yield return Join(batch);
+            yield return _trainingGraph;
         }
         else
         {
-            yield return new Part(_graphs[0].Features, _graphs[0].Graph, _graphs[0].Labels, _train);
+            foreach (var batch in Chunks(_train, graphBatchSize))
+                yield return Join(batch);
         }
     }
 
@@ -137,6 +144,28 @@ internal sealed class GraphTrainingSet<T>
             Stack(chosen.Select(index => _graphs[index].Features).ToList()),
             Stack(chosen.Select(index => _graphs[index].Labels).ToList()),
             Stack(chosen.Select(index => predict(_graphs[index].Features, _graphs[index].Graph)).ToList()));
+    }
+
+    // The graph of the nodes that are not held out. A hidden node leaves no feature, label or connection behind.
+    private Part WithoutHeldOutNodes(Part full)
+    {
+        int nodes = full.Features.Shape[0];
+        var hidden = new HashSet<int>(_validation.Concat(_test));
+        var kept = Enumerable.Range(0, nodes).Where(node => !hidden.Contains(node)).ToArray();
+        var adjacency = full.Graph.ToVector().ToArray();
+        var values = new T[checked(kept.Length * kept.Length)];
+        for (int row = 0; row < kept.Length; row++)
+        {
+            for (int column = 0; column < kept.Length; column++)
+                values[(row * kept.Length) + column] = adjacency[(kept[row] * nodes) + kept[column]];
+        }
+
+        var labelled = new HashSet<int>(_train);
+        return new Part(
+            BatchGather.Rows(full.Features, kept),
+            new Tensor<T>([kept.Length, kept.Length], new Vector<T>(values)),
+            BatchGather.Rows(full.Labels, kept),
+            Enumerable.Range(0, kept.Length).Where(row => labelled.Contains(kept[row])).ToArray());
     }
 
     private IEnumerable<int[]> Chunks(int[] items, int size)

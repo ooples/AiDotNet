@@ -91,7 +91,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (network is NeuralNetworkBase<T> networkBase) InstallTrainingOptimizer(networkBase, gradientOptimizer);
 
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
-        var data = new GraphTrainingSet<T>(graphs, options, network.ModelSeed);
+        var data = new GraphTrainingSet<T>(
+            graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes);
         int graphBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         long? maxSteps = ApplyTrainingLength(optimizer.GetOptions(), data.StepsPerEpoch(graphBatchSize), lengthSetElsewhere: false);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(

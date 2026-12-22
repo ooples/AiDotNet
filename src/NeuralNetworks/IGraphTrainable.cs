@@ -17,6 +17,9 @@ internal interface IGraphTrainable<T> : IOwnTrainingSetup<T>
     /// <summary>The model's own neighbour sample sizes, the layer next to the input first, or null for all neighbours.</summary>
     int[]? DefaultNeighborSampleSizes { get; }
 
+    /// <summary>Whether the model's paper trains without the held-out nodes of a graph.</summary>
+    bool HidesHeldOutNodes { get; }
+
     /// <summary>The seed in the model's options, or null.</summary>
     int? ModelSeed { get; }
 
