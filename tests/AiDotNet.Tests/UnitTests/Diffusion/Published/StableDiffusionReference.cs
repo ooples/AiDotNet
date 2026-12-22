@@ -33,7 +33,7 @@ internal sealed class StableDiffusionReference : IDisposable
         unchecked
         {
             ulong seed = 0xCBF29CE484222325;
-            foreach (byte b in Encoding.UTF8.GetBytes(name)) seed = (seed ^ b) * 0x100000001B3;
+            foreach (byte b in System.Text.Encoding.UTF8.GetBytes(name)) seed = (seed ^ b) * 0x100000001B3;
             for (int i = 0; i < values.Length; i++)
             {
                 ulong z = seed + (ulong)(offset + i + 1) * 0x9E3779B97F4A7C15;
@@ -124,7 +124,7 @@ internal sealed class StableDiffusionReference : IDisposable
             tensors.Add(data);
         }
         string text = header.ToString(Formatting.None);
-        var bytes = Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
         using var writer = new BinaryWriter(File.Create(path));
         writer.Write((ulong)bytes.Length);
         writer.Write(bytes);
