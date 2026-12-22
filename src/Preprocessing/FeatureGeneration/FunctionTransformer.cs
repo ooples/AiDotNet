@@ -1,5 +1,8 @@
+using System.Buffers;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -179,6 +182,50 @@ public class FunctionTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private Matrix<T> ApplyElementWise(Matrix<T> data, Func<T, T> func)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            var result = new Matrix<T>(n, p);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+
+            if (ColumnIndices is null)
+            {
+                int total = src.Length;
+                for (int i = 0; i < total; i++)
+                    dst[i] = func(src[i]);
+                return result;
+            }
+
+            src.CopyTo(dst);
+            var columnsToProcess = GetColumnsToProcess(p);
+            var active = ArrayPool<bool>.Shared.Rent(p);
+            try
+            {
+                Array.Clear(active, 0, p);
+                for (int k = 0; k < columnsToProcess.Length; k++)
+                {
+                    int col = columnsToProcess[k];
+                    if ((uint)col < (uint)p) active[col] = true;
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (active[j])
+                            dst[rowOff + j] = func(src[rowOff + j]);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(active);
+            }
+            return result;
+        }
+
         var engine = Engine;
         return ApplyToColumns(data, GetColumnsToProcess(data.Columns),
             subset => engine.TensorMap(Tensor<T>.FromMatrix(subset), func).ToMatrix());
@@ -186,6 +233,58 @@ public class FunctionTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
     private Matrix<T> ApplyToColumns(Matrix<T> data, int[] columnsToProcess, Func<Matrix<T>, Matrix<T>> func)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            int numRowsCpu = data.Rows;
+            int numColsCpu = data.Columns;
+            int kCols = columnsToProcess.Length;
+            var subset = new Matrix<T>(numRowsCpu, kCols);
+            var src = data.AsSpan();
+            var subDst = subset.AsWritableSpan();
+            for (int i = 0; i < numRowsCpu; i++)
+            {
+                int sRow = i * numColsCpu;
+                int dRow = i * kCols;
+                for (int k = 0; k < kCols; k++)
+                    subDst[dRow + k] = src[sRow + columnsToProcess[k]];
+            }
+
+            var transformed = func(subset);
+            int outRows = transformed.Rows;
+            int outSubCols = transformed.Columns;
+            var result = new Matrix<T>(outRows, numColsCpu);
+            var resDst = result.AsWritableSpan();
+            var transSrc = transformed.AsSpan();
+
+            var colMap = ArrayPool<int>.Shared.Rent(numColsCpu);
+            try
+            {
+                for (int j = 0; j < numColsCpu; j++) colMap[j] = -1;
+                for (int k = 0; k < kCols; k++)
+                {
+                    int c = columnsToProcess[k];
+                    if ((uint)c < (uint)numColsCpu && colMap[c] < 0)
+                        colMap[c] = k;
+                }
+
+                for (int i = 0; i < outRows; i++)
+                {
+                    int sRow = i * numColsCpu;
+                    int tRow = i * outSubCols;
+                    for (int j = 0; j < numColsCpu; j++)
+                    {
+                        int subCol = colMap[j];
+                        resDst[sRow + j] = subCol >= 0 ? transSrc[tRow + subCol] : src[sRow + j];
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(colMap);
+            }
+            return result;
+        }
+
         // Extract columns to process and apply the function to the subset
         int numRows = data.Rows;
         var transformedSubset = func(PreprocessingTensorOps.SelectColumns(data, columnsToProcess));

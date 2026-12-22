@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -56,7 +62,18 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
+        int n = data.Rows;
         int p = data.Columns;
+
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, n, p);
+            return;
+        }
 
         var engine = Engine;
         var jb = JarqueBera(Tensor<T>.FromMatrix(data));
@@ -81,6 +98,166 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
                 .ToArray();
         }
         IsFitted = true;
+    }
+
+    private void FitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+
+        double[] mean = ArrayPool<double>.Shared.Rent(p);
+        double[] varSum = ArrayPool<double>.Shared.Rent(p);
+        double[] m3 = ArrayPool<double>.Shared.Rent(p);
+        double[] m4 = ArrayPool<double>.Shared.Rent(p);
+        double[] jb = ArrayPool<double>.Shared.Rent(p);
+        bool[] isConst = ArrayPool<bool>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(mean, 0, p);
+            Array.Clear(varSum, 0, p);
+            Array.Clear(m3, 0, p);
+            Array.Clear(m4, 0, p);
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * p;
+                if (isDouble)
+                {
+                    for (int j = 0; j < p; j++)
+                        mean[j] += Unsafe.Add(ref dData, rowOff + j);
+                }
+                else
+                {
+                    for (int j = 0; j < p; j++)
+                        mean[j] += Unsafe.Add(ref fData, rowOff + j);
+                }
+            }
+
+            double invN = 1.0 / n;
+            for (int j = 0; j < p; j++)
+                mean[j] *= invN;
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * p;
+                if (isDouble)
+                {
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref dData, rowOff + j) - mean[j];
+                        double d2 = d * d;
+                        varSum[j] += d2;
+                        m3[j] += d2 * d;
+                        m4[j] += d2 * d2;
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref fData, rowOff + j) - mean[j];
+                        double d2 = d * d;
+                        varSum[j] += d2;
+                        m3[j] += d2 * d;
+                        m4[j] += d2 * d2;
+                    }
+                }
+            }
+
+            double nOver6 = n / 6.0;
+            double maxSentinel = isDouble ? double.MaxValue : float.MaxValue;
+            for (int j = 0; j < p; j++)
+            {
+                double variance = varSum[j] * invN;
+                double std = Math.Sqrt(variance);
+                if (std < 1e-10)
+                {
+                    isConst[j] = true;
+                    jb[j] = maxSentinel;
+                }
+                else
+                {
+                    isConst[j] = false;
+                    double invStd = 1.0 / std;
+                    double invStd2 = invStd * invStd;
+                    double skew = (m3[j] * invN) * invStd2 * invStd;
+                    double kurt = (m4[j] * invN) * invStd2 * invStd2 - 3.0;
+                    jb[j] = nOver6 * (skew * skew + 0.25 * kurt * kurt);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = jb[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)jb[j];
+            }
+            _jbStatistics = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                if (_preferGaussian)
+                {
+                    for (int j = 0; j < p; j++) order[j] = j;
+                    Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                    {
+                        int cmp = jb[aIdx].CompareTo(jb[bIdx]);
+                        return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                    }));
+                    var selected = new int[numToSelect];
+                    Array.Copy(order, 0, selected, 0, numToSelect);
+                    Array.Sort(selected);
+                    _selectedIndices = selected;
+                }
+                else
+                {
+                    int nonConstCount = 0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (!isConst[j])
+                            order[nonConstCount++] = j;
+                    }
+                    Array.Sort(order, 0, nonConstCount, Comparer<int>.Create((aIdx, bIdx) =>
+                    {
+                        int cmp = jb[bIdx].CompareTo(jb[aIdx]);
+                        return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                    }));
+                    int take = Math.Min(numToSelect, nonConstCount);
+                    var selected = new int[take];
+                    Array.Copy(order, 0, selected, 0, take);
+                    Array.Sort(selected);
+                    _selectedIndices = selected;
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(mean);
+            ArrayPool<double>.Shared.Return(varSum);
+            ArrayPool<double>.Shared.Return(m3);
+            ArrayPool<double>.Shared.Return(m4);
+            ArrayPool<double>.Shared.Return(jb);
+            ArrayPool<bool>.Shared.Return(isConst);
+        }
     }
 
     public new Matrix<T> FitTransform(Matrix<T> data)
@@ -141,6 +318,44 @@ public class GaussianitySelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("GaussianitySelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

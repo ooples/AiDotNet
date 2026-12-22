@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -85,6 +91,13 @@ public class UCB1Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -192,6 +205,159 @@ public class UCB1Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        var estRewards = new double[p];
+        var pullCounts = new int[p];
+        var ucbScores = new double[p];
+        _estimatedRewards = estRewards;
+        _pullCounts = pullCounts;
+        _ucbScores = ucbScores;
+
+        var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var baseCorrs = ArrayPool<double>.Shared.Rent(p);
+        var totalRewards = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double invN = 1.0 / n;
+            double targetVar = 0.0;
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = dy;
+                    targetVar += dy * dy;
+                }
+
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int i = 0; i < n; i++) mean += Unsafe.Add(ref dSpan, i * p + j);
+                    mean *= invN;
+                    double cov = 0.0, varX = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - mean;
+                        cov += dx * yCentered[i];
+                        varX += dx * dx;
+                    }
+                    double denom = Math.Sqrt(varX * targetVar);
+                    baseCorrs[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0.0;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = dy;
+                    targetVar += dy * dy;
+                }
+
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double mean = 0.0;
+                    for (int i = 0; i < n; i++) mean += Unsafe.Add(ref dSpan, i * p + j);
+                    mean *= invN;
+                    double cov = 0.0, varX = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - mean;
+                        cov += dx * yCentered[i];
+                        varX += dx * dx;
+                    }
+                    double denom = Math.Sqrt(varX * targetVar);
+                    baseCorrs[j] = denom > 1e-10 ? Math.Abs(cov / denom) : 0.0;
+                }
+            }
+
+            int totalPulls = 0;
+            for (int j = 0; j < p; j++)
+            {
+                double noise = (rand.NextDouble() - 0.5) * 0.2;
+                double reward = baseCorrs[j] + noise;
+                if (reward < 0.0) reward = 0.0;
+                else if (reward > 1.0) reward = 1.0;
+
+                totalRewards[j] = reward;
+                pullCounts[j] = 1;
+                estRewards[j] = reward;
+                totalPulls++;
+            }
+
+            for (int iter = 0; iter < _nIterations; iter++)
+            {
+                int bestArm = 0;
+                double bestUcb = double.MinValue;
+                double logTerm = _explorationWeight * Math.Log(totalPulls + 1);
+
+                for (int j = 0; j < p; j++)
+                {
+                    double ucb = estRewards[j] + Math.Sqrt(logTerm / pullCounts[j]);
+                    if (ucb > bestUcb)
+                    {
+                        bestUcb = ucb;
+                        bestArm = j;
+                    }
+                }
+
+                double noise = (rand.NextDouble() - 0.5) * 0.2;
+                double reward = baseCorrs[bestArm] + noise;
+                if (reward < 0.0) reward = 0.0;
+                else if (reward > 1.0) reward = 1.0;
+
+                totalRewards[bestArm] += reward;
+                pullCounts[bestArm]++;
+                estRewards[bestArm] = totalRewards[bestArm] / pullCounts[bestArm];
+                totalPulls++;
+            }
+
+            double finalLogTerm = _explorationWeight * Math.Log(totalPulls + 1);
+            for (int j = 0; j < p; j++)
+                ucbScores[j] = estRewards[j] + Math.Sqrt(finalLogTerm / pullCounts[j]);
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = estRewards[b].CompareTo(estRewards[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[numToSelect];
+            Array.Copy(idxBuf, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(baseCorrs);
+            ArrayPool<double>.Shared.Return(totalRewards);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -204,6 +370,25 @@ public class UCB1Selector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("UCB1Selector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

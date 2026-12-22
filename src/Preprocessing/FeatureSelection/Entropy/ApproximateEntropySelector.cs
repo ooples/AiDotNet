@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -70,6 +76,16 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
         if (n < _embeddingDimension + 2)
             throw new ArgumentException($"Need at least {_embeddingDimension + 2} samples.");
 
+        if (p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, n, p);
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
 
@@ -104,6 +120,159 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
         IsFitted = true;
     }
 
+    private void FitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        int m = _embeddingDimension;
+        int m1 = m + 1;
+        int countM = n - m + 1;
+        int countM1 = n - m1 + 1;
+
+        var dataSpan = data.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+
+        double[] col = ArrayPool<double>.Shared.Rent(n);
+        int[] matchM = ArrayPool<int>.Shared.Rent(countM);
+        int[] matchM1 = ArrayPool<int>.Shared.Rent(countM1);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            double invN = 1.0 / n;
+            double invCountM = 1.0 / countM;
+            double invCountM1 = 1.0 / countM1;
+
+            for (int j = 0; j < p; j++)
+            {
+                double mean = 0.0;
+                if (isDouble)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dData, i * p + j);
+                        col[i] = v;
+                        mean += v;
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref fData, i * p + j);
+                        col[i] = v;
+                        mean += v;
+                    }
+                }
+                mean *= invN;
+
+                double varSum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = col[i] - mean;
+                    varSum += d * d;
+                }
+                double std = Math.Sqrt(varSum * invN);
+                double r = isDouble ? std * _tolerance : (float)(std * _tolerance);
+
+                if (r < 1e-10)
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                // Every template matches itself
+                for (int i = 0; i < countM; i++) matchM[i] = 1;
+                for (int i = 0; i < countM1; i++) matchM1[i] = 1;
+
+                // Symmetric pair loop: check m coordinates with early exit, then (m+1)-th coordinate
+                for (int i = 0; i < countM; i++)
+                {
+                    for (int k = i + 1; k < countM; k++)
+                    {
+                        bool okM = true;
+                        for (int l = 0; l < m; l++)
+                        {
+                            if (Math.Abs(col[i + l] - col[k + l]) > r)
+                            {
+                                okM = false;
+                                break;
+                            }
+                        }
+
+                        if (okM)
+                        {
+                            matchM[i]++;
+                            matchM[k]++;
+                            if (k < countM1 && Math.Abs(col[i + m] - col[k + m]) <= r)
+                            {
+                                matchM1[i]++;
+                                matchM1[k]++;
+                            }
+                        }
+                    }
+                }
+
+                double phiM = 0.0;
+                for (int i = 0; i < countM; i++)
+                    phiM += Math.Log(matchM[i] * invCountM);
+                phiM *= invCountM;
+
+                double phiM1 = 0.0;
+                for (int i = 0; i < countM1; i++)
+                    phiM1 += Math.Log(matchM1[i] * invCountM1);
+                phiM1 *= invCountM1;
+
+                scores[j] = phiM - phiM1;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scores[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scores[j];
+            }
+            _apenValues = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = scores[bIdx].CompareTo(scores[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(col);
+            ArrayPool<int>.Shared.Return(matchM);
+            ArrayPool<int>.Shared.Return(matchM1);
+            ArrayPool<double>.Shared.Return(scores);
+        }
+    }
+
     /// <summary>
     /// phi(m) = mean over the n - m + 1 templates of ln(C_i), C_i the fraction of templates (self included) within
     /// r of template i (Pincus 1991). Returns [1].
@@ -131,6 +300,44 @@ public class ApproximateEntropySelector<T> : TransformerBase<T, Matrix<T>, Matri
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ApproximateEntropySelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -74,6 +80,13 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
 
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _scoringFunction is null && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
 
         var scorer = _scoringFunction ?? DefaultScorer;
 
@@ -161,6 +174,287 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        double invN = 1.0 / n;
+
+        var centeredCols = ArrayPool<double>.Shared.Rent(p * n);
+        var colNorms = ArrayPool<double>.Shared.Rent(p);
+        var targetCorr = ArrayPool<double>.Shared.Rent(p);
+        var targetCorrSq = ArrayPool<double>.Shared.Rent(p);
+        var absPairCorr = ArrayPool<double>.Shared.Rent(p * p);
+        var isSelected = ArrayPool<bool>.Shared.Rent(p);
+        var selList = ArrayPool<int>.Shared.Rent(p);
+        var importances = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(isSelected, 0, p);
+            Array.Clear(importances, 0, p);
+
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            var yCentered = ArrayPool<double>.Shared.Rent(n);
+            try
+            {
+                double yNorm;
+                if (isDouble)
+                {
+                    ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                    double yMean = 0.0;
+                    for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                    yMean *= invN;
+                    double syy = 0.0;
+                    for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; yCentered[i] = dy; syy += dy * dy; }
+                    yNorm = Math.Sqrt(syy);
+
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        int colOff = j * n;
+                        double mean = 0.0;
+                        for (int i = 0; i < n; i++) { double v = Unsafe.Add(ref dSpan, i * p + j); centeredCols[colOff + i] = v; mean += v; }
+                        mean *= invN;
+                        double sxx = 0.0, sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = centeredCols[colOff + i] - mean;
+                            centeredCols[colOff + i] = dx;
+                            sxx += dx * dx;
+                            sxy += dx * yCentered[i];
+                        }
+                        double xn = Math.Sqrt(sxx);
+                        colNorms[j] = xn;
+                        double denom = xn * yNorm;
+                        double r = denom > eps ? sxy / denom : 0.0;
+                        targetCorr[j] = r;
+                        targetCorrSq[j] = r * r;
+                    }
+                }
+                else
+                {
+                    ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                    double yMean = 0.0;
+                    for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                    yMean *= invN;
+                    double syy = 0.0;
+                    for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; yCentered[i] = dy; syy += dy * dy; }
+                    yNorm = Math.Sqrt(syy);
+
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int j = 0; j < p; j++)
+                    {
+                        int colOff = j * n;
+                        double mean = 0.0;
+                        for (int i = 0; i < n; i++) { double v = Unsafe.Add(ref dSpan, i * p + j); centeredCols[colOff + i] = v; mean += v; }
+                        mean *= invN;
+                        double sxx = 0.0, sxy = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double dx = centeredCols[colOff + i] - mean;
+                            centeredCols[colOff + i] = dx;
+                            sxx += dx * dx;
+                            sxy += dx * yCentered[i];
+                        }
+                        double xn = Math.Sqrt(sxx);
+                        colNorms[j] = xn;
+                        double denom = xn * yNorm;
+                        double r = denom > eps ? sxy / denom : 0.0;
+                        targetCorr[j] = r;
+                        targetCorrSq[j] = r * r;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(yCentered);
+            }
+
+            // Precompute pairwise |Pearson r|
+            for (int i = 0; i < p; i++)
+            {
+                absPairCorr[i * p + i] = 0.0;
+                int offI = i * n;
+                double ni = colNorms[i];
+                for (int j = i + 1; j < p; j++)
+                {
+                    double denom = ni * colNorms[j];
+                    double r = 0.0;
+                    if (denom > eps)
+                    {
+                        int offJ = j * n;
+                        double dot = 0.0;
+                        for (int k = 0; k < n; k++)
+                            dot += centeredCols[offI + k] * centeredCols[offJ + k];
+                        r = Math.Abs(dot / denom);
+                    }
+                    absPairCorr[i * p + j] = r;
+                    absPairCorr[j * p + i] = r;
+                }
+            }
+
+            int selCount = 0;
+            int availCount = p;
+            double currentScore = 0.0;
+            double curSumSq = 0.0;
+            double curPairSum = 0.0;
+            double alphaAdd = _alphaAdd;
+            double alphaRemove = _alphaRemove;
+
+            while (selCount < _nFeaturesToSelect && availCount > 0)
+            {
+                bool changed = false;
+
+                // Forward step
+                int bestToAdd = -1;
+                double bestAddScore = currentScore;
+                double bestAddPairDelta = 0.0;
+
+                for (int j = 0; j < p; j++)
+                {
+                    if (isSelected[j]) continue;
+                    double newSumSq = curSumSq + targetCorrSq[j];
+                    double pairDelta = 0.0;
+                    int rowJ = j * p;
+                    for (int s = 0; s < selCount; s++)
+                        pairDelta += absPairCorr[rowJ + selList[s]];
+
+                    int newCount = selCount + 1;
+                    double score = newSumSq;
+                    if (newCount > 1)
+                    {
+                        double red = (curPairSum + pairDelta) / (newCount * (newCount - 1) * 0.5);
+                        score = newSumSq - red * newSumSq * 0.5;
+                    }
+
+                    double improvement = score - currentScore;
+                    if (improvement > alphaAdd && score > bestAddScore)
+                    {
+                        bestAddScore = score;
+                        bestToAdd = j;
+                        bestAddPairDelta = pairDelta;
+                    }
+                }
+
+                if (bestToAdd >= 0)
+                {
+                    isSelected[bestToAdd] = true;
+                    selList[selCount++] = bestToAdd;
+                    availCount--;
+                    curSumSq += targetCorrSq[bestToAdd];
+                    curPairSum += bestAddPairDelta;
+                    currentScore = bestAddScore;
+                    importances[bestToAdd] = bestAddScore;
+                    changed = true;
+                }
+
+                // Backward step
+                if (selCount > 1)
+                {
+                    int worstPos = -1;
+                    double bestRemoveScore = double.NegativeInfinity;
+                    double bestRemovePairDelta = 0.0;
+
+                    for (int s = 0; s < selCount; s++)
+                    {
+                        int j = selList[s];
+                        double newSumSq = curSumSq - targetCorrSq[j];
+                        double pairDelta = 0.0;
+                        int rowJ = j * p;
+                        for (int t = 0; t < selCount; t++)
+                        {
+                            if (t != s) pairDelta += absPairCorr[rowJ + selList[t]];
+                        }
+
+                        int newCount = selCount - 1;
+                        double score = newSumSq;
+                        if (newCount > 1)
+                        {
+                            double red = (curPairSum - pairDelta) / (newCount * (newCount - 1) * 0.5);
+                            score = newSumSq - red * newSumSq * 0.5;
+                        }
+
+                        double degradation = currentScore - score;
+                        if (degradation < alphaRemove && score > bestRemoveScore)
+                        {
+                            bestRemoveScore = score;
+                            worstPos = s;
+                            bestRemovePairDelta = pairDelta;
+                        }
+                    }
+
+                    if (worstPos >= 0 && bestRemoveScore > currentScore - alphaRemove)
+                    {
+                        int removed = selList[worstPos];
+                        isSelected[removed] = false;
+                        for (int t = worstPos; t < selCount - 1; t++)
+                            selList[t] = selList[t + 1];
+                        selCount--;
+                        availCount++;
+                        curSumSq -= targetCorrSq[removed];
+                        curPairSum -= bestRemovePairDelta;
+                        currentScore = bestRemoveScore;
+                        changed = true;
+                    }
+                }
+
+                if (!changed)
+                    break;
+            }
+
+            var impVec = new Vector<T>(p);
+            var ivSpan = impVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double ivD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref ivD, j) = importances[j];
+            }
+            else
+            {
+                ref float ivF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref ivF, j) = (float)importances[j];
+            }
+            _featureImportances = impVec;
+
+            if (selCount > 0)
+            {
+                var selected = new int[selCount];
+                Array.Copy(selList, 0, selected, 0, selCount);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            else
+            {
+                int k = Math.Min(_nFeaturesToSelect, p);
+                for (int j = 0; j < p; j++) idxBuf[j] = j;
+                Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+                {
+                    int cmp = Math.Abs(targetCorr[b]).CompareTo(Math.Abs(targetCorr[a]));
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                }));
+                var selected = new int[k];
+                Array.Copy(idxBuf, 0, selected, 0, k);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(centeredCols);
+            ArrayPool<double>.Shared.Return(colNorms);
+            ArrayPool<double>.Shared.Return(targetCorr);
+            ArrayPool<double>.Shared.Return(targetCorrSq);
+            ArrayPool<double>.Shared.Return(absPairCorr);
+            ArrayPool<bool>.Shared.Return(isSelected);
+            ArrayPool<int>.Shared.Return(selList);
+            ArrayPool<double>.Shared.Return(importances);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     private T DefaultScorer(Matrix<T> data, Vector<T> target, int[] features)
     {
         if (features.Length == 0) return NumOps.Zero;
@@ -192,6 +486,25 @@ public class BidirectionalSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("BidirectionalSelection has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

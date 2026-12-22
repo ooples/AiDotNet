@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -69,6 +75,13 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
         int nIterations = Math.Min(n, _maxJackknifeIterations);
@@ -105,6 +118,171 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        double stabEps = isDouble ? 1e-6 : 1e-5;
+        int nIter = Math.Min(n, _maxJackknifeIterations);
+        double invN = 1.0 / n;
+
+        var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var xColCentered = ArrayPool<double>.Shared.Rent(n);
+        var looCorrs = ArrayPool<double>.Shared.Rent(Math.Max(nIter, 1));
+        var meanImp = ArrayPool<double>.Shared.Rent(p);
+        var varImp = ArrayPool<double>.Shared.Rent(p);
+        var stability = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            double yMean = 0.0;
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref ySpan, i) - yMean;
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++) yCentered[i] = Unsafe.Add(ref ySpan, i) - yMean;
+            }
+
+            double syyFull = 0.0;
+            for (int i = 0; i < n; i++) syyFull += yCentered[i] * yCentered[i];
+
+            double looScale = n > 1 ? (double)n / (n - 1) : 0.0;
+            double invIter = nIter > 0 ? 1.0 / nIter : 0.0;
+            double jackVarFactor = nIter > 0 ? (nIter - 1.0) / nIter : 0.0;
+
+            for (int j = 0; j < p; j++)
+            {
+                if (n - 1 < 2)
+                {
+                    meanImp[j] = 0.0;
+                    varImp[j] = 0.0;
+                    stability[j] = 0.0;
+                    continue;
+                }
+
+                double xMean = 0.0;
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dSpan, i * p + j);
+                        xColCentered[i] = val;
+                        xMean += val;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double val = Unsafe.Add(ref dSpan, i * p + j);
+                        xColCentered[i] = val;
+                        xMean += val;
+                    }
+                }
+                xMean *= invN;
+
+                double sxxFull = 0.0, sxyFull = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double xc = xColCentered[i] - xMean;
+                    xColCentered[i] = xc;
+                    sxxFull += xc * xc;
+                    sxyFull += xc * yCentered[i];
+                }
+
+                // O(1) exact shifted-by-mean leave-one-out Pearson |r| for each leave = 0..nIter-1
+                double sumR = 0.0;
+                for (int leave = 0; leave < nIter; leave++)
+                {
+                    double xc = xColCentered[leave];
+                    double yc = yCentered[leave];
+                    double sxxLoo = sxxFull - looScale * xc * xc;
+                    double syyLoo = syyFull - looScale * yc * yc;
+                    double sxyLoo = sxyFull - looScale * xc * yc;
+                    double denom = Math.Sqrt((sxxLoo > 0.0 ? sxxLoo : 0.0) * (syyLoo > 0.0 ? syyLoo : 0.0));
+                    double r = denom > eps ? Math.Abs(sxyLoo / denom) : 0.0;
+                    looCorrs[leave] = r;
+                    sumR += r;
+                }
+
+                double m = sumR * invIter;
+                double sqDiff = 0.0;
+                for (int leave = 0; leave < nIter; leave++)
+                {
+                    double d = looCorrs[leave] - m;
+                    sqDiff += d * d;
+                }
+                double v = sqDiff * jackVarFactor;
+                meanImp[j] = m;
+                varImp[j] = v;
+                stability[j] = m / (Math.Sqrt(v) + stabEps);
+            }
+
+            var mVec = new Vector<T>(p);
+            var vVec = new Vector<T>(p);
+            var mvSpan = mVec.AsWritableSpan();
+            var vvSpan = vVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double mvD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mvSpan));
+                ref double vvD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vvSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref mvD, j) = meanImp[j];
+                    Unsafe.Add(ref vvD, j) = varImp[j];
+                }
+            }
+            else
+            {
+                ref float mvF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(mvSpan));
+                ref float vvF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(vvSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref mvF, j) = (float)meanImp[j];
+                    Unsafe.Add(ref vvF, j) = (float)varImp[j];
+                }
+            }
+            _meanImportance = mVec;
+            _importanceVariance = vVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = stability[b].CompareTo(stability[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(xColCentered);
+            ArrayPool<double>.Shared.Return(looCorrs);
+            ArrayPool<double>.Shared.Return(meanImp);
+            ArrayPool<double>.Shared.Return(varImp);
+            ArrayPool<double>.Shared.Return(stability);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -117,6 +295,25 @@ public class JackknifeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IS
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("JackknifeSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

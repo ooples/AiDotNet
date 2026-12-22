@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -75,6 +81,13 @@ public class BanzhafFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         _nInputFeatures = data.Columns;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && data.Rows > 0 && p > 0)
+        {
+            FitCpuFast(data, target, data.Rows, p);
+            return;
+        }
+
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
@@ -112,6 +125,157 @@ public class BanzhafFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var rand = _randomState.HasValue
+            ? RandomHelper.CreateSeededRandom(_randomState.Value)
+            : RandomHelper.CreateSecureRandom();
+
+        var corr = ArrayPool<double>.Shared.Rent(p);
+        var rowMask = ArrayPool<bool>.Shared.Rent(p);
+        var swings = ArrayPool<int>.Shared.Rent(p);
+        var indices = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(swings, 0, p);
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double invN = 1.0 / n;
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    corr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                double syy = 0.0;
+                for (int i = 0; i < n; i++) { double dy = Unsafe.Add(ref ySpan, i) - yMean; syy += dy * dy; }
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    corr[j] = (sxx > 1e-10 && syy > 1e-10) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                }
+            }
+
+            double thresh = _threshold;
+            for (int s = 0; s < _nSamples; s++)
+            {
+                double sum = 0.0;
+                int count = 0;
+                for (int j = 0; j < p; j++)
+                {
+                    bool inC = rand.NextDouble() < 0.5;
+                    rowMask[j] = inC;
+                    if (inC)
+                    {
+                        sum += corr[j];
+                        count++;
+                    }
+                }
+
+                double score = count > 0 ? sum / count : 0.0;
+                bool wins = score >= thresh;
+
+                for (int j = 0; j < p; j++)
+                {
+                    double flippedSum;
+                    int flippedCount;
+                    if (rowMask[j])
+                    {
+                        flippedSum = sum - corr[j];
+                        flippedCount = count - 1;
+                    }
+                    else
+                    {
+                        flippedSum = sum + corr[j];
+                        flippedCount = count + 1;
+                    }
+                    double flippedScore = flippedCount > 0 ? flippedSum / flippedCount : 0.0;
+                    bool flippedWins = flippedScore >= thresh;
+                    if (wins != flippedWins)
+                        swings[j]++;
+                }
+            }
+
+            double invSamples = 1.0 / Math.Max(_nSamples, 1);
+            for (int j = 0; j < p; j++)
+                indices[j] = swings[j] * invSamples;
+
+            var idxVec = new Vector<T>(p);
+            var ivSpan = idxVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double ivD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref ivD, j) = indices[j];
+            }
+            else
+            {
+                ref float ivF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ivSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref ivF, j) = (float)indices[j];
+            }
+            _banzhafIndices = idxVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = indices[b].CompareTo(indices[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(corr);
+            ArrayPool<bool>.Shared.Return(rowMask);
+            ArrayPool<int>.Shared.Return(swings);
+            ArrayPool<double>.Shared.Return(indices);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     // mean of the member correlations: sum / count, 0 for an empty coalition
     private static Tensor<T> CoalitionScore(Tensor<T> sums, Tensor<T> counts) =>
         FilterStatisticTensorOps.GuardedDivide(sums, counts, 0.5, MathHelper.GetNumericOperations<T>().Zero);
@@ -132,6 +296,25 @@ public class BanzhafFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("BanzhafFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

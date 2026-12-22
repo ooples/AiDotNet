@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -59,6 +65,16 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         if (n == 0 && p > 0)
             throw new InvalidOperationException("Sequence contains no elements");
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, n, p);
+            return;
+        }
+
         // Remove the mean (DC component) of every feature
         var centered = FilterStatisticTensorOps.CenterColumns(FilterStatisticTensorOps.AsTensor(data));
 
@@ -77,6 +93,132 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         IsFitted = true;
     }
 
+    private void FitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        bool isEven = (n & 1) == 0;
+        int frequencies = FilterStatisticTensorOps.PositiveFrequencyCount(n);
+
+        var dataSpan = data.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+
+        double[] means = ArrayPool<double>.Shared.Rent(p);
+        double[] sumSq = ArrayPool<double>.Shared.Rent(p);
+        double[] nyquist = ArrayPool<double>.Shared.Rent(p);
+        double[] energies = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            if (frequencies == 0)
+            {
+                Array.Clear(energies, 0, p);
+            }
+            else
+            {
+                // Exact O(n * p) Parseval identity for centered DFT positive-frequency energy:
+                // (1/n) * sum_{k=1}^{ceil(n/2)-1} |X_k|^2 = 0.5 * (sum c_t^2 - (isEven ? X_{n/2}^2 / n : 0))
+                Array.Clear(means, 0, p);
+                Array.Clear(sumSq, 0, p);
+                Array.Clear(nyquist, 0, p);
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    if (isDouble)
+                    {
+                        for (int j = 0; j < p; j++)
+                            means[j] += Unsafe.Add(ref dData, rowOff + j);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                            means[j] += Unsafe.Add(ref fData, rowOff + j);
+                    }
+                }
+
+                double invN = 1.0 / n;
+                for (int j = 0; j < p; j++)
+                    means[j] *= invN;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOff = i * p;
+                    double sign = (i & 1) == 0 ? 1.0 : -1.0;
+                    if (isDouble)
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            double c = Unsafe.Add(ref dData, rowOff + j) - means[j];
+                            sumSq[j] += c * c;
+                            if (isEven) nyquist[j] += sign * c;
+                        }
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            double c = Unsafe.Add(ref fData, rowOff + j) - means[j];
+                            sumSq[j] += c * c;
+                            if (isEven) nyquist[j] += sign * c;
+                        }
+                    }
+                }
+
+                for (int j = 0; j < p; j++)
+                {
+                    double e = isEven ? 0.5 * (sumSq[j] - (nyquist[j] * nyquist[j]) * invN) : 0.5 * sumSq[j];
+                    energies[j] = e > 0.0 ? e : 0.0;
+                }
+            }
+
+            var energyVec = new Vector<T>(p);
+            var energySpan = energyVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(energySpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = energies[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(energySpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)energies[j];
+            }
+            _spectralEnergies = energyVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = energies[bIdx].CompareTo(energies[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(means);
+            ArrayPool<double>.Shared.Return(sumSq);
+            ArrayPool<double>.Shared.Return(nyquist);
+            ArrayPool<double>.Shared.Return(energies);
+        }
+    }
+
     public new Matrix<T> FitTransform(Matrix<T> data)
     {
         Fit(data);
@@ -88,6 +230,44 @@ public class FourierMagnitudeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FourierMagnitudeSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

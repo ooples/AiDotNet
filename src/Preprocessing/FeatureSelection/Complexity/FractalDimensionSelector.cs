@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,6 +70,16 @@ public class FractalDimensionSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         if (n < _kMax + 1)
             throw new ArgumentException($"Need at least {_kMax + 1} samples for kMax = {_kMax}.");
 
+        if (p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, n, p);
+            return;
+        }
+
         var X = Tensor<T>.FromMatrix(data);
         // Half and BFloat16 run in float and the dimensions are cast back once: a curve length (7000 steps of 20
         // give L(1) = 139980) passes Half's 65504, and log(inf) entered the regression
@@ -82,6 +98,168 @@ public class FractalDimensionSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         }
 
         IsFitted = true;
+    }
+
+    private void FitDirectCpu(Matrix<T> data, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        int kMax = _kMax;
+        var dataSpan = data.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+
+        double[] col = ArrayPool<double>.Shared.Rent(n);
+        double[] logK = ArrayPool<double>.Shared.Rent(kMax);
+        double[] logL = ArrayPool<double>.Shared.Rent(kMax);
+        bool[] validScale = ArrayPool<bool>.Shared.Rent(kMax);
+        double[] scores = ArrayPool<double>.Shared.Rent(p);
+
+        try
+        {
+            for (int k = 1; k <= kMax; k++)
+                logK[k - 1] = Math.Log(k);
+
+            double nMinus1 = n - 1.0;
+
+            for (int j = 0; j < p; j++)
+            {
+                if (isDouble)
+                {
+                    for (int i = 0; i < n; i++)
+                        col[i] = Unsafe.Add(ref dData, i * p + j);
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                        col[i] = Unsafe.Add(ref fData, i * p + j);
+                }
+
+                int validCount = 0;
+                double sumX = 0.0;
+                double sumY = 0.0;
+
+                for (int k = 1; k <= kMax; k++)
+                {
+                    double lmSum = 0.0;
+                    int lmCount = 0;
+                    double invK2 = nMinus1 / ((double)k * k);
+
+                    for (int m = 1; m <= k; m++)
+                    {
+                        int numSegments = (n - m) / k;
+                        if (numSegments < 1) continue;
+
+                        double stepSum = 0.0;
+                        int idx = m - 1;
+                        double prev = col[idx];
+                        for (int s = 0; s < numSegments; s++)
+                        {
+                            idx += k;
+                            double cur = col[idx];
+                            stepSum += Math.Abs(cur - prev);
+                            prev = cur;
+                        }
+
+                        lmSum += stepSum * (invK2 / numSegments);
+                        lmCount++;
+                    }
+
+                    if (lmCount > 0)
+                    {
+                        double avgL = lmSum / lmCount;
+                        if (avgL > 0.0)
+                        {
+                            double ll = Math.Log(avgL);
+                            logL[k - 1] = ll;
+                            validScale[k - 1] = true;
+                            validCount++;
+                            sumX += logK[k - 1];
+                            sumY += ll;
+                        }
+                        else
+                        {
+                            validScale[k - 1] = false;
+                        }
+                    }
+                    else
+                    {
+                        validScale[k - 1] = false;
+                    }
+                }
+
+                double fdVal = 1.5;
+                if (validCount >= 2)
+                {
+                    double meanX = sumX / validCount;
+                    double meanY = sumY / validCount;
+                    double num = 0.0;
+                    double den = 0.0;
+                    for (int ki = 0; ki < kMax; ki++)
+                    {
+                        if (!validScale[ki]) continue;
+                        double dx = logK[ki] - meanX;
+                        double dy = logL[ki] - meanY;
+                        num += dx * dy;
+                        den += dx * dx;
+                    }
+                    if (den >= 1e-10)
+                    {
+                        double fd = -(num / den);
+                        if (fd < 1.0) fd = 1.0;
+                        else if (fd > 2.0) fd = 2.0;
+                        fdVal = fd;
+                    }
+                }
+
+                scores[j] = fdVal;
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var scoreSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = scores[j];
+            }
+            else
+            {
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoreSpan));
+                for (int j = 0; j < p; j++)
+                    Unsafe.Add(ref dst, j) = (float)scores[j];
+            }
+            _fractalDimensions = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            int[] order = ArrayPool<int>.Shared.Rent(p);
+            try
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+                {
+                    int cmp = scores[bIdx].CompareTo(scores[aIdx]);
+                    return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+                }));
+                var selected = new int[numToSelect];
+                Array.Copy(order, 0, selected, 0, numToSelect);
+                Array.Sort(selected);
+                _selectedIndices = selected;
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(order);
+            }
+
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(col);
+            ArrayPool<double>.Shared.Return(logK);
+            ArrayPool<double>.Shared.Return(logL);
+            ArrayPool<bool>.Shared.Return(validScale);
+            ArrayPool<double>.Shared.Return(scores);
+        }
     }
 
     private static Tensor<TC> ComputeHiguchiFD<TC>(Tensor<TC> X, int n, int p, int kMax)
@@ -166,6 +344,44 @@ public class FractalDimensionSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FractalDimensionSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

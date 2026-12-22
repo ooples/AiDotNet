@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -89,6 +95,13 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         // Compute base scores (correlation with target)
         var scores = ComputeBaseScores(data, target);
 
@@ -105,6 +118,176 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(scores, numToSelect);
 
         IsFitted = true;
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+        double invN = 1.0 / n;
+
+        var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var scores = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            double syy = 0.0;
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = dy;
+                    syy += dy * dy;
+                }
+
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * yCentered[i];
+                    }
+                    double corr = (sxx > eps && syy > eps) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double std = Math.Sqrt(sxx * invN);
+                    scores[j] = corr * 0.7 + std * 0.3;
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = dy;
+                    syy += dy * dy;
+                }
+
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    double xMean = 0.0;
+                    for (int i = 0; i < n; i++) xMean += Unsafe.Add(ref dSpan, i * p + j);
+                    xMean *= invN;
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dSpan, i * p + j) - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * yCentered[i];
+                    }
+                    double corr = (sxx > eps && syy > eps) ? Math.Abs(sxy / Math.Sqrt(sxx * syy)) : 0.0;
+                    double std = Math.Sqrt(sxx * invN);
+                    scores[j] = corr * 0.7 + std * 0.3;
+                }
+            }
+
+            if (_useSpatialCorrelation)
+            {
+                var xs = ArrayPool<int>.Shared.Rent(p);
+                var ys = ArrayPool<int>.Shared.Rent(p);
+                var selected = ArrayPool<bool>.Shared.Rent(p);
+                try
+                {
+                    Array.Clear(selected, 0, p);
+                    for (int j = 0; j < p; j++)
+                    {
+                        int pixelIdx = j / _numChannels;
+                        xs[j] = pixelIdx % _imageWidth;
+                        ys[j] = pixelIdx / _imageWidth;
+                    }
+
+                    int maxSteps = Math.Min(_nFeaturesToSelect * 2, p);
+                    double minVal = isDouble ? double.MinValue : float.MinValue;
+                    for (int step = 0; step < maxSteps; step++)
+                    {
+                        int bestIdx = -1;
+                        double bestVal = minVal;
+                        for (int j = 0; j < p; j++)
+                        {
+                            if (!selected[j] && scores[j] > bestVal)
+                            {
+                                bestVal = scores[j];
+                                bestIdx = j;
+                            }
+                        }
+                        if (bestIdx < 0) break;
+
+                        selected[bestIdx] = true;
+                        int x1 = xs[bestIdx];
+                        int y1 = ys[bestIdx];
+                        for (int j = 0; j < p; j++)
+                        {
+                            if (selected[j]) continue;
+                            int dx = xs[j] - x1;
+                            int dy = ys[j] - y1;
+                            int distSq = dx * dx + dy * dy;
+                            if (distSq < 9)
+                            {
+                                double dist = Math.Sqrt(distSq);
+                                double factor = 1.0 - Math.Exp(-0.5 * dist) * 0.5;
+                                scores[j] *= factor;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(xs);
+                    ArrayPool<int>.Shared.Return(ys);
+                    ArrayPool<bool>.Shared.Return(selected);
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = scores[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)scores[j];
+            }
+            _featureScores = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var finalSel = new int[numToSelect];
+            Array.Copy(idxBuf, 0, finalSel, 0, numToSelect);
+            Array.Sort(finalSel);
+            _selectedIndices = finalSel;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
     }
 
     private Tensor<T> ComputeBaseScores(Matrix<T> data, Vector<T> target)
@@ -192,6 +375,25 @@ public class ImageFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("ImageFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -72,6 +78,13 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
@@ -147,6 +160,172 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double floor = isDouble ? 1e-10 : 1e-6;
+
+        var xCols = ArrayPool<double>.Shared.Rent(p * n);
+        var yVals = ArrayPool<double>.Shared.Rent(n);
+        var weights = ArrayPool<double>.Shared.Rent(n);
+        var predictions = ArrayPool<double>.Shared.Rent(n);
+        var residuals = ArrayPool<double>.Shared.Rent(n);
+        var scores = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(predictions, 0, n);
+            Array.Clear(scores, 0, p);
+            double initW = 1.0 / n;
+            for (int i = 0; i < n; i++) weights[i] = initW;
+
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref ySpan, i);
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int i = 0; i < n; i++)
+                        xCols[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yVals[i] = Unsafe.Add(ref ySpan, i);
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int i = 0; i < n; i++)
+                        xCols[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+            }
+
+            double lr = _learningRate;
+            for (int round = 0; round < _nRounds; round++)
+            {
+                double wSum = 0.0;
+                double wySum = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double wi = weights[i];
+                    wSum += wi;
+                    wySum += wi * yVals[i];
+                }
+                double invWSum = 1.0 / wSum;
+                double yMean = wySum * invWSum;
+
+                int bestFeature = 0;
+                double bestError = double.PositiveInfinity;
+                double bestXMean = 0.0;
+                double bestBeta = 0.0;
+
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double wxSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                        wxSum += weights[i] * xCols[colOff + i];
+                    double xMean = wxSum * invWSum;
+
+                    double sxx = 0.0, sxy = 0.0, syy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double wi = weights[i];
+                        double xd = xCols[colOff + i] - xMean;
+                        double yd = yVals[i] - yMean;
+                        double wxd = wi * xd;
+                        sxx += wxd * xd;
+                        sxy += wxd * yd;
+                        syy += wi * yd * yd;
+                    }
+
+                    double beta = sxx > floor ? sxy / sxx : 0.0;
+                    // Weighted SSE = sum w_i (yd_i - beta * xd_i)^2 = syy - 2*beta*sxy + beta^2*sxx
+                    double err = syy - 2.0 * beta * sxy + beta * beta * sxx;
+                    if (err < bestError)
+                    {
+                        bestError = err;
+                        bestFeature = j;
+                        bestXMean = xMean;
+                        bestBeta = beta;
+                    }
+                }
+
+                scores[bestFeature] += 1.0 / (_nRounds - round);
+
+                int bestOff = bestFeature * n;
+                double maxRes = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double bestPred = bestBeta * (xCols[bestOff + i] - bestXMean) + yMean;
+                    double newPred = predictions[i] + (bestPred - predictions[i]) * lr;
+                    predictions[i] = newPred;
+                    double res = Math.Abs(yVals[i] - newPred);
+                    residuals[i] = res;
+                    if (res > maxRes) maxRes = res;
+                }
+
+                if (maxRes > floor)
+                {
+                    double invMaxRes = 1.0 / maxRes;
+                    double newWSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double wNew = residuals[i] * invMaxRes + 0.01;
+                        weights[i] = wNew;
+                        newWSum += wNew;
+                    }
+                    double invNewWSum = 1.0 / newWSum;
+                    for (int i = 0; i < n; i++)
+                        weights[i] *= invNewWSum;
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = scores[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)scores[j];
+            }
+            _boostingScores = scoreVec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[numToSelect];
+            Array.Copy(idxBuf, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yVals);
+            ArrayPool<double>.Shared.Return(weights);
+            ArrayPool<double>.Shared.Return(predictions);
+            ArrayPool<double>.Shared.Return(residuals);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -159,6 +338,25 @@ public class BoostingFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("BoostingFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

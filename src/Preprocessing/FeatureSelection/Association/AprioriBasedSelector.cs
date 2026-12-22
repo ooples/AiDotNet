@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -75,6 +81,12 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         int n = data.Rows;
         int p = data.Columns;
 
+        if (TryFitDirectCpu(data, target, n, p))
+        {
+            IsFitted = true;
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
         var positiveRows = PreprocessingTensorOps.MaskPositions(
@@ -122,6 +134,292 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
         IsFitted = true;
     }
 
+    private bool TryFitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (Engine.GetType() != typeof(CpuEngine) || GraphMode.IsActive || GradientTape<T>.Current is not null)
+        {
+            return false;
+        }
+
+        bool isDouble = typeof(T) == typeof(double);
+        if (!isDouble && typeof(T) != typeof(float))
+        {
+            return false;
+        }
+
+        if (n <= 0 || p <= 0 || _nBins <= 0)
+        {
+            return false;
+        }
+
+        var scoresVec = new Vector<T>(p);
+        var scoresArr = scoresVec.AsWritableSpan();
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+
+        int bins = _nBins;
+        byte[] posPool = ArrayPool<byte>.Shared.Rent(n);
+        int[] featCounts = ArrayPool<int>.Shared.Rent(bins);
+        int[] jointCounts = ArrayPool<int>.Shared.Rent(bins);
+
+        try
+        {
+            int nPositive = 0;
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref tRef, i) > 0.5)
+                    {
+                        posPool[i] = 1;
+                        nPositive++;
+                    }
+                    else
+                    {
+                        posPool[i] = 0;
+                    }
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    if (Unsafe.Add(ref tRef, i) > 0.5f)
+                    {
+                        posPool[i] = 1;
+                        nPositive++;
+                    }
+                    else
+                    {
+                        posPool[i] = 0;
+                    }
+                }
+            }
+
+            double invN = 1.0 / n;
+            double liftDenom = (double)nPositive / n + 1e-10;
+
+            if (isDouble)
+            {
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double minVal = double.PositiveInfinity;
+                    double maxVal = double.NegativeInfinity;
+                    bool hasAny = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + j);
+                        if (!double.IsNaN(v))
+                        {
+                            if (!hasAny)
+                            {
+                                minVal = v;
+                                maxVal = v;
+                                hasAny = true;
+                            }
+                            else
+                            {
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+                    }
+
+                    if (!hasAny)
+                    {
+                        Unsafe.Add(ref sRef, j) = 0.0;
+                        continue;
+                    }
+
+                    double spread = maxVal - minVal;
+                    double range = spread > 0.0 ? spread + 1e-10 : 1.0;
+
+                    Array.Clear(featCounts, 0, bins);
+                    Array.Clear(jointCounts, 0, bins);
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dRef, i * p + j);
+                        double scaled = ((v - minVal) / range) * bins;
+                        if (double.IsNaN(scaled)) continue;
+                        int b = (int)Math.Floor(scaled);
+                        if (b >= bins) b = bins - 1;
+                        if (b < 0) continue;
+                        featCounts[b]++;
+                        if (posPool[i] != 0)
+                        {
+                            jointCounts[b]++;
+                        }
+                    }
+
+                    double bestScore = 0.0;
+                    for (int b = 0; b < bins; b++)
+                    {
+                        int fc = featCounts[b];
+                        if (fc <= 0) continue;
+                        int jc = jointCounts[b];
+                        double support = jc * invN;
+                        double confidence = (double)jc / fc;
+                        if (support >= _minSupport && confidence >= _minConfidence)
+                        {
+                            double lift = confidence / liftDenom;
+                            double sc = support * confidence * lift;
+                            if (sc > bestScore)
+                            {
+                                bestScore = sc;
+                            }
+                        }
+                    }
+
+                    Unsafe.Add(ref sRef, j) = bestScore;
+                }
+            }
+            else
+            {
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    float minVal = float.PositiveInfinity;
+                    float maxVal = float.NegativeInfinity;
+                    bool hasAny = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float v = Unsafe.Add(ref dRef, i * p + j);
+                        if (!float.IsNaN(v))
+                        {
+                            if (!hasAny)
+                            {
+                                minVal = v;
+                                maxVal = v;
+                                hasAny = true;
+                            }
+                            else
+                            {
+                                if (v < minVal) minVal = v;
+                                if (v > maxVal) maxVal = v;
+                            }
+                        }
+                    }
+
+                    if (!hasAny)
+                    {
+                        Unsafe.Add(ref sRef, j) = 0f;
+                        continue;
+                    }
+
+                    float spread = maxVal - minVal;
+                    float range = spread > 0f ? spread + 1e-10f : 1f;
+
+                    Array.Clear(featCounts, 0, bins);
+                    Array.Clear(jointCounts, 0, bins);
+
+                    for (int i = 0; i < n; i++)
+                    {
+                        float v = Unsafe.Add(ref dRef, i * p + j);
+                        float scaled = ((v - minVal) / range) * bins;
+                        if (float.IsNaN(scaled)) continue;
+                        int b = (int)Math.Floor(scaled);
+                        if (b >= bins) b = bins - 1;
+                        if (b < 0) continue;
+                        featCounts[b]++;
+                        if (posPool[i] != 0)
+                        {
+                            jointCounts[b]++;
+                        }
+                    }
+
+                    double bestScore = 0.0;
+                    for (int b = 0; b < bins; b++)
+                    {
+                        int fc = featCounts[b];
+                        if (fc <= 0) continue;
+                        int jc = jointCounts[b];
+                        double support = jc * invN;
+                        double confidence = (double)jc / fc;
+                        if (support >= _minSupport && confidence >= _minConfidence)
+                        {
+                            double lift = confidence / liftDenom;
+                            double sc = support * confidence * lift;
+                            if (sc > bestScore)
+                            {
+                                bestScore = sc;
+                            }
+                        }
+                    }
+
+                    Unsafe.Add(ref sRef, j) = (float)bestScore;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(posPool);
+            ArrayPool<int>.Shared.Return(featCounts);
+            ArrayPool<int>.Shared.Return(jointCounts);
+        }
+
+        _associationScores = scoresVec;
+        _selectedIndices = SelectTopKDirect(scoresVec, Math.Min(_nFeaturesToSelect, p));
+        return true;
+    }
+
+    private static int[] SelectTopKDirect(Vector<T> scores, int k)
+    {
+        int p = scores.Length;
+        if (k <= 0 || p == 0)
+        {
+            return Array.Empty<int>();
+        }
+
+        var idx = ArrayPool<int>.Shared.Rent(p);
+        var vals = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var span = scores.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+
+            Array.Sort(idx, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = vals[b].CompareTo(vals[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var result = new int[k];
+            Array.Copy(idx, 0, result, 0, k);
+            Array.Sort(result);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<double>.Shared.Return(vals);
+        }
+    }
+
     /// <summary>
     /// The histogram cell <c>j * bins + bin</c> of every entry of <paramref name="x"/> ([n, p]), with
     /// <c>bin = min(floor((x - min) / (max - min + 1e-10) * bins), bins - 1)</c> per column (a constant column bins at
@@ -166,6 +464,48 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("AprioriBasedSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

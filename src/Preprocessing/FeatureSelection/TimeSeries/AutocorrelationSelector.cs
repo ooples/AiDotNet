@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,6 +70,13 @@ public class AutocorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         int p = data.Columns;
         int maxLag = Math.Min(_maxLag, n / 3);
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, n, p, maxLag);
+            return;
+        }
+
         var engine = Engine;
         var centered = FilterStatisticTensorOps.CenterColumns(Tensor<T>.FromMatrix(data));
         var variance = engine.TensorDivideScalar(
@@ -99,6 +112,109 @@ public class AutocorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, int n, int p, int maxLag)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double invN = 1.0 / n;
+        double criticalValue = 1.96 / Math.Sqrt(n);
+
+        var colBuf = ArrayPool<double>.Shared.Rent(n);
+        var scores = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        try
+        {
+            var dataSpan = data.AsSpan();
+            for (int j = 0; j < p; j++)
+            {
+                double mean = 0.0;
+                if (isDouble)
+                {
+                    ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        colBuf[i] = v;
+                        mean += v;
+                    }
+                }
+                else
+                {
+                    ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        colBuf[i] = v;
+                        mean += v;
+                    }
+                }
+
+                mean *= invN;
+                double sumSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double c = colBuf[i] - mean;
+                    colBuf[i] = c;
+                    sumSq += c * c;
+                }
+
+                double variance = sumSq * invN;
+                if (variance < 1e-10)
+                {
+                    scores[j] = 0.0;
+                    continue;
+                }
+
+                double maxAcf = 0.0;
+                int sigLags = 0;
+                for (int lag = 1; lag <= maxLag; lag++)
+                {
+                    int lim = n - lag;
+                    double dot = 0.0;
+                    for (int i = 0; i < lim; i++)
+                        dot += colBuf[i] * colBuf[i + lag];
+                    double acf = Math.Abs(dot / (lim * variance));
+                    if (acf > maxAcf) maxAcf = acf;
+                    if (acf > criticalValue) sigLags++;
+                }
+
+                scores[j] = maxAcf * (sigLags * 0.1 + 1.0);
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = scores[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)scores[j];
+            }
+            _autocorrelationScores = scoreVec;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = scores[b].CompareTo(scores[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(colBuf);
+            ArrayPool<double>.Shared.Return(scores);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
+    }
+
     public new Matrix<T> FitTransform(Matrix<T> data)
     {
         FitCore(data);
@@ -110,6 +226,25 @@ public class AutocorrelationSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("AutocorrelationSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

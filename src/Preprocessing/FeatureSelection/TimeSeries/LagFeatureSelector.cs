@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -73,6 +79,13 @@ public class LagFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int n = data.Rows;
         int p = data.Columns;
 
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
+
         var x = Tensor<T>.FromMatrix(data);
         var y = Tensor<T>.FromVector(target);
         var bestCorr = PreprocessingTensorOps.Filled(new[] { p }, NumOps.Zero);
@@ -94,6 +107,130 @@ public class LagFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         _selectedIndices = PreprocessingTensorOps.TopKIndicesSorted(scores, Math.Min(_nFeaturesToSelect, p));
 
         IsFitted = true;
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double eps = isDouble ? 1e-10 : 1e-6;
+
+        var xCols = ArrayPool<double>.Shared.Rent(p * n);
+        var yFull = ArrayPool<double>.Shared.Rent(n);
+        var bestAbsCorr = ArrayPool<double>.Shared.Rent(p);
+        var idxBuf = ArrayPool<int>.Shared.Rent(p);
+        var bestLags = new int[p];
+        try
+        {
+            Array.Clear(bestAbsCorr, 0, p);
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yFull[i] = Unsafe.Add(ref ySpan, i);
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int i = 0; i < n; i++)
+                        xCols[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++) yFull[i] = Unsafe.Add(ref ySpan, i);
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    for (int i = 0; i < n; i++)
+                        xCols[colOff + i] = Unsafe.Add(ref dSpan, i * p + j);
+                }
+            }
+
+            int maxLagLim = Math.Min(_maxLag, n - 10);
+            for (int lag = 0; lag <= maxLagLim; lag++)
+            {
+                int effN = n - lag;
+                if (effN < 2) continue;
+                double invEff = 1.0 / effN;
+
+                double yMean = 0.0;
+                for (int i = 0; i < effN; i++) yMean += yFull[lag + i];
+                yMean *= invEff;
+
+                double syy = 0.0;
+                for (int i = 0; i < effN; i++)
+                {
+                    double dy = yFull[lag + i] - yMean;
+                    syy += dy * dy;
+                }
+                if (syy <= eps) continue;
+
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double xMean = 0.0;
+                    for (int i = 0; i < effN; i++) xMean += xCols[colOff + i];
+                    xMean *= invEff;
+
+                    double sxx = 0.0, sxy = 0.0;
+                    for (int i = 0; i < effN; i++)
+                    {
+                        double dx = xCols[colOff + i] - xMean;
+                        double dy = yFull[lag + i] - yMean;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                    }
+                    if (sxx > eps)
+                    {
+                        double absR = Math.Abs(sxy / Math.Sqrt(sxx * syy));
+                        if (absR > bestAbsCorr[j])
+                        {
+                            bestAbsCorr[j] = absR;
+                            bestLags[j] = lag;
+                        }
+                    }
+                }
+            }
+
+            var scoreVec = new Vector<T>(p);
+            var svSpan = scoreVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double svD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svD, j) = bestAbsCorr[j];
+            }
+            else
+            {
+                ref float svF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(svSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref svF, j) = (float)bestAbsCorr[j];
+            }
+            _bestLagCorrelations = scoreVec;
+            _bestLags = bestLags;
+
+            int k = Math.Min(_nFeaturesToSelect, p);
+            for (int j = 0; j < p; j++) idxBuf[j] = j;
+            Array.Sort(idxBuf, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                int cmp = bestAbsCorr[b].CompareTo(bestAbsCorr[a]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+            var selected = new int[k];
+            Array.Copy(idxBuf, 0, selected, 0, k);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yFull);
+            ArrayPool<double>.Shared.Return(bestAbsCorr);
+            ArrayPool<int>.Shared.Return(idxBuf);
+        }
     }
 
     /// <summary>
@@ -123,6 +260,25 @@ public class LagFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("LagFeatureSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
