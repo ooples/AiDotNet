@@ -148,7 +148,8 @@ public partial class RobustRegression<T> : RegressionBase<T>
         // of extreme values. For additional regularization, use a regularized regression as the InitialRegression.
 
         // Initial regression estimate
-        IRegression<T> initialRegression = _options.InitialRegression ?? new MultipleRegression<T>();
+        IRegression<T> initialRegression = _options.InitialRegression
+            ?? new MultipleRegression<T>(new RegressionOptions<T> { UseIntercept = Options.UseIntercept });
         initialRegression.Train(x, y);
         Vector<T> parameters = ((IParameterizable<T, Matrix<T>, Vector<T>>)initialRegression).GetParameters();
 
@@ -314,19 +315,18 @@ public partial class RobustRegression<T> : RegressionBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        if (parameters.Length != Coefficients.Length + 1)
+        int expected = Coefficients.Length + (Options.UseIntercept ? 1 : 0);
+        if (parameters.Length != expected)
         {
-            throw new ArgumentException($"Expected {Coefficients.Length + 1} parameters, but got {parameters.Length}");
+            throw new ArgumentException($"Expected {expected} parameters, but got {parameters.Length}");
         }
 
         // Create a new instance of the model
         var newModel = (RobustRegression<T>)this.Clone();
 
-        // Extract coefficients (all elements except the last)
-        Vector<T> newCoefficients = parameters.GetSubVector(0, parameters.Length - 1);
-
-        // Extract intercept (last element)
-        T newIntercept = parameters[parameters.Length - 1];
+        // The coefficients, then the intercept when the model has one
+        Vector<T> newCoefficients = parameters.GetSubVector(0, Coefficients.Length);
+        T newIntercept = Options.UseIntercept ? parameters[parameters.Length - 1] : NumOps.Zero;
 
         // Set the parameters in the new model
         newModel.Coefficients = newCoefficients;
