@@ -383,7 +383,8 @@ public class DistillationOptionTechniqueTests
         var student = Convolutional(channels: 4, seed: 8);
         var wanted = AttentionMap(teacher);
         double before = MapDistance(AttentionMap(student), wanted);
-        const double beta = 1000.0;
+        double beta = new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>().AttentionWeight;
+        Assert.Equal(1000.0, beta);
 
         async Task<double> FirstLoss(NeuralNetworkBase<double> network, double weight)
             => (await Distill(streaming, AttentionOptions(teacher, ConvolutionName, weight), OneHot,

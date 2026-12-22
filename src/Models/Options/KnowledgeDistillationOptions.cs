@@ -386,14 +386,15 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public Vector<string>? AttentionLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets the factor β of the attention loss when <see cref="AttentionLayers"/> is set (default 0.3).
+    /// Gets or sets the factor β of the attention loss when <see cref="AttentionLayers"/> is set (default 1000, the
+    /// value of the paper and the authors' code).
     /// </summary>
     /// <remarks>
     /// <para>The step's loss is <c>main loss + AttentionWeight · Σ attention loss</c>, summed over the layers. Any finite value
-    /// from 0 up is allowed. <b>The paper uses 1000</b>: the maps have unit length, so their mean squared difference is small
-    /// (at most 2 divided by the number of positions), and a factor near 1 has almost no effect.</para>
+    /// from 0 up is allowed. The maps have unit length, so their mean squared difference is small (at most 2 divided by the
+    /// number of positions), and a factor near 1 has almost no effect.</para>
     /// </remarks>
-    public double AttentionWeight { get; set; } = 0.3;
+    public double AttentionWeight { get; set; } = 1000.0;
 
     /// <summary>
     /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
