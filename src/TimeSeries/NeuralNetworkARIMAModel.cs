@@ -514,8 +514,8 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
 
     // Passes over the rows in shuffled minibatches. A pass was a single full-batch step, so the default few hundred
     // passes barely moved the weights from their random start, and whether the network learnt anything (and passed the
-    // held-out check) was decided by that start. The rows left over from an uneven split sit out one pass; the next
-    // shuffle brings them back.
+    // held-out check) was decided by that start. The last minibatch of a pass holds what is left, so every pass covers
+    // every row.
     private void TrainNetwork(List<double[]> rows, List<double[]> targets, int width, int epochs, Random shuffle)
     {
         int batchSize = Math.Min(NetworkBatchSize, rows.Count);
@@ -528,11 +528,12 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
                 (order[i], order[j]) = (order[j], order[i]);
             }
 
-            for (int start = 0; start + batchSize <= order.Length; start += batchSize)
+            for (int start = 0; start < order.Length; start += batchSize)
             {
+                int end = Math.Min(start + batchSize, order.Length);
                 var batchRows = new List<double[]>(batchSize);
                 var batchTargets = new List<double[]>(batchSize);
-                for (int i = start; i < start + batchSize; i++)
+                for (int i = start; i < end; i++)
                 {
                     batchRows.Add(rows[order[i]]);
                     batchTargets.Add(targets[order[i]]);
