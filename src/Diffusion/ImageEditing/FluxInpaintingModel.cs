@@ -14,15 +14,18 @@ using AiDotNet.NeuralNetworks;
 namespace AiDotNet.Diffusion.ImageEditing;
 
 /// <summary>
-/// FLUX Fill model for mask-guided inpainting using rectified flow transformers.
+/// Inpainting with FLUX.1's text-to-image transformer. It is not yet the published FLUX.1 Fill network and can't load its weights.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Adapts the FLUX rectified flow architecture for inpainting by conditioning on both
-/// the masked image latent and the binary mask. Uses the FLUX hybrid MMDiT with
-/// 19 double-stream + 38 single-stream transformer blocks for high-quality 16-channel
-/// latent inpainting with dual text encoder conditioning (CLIP + T5).
+/// Uses FLUX.1's transformer with 19 double-stream and 38 single-stream blocks on 16-channel latents.
+/// </para>
+/// <para>
+/// <b>Limitation:</b> the published FLUX.1 Fill transformer reads 384 values per image token: the noisy latent (64), the
+/// latent of the masked image (64) and the mask (256). This transformer reads only the 64 of the noisy latent, so the mask
+/// and the masked image never reach it, and loading the published Fill weights is refused because their first layer has
+/// another shape.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> This is inpainting built on the FLUX architecture, which is
@@ -131,7 +134,7 @@ public partial class FluxInpaintingModel<T> : LatentDiffusionModelBase<T>
         {
             Name = "FLUX Fill",
             Version = "1.0",
-            Description = "FLUX rectified flow transformer for high-quality mask-guided inpainting",
+            Description = "Inpainting with FLUX.1's text-to-image transformer; can't load the published FLUX.1 Fill weights",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
@@ -147,6 +150,7 @@ public partial class FluxInpaintingModel<T> : LatentDiffusionModelBase<T>
         m.SetProperty("default_guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("default_steps", DEFAULT_STEPS);
         m.SetProperty("training", "rectified-flow");
+        m.SetProperty("loads_published_fill_weights", false);
         return m;
     }
 }
