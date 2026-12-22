@@ -78,7 +78,7 @@ public class RpropOptimizerTests
     public void FirstStepMovesByDeltaZero_RegardlessOfGradientMagnitude(double gradientMagnitude)
     {
         var optimizer = CreateOptimizer();
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { gradientMagnitude }));
 
         Assert.Equal(-Delta0, updated[0], 12);
@@ -97,7 +97,7 @@ public class RpropOptimizerTests
         double expectedDelta = Delta0;
         for (int t = 1; t <= 6; t++)
         {
-            var next = optimizer.UpdateParameters(parameters, gradient);
+            var next = optimizer.StepJoined(parameters, gradient);
             // Step 1 hits the "either gradient was zero" branch (prev is 0), which moves but does not grow.
             double delta = t == 1 ? Delta0 : (expectedDelta *= EtaPlus);
             Assert.Equal(parameters[0] - delta, next[0], 12);
@@ -114,11 +114,11 @@ public class RpropOptimizerTests
     {
         var optimizer = CreateOptimizer();
 
-        var afterFirst = optimizer.UpdateParameters(
+        var afterFirst = optimizer.StepJoined(
             new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 1.0 }));
         Assert.Equal(-Delta0, afterFirst[0], 12);
 
-        var afterReversal = optimizer.UpdateParameters(afterFirst, new Vector<double>(new[] { -1.0 }));
+        var afterReversal = optimizer.StepJoined(afterFirst, new Vector<double>(new[] { -1.0 }));
 
         Assert.Equal(afterFirst[0], afterReversal[0], 12);
 
@@ -143,9 +143,9 @@ public class RpropOptimizerTests
         var optimizer = CreateOptimizer();
         var parameters = new Vector<double>(new[] { 0.0 });
 
-        parameters = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { 1.0 }));
-        var beforeThird = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { -1.0 }));
-        var afterThird = optimizer.UpdateParameters(beforeThird, new Vector<double>(new[] { -1.0 }));
+        parameters = optimizer.StepJoined(parameters, new Vector<double>(new[] { 1.0 }));
+        var beforeThird = optimizer.StepJoined(parameters, new Vector<double>(new[] { -1.0 }));
+        var afterThird = optimizer.StepJoined(beforeThird, new Vector<double>(new[] { -1.0 }));
 
         double halved = Delta0 * EtaMinus;                 // 0.05
         Assert.Equal(beforeThird[0] + halved, afterThird[0], 12);
@@ -178,7 +178,7 @@ public class RpropOptimizerTests
         var gradient = new Vector<double>(new[] { 1.0 });
         for (int t = 0; t < 40; t++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         var stepSizes = optimizer.GetStepSizes();
@@ -199,7 +199,7 @@ public class RpropOptimizerTests
         for (int t = 0; t < 200; t++)
         {
             double g = (t % 2 == 0) ? 1.0 : -1.0;
-            parameters = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { g }));
+            parameters = optimizer.StepJoined(parameters, new Vector<double>(new[] { g }));
         }
 
         var stepSizes = optimizer.GetStepSizes();
@@ -220,7 +220,7 @@ public class RpropOptimizerTests
         for (int t = 0; t < 6; t++)
         {
             double flip = (t % 2 == 0) ? 1.0 : -1.0;
-            parameters = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { 1.0, flip }));
+            parameters = optimizer.StepJoined(parameters, new Vector<double>(new[] { 1.0, flip }));
         }
 
         var stepSizes = optimizer.GetStepSizes();
@@ -288,29 +288,23 @@ public class RpropOptimizerTests
     }
 
     /// <summary>
-    /// The move is -sign(g_effective)*Delta and the optimizer holds both terms afterwards, so the inverse is
-    /// exact — including on weights that reversed and therefore did not move at all.
+    /// A weight whose gradient changed sign waits for one step; the others keep moving.
     /// </summary>
     [Fact]
-    public void ReverseUpdateExactlyInvertsTheStep_IncludingWeightsThatDidNotMove()
+    public void AWeightWhoseGradientReversed_DoesNotMoveThatStep()
     {
         var optimizer = CreateOptimizer();
         var start = new Vector<double>(new[] { 1.0, -2.0, 0.5 });
 
         // Prime the stored gradient so the second step reverses on element 1 only.
-        var primed = optimizer.UpdateParameters(start, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
+        var primed = optimizer.StepJoined(start, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
 
         var gradient = new Vector<double>(new[] { 1.0, -1.0, 1.0 });
-        var updated = optimizer.UpdateParameters(primed, gradient);
-        var restored = optimizer.ReverseUpdate(updated, gradient);
+        var updated = optimizer.StepJoined(primed, gradient);
 
-        for (int i = 0; i < primed.Length; i++)
-        {
-            Assert.Equal(primed[i], restored[i], 12);
-        }
-
-        // Element 1 must genuinely have been the no-move case, or this test proves less than it looks.
         Assert.Equal(primed[1], updated[1], 12);
+        Assert.NotEqual(primed[0], updated[0]);
+        Assert.NotEqual(primed[2], updated[2]);
     }
 
     /// <summary>
@@ -325,7 +319,7 @@ public class RpropOptimizerTests
         for (int t = 0; t < 5; t++)
         {
             double flip = (t % 3 == 0) ? -1.0 : 1.0;
-            parameters = original.UpdateParameters(parameters, new Vector<double>(new[] { 1.0, flip }));
+            parameters = original.StepJoined(parameters, new Vector<double>(new[] { 1.0, flip }));
         }
 
         var restored = CreateOptimizer();
@@ -342,8 +336,8 @@ public class RpropOptimizerTests
 
         // The next step depends on the remembered gradient too, so this checks both halves of the state.
         var nextGradient = new Vector<double>(new[] { 1.0, -1.0 });
-        var fromOriginal = original.UpdateParameters(parameters, nextGradient);
-        var fromRestored = restored.UpdateParameters(parameters, nextGradient);
+        var fromOriginal = original.StepJoined(parameters, nextGradient);
+        var fromRestored = restored.StepJoined(parameters, nextGradient);
         for (int i = 0; i < fromOriginal.Length; i++)
         {
             Assert.Equal(fromOriginal[i], fromRestored[i], 12);

@@ -116,12 +116,12 @@ public partial class LBFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private int _iteration;
 
     /// <summary>
-    /// Stores the previous parameters for computing position differences in UpdateParameters.
+    /// Stores the previous parameters for computing position differences in SolverStep.
     /// </summary>
     private Vector<T>? _lbfgsPreviousParameters;
 
     /// <summary>
-    /// Stores the previous gradient for computing gradient differences in UpdateParameters.
+    /// Stores the previous gradient for computing gradient differences in SolverStep.
     /// </summary>
     private Vector<T>? _lbfgsPreviousGradient;
 
@@ -736,7 +736,7 @@ public partial class LBFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <param name="parameters">The current parameter vector to update.</param>
     /// <param name="gradient">The gradient of the loss function with respect to the parameters.</param>
     /// <returns>The updated parameter vector.</returns>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -831,22 +831,6 @@ public partial class LBFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         return _options;
     }
 
-    /// <summary>
-    /// Updates parameters using GPU-accelerated L-BFGS.
-    /// </summary>
-    /// <remarks>
-    /// L-BFGS is a limited-memory quasi-Newton method that maintains history of past gradients.
-    /// GPU implementation is not yet available due to the complexity of two-loop recursion
-    /// and history management across GPU memory.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated L-BFGS is not yet implemented. L-BFGS requires maintaining gradient history " +
-            "and performing two-loop recursion which is complex to implement efficiently on GPU. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
@@ -859,7 +843,7 @@ public partial class LBFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
         var original = context.GetFlatParameters();
         var gradient = context.GetFlatGradients();
-        var updated = UpdateParameters(original, gradient);
+        var updated = SolverStep(original, gradient);
         context.SetFlatParameters(updated);
 
         // The two-loop recursion gives a direction; the step length along it is the line search's job

@@ -2648,7 +2648,7 @@ public class WaveletFunctionsIntegrationTests
     public async Task DaubechiesWavelet_AllOrders_CreateAndDecompose()
     {
         var input = new Vector<double>(new[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 });
-        var orders = new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        var orders = new[] { 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 };
 
         foreach (var order in orders)
         {
@@ -2661,7 +2661,7 @@ public class WaveletFunctionsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task DaubechiesWavelet_AllOrders_GetCoefficients()
     {
-        var orders = new[] { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        var orders = new[] { 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 };
 
         foreach (var order in orders)
         {

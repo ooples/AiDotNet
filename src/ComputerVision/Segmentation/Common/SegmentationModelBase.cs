@@ -243,6 +243,20 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     protected virtual double DefaultWeightDecay => 0.01;
 
     /// <summary>
+    /// The trainable parameters a parameter-grouped solver is built over, after the lazy layers have taken their shapes.
+    /// </summary>
+    /// <remarks>
+    /// A solver that assigns per-parameter rate and decay groups (detectron2's backbone multiplier, no decay on norms)
+    /// reads the parameter list once. A lazily shaped layer creates its weights on its first forward, so a solver built
+    /// before then would not hold them: resolving the shapes first gives it every parameter the model trains.
+    /// </remarks>
+    private protected IReadOnlyList<Tensor<T>> CollectShapedTrainableParameters()
+    {
+        ResolveLazyLayerShapes();
+        return CollectTrainableParameters();
+    }
+
+    /// <summary>
     /// Creates a fixed-hyperparameter AdamW optimizer for a paper-defined training recipe.
     /// </summary>
     /// <remarks>

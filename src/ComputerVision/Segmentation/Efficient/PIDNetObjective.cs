@@ -11,7 +11,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// <remarks>
 /// <para>The selections (OHEM's hard pixels, the boundary-attention pixels, the boundary labels and their class
 /// balance) are read from the step's values on the host, as the reference does with <c>sort</c> and boolean
-/// indexing; they are constants of the step and the gradient flows through the selected terms only.</para>
+/// indexing, and the gradient flows through the selected terms only. The two selections that read predictions are
+/// declared through <see cref="Training.CompiledStepHostValue{T}"/>, so a compiled plan selects again every step.</para>
 /// <para>Boundary labels: the reference runs OpenCV's Canny on the label map, clears a 6-pixel border and dilates with
 /// a 4x4 kernel. On a piecewise-constant label map Canny marks the label transitions; this marks a pixel whose label
 /// differs from its right or lower neighbour, then applies the same border and the same 4x4 dilation (anchor 2, 2).</para>
@@ -41,27 +42,49 @@ internal static class PIDNetObjective<T>
         detail = Fit(detail);
         boundary = Fit(boundary);
 
-        int pixels = batch * height * width;
         var labels = Labels(target, valid, batch, classes, height, width);
         var scored = labels.Select(l => l >= 0).ToArray();
         int scoredCount = scored.Count(s => s);
 
         var pixelLossMain = PixelCrossEntropy(engine, main, target);
         var detailLoss = MaskedMean(engine, PixelCrossEntropy(engine, detail, target), scored, scoredCount, batch, height, width);
-        var mainProbabilities = TargetProbabilities(engine, main, labels, classes, height, width);
-        var ohem = MaskedMean(engine, pixelLossMain, Ohem(mainProbabilities, scored), batch, height, width);
+        // Each selection's pixel weights: 1 / count on its pixels, 0 elsewhere.
+        var labelMap = new Tensor<double>(labels.Select(l => (double)l).ToArray(), new[] { batch, height, width }).Cast<T>();
+        var selections = Training.CompiledStepHostValue<T>.Compute("PIDNetPixelSelections",
+            new[] { main, boundary, labelMap }, new[] { 2, batch, height, width },
+            (inputs, output) => FillSelections(inputs[0], inputs[1], inputs[2], classes, height, width, output));
+        Tensor<T> Selected(int row) => engine.ReduceSum(engine.TensorMultiply(pixelLossMain, engine.Reshape(
+            engine.TensorNarrow(selections, 0, row, 1), new[] { batch, height, width })), new[] { 0, 1, 2 }, false);
+        var ohem = Selected(0);
 
         var edges = BoundaryLabels(labels, batch, height, width);
         var boundaryLoss = BalancedBce(engine, boundary, edges);
 
-        var boundaryValues = boundary.Contiguous().Cast<double>().ToArray();
-        var attended = new bool[pixels];
-        for (int i = 0; i < pixels; i++) attended[i] = scored[i] && 1.0 / (1.0 + Math.Exp(-boundaryValues[i])) > BoundaryAttention;
-        var boundaryOhem = MaskedMean(engine, pixelLossMain, Ohem(mainProbabilities, attended), batch, height, width);
+        var boundaryOhem = Selected(1);
 
         var total = engine.TensorAdd(engine.TensorMultiplyScalar(detailLoss, NumOps.FromDouble(AuxiliaryWeight)), ohem);
         total = engine.TensorAdd(total, engine.TensorMultiplyScalar(boundaryLoss, NumOps.FromDouble(BoundaryWeight)));
         return engine.TensorAdd(total, boundaryOhem);
+    }
+
+    // The weights of OHEM over the scored pixels (row 0) and over the boundary-attention pixels (row 1).
+    private static void FillSelections(Tensor<T> main, Tensor<T> boundary, Tensor<T> labelMap, int classes, int height, int width,
+        Tensor<T> output)
+    {
+        var labels = labelMap.Contiguous().Cast<double>().ToArray().Select(l => (int)Math.Round(l)).ToArray();
+        var probabilities = TargetProbabilities(main, labels, classes, height, width);
+        var scored = labels.Select(l => l >= 0).ToArray();
+        var boundaryValues = boundary.Contiguous().Cast<double>().ToArray();
+        var attended = scored.Select((s, i) => s && 1.0 / (1.0 + Math.Exp(-boundaryValues[i])) > BoundaryAttention).ToArray();
+        var weights = Weights(Ohem(probabilities, scored)).Concat(Weights(Ohem(probabilities, attended))).ToArray();
+        new Tensor<double>(weights, new[] { weights.Length }).Cast<T>().AsSpan().CopyTo(output.AsWritableSpan());
+    }
+
+    private static IEnumerable<double> Weights(bool[] mask)
+    {
+        int count = mask.Count(m => m);
+        double weight = count > 0 ? 1.0 / count : 0.0;
+        return mask.Select(m => m ? weight : 0.0);
     }
 
     // The class of each pixel (the target's largest channel), or -1 where it is ignored.
@@ -97,7 +120,7 @@ internal static class PIDNetObjective<T>
         => engine.TensorNegate(engine.ReduceSum(engine.TensorMultiply(target, engine.TensorLogSoftmax(logits, axis: 1)), new[] { 1 }, false));
 
     // softmax(logits) at each scored pixel's class (0 elsewhere), read on the host.
-    private static double[] TargetProbabilities(IEngine engine, Tensor<T> logits, int[] labels, int classes, int height, int width)
+    private static double[] TargetProbabilities(Tensor<T> logits, int[] labels, int classes, int height, int width)
     {
         var x = logits.Contiguous().Cast<double>().ToArray();
         int plane = height * width;
@@ -125,9 +148,6 @@ internal static class PIDNetObjective<T>
         for (int i = 0; i < kept.Length; i++) kept[i] = candidates[i] && probabilities[i] < threshold;
         return kept;
     }
-
-    private static Tensor<T> MaskedMean(IEngine engine, Tensor<T> pixelLoss, bool[] mask, int batch, int height, int width)
-        => MaskedMean(engine, pixelLoss, mask, mask.Count(m => m), batch, height, width);
 
     // The mean of the masked pixel losses; 0 (still on the tape) when no pixel is selected, where the reference's mean
     // of an empty selection is NaN.

@@ -143,10 +143,12 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         _options = options;
         Options = _options;
         _lossFunction = lossFunction;
-        // Resolved EAGERLY, not through the base's lazy CreateDefaultOptimizer(): OneFormer's
-        // override validates LearningRate/WeightDecay/MaxGradientNorm, and that validation has
-        // always fired at construction time rather than at the first training step.
-        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        // The solver options are validated here, at construction, and the default solver is built lazily (the
+        // Optimizer property) once the native network exists. Built here, before InitializeLayers, it found no network
+        // and fell back to plain AdamW, so OneFormer trained without detectron2's solver (backbone multiplier, no
+        // decay on norms and embeddings) that Mask2Former, on the same network, trains with.
+        ValidateSolverOptions(_options);
+        _optimizer = optimizer;
         (_channelDims, _depths, _decoderDim) = ResolveModelConfig(options.ModelSize, _options);
         (_attentionHeads, _windowSize, _patchSize, _mlpRatio) = ResolveEncoderConfig(_options, _channelDims);
         InitializeLayers();
@@ -229,19 +231,14 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        if (_options.LearningRate <= 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.LearningRate), "Learning rate must be positive.");
-        if (_options.WeightDecay < 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.WeightDecay), "Weight decay cannot be negative.");
-        if (_options.MaxGradientNorm < 0.0)
-            throw new ArgumentOutOfRangeException(nameof(_options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
+        ValidateSolverOptions(_options);
 
         if (_network is not null)
         {
             var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
                 ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
             return PaperOptimizerFactory.VerifyHandBuilt(this,
-                _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+                _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
         }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -254,6 +251,17 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
                     EnableGradientClipping = _options.MaxGradientNorm > 0.0,
                     MaxGradientNorm = _options.MaxGradientNorm
                 }));
+    }
+
+    /// <summary>Checks the solver settings <see cref="CreateDefaultOptimizer"/> reads.</summary>
+    private static void ValidateSolverOptions(OneFormerOptions options)
+    {
+        if (options.LearningRate <= 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.LearningRate), "Learning rate must be positive.");
+        if (options.WeightDecay < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), "Weight decay cannot be negative.");
+        if (options.MaxGradientNorm < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(options.MaxGradientNorm), "Maximum gradient norm cannot be negative.");
     }
 
     private static (int[] ChannelDims, int[] Depths, int DecoderDim) ResolveModelConfig(

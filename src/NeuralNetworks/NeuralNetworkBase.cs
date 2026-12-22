@@ -44,7 +44,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterChunkSource<T>,
     AiDotNet.Models.Parameters.IParameterMaterializationSource,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle,
+    IGradientPresenceSource
 {
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
@@ -4784,6 +4785,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
         if (Architecture.OutputSize > 0 && !AreShapesCompatible([Architecture.OutputSize], outputShape))
         {
+            // Sequence-output tasks (SequenceToSequence, TextGeneration, or explicit full-sequence
+            // architectures) emit [..., seqLen, outputSize] where Architecture.OutputSize is the
+            // per-timestep feature/vocab width (the trailing dimension), not seqLen * outputSize.
+            bool isSequenceOutputTask = Architecture.ShouldReturnFullSequence
+                || Architecture.TaskType == AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence
+                || Architecture.TaskType == AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration;
+            if (isSequenceOutputTask
+                && outputShape.Length >= 2
+                && outputShape[outputShape.Length - 1] == Architecture.OutputSize)
+            {
+                error = string.Empty;
+                return true;
+            }
             // A RESOLVED multi-dimensional output describes the same tensor as the architecture's flat
             // OutputSize whenever its dimensions multiply out to that count: a generator emitting
             // [3, 32, 32] and an OutputSize of 3072 are the same 3072 values, differing only in whether
@@ -4875,6 +4889,15 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return true;
 
         if (ShapesMatchKnownDimensions(expectedWithoutLeadingBatch, actualWithoutLeadingBatch))
+            return true;
+
+        // TrimLeadingBatchLikeDimensions strips every leading dim <= 1, which overshoots when a
+        // leading batch/depth dim of 1 is followed by wildcard spatial dims (e.g. [1, -1, -1]
+        // from a lazy 3D architecture collapses to [-1] instead of [-1, -1], failing to match a
+        // 2D layer shape like [6, 8]). Strip only as many leading batch-like dims (<= 1) as needed
+        // to align ranks.
+        if (ShapesMatchAfterTrimmingExcessBatchDims(expectedShape, actualShape)
+            || ShapesMatchAfterTrimmingExcessBatchDims(actualShape, expectedShape))
             return true;
 
         // Rank-N declared vs rank-(N+1) post-forward-resolved batch path.
@@ -4985,6 +5008,29 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var trimmed = new int[shape.Length - start];
         Array.Copy(shape, start, trimmed, 0, trimmed.Length);
         return trimmed;
+    }
+
+    private static bool ShapesMatchAfterTrimmingExcessBatchDims(int[] longer, int[] shorter)
+    {
+        int excess = longer.Length - shorter.Length;
+        if (excess <= 0 || shorter.Length == 0)
+            return false;
+
+        for (int i = 0; i < excess; i++)
+        {
+            if (longer[i] > 1)
+                return false;
+        }
+
+        for (int i = 0; i < shorter.Length; i++)
+        {
+            int a = longer[excess + i];
+            int b = shorter[i];
+            if (a > 0 && b > 0 && a != b)
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -7633,6 +7679,39 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
     }
 
+    // Ratio of training-split size to evaluated-split size during held-out objective evaluation; see EvaluationCorpusScale.
+    [ThreadStatic]
+    private static double? s_evaluationCorpusScale;
+
+    /// <summary>
+    /// Ratio of training-split size to evaluated-split size (<c>trainLength / evalLength</c>) while an optimizer
+    /// scores a held-out split via <see cref="ITrainingObjectiveProvider{T}.EvaluateTrainingObjective"/>, or null
+    /// outside such evaluation. A model whose objective regresses on raw corpus-total counts (such as GloVe's
+    /// <c>log X_ij</c>) rescales held-out counts by this scalar so the held-out split is scored on the same
+    /// corpus-size scale the model was trained on, without reading any training counts.
+    /// </summary>
+    internal static double? EvaluationCorpusScale => s_evaluationCorpusScale;
+
+    /// <summary>Sets <see cref="EvaluationCorpusScale"/> until the returned scope is disposed.</summary>
+    internal static IDisposable ScopeEvaluationCorpusScale(double scale)
+    {
+        double? previous = s_evaluationCorpusScale;
+        if (scale > 0.0 && !double.IsNaN(scale) && !double.IsInfinity(scale))
+        {
+            s_evaluationCorpusScale = scale;
+        }
+
+        return new EvaluationCorpusScaleScope(previous);
+    }
+
+    private sealed class EvaluationCorpusScaleScope : IDisposable
+    {
+        private readonly double? _previous;
+        public EvaluationCorpusScaleScope(double? previous) => _previous = previous;
+        public void Dispose() => s_evaluationCorpusScale = _previous;
+    }
+
+
     // The data-parallel training-set total of the fit _globalTrainingSetFit, summed across ranks once per fit.
     private object? _globalTrainingSetFit;
     private int? _globalTrainingSetExamples;
@@ -9381,6 +9460,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             var readoutIn = ForwardForTrainingToReadout(mbInput);
             return (FusedReadoutObjective(fusedReadout, readoutIn, mbTarget, loss, mbInput), mbTarget);
+        }
+
+        Tensor<T>? stagedTarget = null;
+        var stagedLoss = StagedObjective(mbInput, output =>
+        {
+            stagedTarget = AlignTargetToOutputShape(output, mbTarget);
+            return ApplyCompositeObjective(loss.ComputeTapeLoss(output, stagedTarget), mbInput);
+        });
+        if (stagedLoss is not null)
+        {
+            LastCompiledAccumulationMiss = LastStagedObjectiveMiss;
+            if (LastStagedObjectiveMiss is null) CompiledAccumulationMicroBatches++;
+            return (stagedLoss, stagedTarget ?? mbTarget);
         }
 
         var prediction = GuardedTrainingForward(mbInput);
@@ -16105,6 +16197,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             step();
             succeeded = true;
+            foreach (var layer in Layers)
+                (layer as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
             // Structured pruning counts the step, prunes on its schedule and zeroes pruned channels again.
             PruningSchedule?.AfterOptimizerStep(this);
         }
@@ -16305,10 +16399,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 hasExtraTensors = enumerator.MoveNext();
             }
 
+            // An unresolved layer that lists no placeholder either has no tensor for the tape or creates one in its first
+            // forward; only that forward can tell which.
+            if (trainableParams.Count == 0 && !hasExtraTensors && input.Length > 0
+                && AnyLayerNeedsShapeResolution() && !AnyLayerHasUnmaterializedParameters())
+            {
+                WarmupLazyCheckpointedLayersBeforeFirstStep(Layers.Count, input);
+                trainableParams = CollectModelTrainableTensors();
+            }
+
             // Lazy layers hold zero-length placeholders until their first forward, so before the first step a
             // network made only of them collects no materialized tensors. That is not a network without trainable
             // layers: TrainWithTape runs a forward first to materialize them (AnyLayerHasUnmaterializedParameters),
-            // while the legacy path below would ask an untrained DenseLayer to UpdateParameters and throw
+            // while the step below would ask an untrained DenseLayer to UpdateParameters and throw
             // "Backward pass must be called before updating parameters".
             if (trainableParams.Count > 0 || hasExtraTensors
                 || AnyLayerNeedsShapeResolution() || AnyLayerHasUnmaterializedParameters())
@@ -16319,22 +16422,36 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                // Fallback for networks without ITrainableLayer layers:
-                // use the legacy per-layer UpdateParameters path. Step
-                // the scheduler at the batch boundary via the shared
-                // helper so all training entry points keep the same
-                // OnBatchEnd contract. Closes #1270.yYuK.
-                var opt = optimizerOverride ?? GetOrCreateBaseOptimizer();
-                // Legacy per-layer update writes weights in place (#1624 OOM-retry gate).
-                MarkTrainMutationStarted();
-                opt.UpdateParameters(Layers);
-                StepSchedulerIfSupported(opt);
+                TrainByLayerRules(input, optimizerOverride ?? GetOrCreateBaseOptimizer());
             }
         }
         finally
         {
             SetTrainingMode(false);
         }
+    }
+
+    /// <summary>
+    /// One training step of a network with no tensor for the tape to train: its layers learn by their own rule, such as
+    /// the spatial pooler's Hebbian update, from the activations this input leaves in them.
+    /// </summary>
+    private void TrainByLayerRules(Tensor<T> input, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        using (new NoGradScope<T>())
+        {
+            ForwardForTraining(input);
+        }
+
+        MarkTrainMutationStarted();
+        var learningRate = NumOps.FromDouble(optimizer.GetCurrentLearningRate());
+        foreach (var layer in Layers)
+        {
+            if (!layer.SupportsTraining) continue;
+            layer.UpdateParameters(learningRate);
+            layer.ClearGradients();
+        }
+        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        StepSchedulerIfSupported(optimizer);
     }
 
     /// <summary>
@@ -18151,7 +18268,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
             // Parent-owned components may run an explicit custom objective (GAN generator/discriminator steps).
             // Only their ordinary independent Train path must defer to the parent graph.
-            GraphBreakReason = !SupportsFusedCompiledTraining
+            GraphBreakReason = !SupportsFusedCompiledTraining || StagesCompiledTrainingStep
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
@@ -18249,6 +18366,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         finally
         {
             AccumulationLogicalBatchExamples = outerLogicalExamples;
+            ReleaseStagedTrainingStep();
         }
     }
 
@@ -20273,6 +20391,37 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return _forwardForTrainingOverridden == 0;
     }
 
+    /// <summary>
+    /// Whether the training forward's structure is computed on the host from each batch (a point cloud's voxels,
+    /// neighbourhoods and orders), so that a plan can replay it only when <see cref="StageCompiledTrainingStep"/> has
+    /// computed it before the step. Such a model never takes the plain compiled path, which would keep the first batch's.
+    /// </summary>
+    private protected virtual bool StagesCompiledTrainingStep => false;
+
+    /// <summary>
+    /// Computes <paramref name="input"/>'s structure and this step's random draws, and makes every training forward use
+    /// them, as tensors of a bucketed shape, until the result is disposed. Null when this model cannot (custom layers),
+    /// which leaves the step on the eager tape.
+    /// </summary>
+    private protected virtual Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => null;
+
+    /// <summary>The tensors a staged step trains: those its objective reaches.</summary>
+    private protected virtual IReadOnlyList<Tensor<T>> StagedStepParameters() => CollectModelTrainableTensors();
+
+    // The staged step in progress. It outlives a declined fused attempt, so the eager tape runs the same structure and
+    // draws instead of taking the generator's next ones.
+    private Training.StagedTrainingStep<T>? _stagedTrainingStep;
+
+    // The optimizer whose staged step the fused path last declined: staging every later step would only cost its padding.
+    private object? _stagingDeclinedFor;
+
+    private void ReleaseStagedTrainingStep()
+    {
+        _stagedTrainingStep?.Dispose();
+        _stagedTrainingStep = null;
+    }
+
     private bool TryTrainWithFusedOptimizer(
         Tensor<T> input,
         Tensor<T> expected,
@@ -20562,6 +20711,40 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             GraphBreakReason = LayerGraphBreakReason(),
         };
 
+        if (StagesCompiledTrainingStep)
+        {
+            if (compiledLocalForward is not null || fusedReadoutHead is not null)
+                return EmitFusedMissAndFallback("a staged step compiles the model's own forward and loss only");
+            if (!FusedSession.IsCommitted && ReferenceEquals(_stagingDeclinedFor, resolvedOptimizer))
+                return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "the fused path declined this optimizer's staged step");
+            SizeLazyLayers(input);
+            var staged = StageCompiledTrainingStep(input, expected);
+            _stagedTrainingStep = staged;
+            if (staged is null)
+                return EmitFusedMissAndFallback("the model's layers cannot compute their structure before the step");
+            Tensor<T> stagedInput = staged.Input, stagedTarget = staged.Expected;
+            Func<Tensor<T>> stagedObjective = () => stepLossFn(stepForward(stagedInput), stagedTarget);
+            var placeholder = new Tensor<T>(new[] { 1 });
+            var stagedParameters = StagedStepParameters();
+            request = new Training.FusedTrainingStepRequest<T>
+            {
+                Layers = Array.Empty<ITrainableLayer<T>>(),
+                Input = placeholder,
+                Target = placeholder,
+                Forward = _ => stagedObjective(),
+                ComputeLoss = (value, _) => value,
+                Optimizer = resolvedOptimizer,
+                ExtraParameters = stagedParameters,
+                Selection = stagedParameters,
+                ModelGradientClip = EffectiveMaxGradNormValue,
+                ExcludesParametersFromWeightDecay = _excludesWeightDecayDelegate ??= HasDecayExcludedParameters,
+                RegularizeGradients = OptimizerRegularizer(resolvedOptimizer),
+                OnGradients = _scatterFusedGradientsDelegate ??= ScatterFusedGradients,
+                OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
+                ClosureObjective = stagedObjective,
+            };
+        }
+
         // Eager moments restored from a checkpoint are held by eager parameter index; bind them to the parameters now
         // so a freshly configured plan can take them over (by reference) instead of restarting the optimizer.
         // The parameter walk runs only while restored moments wait to be bound; an ordinary fused step skips it.
@@ -20610,12 +20793,21 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         }
 
         if (outcome == Training.FusedStepOutcome.Declined)
+        {
+            if (_stagedTrainingStep is not null)
+            {
+                _stagingDeclinedFor = resolvedOptimizer;
+                _stagedTrainingStep.UseRealShape();
+            }
+
             return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+        }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
         // says nothing about the model) and throws for anything else, since the plan's optimizer moments cannot
         // move to the eager optimizer. What stays here is the one recovery only a network has: streaming on OOM.
         var fallbackEx = FusedSession.LastFallbackException;
+        _stagedTrainingStep?.UseRealShape();
         if (FusedSession.DropAfterCommittedFailure() == Training.CommittedFailureKind.DeviceOutOfMemory)
         {
             StreamingTraining = StreamingTrainingMode.ForceOn;
@@ -20848,7 +21040,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             return StepOnSharedTape(
-                () => CheckedLoss(GuardedTrainingForward(input)),
+                () => StagedObjective(input, CheckedLoss) ?? CheckedLoss(GuardedTrainingForward(input)),
                 optimizer ?? GetOrCreateBaseOptimizer(),
                 input,
                 input,
@@ -21060,7 +21252,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // model anyway; when the plan then could not be built, the eager step that followed ran the objective a second
         // time, after the trace had already advanced the forward's per-step state (stochastic depth and SpecAugment
         // draws, batch-norm running statistics), and the model trained on a different trajectory than its eager step.
-        if (!SupportsFusedCompiledTraining) return false;
+        // A staged model's custom loss compiles inside its eager step instead (StagedObjective): a closure session would
+        // hand the caller's loss the padded rows. An objective that runs the forward itself stays on the eager tape.
+        if (!SupportsFusedCompiledTraining || StagesCompiledTrainingStep) return false;
         var declaredSession = LayerGraphBreakReason() is not null
             ? ObjectiveSession(ResolveCustomStepOptimizer(optimizer)) : null;
         bool RefuseUnsupportedDeclaredBreak(string reason)
@@ -27747,9 +27941,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return result;
     }
 
+    [AiDotNet.Attributes.Scratch] private List<(int Length, bool HasGradient)>? _lastGradientRuns;
+
+    /// <inheritdoc />
+    IReadOnlyList<(int Length, bool HasGradient)>? IGradientPresenceSource.LastGradientRuns => _lastGradientRuns;
+
     /// <inheritdoc />
     public virtual Vector<T> ComputeGradients(Tensor<T> input, Tensor<T> target, ILossFunction<T>? lossFunction = null)
     {
+        _lastGradientRuns = null;
+
         // Pluggable credit-assignment rule (Feedback Alignment, Direct Feedback Alignment, Sign-Symmetric,
         // or a custom ICreditRule<T>). When configured with a non-backprop rule, the per-layer error routing
         // is replaced (via local tape VJPs) while the forward pass, optimizer, batching and scheduler are
@@ -27898,6 +28099,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var destination = flatGradients.AsWritableSpan();
         T zero = NumOps.Zero;
         int writeOffset = 0;
+        var gradientRuns = new List<(int Length, bool HasGradient)>(chunks.Count);
         foreach (var chunk in chunks)
         {
             // Size from the PAYLOAD but resolve the gradient by the SOURCE: they are the same
@@ -27911,6 +28113,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 grad.Contiguous().AsSpan().CopyTo(destination.Slice(writeOffset, grad.Length));
                 writeOffset += grad.Length;
+                gradientRuns.Add((grad.Length, true));
             }
             else
             {
@@ -27920,8 +28123,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 // type.
                 destination.Slice(writeOffset, paramTensor.Length).Fill(zero);
                 writeOffset += paramTensor.Length;
+                gradientRuns.Add((paramTensor.Length, false));
             }
         }
+        _lastGradientRuns = gradientRuns;
         return flatGradients;
     }
 

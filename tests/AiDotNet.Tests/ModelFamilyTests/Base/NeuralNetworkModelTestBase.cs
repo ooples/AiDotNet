@@ -4942,6 +4942,12 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             var shape = target.Shape.ToArray();
             int classAxis = ResolveCategoricalClassAxis(network, shape, out int numClasses);
 
+            // A fixture that supplies its own valid class distribution keeps it.
+            if (PreservesCategoricalTargets && classAxis >= 0 && IsAlreadyCategoricalDistribution(target, shape, classAxis, numClasses))
+            {
+                return target;
+            }
+
             var oneHot = new Tensor<T>(shape);
             if (classAxis < 0)
             {
@@ -4976,6 +4982,41 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             return oneHot;
         }
         return target;
+    }
+
+    /// <summary>
+    /// Whether a target the fixture already drew as a class distribution is trained on as it is, instead of being
+    /// replaced by independent per-position classes. See <c>SegmentationTestBase.TargetTileSize</c>.
+    /// </summary>
+    protected virtual bool PreservesCategoricalTargets => false;
+
+    private bool IsAlreadyCategoricalDistribution(Tensor<T> target, int[] shape, int classAxis, int numClasses)
+    {
+        if (numClasses <= 0 || target.Length == 0 || target.Length % numClasses != 0)
+            return false;
+
+        bool valid = true;
+        ForEachCategoricalPosition(
+            shape,
+            classAxis,
+            (baseOffset, classStride) =>
+            {
+                if (!valid) return;
+                double sum = 0.0;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    double v = ConvertToDouble(target[baseOffset + c * classStride]);
+                    if (double.IsNaN(v) || double.IsInfinity(v) || v < -1e-6)
+                    {
+                        valid = false;
+                        return;
+                    }
+                    sum += v;
+                }
+                if (System.Math.Abs(sum - 1.0) > 1e-4)
+                    valid = false;
+            });
+        return valid;
     }
 
     /// <summary>

@@ -528,6 +528,65 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void DetectronSolver_AfterFirstStep_GroupsEveryTrainableParameterOnce()
+    {
+        // The generated fixtures' networks: Mask2Former at the internal test scale, OneFormer's CI-scale Swin.
+        var mask2Former = new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        { NumClasses = Classes, NumQueries = 5, DropRate = 0.0, ArchitectureScale = new ArchitectureScale(16, 3) });
+        AssertSolverGroups(mask2Former, (mask2Former.Network ?? throw new InvalidOperationException("No native network.")).PixelDecoderLayerStart);
+
+        var oneFormer = new OneFormer<double>(Architecture(), options: new OneFormerOptions
+        {
+            NumClasses = Classes, NumQueries = 4, DropRate = 0.0,
+            ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 },
+            AttentionHeads = new[] { 1, 2, 4, 8 }, DecoderDimension = 16, WindowSize = 4, PatchSize = 4, MlpRatio = 2,
+        });
+        AssertSolverGroups(oneFormer, (oneFormer.Network ?? throw new InvalidOperationException("No native network.")).Image.PixelDecoderLayerStart);
+    }
+
+    /// <summary>
+    /// After one training step, every trainable parameter of <paramref name="model"/> is in the default solver's mask
+    /// list exactly once, and the first <paramref name="backboneLayers"/> layers' parameters train at the backbone
+    /// multiplier while the rest do not.
+    /// </summary>
+    private static void AssertSolverGroups(SegmentationModelBase<double> model, int backboneLayers)
+    {
+        model.Train(Image(1), Target());
+        var optimizer = model.TrainingOptimizer ?? throw new InvalidOperationException("The model built no optimizer.");
+        var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        var listed = options.MaskParameters ?? throw new InvalidOperationException("The default solver set no parameter masks.");
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("The default solver set no rate mask.");
+
+        var offsets = new System.Collections.Generic.Dictionary<Tensor<double>, int>(
+            AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+        int offset = 0;
+        foreach (var p in listed)
+        {
+            Assert.False(offsets.ContainsKey(p), "A parameter is listed twice in the solver's masks.");
+            offsets[p] = offset;
+            offset += p.Length;
+        }
+        Assert.Equal(offset, rates.Length);
+
+        var trainable = model.CollectTrainableParameters();
+        Assert.Equal(trainable.Count, listed.Count);
+        foreach (var p in trainable)
+            Assert.True(offsets.ContainsKey(p), "A trainable parameter of the model is in no solver group.");
+
+        var backbone = new System.Collections.Generic.HashSet<Tensor<double>>(
+            AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.Layers.Take(backboneLayers).ToList()),
+            AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+        Assert.NotEmpty(backbone);
+        foreach (var p in trainable)
+        {
+            double expected = backbone.Contains(p) ? 0.1 : 1.0;
+            int start = offsets[p];
+            for (int i = 0; i < p.Length; i++)
+                Assert.Equal(expected, rates[start + i]);
+        }
+    }
+
+    [Fact]
     public void OneFormer_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var model = new OneFormer<double>(Architecture(), options: new OneFormerOptions

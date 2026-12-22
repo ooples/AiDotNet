@@ -22,7 +22,7 @@ internal sealed class StreamingLamb8Bit<T> : BlockQuantizedStreamingOptimizer<T>
         bool clipTrustRatio,
         double maxTrustRatio,
         bool useBiasCorrection)
-        : base(nameof(StreamingLamb8Bit<T>), learningRate, new[] { true, false })
+        : base(nameof(StreamingLamb8Bit<T>), learningRate, new[] { true, false }, sharedStepCount: true)
     {
         _beta1 = beta1;
         _beta2 = beta2;
