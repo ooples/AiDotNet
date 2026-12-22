@@ -28,12 +28,15 @@ public class WavLMSpeakerOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the number of mel filterbank channels.</summary>
+    [Obsolete("WavLM reads the waveform itself. This value is ignored.")]
     public int NumMels { get; set; } = 80;
 
     /// <summary>Gets or sets the FFT window size.</summary>
+    [Obsolete("WavLM reads the waveform itself. This value is ignored.")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>Gets or sets the hop length between frames.</summary>
+    [Obsolete("WavLM reads the waveform itself. This value is ignored.")]
     public int HopLength { get; set; } = 160;
 
     #endregion
@@ -63,9 +66,10 @@ public class WavLMSpeakerOptions : ModelOptions
     #region Embedding
 
     /// <summary>Gets or sets the output speaker embedding dimension.</summary>
-    public int EmbeddingDim { get; set; } = 256;
+    public int EmbeddingDim { get; set; } = 512;
 
     /// <summary>Gets or sets the pooling strategy ("mean", "stats", or "attentive").</summary>
+    [Obsolete("The x-vector network always pools the mean and the deviation. This value is ignored.")]
     public string PoolingStrategy { get; set; } = "stats";
 
     #endregion
@@ -100,6 +104,23 @@ public class WavLMSpeakerOptions : ModelOptions
 
     /// <summary>Gets or sets the dropout rate.</summary>
     public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>
+    /// Gets or sets the widths of the five time-delay layers.
+    /// </summary>
+    public int[] DelayWidths { get; set; } = [512, 512, 512, 512, 1500];
+
+    /// <summary>
+    /// Gets or sets how often training skips a transformer layer.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double LayerDropRate { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets the share of frames at which training starts to hide ten frames (SpecAugment).
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]
+    public double MaskTimeProbability { get; set; } = 0.05;
 
     #endregion
 }

@@ -1,0 +1,142 @@
+using System;
+using System.Linq;
+using AiDotNet.Audio.Emotion;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.Audio;
+
+/// <summary>
+/// WavLM with SUPERB's emotion head. The expected values come from transformers' WavLMForSequenceClassification (4.46.3, float64) with 16 features, two layers, no dropout and every parameter
+/// set to a formula of its name.
+/// </summary>
+public class WavLMSERPaperTests
+{
+    private static readonly double[] Expected =
+    {
+        0.1951015209559881, 0.27201271593580045, 0.6452589801336038, 0.9018733832622232, 0.026486308149369975,
+        0.0057940725377963465, 0.04780600324513236, 0.4296316210784983, 0.7298934972294406, 0.1786575544262725,
+    };
+
+    private static WavLMSER<double> Create(params (string Option, object Value)[] changes) => new(
+        new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
+        BandSplitRNNReference.Changed(new WavLMSEROptions
+        {
+            HiddenDim = 16, NumLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 20, FeatureEncoderDim = 8, ClassifierHiddenDim = 6, NumClasses = 5, EmotionLabels = new[] { "angry", "happy", "neutral", "sad", "other" },
+            DropoutRate = 0, LayerDropRate = 0, MaskTimeProbability = 0,
+        }, changes));
+
+    private static Tensor<double> Clips(int batch = 2)
+    {
+        var x = new Tensor<double>(new[] { batch, 6000 });
+        for (int b = 0; b < batch; b++)
+            for (int t = 0; t < 6000; t++) x[b, t] = Math.Sin((0.05 * t * (b + 1)) + b) + (0.3 * Math.Cos((0.41 * t) - (0.2 * b)));
+        return x;
+    }
+
+    private static Tensor<double> Labels(int batch = 2)
+    {
+        var y = new Tensor<double>(new[] { batch, 5 });
+        y[0, 1] = 1;
+        if (batch > 1) y[1, 4] = 1;
+        return y;
+    }
+
+    private static double[] Weight(string name, int[] shape)
+    {
+        int count = shape.Aggregate(1, (a, b) => a * b);
+        bool gain = (name.EndsWith("weight") && name.Contains("norm")) || name.EndsWith("gru_rel_pos_const") || name.EndsWith("original0");
+        var values = BandSplitRNNReference.Weight(name, count, gain);
+        return gain ? values : values.Select(v => v * (0.5 / 0.12)).ToArray();
+    }
+
+    private static Tensor<double> First(ILayer<double> layer) => ((LayerBase<double>)layer).GetTrainableParameters()[0];
+
+    private static double[][] Snapshot(WavLMSER<double> model)
+        => model.Layers.SelectMany(l => ((LayerBase<double>)l).GetTrainableParameters()).Select(t => t.ToArray()).ToArray();
+
+    [Fact]
+    public void Outputs_MatchTheReference()
+    {
+        using var model = Create();
+        model.LoadTorchWeights(Weight);
+        var y = model.ForwardForTraining(Clips());
+        Assert.Equal(new[] { 2, 5 }, y.Shape.ToArray());
+        for (int k = 0; k < Expected.Length; k++) Assert.InRange(y.ToArray()[k] - Expected[k], -1e-7, 1e-7);
+    }
+
+    [Fact]
+    public void Gradients_MatchTheReference()
+    {
+        using var model = Create();
+        model.LoadTorchWeights(Weight);
+        var expected = new (Tensor<double> Weight, double Norm)[]
+        {
+            (model.Head.LayerWeights.Weights, 0.22356648093279657),
+            (First(model.Head.Projector), 0.8119591008980123),
+            (First(model.Head.Output), 0.557487917308468),
+            (First(model.Network.EncoderLayers[0].FeedForwardOutput), 0.7695327451026761),
+            (model.Network.Convs[0].Weights, 4.330916798969142),
+            (model.Network.RelativeEmbedding.Table, 0.09152299464017678),
+        };
+        using var tape = new GradientTape<double>();
+        var loss = model.DefaultLossFunction.ComputeTapeLoss(model.ForwardForTraining(Clips()), Labels());
+        Assert.Equal(1.7727073651182539, loss.ToArray()[0], 7);
+        var gradients = tape.ComputeGradients(loss, sources: expected.Select(e => e.Weight).ToArray());
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double norm = Math.Sqrt(gradients[expected[i].Weight].ToArray().Sum(g => g * g));
+            Assert.True(Math.Abs((norm / expected[i].Norm) - 1) < 1e-5, $"gradient {i}: {norm}, expected {expected[i].Norm}");
+        }
+    }
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Training_UpdatesEveryTensor(int batch)
+    {
+        // Masks at every frame's start probability, so the mask embedding trains too.
+        using var model = Create(("Seed", 3), ("DropoutRate", 0.1), ("LayerDropRate", 0.1), ("MaskTimeProbability", 0.3));
+        var before = Snapshot(model);
+        for (int i = 0; i < 8; i++) model.Train(Clips(batch), Labels(batch));
+        var after = Snapshot(model);
+        Assert.All(after, t => Assert.All(t, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v))));
+        for (int k = 0; k < before.Length; k++) Assert.False(before[k].SequenceEqual(after[k]), $"tensor {k} did not train");
+    }
+
+    [Fact]
+    public void Copies_GiveTheSameResult()
+    {
+        using var model = Create(("Seed", 3));
+        model.Train(Clips(), Labels());
+        var expected = model.Predict(Clips()).ToArray();
+        using var copy = Assert.IsType<WavLMSER<double>>(model.DeepCopy());
+        Assert.Equal(expected, copy.Predict(Clips()).ToArray());
+    }
+
+    [Fact]
+    public void Recognition_GivesProbabilitiesAndTheUtteranceVector()
+    {
+        using var model = Create(("Seed", 3));
+        var clip = BandSplitRNNReference.Recording(6000);
+        var probabilities = model.GetEmotionProbabilities(clip);
+        Assert.Equal(new[] { "angry", "happy", "neutral", "sad", "other" }, probabilities.Keys.ToArray());
+        Assert.Equal(1, probabilities.Values.Sum(), 10);
+        Assert.Equal(probabilities.OrderByDescending(p => p.Value).First().Key, model.RecognizeEmotion(clip).Emotion);
+        Assert.Equal(6, model.ExtractEmotionFeatures(clip).Length);
+    }
+
+    [Fact]
+    public void Emotions_AreLearned()
+    {
+        using var model = Create(("Seed", 3), ("LearningRate", 1e-2));
+        // The scores first settle at one half for each of the two labels; they separate between steps 80 and 160.
+        for (int i = 0; i < 250; i++) model.Train(Clips(), Labels());
+        var y = model.Predict(Clips()).ToArray();
+        Assert.Equal(1, Array.IndexOf(y, y.Take(5).Max()));
+        Assert.Equal(9, Array.IndexOf(y, y.Skip(5).Max()));
+    }
+}

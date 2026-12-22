@@ -6169,15 +6169,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "HuBERTSER" && model.TypeParameterCount == 1)
             {
-                // Preserve HuBERT's transformer encoder plus the SER classification
-                // head at reduced public width/depth for the generated timeout probe.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { NumMels = 32, " +
-                    "TransformerDim = 32, NumTransformerLayers = 1, NumAttentionHeads = 4, " +
-                    "FeedForwardDim = 64, ClassifierHiddenDim = 16 })";
+                    "new AiDotNet.Audio.Emotion.HuBERTSEROptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "RoomImpulseResponse" && model.TypeParameterCount == 1)
             {
@@ -10649,20 +10647,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "WavLMSER" && model.TypeParameterCount == 1)
             {
-                // The paper-scale WavLM Base encoder remains the production default (768 hidden,
-                // 12 layers, 12 heads, 3072 FFN). FP32 was applied first and measured insufficient:
-                // its exact generated class still took 98 seconds and failed four training/clone
-                // invariants. Exercise the same feature-projection -> Transformer -> emotion-head
-                // topology at CI-smoke scale through public options; only this generated fixture shrinks.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { NumMels = 64, HiddenDim = 32, " +
-                    "NumLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 64, FeatureEncoderDim = 16, " +
-                    "NumClasses = 4, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" }, " +
-                    // WavLM Table IX: Base emotion recognition uses lr=1e-4 (batch size 32).
-                    "LearningRate = 0.0001, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Emotion.WavLMSEROptions { HiddenDim = 32, NumLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, FeatureEncoderDim = 16, ClassifierHiddenDim = 16, NumClasses = 4, DropoutRate = 0.0, LayerDropRate = 0.0, " +
+                    "MaskTimeProbability = 0.0, EmotionLabels = new[] { \"neutral\", \"happy\", \"sad\", \"angry\" } })";
             }
             else if (model.ClassName == "PSRT" && model.TypeParameterCount == 1)
             {

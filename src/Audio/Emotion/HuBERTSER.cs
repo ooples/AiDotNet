@@ -5,6 +5,8 @@ using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Audio.Classification;
@@ -29,7 +31,7 @@ namespace AiDotNet.Audio.Emotion;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 80, outputSize: 7);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 1, outputSize: 7);
 /// var model = new HuBERTSER&lt;float&gt;(arch, "hubert_ser.onnx");
 /// var result = model.RecognizeEmotion(speechAudio);
 /// // Result is available in the returned value
@@ -50,6 +52,9 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     #region Fields
 
     private readonly HuBERTSEROptions _options;
+    private Wav2Vec2Network<T>? _network;
+    private UtteranceHead<T>? _head;
+    private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -69,7 +74,7 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     /// Creates a HuBERT-SER model in ONNX inference mode.
     /// </summary>
     public HuBERTSER(NeuralNetworkArchitecture<T> architecture, string modelPath, HuBERTSEROptions? options = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new HuBERTSEROptions();
         Options = _options;
@@ -85,25 +90,13 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     /// </summary>
     public HuBERTSER(NeuralNetworkArchitecture<T> architecture, HuBERTSEROptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new HuBERTSEROptions();
         Options = _options;
         _useNativeMode = true;
-        // HuBERT-SER is a multi-class emotion CLASSIFIER (Hsu et al. fine-tune HuBERT with a softmax head
-        // under cross-entropy — Sec. 4). The audio base defaults the loss to MSE, which is wrong for a
-        // classifier: MSE on the raw logits grows QUADRATICALLY when a step overshoots, so the first Adam
-        // step on the deep 12-layer encoder drove the memorization loss up ~40x (step1=1.02 -> step2=41.86)
-        // and never recovered (LossStrictlyDecreasesOnMemorizationTask). Cross-entropy-with-logits is the
-        // paper-faithful objective and its gradient (softmax - target) is BOUNDED in [-1, 1], so a single
-        // step can no longer explode the loss. (Gradient-norm clipping cannot fix this on its own: a uniform
-        // clip scale cancels in Adam's per-parameter m/sqrt(v) normalization, leaving the first step
-        // unchanged.) ForwardForTraining returns raw logits and PredictCore applies the softmax separately,
-        // so the loss's internal softmax is applied exactly once.
-        LossFunction = new CrossEntropyWithLogitsLoss<T>();
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = 0.0002, EnableGradientClipping = true, MaxGradientNorm = 1.0 });
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay, EnableGradientClipping = true, MaxGradientNorm = 1.0 });
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }
@@ -118,7 +111,7 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
             mp = await dl.DownloadAsync("hubert_ser", "hubert_ser.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumClasses);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: options.NumClasses);
         return new HuBERTSER<T>(arch, mp, options);
     }
 
@@ -243,12 +236,13 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     }
 
     /// <inheritdoc />
+    /// <remarks>The utterance in one vector, <c>[ClassifierHiddenDim]</c>: what the classifier reads. In ONNX mode, what the graph returns.</remarks>
     public Vector<T> ExtractEmotionFeatures(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        return output.ToVector();
+        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(audio).ToVector();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Described(Engine.Reshape(audio, new[] { audio.Length }), training: false, pooled: true).ToVector();
     }
 
     #endregion
@@ -258,47 +252,74 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultHuBERTSERLayers(
-            numMels: _options.NumMels, transformerDim: _options.TransformerDim,
-            numTransformerLayers: _options.NumTransformerLayers, numAttentionHeads: _options.NumAttentionHeads,
-            feedForwardDim: _options.FeedForwardDim, classifierHiddenDim: _options.ClassifierHiddenDim,
-            numClasses: _options.NumClasses, dropoutRate: _options.DropoutRate));
+        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+            throw new ArgumentException("HubertForSequenceClassification builds its published network; custom layers in the architecture are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new Wav2Vec2Network<T>(Engine, layers, new Wav2Vec2Configuration
+        {
+            ConvDims = Enumerable.Repeat(_options.FeatureEncoderDim, 7).ToArray(), HiddenSize = _options.TransformerDim, Layers = _options.NumTransformerLayers,
+            Heads = _options.NumAttentionHeads, IntermediateSize = _options.FeedForwardDim, FeatureProjectionDropout = _options.DropoutRate,
+            HiddenDropout = _options.DropoutRate, AttentionDropout = _options.DropoutRate, ActivationDropout = _options.DropoutRate,
+            LayerDrop = _options.LayerDropRate, MaskTimeProbability = _options.MaskTimeProbability,
+        });
+        _head = new UtteranceHead<T>(Engine, layers, _options.NumTransformerLayers + 1, _options.TransformerDim, _options.ClassifierHiddenDim, _options.NumClasses);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _network.InitializeLikeReference(seed);
+        _head.InitializeLikeReference(seed);
+        Layers.AddRange(layers);
     }
 
+    internal Wav2Vec2Network<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+    internal UtteranceHead<T> Head => _head ?? throw new InvalidOperationException("The native network is not initialized.");
+
     /// <inheritdoc />
+    /// <remarks>Steps may skip layers, so no two have the same graph.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
+
+    /// <summary>Loads the weights of transformers' HubertForSequenceClassification, the format the published models use.</summary>
+    /// <param name="read">Gives a tensor's values by its name and shape.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read)
+    {
+        Network.LoadTorchWeights((name, shape) => read("hubert." + name, shape));
+        Head.LoadTorchWeights(read);
+    }
+
+    // Every waveform's hidden states, [1 or B, L, H] each.
+    private IReadOnlyList<Tensor<T>> States(Tensor<T> audio, bool training)
+        => Network.Forward(audio.Rank == 1 ? audio : Engine.Reshape(audio, new[] { audio.Shape[0], audio.Length / audio.Shape[0] }), training, _random).LayerStates;
+
+    private Tensor<T> Described(Tensor<T> audio, bool training, bool pooled = false)
+    {
+        var states = States(audio, training);
+        var y = pooled ? Head.Pool(states) : Head.Forward(states);
+        return audio.Rank == 1 ? Engine.Reshape(y, new[] { y.Length }) : y;
+    }
+
+
+    /// <inheritdoc />
+    /// <remarks>The emotions' probabilities, <c>[NumClasses]</c> for a waveform and <c>[B, NumClasses]</c> for several. An ONNX graph's output is returned as it is.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        // Speech emotion recognition is single-label multi-class: return softmax PROBABILITIES at
-        // inference so the output is non-negative and sums to 1 (ClassOutput_ShouldBeNonNegative). Training
-        // stays on raw logits via ForwardForTraining (standard train-on-logits / predict-with-softmax, so
-        // CrossEntropyWithLogits isn't double-softmaxed).
-        return Engine.Softmax(RunLayersRaw(input), axis: -1);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Engine.Softmax(Described(input, training: false), axis: -1);
     }
 
-    /// <summary>Raw logit forward (no softmax) — used for tape training so the logit loss is well-posed.</summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunLayersRaw(input);
-
-    private Tensor<T> RunLayersRaw(Tensor<T> input)
+    /// <summary>The emotions' scores before the softmax, which the loss applies itself.</summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var c = input;
-        foreach (var l in Layers) c = l.Forward(c);
-        // Mean-pool the frame/token axis to ONE utterance-level [numClasses] logit vector. HuBERT SER
-        // pools the frame representations into an utterance embedding before the classifier, so this is
-        // paper-faithful. It is also REQUIRED for a well-posed loss: the stack emits per-frame logits
-        // [1, seq, numClasses] while the classification target is [numClasses]; pooling to [numClasses]
-        // aligns predicted and target so cross-entropy is computed over the utterance-level distribution.
-        if (c.Shape.Length >= 2)
-        {
-            int classAxis = c.Shape.Length - 1;
-            var poolAxes = new int[classAxis];
-            for (int a = 0; a < classAxis; a++) poolAxes[a] = a;
-            c = Engine.ReduceMean(c, poolAxes, keepDims: false);
-        }
-        return c;
+        ThrowIfDisposed();
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: true);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The forward is not a fold of <c>Layers</c>; the activations are those the network computes.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    /// <remarks>The network reads the waveform itself.</remarks>
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => rawAudio;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

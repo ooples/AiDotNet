@@ -19959,6 +19959,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default HuBERT-SER layers for speech emotion recognition.
     /// </summary>
+    [Obsolete("HuBERTSER<T> builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultHuBERTSERLayers(
         int numMels = 80,
         int transformerDim = 768,
@@ -20719,6 +20720,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for the WavLM Speaker verification model.
     /// </summary>
+    [Obsolete("WavLMSpeaker<T> builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultWavLMSpeakerLayers(
         int hiddenDim = 768, int numLayers = 12, int numAttentionHeads = 12,
         int feedForwardDim = 3072, int featureEncoderDim = 512,
@@ -20784,6 +20786,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for the WavLM-SER emotion recognition model.
     /// </summary>
+    [Obsolete("WavLMSER builds the published network itself. These layers are a generic transformer.")]
     public static IEnumerable<ILayer<T>> CreateDefaultWavLMSERLayers(
         int hiddenDim = 768, int numLayers = 12, int numAttentionHeads = 12,
         int feedForwardDim = 3072, int featureEncoderDim = 512,
