@@ -225,6 +225,61 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
     }
 
     /// <summary>
+    /// <see cref="CreateDeterministicModel"/> with seeded values in the layers that start at zero.
+    /// </summary>
+    /// <remarks>
+    /// Diffusion transformers and U-Nets start with a zero output layer. Untrained they predict zero for any input, and
+    /// two such models agree whatever is wrong with them. Tests that compare outputs use this model.
+    /// </remarks>
+    protected IDiffusionModel<TNum> CreateComparableModel()
+    {
+        var model = CreateDeterministicModel();
+        if (PredictorOf(model) is { } predictor)
+            global::AiDotNet.Tests.UnitTests.Diffusion.SeededPredictorWeights.FillZeroLayers(predictor, FixtureInitializationSeed);
+        return model;
+    }
+
+    private static global::AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<TNum>? PredictorOf(IDiffusionModel<TNum> model) =>
+        (model as ILatentDiffusionModel<TNum>)?.NoisePredictor as global::AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<TNum>;
+
+    /// <summary>
+    /// Predicts, and fails when the result or every noise prediction behind it is all zeros: comparing it would prove nothing.
+    /// </summary>
+    private Tensor<TNum> PredictForComparison(IDiffusionModel<TNum> model, Tensor<TNum> input)
+    {
+        var predictor = PredictorOf(model);
+        bool ran = false, signal = false;
+        if (predictor is not null)
+            predictor.PredictionObserver = noise =>
+            {
+                ran = true;
+                signal = signal || HasSignal(noise);
+            };
+        Tensor<TNum> output;
+        try
+        {
+            output = PredictModel(model, input);
+        }
+        finally
+        {
+            if (predictor is not null) predictor.PredictionObserver = null;
+        }
+
+        Assert.True(!ran || signal, "Every noise prediction is all zeros, so comparing outputs would prove nothing.");
+        Assert.True(HasSignal(output), "The output is all zeros, so comparing it would prove nothing.");
+        return output;
+    }
+
+    private static bool HasSignal(Tensor<TNum> values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (ToDouble(values[i]) != 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Adjusts a freshly built fixture model to the data this family's tests feed it.
     /// </summary>
     /// <remarks>
@@ -494,12 +549,12 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var model = CreateDeterministicModel();
+        using var model = CreateComparableModel();
         var input1 = CreateConstantTensor(InputShape, 0.1);
         var input2 = CreateConstantTensor(InputShape, 0.9);
 
-        var output1 = PredictModel(model, input1);
-        var output2 = PredictModel(model, input2);
+        var output1 = PredictForComparison(model, input1);
+        var output2 = PredictForComparison(model, input2);
 
         bool anyDifferent = false;
         int minLen = Math.Min(output1.Length, output2.Length);
@@ -526,15 +581,15 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var model = CreateDeterministicModel();
+        using var model = CreateComparableModel();
 
         var input = CreateRandomTensor(InputShape, rng);
         var scaledInput = new Tensor<TNum>(InputShape);
         for (int i = 0; i < input.Length; i++)
             scaledInput[i] = _numOps.FromDouble(ToDouble(input[i]) * 10.0);
 
-        var output1 = PredictModel(model, input);
-        var output2 = PredictModel(model, scaledInput);
+        var output1 = PredictForComparison(model, input);
+        var output2 = PredictForComparison(model, scaledInput);
 
         bool anyDifferent = false;
         int minLen = Math.Min(output1.Length, output2.Length);
@@ -698,11 +753,11 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var model = CreateDeterministicModel();
+        using var model = CreateComparableModel();
         var input = CreateRandomTensor(InputShape, rng);
 
-        var out1 = PredictModel(model, input);
-        var out2 = PredictModel(model, input);
+        var out1 = PredictForComparison(model, input);
+        var out2 = PredictForComparison(model, input);
 
         for (int i = 0; i < out1.Length; i++)
             Assert.Equal(ToDouble(out1[i]), ToDouble(out2[i]), 12); // Tensors 0.16.0 deterministic BLAS — exact match expected
@@ -714,10 +769,10 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var model = CreateDeterministicModel();
+        using var model = CreateComparableModel();
         var input = CreateRandomTensor(InputShape, rng);
 
-        var original = PredictModel(model, input);
+        var original = PredictForComparison(model, input);
         using var clonedDiffusion =
             Assert.IsAssignableFrom<IDiffusionModel<TNum>>(model.Clone());
 
@@ -741,7 +796,7 @@ public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
         // from _options.Seed on every call -- so with identical parameters the only thing left
         // that can separate these two outputs is the execution path, which is exactly what this
         // ordering stops perturbing.
-        var clonedOutput = PredictModel(clonedDiffusion, input);
+        var clonedOutput = PredictForComparison(clonedDiffusion, input);
 
         // A WIDENED TOLERANCE HAS TO EARN ITSELF.
         //

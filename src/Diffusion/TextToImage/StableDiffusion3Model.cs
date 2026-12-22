@@ -211,7 +211,7 @@ public partial class StableDiffusion3Model<T> : LatentDiffusionModelBase<T>
     {
         var transformer = ((StableDiffusion3Options<T>)DiffusionOptions).Transformer ?? new MMDiTOptions();
         _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
-            transformer.With(PredictorSize), PredictorSize.NumSingleLayers ?? 0, lossFunction: null, seed);
+            transformer.With(PredictorSize), new JointTransformerDesign { NumSingleLayers = PredictorSize.NumSingleLayers ?? 0 }, lossFunction: null, seed);
 
         // 16-channel VAE with different scale factor than SD 1.5/SDXL
         _vae = vae ?? new StandardVAE<T>(

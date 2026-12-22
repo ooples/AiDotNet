@@ -110,7 +110,7 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
     /// concatenation the previous hand-written GetParameters performed.</remarks>
     protected override void RegisterComponents()
     {
-        RegisterParameterComponent(_mmdit);
+        RegisterParameterComponent(_predictor);
         RegisterParameterComponent(_vae);
     }
 
@@ -127,19 +127,14 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
     public const int DefaultHeight = 1024;
 
     private const int FLUX_LATENT_CHANNELS = 16;
-    private const int FLUX_HIDDEN_SIZE = 3072;
-    private const int FLUX_JOINT_LAYERS = 19;
-    private const int FLUX_SINGLE_LAYERS = 38;
-    private const int FLUX_NUM_HEADS = 24;
     private const int FLUX_CONTEXT_DIM = 4096;
-    private const double FLUX_DEV_GUIDANCE_SCALE = 3.5;
     private const double FLUX_SCHNELL_GUIDANCE_SCALE = 0.0;
 
     #endregion
 
     #region Fields
 
-    private MMDiTNoisePredictor<T> _mmdit;
+    private FluxDoubleStreamPredictor<T> _predictor;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly FluxVariant _variant;
@@ -149,13 +144,13 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
     #region Properties
 
     /// <inheritdoc />
-    public override INoisePredictor<T> NoisePredictor => _mmdit;
+    public override INoisePredictor<T> NoisePredictor => _predictor;
 
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
 
     /// <summary>FLUX.1 packs PatchSize x PatchSize latent patches (2x2 by default) into one token; resolution-dependent shifting counts those tokens, so the size comes from the predictor actually in use.</summary>
-    private protected override int LatentPatchSize => _mmdit.PatchSize;
+    private protected override int LatentPatchSize => _predictor.PatchSize;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
@@ -184,7 +179,7 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
     /// </summary>
     /// <param name="options">Configuration options. If null, uses FLUX rectified flow defaults.</param>
     /// <param name="scheduler">Custom noise scheduler.</param>
-    /// <param name="mmdit">Custom MMDiT noise predictor.</param>
+    /// <param name="predictor">Custom transformer. Null builds the one of <see cref="FluxOptions{T}.Transformer"/>.</param>
     /// <param name="vae">Custom 16-channel VAE.</param>
     /// <param name="conditioner">Dual text encoder conditioning module (CLIP + T5).</param>
     /// <param name="variant">Model variant: Dev, Schnell, or Pro (default: Dev).</param>
@@ -193,63 +188,50 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         NeuralNetworkArchitecture<T>? architecture = null,
         DiffusionModelOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
-        MMDiTNoisePredictor<T>? mmdit = null,
+        FluxDoubleStreamPredictor<T>? predictor = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
         FluxVariant variant = FluxVariant.Dev,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 1.0,
-                BetaSchedule = BetaSchedule.Linear
-            },
+            options is null ? new FluxOptions<T>() : new FluxOptions<T>(options),
             // Rectified-flow Euler sampling with FLUX.1's resolution-dependent shift (diffusers use_dynamic_shifting:
             // mu = calculate_shift(image_seq_len, 256, 4096, 0.5, 1.15), image_seq_len the packed 2x2 latent tokens).
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: true,
+            // FLUX.1 [schnell] is not shifted (black-forest-labs/flux cli.py: get_schedule(shift = name is not flux-schnell)).
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), useDynamicShifting: variant != FluxVariant.Schnell,
                 baseShift: 0.5, maxShift: 1.15, baseImageSequenceLength: 256, maxImageSequenceLength: 4096),
             architecture)
     {
-        _conditioner = conditioner;
+        _conditioner = FluxOptions<T>.Apply(conditioner, DiffusionOptions, variant == FluxVariant.Schnell);
         _variant = variant;
 
-        InitializeLayers(mmdit, vae, seed);
+        InitializeLayers(predictor, vae, seed);
 
-        var guidanceScale = variant == FluxVariant.Schnell ? FLUX_SCHNELL_GUIDANCE_SCALE : FLUX_DEV_GUIDANCE_SCALE;
-        SetGuidanceScale(guidanceScale);
+        SetGuidanceScale(_predictor.EmbeddedGuidance ?? FLUX_SCHNELL_GUIDANCE_SCALE);
     }
 
     #endregion
 
     #region Layer Initialization
 
-    [MemberNotNull(nameof(_mmdit), nameof(_vae))]
+    [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(
-        MMDiTNoisePredictor<T>? mmdit,
+        FluxDoubleStreamPredictor<T>? predictor,
         StandardVAE<T>? vae,
         int? seed)
     {
-        // FLUX.1 uses hybrid MMDiT with both joint and single-stream blocks
-        _mmdit = mmdit ?? new MMDiTNoisePredictor<T>(
-            inputChannels: FLUX_LATENT_CHANNELS,
-            hiddenSize: PredictorSize.HiddenSize ?? FLUX_HIDDEN_SIZE,
-            numJointLayers: PredictorSize.NumLayers ?? FLUX_JOINT_LAYERS,
-            numSingleLayers: PredictorSize.NumSingleLayers ?? FLUX_SINGLE_LAYERS,
-            numHeads: PredictorSize.NumHeads ?? FLUX_NUM_HEADS,
-            patchSize: 2,
-            contextDim: FLUX_CONTEXT_DIM,
-            seed: seed);
+        var transformer = (DiffusionOptions as FluxOptions<T>)?.Transformer ?? new FluxTransformerOptions(
+            _variant == FluxVariant.Schnell ? FluxPredictorVariant.Schnell : FluxPredictorVariant.Dev);
+        _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(transformer.With(PredictorSize), lossFunction: null, seed);
 
-        // 16-channel VAE (same architecture as SD3)
+        // The scale is the published one (black-forest-labs/flux src/flux/util.py: scale_factor).
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: FLUX_LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128,
             channelMultipliers: [1, 2, 4, 4],
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
-            latentScaleFactor: 1.5305,
+            latentScaleFactor: 0.3611,
             seed: seed);
     }
 
@@ -272,16 +254,13 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
             ? 4
             : numInferenceSteps;
 
-        var effectiveGuidanceScale = guidanceScale ??
-            (_variant == FluxVariant.Schnell ? FLUX_SCHNELL_GUIDANCE_SCALE : FLUX_DEV_GUIDANCE_SCALE);
-
         return base.GenerateFromText(
             prompt,
             negativePrompt,
             width,
             height,
             effectiveSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
     }
 
@@ -295,16 +274,13 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        var effectiveGuidanceScale = guidanceScale ??
-            (_variant == FluxVariant.Schnell ? FLUX_SCHNELL_GUIDANCE_SCALE : FLUX_DEV_GUIDANCE_SCALE);
-
         return base.ImageToImage(
             inputImage,
             prompt,
             negativePrompt,
             strength,
             numInferenceSteps,
-            effectiveGuidanceScale,
+            guidanceScale,
             seed);
     }
 
@@ -329,7 +305,7 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         {
             Name = $"FLUX.1 [{_variant.ToString().ToLowerInvariant()}]",
             Version = _variant.ToString(),
-            Description = $"FLUX.1 [{_variant.ToString().ToLowerInvariant()}] hybrid MMDiT with {FLUX_JOINT_LAYERS} joint + {FLUX_SINGLE_LAYERS} single blocks and rectified flow",
+            Description = $"FLUX.1 [{_variant.ToString().ToLowerInvariant()}] hybrid MMDiT with {_predictor.NumJointLayers} joint + {_predictor.NumSingleLayers} single blocks and rectified flow",
             FeatureCount = (int)System.Math.Min((long)int.MaxValue, ParameterCount),
             Complexity = ParameterCount
         };
@@ -339,9 +315,9 @@ public partial class Flux1Model<T> : LatentDiffusionModelBase<T>
         metadata.SetProperty("text_encoder_1", "CLIP ViT-L/14");
         metadata.SetProperty("text_encoder_2", "T5-XXL");
         metadata.SetProperty("context_dim", FLUX_CONTEXT_DIM);
-        metadata.SetProperty("hidden_size", FLUX_HIDDEN_SIZE);
-        metadata.SetProperty("joint_layers", FLUX_JOINT_LAYERS);
-        metadata.SetProperty("single_layers", FLUX_SINGLE_LAYERS);
+        metadata.SetProperty("hidden_size", _predictor.HiddenSize);
+        metadata.SetProperty("joint_layers", _predictor.NumJointLayers);
+        metadata.SetProperty("single_layers", _predictor.NumSingleLayers);
         metadata.SetProperty("latent_channels", FLUX_LATENT_CHANNELS);
         metadata.SetProperty("default_resolution", DefaultWidth);
         metadata.SetProperty("guidance_free", _variant == FluxVariant.Schnell);

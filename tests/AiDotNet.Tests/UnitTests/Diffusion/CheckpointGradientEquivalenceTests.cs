@@ -191,6 +191,7 @@ public class CheckpointGradientEquivalenceTests : System.IDisposable
         var p = new MMDiTNoisePredictor<double>(
             inputChannels: 4, hiddenSize: 32, numJointLayers: 3, numSingleLayers: 0,
             numHeads: 2, patchSize: 2, contextDim: 8, seed: 1234);
+        SeededPredictorWeights.Fill(p, 1234);
         var x = Filled(new[] { 1, 4, 8, 8 }, start: -0.2, step: 0.01);
 
         double[] Forward(bool checkpoint)

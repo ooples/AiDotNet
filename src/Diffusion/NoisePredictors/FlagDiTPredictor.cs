@@ -80,6 +80,9 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
 
     /// <inheritdoc />
     public override int InputChannels => _inputChannels;
+
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => PatchSize;
     /// <inheritdoc />
     public override int OutputChannels => _inputChannels;
     /// <inheritdoc />
@@ -136,7 +139,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         _patchEmbed = LazyDense(_patchDim, _hiddenSize);
         _timeEmbed1 = LazyDense(_hiddenSize, _hiddenSize, new SiLUActivation<T>());
         _timeEmbed2 = LazyDense(_hiddenSize, _hiddenSize);
-        _contextProj = LazyDense(_contextDim, _hiddenSize);
+        _contextProj = LazyDenseZero(_contextDim, _hiddenSize); // zero in Lumina-T2X's cap_embedder, not in Lumina-Image 2.0's
 
         _attnNormPre = new RMSNormalizationLayer<T>[_numLayers];
         _attnNormPost = new RMSNormalizationLayer<T>[_numLayers];
@@ -175,7 +178,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
 
         _finalNorm = new RMSNormalizationLayer<T>(_hiddenSize);
         _finalAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, _patchDim);
+        _outputProj = LazyDenseZero(_hiddenSize, _patchDim); // zero in Lumina-T2X's FinalLayer
     }
 
 
@@ -252,6 +255,13 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         x = AddWithGate(x, f, gateFfn);
 
         return x;
+    }
+
+    /// <summary>Starts the caption projection at random values, as Lumina-Image 2.0 does. Only for a predictor not yet used.</summary>
+    internal FlagDiTPredictor<T> WithRandomCaptionProjection()
+    {
+        _contextProj = LazyDense(_contextDim, _hiddenSize);
+        return this;
     }
 
     private Tensor<T> FinalLayer(Tensor<T> x, Tensor<T> cond)

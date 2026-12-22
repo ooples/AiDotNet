@@ -186,13 +186,14 @@ public partial class TripoSRModel<T> : ThreeDDiffusionModelBase<T>
     [MemberNotNull(nameof(_transformer), nameof(_vae))]
     private void InitializeLayers(DiTNoisePredictor<T>? transformer, StandardVAE<T>? vae, int? seed)
     {
+        // TripoSR's published code starts no layer at zero.
         _transformer = transformer ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
             numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
             numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.None };
 
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: LATENT_CHANNELS,
             baseChannels: VaeSize.BaseChannels ?? 128, channelMultipliers: new[] { 1, 2, 4, 4 },

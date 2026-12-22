@@ -609,6 +609,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
@@ -695,6 +697,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var latents = EncodeToLatent(inputImage, sampleMode: false);
@@ -768,6 +772,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <inheritdoc />
+    private protected override string SavedArchitectureNote =>
+        (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.SavedArchitectureNote ?? string.Empty;
+
+    /// <inheritdoc />
     public virtual Tensor<T> Inpaint(
         Tensor<T> inputImage,
         Tensor<T> mask,
@@ -779,9 +787,61 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     {
         if (Conditioner == null)
             throw new InvalidOperationException("Inpainting requires a conditioning module.");
+        if (inputImage is null) throw new ArgumentNullException(nameof(inputImage));
+        if (inputImage.Rank != 4)
+            throw new ArgumentException(
+                $"The image must be [batch, channels, height, width]; got {inputImage.Rank} dimensions.", nameof(inputImage));
+        var settings = DiffusionOptions.Inpainting;
+        settings.Validate();
+
+        int batch = inputImage.Shape[0], height = inputImage.Shape[2], width = inputImage.Shape[3];
+        var softMask = InpaintingImages<T>.Blur(InpaintingImages<T>.FitMask(mask, batch, height, width), settings.MaskBlurRadius);
+        Tensor<T> Paint(Tensor<T> image, Tensor<T> imageMask) => InpaintWholeImage(image,
+            settings.MaskThreshold is double threshold ? InpaintingImages<T>.Binarize(imageMask, threshold) : imageMask,
+            prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+
+        if (settings.MaskCropPadding is not int padding)
+        {
+            var painted = Paint(inputImage, softMask);
+            return settings.PreserveUnmaskedPixels ? InpaintingImages<T>.Overlay(inputImage, painted, softMask) : painted;
+        }
+
+        int generationHeight = settings.MaskCropGenerationHeight ?? height, generationWidth = settings.MaskCropGenerationWidth ?? width;
+        int patch = Math.Max(LatentPatchSize, (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.SpatialPatchSize ?? 1);
+        int multiple = VAE.DownsampleFactor * patch;
+        if (generationHeight % multiple != 0 || generationWidth % multiple != 0)
+            throw new ArgumentException(
+                $"{GetType().Name.Split('`')[0]} generates images whose height and width are multiples of {multiple}; the area around the mask "
+                + $"would be {generationHeight} x {generationWidth}. Set {nameof(settings.MaskCropGenerationHeight)} and "
+                + $"{nameof(settings.MaskCropGenerationWidth)} to multiples of {multiple}.", nameof(inputImage));
+
+        // Each image's own area, all generated at one size
+        var regions = Enumerable.Range(0, batch).Select(index =>
+            InpaintingImages<T>.CropRegion(softMask, index, padding, generationHeight, generationWidth)).ToArray();
+        Tensor<T> CutOut(Tensor<T> images) => Engine.TensorConcatenate(regions.Select((region, index) =>
+            InpaintingImages<T>.CutOut(Engine.TensorNarrow(images, 0, index, 1), region, generationHeight, generationWidth)).ToArray(), 0);
+        var generated = Paint(CutOut(inputImage), CutOut(softMask));
+        var placed = Engine.TensorConcatenate(regions.Select((region, index) =>
+            InpaintingImages<T>.PutBack(Engine.TensorNarrow(generated, 0, index, 1).Clone(), region, height, width)).ToArray(), 0);
+        return InpaintingImages<T>.Overlay(inputImage, placed, softMask);
+    }
+
+    private Tensor<T> InpaintWholeImage(
+        Tensor<T> inputImage,
+        Tensor<T> mask,
+        string prompt,
+        string? negativePrompt,
+        int numInferenceSteps,
+        double? guidanceScale,
+        int? seed)
+    {
+        if (Conditioner == null)
+            throw new InvalidOperationException("Inpainting requires a conditioning module.");
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var originalLatents = EncodeToLatent(inputImage, sampleMode: false);
@@ -789,6 +849,17 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         // Resize mask to latent size
         var latentMask = ResizeMaskToLatent(mask, latentShape);
+
+        // An inpainting network (Stable Diffusion Inpainting's U-Net, 9 channels) reads the mask and the latent of the image
+        // with the masked area at 0 next to the noisy latent. Any other network doesn't know the mask, so the original is
+        // put back around the area after every step instead.
+        Tensor<T>? maskInput = null;
+        if (NoisePredictor.InputChannels == 2 * latentShape[1] + 1)
+        {
+            var kept = Engine.TensorMultiply(inputImage,
+                Engine.TensorBroadcastTo(Engine.ScalarMinusTensor(NumOps.One, mask), inputImage._shape));
+            maskInput = Engine.TensorConcatenate(new[] { latentMask, EncodeToLatent(kept, sampleMode: false) }, axis: 1);
+        }
 
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
@@ -810,17 +881,21 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         // Generate initial noise
         var rng = CreateInferenceRng(seed);
-        var latents = SampleNoiseTensor(latentShape, rng);
+        var noise = SampleNoiseTensor(latentShape, rng);
+        var latents = noise;
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
         SetSchedulerTimesteps(numInferenceSteps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
-        foreach (var timestep in Scheduler.Timesteps)
+        var timesteps = Scheduler.Timesteps;
+        for (int step = 0; step < timesteps.Length; step++)
         {
+            int timestep = timesteps[step];
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
+            if (maskInput is not null) modelInput = Engine.TensorConcatenate(new[] { modelInput, maskInput }, axis: 1);
 
             if (useCFG && negativeEmbedding != null)
             {
@@ -839,8 +914,12 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
             latents = new Tensor<T>(latentShape, latentVector);
 
-            // Blend with original latents in unmasked regions
-            latents = BlendLatentsWithMask(latents, originalLatents, latentMask, timestep);
+            if (maskInput is null)
+            {
+                // Keep the original outside the mask, at the noise level the next step starts from
+                latents = BlendLatentsWithMask(latents, originalLatents, noise, latentMask,
+                    step + 1 < timesteps.Length ? timesteps[step + 1] : null);
+            }
         }
 
         return DecodeFromLatent(latents);
@@ -875,6 +954,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T>? promptEmbedding = null;
         Tensor<T>? negativeEmbedding = null;
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
         if (Conditioner != null)
         {
             promptEmbedding = Conditioner.EncodeText(Conditioner.Tokenize(prompt));
@@ -1266,7 +1347,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     protected virtual Tensor<T> ResizeMaskToLatent(Tensor<T> mask, int[] latentShape)
     {
         // Simple nearest-neighbor downsampling: latent (h, w) reads mask (floor(h * H / h_l), floor(w * W / w_l)),
-        // clamped to the mask, from channel 0 of the first latentShape[0] masks
+        // clamped to the mask, from channel 0. One mask serves the whole batch.
         var latentHeight = latentShape[2];
         var latentWidth = latentShape[3];
         var maskShape = mask._shape;
@@ -1282,38 +1363,35 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         for (int w = 0; w < latentWidth; w++)
             cols[w] = Math.Min((int)(w * scaleW), inputWidth - 1);
 
-        var source = Engine.TensorNarrow(Engine.TensorNarrow(mask, 0, 0, latentShape[0]), 1, 0, 1);
+        var masks = maskShape[0] == 1 ? mask : Engine.TensorNarrow(mask, 0, 0, latentShape[0]);
+        var source = Engine.TensorNarrow(masks, 1, 0, 1);
         var picked = Engine.TensorIndexSelect(source, new Tensor<int>(new[] { latentHeight }, new Vector<int>(rows)), 2);
         return Engine.TensorIndexSelect(picked, new Tensor<int>(new[] { latentWidth }, new Vector<int>(cols)), 3);
     }
 
     /// <summary>
-    /// Blends generated latents with original latents based on mask for inpainting.
+    /// Puts the original latents back outside the mask after a denoising step, as diffusers' inpainting pipelines do for
+    /// a denoiser that does not read the mask.
     /// </summary>
-    /// <param name="generated">The generated latents.</param>
-    /// <param name="original">The original latents.</param>
-    /// <param name="mask">The mask (1 = inpaint, 0 = keep original).</param>
-    /// <param name="timestep">Current timestep for noise addition to original.</param>
+    /// <param name="generated">The latents after the step.</param>
+    /// <param name="original">The clean latents of the original image.</param>
+    /// <param name="noise">The noise the run started from; every step noises the original with it.</param>
+    /// <param name="mask">The mask (1 = inpaint, 0 = keep original), one for the batch or one per image.</param>
+    /// <param name="nextTimestep">
+    /// The timestep the next step starts from, whose noise level the original gets, or null after the last step, where
+    /// the original stays clean.
+    /// </param>
     /// <returns>Blended latents.</returns>
-    protected virtual Tensor<T> BlendLatentsWithMask(Tensor<T> generated, Tensor<T> original, Tensor<T> mask, int timestep)
+    protected virtual Tensor<T> BlendLatentsWithMask(
+        Tensor<T> generated, Tensor<T> original, Tensor<T> noise, Tensor<T> mask, int? nextTimestep)
     {
-        // Add noise to original latents at current timestep
-        // Use a seeded RNG based on timestep for consistency across calls
-        // This ensures the same noise is used for the same timestep during denoising
-        var seededRng = RandomHelper.CreateSeededRandom(timestep);
-        var noise = SampleNoiseTensor(original._shape, seededRng);
-        var noisyOriginal = NoiseToTimestep(original, noise, timestep).ToVector();
+        var kept = nextTimestep is int next ? NoiseToTimestep(original, noise, next) : original;
 
-        // Blend: mask * generated + (1 - mask) * noisy_original, with the [B, 1, H, W] mask expanded to every
-        // latent channel
-        var genShape = generated._shape;
-        var maskAll = Engine.TensorBroadcastTo(Engine.TensorNarrow(mask, 1, 0, 1),
-            new[] { genShape[0], genShape[1], genShape[2], genShape[3] });
-        var noisyOriginalTensor = new Tensor<T>(genShape, noisyOriginal);
-        var result = Engine.TensorAdd(
+        // The [B, 1, H, W] mask covers every latent channel
+        var maskAll = Engine.TensorBroadcastTo(Engine.TensorNarrow(mask, 1, 0, 1), generated._shape);
+        return Engine.TensorAdd(
             Engine.TensorMultiply(maskAll, generated),
-            Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, maskAll), noisyOriginalTensor));
-        return result;
+            Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, maskAll), kept));
     }
 
     /// <summary>

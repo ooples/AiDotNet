@@ -260,11 +260,6 @@ public sealed class MmditReplayTests : IDisposable
                 var values = new double[checked((int)typed.ParameterCount)];
                 for (int i = 0; i < values.Length; i++) values[i] = 0.17 * Math.Sin(0.61 * i + 0.37 * ++layerIndex);
                 typed.SetParameters(new Vector<double>(values));
-                if (layer is LayerNormalizationLayer<double> norm)
-                {
-                    norm.GetGammaTensor().AsWritableSpan().Fill(0.9);
-                    norm.GetGammaTensor().IncrementVersion();
-                }
             }
             Parameters = Layers.Keys.SelectMany(LayerParameters).ToArray();
             Assert.Equal(Parameters.Length, Parameters.Distinct().Count());
@@ -277,8 +272,6 @@ public sealed class MmditReplayTests : IDisposable
         internal IEnumerable<Tensor<double>> LayerParameters(string name)
         {
             var layer = Layers[name];
-            if (layer is LayerNormalizationLayer<double> norm)
-                return new[] { norm.GetGammaTensor(), norm.GetBetaTensor() };
             return new[] { DenseWeights(layer), Field<Tensor<double>>(layer, "_biases") };
         }
         internal Dictionary<Tensor<double>, double[]> Snapshot() => Parameters.ToDictionary(t => t, t => t.ToArray());
@@ -323,16 +316,13 @@ public sealed class MmditReplayTests : IDisposable
                     ? 0.5 * value * (1 + Math.Tanh(Math.Sqrt(2 / Math.PI) * (value + 0.044715 * value * value * value))) : value;
             }).ToArray()).ToArray();
         }
-        double[][] Normalize(double[][] rows, string? name = null)
+        double[][] Normalize(double[][] rows)
         {
-            var layer = name is null ? null : (LayerNormalizationLayer<double>)f.Layers[name];
-            var gamma = layer is null ? null : state[layer.GetGammaTensor()];
-            var beta = layer is null ? null : state[layer.GetBetaTensor()];
-            double epsilon = layer?.GetEpsilon() ?? 1e-6;
+            const double epsilon = 1e-6;
             return rows.Select(row =>
             {
                 double mean = row.Average(), variance = row.Sum(x => (x - mean) * (x - mean)) / row.Length;
-                return row.Select((x, h) => (x - mean) / Math.Sqrt(variance + epsilon) * (gamma?[h] ?? 1) + (beta?[h] ?? 0)).ToArray();
+                return row.Select(x => (x - mean) / Math.Sqrt(variance + epsilon)).ToArray();
             }).ToArray();
         }
         double[][] Modulate(double[][] rows, double[][] modulation, int tokens, int shiftOffset, int scaleOffset) =>
@@ -416,11 +406,11 @@ public sealed class MmditReplayTests : IDisposable
             int count = textCount + imageCount;
             var combined = Concat(textRows, textCount, imageRows, imageCount);
             var modulation = Linear(time, "single.AdaLN");
-            var normed = Modulate(Normalize(combined, "single.Norm"), modulation, count, 0, hidden);
-            var attention = Linear(Attention(Linear(normed, "single.QProj"), Linear(normed, "single.KProj"),
-                Linear(normed, "single.VProj"), count, count), "single.OutProj");
-            var mlp = Linear(Linear(normed, "single.MLP1", 2), "single.MLP2");
-            var delta = attention.Select((row, i) => row.Select((x, h) => x + mlp[i][h]).ToArray()).ToArray();
+            var normed = Modulate(Normalize(combined), modulation, count, 0, hidden);
+            var attention = Attention(Linear(normed, "single.QProj"), Linear(normed, "single.KProj"),
+                Linear(normed, "single.VProj"), count, count);
+            var mlp = Linear(normed, "single.MLPProj", 2);
+            var delta = Linear(attention.Select((row, i) => row.Concat(mlp[i]).ToArray()).ToArray(), "single.OutProj");
             combined = Residual(combined, delta, modulation, count, 2 * hidden);
             imageRows = Enumerable.Range(0, batch).SelectMany(b => combined.Skip(b * count + textCount).Take(imageCount)).ToArray();
         }

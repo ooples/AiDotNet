@@ -125,6 +125,9 @@ public partial class UViTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     public int PatchSize => _patchSize;
 
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => _patchSize;
+
     /// <summary>
     /// Gets the hidden dimension of the transformer.
     /// </summary>

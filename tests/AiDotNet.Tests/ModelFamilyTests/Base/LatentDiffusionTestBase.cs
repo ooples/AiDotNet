@@ -151,7 +151,7 @@ public abstract class LatentDiffusionTestBase : DiffusionModelTestBase
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var rng = ModelTestHelpers.CreateSeededRandom();
-        using var model = CreateDeterministicModel();
+        using var model = CreateComparableModel();
 
         var input1 = CreateRandomTensor(InputShape, rng);
         var input2 = new Tensor<double>(InputShape);
@@ -183,14 +183,12 @@ public abstract class LatentDiffusionTestBase : DiffusionModelTestBase
             norm2 += out2[i] * out2[i];
         }
 
-        if (norm1 > 1e-15 && norm2 > 1e-15)
-        {
-            double cosineSim = dot / (Math.Sqrt(norm1) * Math.Sqrt(norm2));
-            Assert.True(cosineSim > 0.5,
-                $"Noise predictor cosine similarity = {cosineSim:F4} for epsilon-close latent inputs " +
-                $"at timestep {probeTimestep}. A continuous noise-predictor neural network must map " +
-                $"ε-close inputs to ε-close outputs.");
-        }
+        Assert.True(norm1 > 1e-15 && norm2 > 1e-15, "The noise prediction is all zeros, so its continuity says nothing.");
+        double cosineSim = dot / (Math.Sqrt(norm1) * Math.Sqrt(norm2));
+        Assert.True(cosineSim > 0.5,
+            $"Noise predictor cosine similarity = {cosineSim:F4} for epsilon-close latent inputs " +
+            $"at timestep {probeTimestep}. A continuous noise-predictor neural network must map " +
+            $"ε-close inputs to ε-close outputs.");
     }
 
     // =====================================================

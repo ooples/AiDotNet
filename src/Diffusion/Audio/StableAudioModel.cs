@@ -188,13 +188,14 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
         DiTNoisePredictor<T>? dit,
         AudioVAE<T>? audioVAE)
     {
+        // Zero start of stable-audio-tools' transformer.py: zero_init_branch_outputs.
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? HIDDEN_DIM,
             numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
             numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.CrossAttention | DiTZeroStart.FeedForward };
 
         _audioVAE = audioVAE ?? new AudioVAE<T>(
             melBins: STABLE_AUDIO_MEL_CHANNELS,

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.UnitTests.Diffusion;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.Diffusion;
@@ -17,7 +18,14 @@ public class InferenceArenaTests
 {
     public static TheoryData<string> Predictors => new() { "DiT", "UNet" };
 
-    private static NoisePredictorBase<float> Create(string name) => name switch
+    private static NoisePredictorBase<float> Create(string name)
+    {
+        var predictor = Untrained(name);
+        SeededPredictorWeights.Fill(predictor, 42);
+        return predictor;
+    }
+
+    private static NoisePredictorBase<float> Untrained(string name) => name switch
     {
         "DiT" => new DiTNoisePredictor<float>(inputChannels: 4, hiddenSize: 32, numLayers: 2, numHeads: 2,
             patchSize: 2, contextDim: 16, latentSpatialSize: 8, seed: 42),

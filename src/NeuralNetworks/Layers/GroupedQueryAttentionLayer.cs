@@ -519,6 +519,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                 // gets only its own fresh W_theta. The restored Q/K/V/O must never be replaced and re-initialized.
                 AllocateSinkFreeGateWeights();
                 _weightsDeferred = false;
+                BumpParameterEpoch();
                 return;
             }
 
@@ -536,6 +537,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             // blocks on the lock above, or sees false with every tensor allocated + initialized â€”
             // never the in-between state the previous flag-first ordering allowed.
             _weightsDeferred = false;
+            // Whoever listed the weights before now cached the empty placeholders; without this a save after training
+            // would leave this layer's weights out.
+            BumpParameterEpoch();
         }
     }
 

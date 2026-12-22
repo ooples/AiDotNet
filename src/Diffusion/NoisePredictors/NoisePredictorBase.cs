@@ -1857,6 +1857,23 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     }
 
     /// <summary>
+    /// Gives a guidance-distilled network the scale it embeds, until the result is disposed. Null, for a network without such an
+    /// input: guidance then combines two predictions.
+    /// </summary>
+    internal virtual IDisposable? BeginGuidance(double scale) => null;
+
+    /// <summary>Receives every prediction. Tests use it to see that a comparison had something to compare.</summary>
+    [Scratch]
+    internal Action<Tensor<T>>? PredictionObserver;
+
+    /// <summary>The layers whose weights are this predictor's parameters.</summary>
+    internal IEnumerable<ILayer<T>> ParameterLayers()
+    {
+        _ = ParameterCount; // builds the layers of a predictor that has not run yet
+        return ReflectInstanceLayers(this);
+    }
+
+    /// <summary>
     /// Starts a predictor forward that may need transparent weight streaming.
     /// The returned scope registers resolved lazy weights on successful completion
     /// and releases any in-flight streaming reservations if the first forward fails.
@@ -1966,6 +1983,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         {
             _owner.RegisterResolvedStreamingWeights();
             _completed = true;
+            _owner.PredictionObserver?.Invoke(result);
             return result;
         }
 
@@ -2823,6 +2841,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
     internal virtual string SavedArchitectureNote => string.Empty;
 
+    /// <summary>The side of the square latent patch the network reads as one token; the latent's sides are multiples of it.</summary>
+    internal virtual int SpatialPatchSize => 1;
+
     /// <inheritdoc />
     public virtual void LoadState(Stream stream)
     {
@@ -2853,35 +2874,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
                 $"vs current ({InputChannels}, {OutputChannels}, {BaseChannels}, {TimeEmbeddingDim}).{SavedArchitectureNote}");
         }
 
-        // Matches the writer above, and still reads a file written before it: a legacy payload opens
-        // with the vector length, so anything that is not the sentinel is handed to the flat reader
-        // with that length already consumed.
-        int parameterMarker = reader.ReadInt32();
-        if (parameterMarker == AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Marker)
-        {
-            SetParameterChunks(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadAfterMarker(reader));
-        }
-        else
-        {
-            if (parameterMarker < 0)
-            {
-                throw new InvalidOperationException(
-                    $"Unsupported parameter payload marker: {parameterMarker}.");
-            }
-
-            // The legacy payload's vector length was already consumed above while distinguishing it
-            // from the chunked sentinel. DeserializeVector(reader, expectedLength) expects to read
-            // that prefix itself, so calling it here interpreted the first parameter bytes as a
-            // second length and failed for nested predictor state. Read the known-length body
-            // directly; ReadValue remains the exact inverse of SerializeVector's WriteValue for T.
-            var parameters = new Vector<T>(parameterMarker);
-            for (int i = 0; i < parameterMarker; i++)
-            {
-                parameters[i] = SerializationHelper<T>.ReadValue(reader);
-            }
-
-            SetParameters(parameters);
-        }
+        AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Restore(reader, GetType(), SetParameterChunks, SetParameters, SavedArchitectureNote);
     }
 
     #endregion

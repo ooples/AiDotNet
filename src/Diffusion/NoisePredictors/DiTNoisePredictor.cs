@@ -314,6 +314,22 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     public int PatchSize => _patchSize;
 
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => _patchSize;
+
+    /// <summary>The layers that start at zero. It is read when the layers are built, on first use.</summary>
+    internal DiTZeroStart ZeroStart { get; set; } = DiTZeroStart.DiT;
+
+    private DenseLayer<T> Starting(DiTZeroStart part, int inputs, int outputs) =>
+        (ZeroStart & part) != 0 ? LazyDenseZero(inputs, outputs) : LazyDense(inputs, outputs);
+
+    /// <inheritdoc />
+    private protected override void ReplayPostConstructionStructureFrom(NoisePredictorBase<T> source)
+    {
+        base.ReplayPostConstructionStructureFrom(source);
+        if (source is DiTNoisePredictor<T> original) ZeroStart = original.ZeroStart;
+    }
+
     /// <summary>
     /// Initializes a new instance of the DiTNoisePredictor class with full customization support.
     /// </summary>
@@ -488,8 +504,8 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
         }
 
         _finalNorm = LazyLayerNorm(_hiddenSize);
-        _adaln_modulation = LazyDense(timeEmbedDim, _hiddenSize * 2);
-        _outputProj = LazyDense(_hiddenSize, patchDim);
+        _adaln_modulation = Starting(DiTZeroStart.FinalModulation, timeEmbedDim, _hiddenSize * 2);
+        _outputProj = Starting(DiTZeroStart.Output, _hiddenSize, patchDim);
 
         // Priority 1: Use custom blocks passed directly
         if (customBlocks != null && customBlocks.Count > 0)
@@ -516,13 +532,13 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                     Attention = CreateAttentionLayer(),
                     Norm2 = LazyLayerNorm(_hiddenSize),
                     MLP1 = mlp1,
-                    MLP2 = LazyDense((int)(_hiddenSize * _mlpRatio), _hiddenSize),
-                    AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                    MLP2 = Starting(DiTZeroStart.FeedForward, (int)(_hiddenSize * _mlpRatio), _hiddenSize),
+                    AdaLNModulation = Starting(DiTZeroStart.BlockModulation, timeEmbedDim, _hiddenSize * 6),
                     CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                     CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                     CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                     CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                    CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                    CrossAttnOut = Starting(DiTZeroStart.CrossAttention, _hiddenSize, _hiddenSize)
                 });
             }
             return;
@@ -547,13 +563,13 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
                 Attention = CreateAttentionLayer(),
                 Norm2 = LazyLayerNorm(_hiddenSize),
                 MLP1 = LazyDense(_hiddenSize, mlpHidden, new GELUActivation<T>()),
-                MLP2 = LazyDense(mlpHidden, _hiddenSize),
-                AdaLNModulation = LazyDense(timeEmbedDim, _hiddenSize * 6),
+                MLP2 = Starting(DiTZeroStart.FeedForward, mlpHidden, _hiddenSize),
+                AdaLNModulation = Starting(DiTZeroStart.BlockModulation, timeEmbedDim, _hiddenSize * 6),
                 CrossAttnNorm = LazyLayerNorm(_hiddenSize),
                 CrossAttnQ = LazyDense(_hiddenSize, _hiddenSize),
                 CrossAttnK = LazyDense(_contextDim, _hiddenSize),
                 CrossAttnV = LazyDense(_contextDim, _hiddenSize),
-                CrossAttnOut = LazyDense(_hiddenSize, _hiddenSize)
+                CrossAttnOut = Starting(DiTZeroStart.CrossAttention, _hiddenSize, _hiddenSize)
             });
         }
     }

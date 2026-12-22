@@ -194,7 +194,17 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         return PoolAt(sequenceEmbeddings, EndPositions(tokenIds));
     }
 
+    /// <summary>The hidden state at each end-of-text token without the projection, which FLUX.1 reads.</summary>
+    internal Tensor<T> GetUnprojectedPooledEmbedding(Tensor<T> sequenceEmbeddings, Tensor<T> tokenIds) =>
+        StateAt(sequenceEmbeddings, EndPositions(tokenIds));
+
     private Tensor<T> PoolAt(Tensor<T> sequenceEmbeddings, int[]? positions)
+    {
+        var state = StateAt(sequenceEmbeddings, positions);
+        return UsesProjection ? _textProjection.Forward(state) : state;
+    }
+
+    private Tensor<T> StateAt(Tensor<T> sequenceEmbeddings, int[]? positions)
     {
         if (sequenceEmbeddings.Rank != 3)
             throw new ArgumentException($"GetPooledEmbedding expects rank-3 [B, S, D]; got rank {sequenceEmbeddings.Rank}.", nameof(sequenceEmbeddings));
@@ -203,7 +213,7 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
         for (int b = 0; b < batch; b++) rows[b] = b * length + (positions is null ? length - 1 : positions[b]);
         var pooled = Engine.TensorIndexSelect(Engine.Reshape(sequenceEmbeddings, new[] { batch * length, width }),
             new Tensor<int>(rows, new[] { batch }), 0);
-        return UsesProjection ? _textProjection.Forward(pooled) : pooled;
+        return pooled;
     }
 
     /// <inheritdoc />

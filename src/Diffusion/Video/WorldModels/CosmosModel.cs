@@ -127,13 +127,14 @@ public partial class CosmosModel<T> : VideoDiffusionModelBase<T>
         DiTNoisePredictor<T>? predictor,
         TemporalVAE<T>? temporalVAE)
     {
+        // Zero start of cosmos-predict1's general_dit.py: initialize_weights.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 3072,
             numLayers: PredictorSize.NumLayers ?? 40,
             numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.BlockModulation };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

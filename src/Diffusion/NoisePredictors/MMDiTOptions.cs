@@ -160,7 +160,10 @@ public class MMDiTOptions : ModelOptions
     /// does not exist.</exception>
     /// <exception cref="ArgumentException">The width is not a multiple of 4, which the 2D positions need, or the image size is
     /// not a whole number of patches.</exception>
-    public void Validate()
+    public void Validate() => Validate(usesPositionTable: true);
+
+    /// <summary>Checks the settings; a network with rotary positions has no table that needs a width of four parts.</summary>
+    internal void Validate(bool usesPositionTable)
     {
         Positive(InputChannels, nameof(InputChannels));
         if (OutputChannels is int output) Positive(output, nameof(OutputChannels));
@@ -175,7 +178,7 @@ public class MMDiTOptions : ModelOptions
             throw new ArgumentOutOfRangeException(nameof(PooledTextDimension), PooledTextDimension, "The pooled text width must be positive, or 0 for none.");
         if (!(MlpRatio > 0) || double.IsInfinity(MlpRatio) || (int)(HiddenSize * MlpRatio) < 1)
             throw new ArgumentOutOfRangeException(nameof(MlpRatio), MlpRatio, "The feed-forward width must be positive and finite.");
-        if (HiddenSize % 4 != 0)
+        if (usesPositionTable && HiddenSize % 4 != 0)
             throw new ArgumentException($"The width, NumHeads x HeadDimension = {HiddenSize}, must be a multiple of 4.", nameof(HeadDimension));
         if (SampleSize % PatchSize != 0)
             throw new ArgumentException($"SampleSize ({SampleSize}) must be a multiple of PatchSize ({PatchSize}).", nameof(SampleSize));

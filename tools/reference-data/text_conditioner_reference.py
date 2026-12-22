@@ -9,6 +9,7 @@ Six small random models, state dict recorded, over the same padded ids:
   t5_wide     T5EncoderModel wider than two CLIP encoders together, for the sd3 case
 
 sd3 is diffusers' StableDiffusion3Pipeline.encode_prompt over clip_quick, clip_gelu and t5_wide, with and without T5.
+flux is diffusers' FluxPipeline.encode_prompt over clip_quick without its projection, and t5_wide.
 
 Each records the output without and with an attention mask, CLIP's and SigLIP's hidden states and pooled output, and
 one SGD step (lr 0.05) on the loss mean((output - target)^2), plus mean(pooled^2) where there is one: loss, every gradient, every updated weight, loss after.
@@ -131,6 +132,36 @@ def stable_diffusion_3(clip_l, clip_g, t5):
     return result
 
 
+def flux(clip, t5):
+    """The pipeline's own encode_prompt with fixed ids. Its CLIP is the text model without the projection."""
+    import types
+    import torch
+    from diffusers import FluxPipeline
+    from transformers import CLIPTextModel
+    ids = {
+        "clip": torch.tensor([[14, 3, 7, 15, 15, 15, 15, 15, 15], [14, 5, 9, 2, 6, 15, 15, 15, 15]]),
+        "t5": torch.tensor([[4, 9, 3, 12, 7, 5, 8, 1, 0, 0], [6, 2, 11, 1, 0, 0, 0, 0, 0, 0]]),
+    }
+    plain = CLIPTextModel(clip.config).double().eval()
+    plain.load_state_dict({k.removeprefix("text_model."): v for k, v in clip.state_dict().items() if not k.startswith("text_projection")})
+
+    class Encoder(FluxPipeline):
+        def maybe_convert_prompt(self, prompt, tokenizer):
+            return prompt
+
+        def __init__(self):
+            for name, value in dict(
+                text_encoder=plain, text_encoder_2=t5, tokenizer_max_length=9,
+                **{n: (lambda *_, key=key, **__: types.SimpleNamespace(input_ids=ids[key]))
+                   for n, key in (("tokenizer", "clip"), ("tokenizer_2", "t5"))},
+            ).items():
+                object.__setattr__(self, name, value)
+
+    with torch.no_grad():
+        sequence, pooled, _ = Encoder().encode_prompt(["a", "b"], device=torch.device("cpu"), max_sequence_length=10)
+    return {**{name: value.flatten().tolist() for name, value in ids.items()}, "sequence": flat(sequence), "pooled": flat(pooled)}
+
+
 def compute():
     import torch
     from transformers import CLIPTextConfig, CLIPTextModelWithProjection, SiglipTextConfig, SiglipTextModel, T5Config, T5EncoderModel
@@ -181,6 +212,7 @@ def compute():
         shapes = result[name]["shapes"]
         model.load_state_dict({k: torch.tensor(v).reshape(shapes[k]) for k, v in result[name]["state"].items()}, strict=False)
     result["sd3"] = stable_diffusion_3(models["clip_quick"], models["clip_gelu"], models["t5_wide"])
+    result["flux"] = flux(models["clip_quick"], models["t5_wide"])
     return result
 
 

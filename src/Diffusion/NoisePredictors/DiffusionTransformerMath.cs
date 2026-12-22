@@ -62,6 +62,52 @@ internal sealed class DiffusionTransformerMath<T>
         return Engine.Reshape(Engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { queries.Shape[0], queries.Shape[2], _width });
     }
 
+    /// <summary>Rotates each pair of neighbouring channels of split heads by its token's angles (rotary position embedding).</summary>
+    public Tensor<T> Rotate(Tensor<T> heads, (Tensor<T> Cosines, Tensor<T> Sines) angles)
+    {
+        int batch = heads.Shape[0], count = heads.Shape[1], tokens = heads.Shape[2], width = heads.Shape[3];
+        var pairs = Engine.Reshape(heads, new[] { batch, count, tokens, width / 2, 2 });
+        var x = Engine.TensorNarrow(pairs, 4, 0, 1);
+        var y = Engine.TensorNarrow(pairs, 4, 1, 1);
+        var turnedX = Engine.TensorSubtract(Engine.TensorMultiply(x, angles.Cosines), Engine.TensorMultiply(y, angles.Sines));
+        var turnedY = Engine.TensorAdd(Engine.TensorMultiply(y, angles.Cosines), Engine.TensorMultiply(x, angles.Sines));
+        return Engine.Reshape(Engine.TensorConcatenate<T>(new[] { turnedX, turnedY }, axis: 4), new[] { batch, count, tokens, width });
+    }
+
+    /// <summary>
+    /// The cosines and sines of <see cref="Rotate"/>, <c>[1, 1, tokens, head width / 2, 1]</c>: first
+    /// <paramref name="textTokens"/> tokens at position zero, which do not rotate, then the patches row by row.
+    /// </summary>
+    /// <remarks>
+    /// The channels are split over three axes: the sequence, where every token is at 0, the row and the column. Channel pair k of
+    /// an axis with d channels turns by position theta^(-2k / d) (Su et al. 2021; the axes are FLUX.1's EmbedND).
+    /// </remarks>
+    public static (Tensor<T> Cosines, Tensor<T> Sines) RotaryAngles(int textTokens, int rows, int columns, int[] axes, double theta)
+    {
+        int pairs = axes.Sum() / 2, tokens = textTokens + rows * columns;
+        var cosines = new double[tokens * pairs];
+        var sines = new double[tokens * pairs];
+        for (int token = 0; token < tokens; token++)
+        {
+            int patch = token - textTokens;
+            int start = token * pairs + axes[0] / 2;
+            cosines.AsSpan(token * pairs, axes[0] / 2).Fill(1);
+            for (int axis = 1; axis < 3; axis++)
+            {
+                int position = patch < 0 ? 0 : axis == 1 ? patch / columns : patch % columns;
+                for (int k = 0; k < axes[axis] / 2; k++)
+                {
+                    double angle = position * Math.Pow(theta, -2.0 * k / axes[axis]);
+                    cosines[start + k] = Math.Cos(angle);
+                    sines[start + k] = Math.Sin(angle);
+                }
+                start += axes[axis] / 2;
+            }
+        }
+        var shape = new[] { 1, 1, tokens, pairs, 1 };
+        return (new Tensor<double>(cosines, shape).Cast<T>(), new Tensor<double>(sines, shape).Cast<T>());
+    }
+
     /// <summary>
     /// Stable Diffusion 3's position embedding of a <paramref name="rows"/> x <paramref name="columns"/> patch grid,
     /// <c>[1, rows columns, width]</c>: the centre of a <paramref name="tableSize"/>-sided table.

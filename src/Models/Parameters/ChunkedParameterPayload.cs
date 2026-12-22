@@ -29,7 +29,16 @@ namespace AiDotNet.Models.Parameters;
 internal static class ChunkedParameterPayload<T>
 {
     /// <summary>Marks a payload whose weights are streamed per tensor rather than flattened.</summary>
-    internal const int Marker = -424242;
+    internal const int Marker = -424243;
+
+    /// <summary>
+    /// The marker of AiDotNet 0.237.0 and earlier, whose block has no scalar width: the chunk count follows it, and every
+    /// value is a <c>double</c>.
+    /// </summary>
+    internal const int ReleasedMarker = -424242;
+
+    /// <summary>Whether <paramref name="value"/> opens a per-tensor block, rather than a flat vector's length.</summary>
+    internal static bool IsMarker(int value) => value is Marker or ReleasedMarker;
 
     /// <summary>Elements converted per block: bounds the transient buffers regardless of model size.</summary>
     private const int BlockElements = 1 << 16;
@@ -65,17 +74,43 @@ internal static class ChunkedParameterPayload<T>
     }
 
     /// <summary>
-    /// Reads the block that follows <see cref="Marker"/>. From a seekable stream the framing is validated first and
+    /// Reads a model's weights: a per-tensor block of any release, or the flat vector written before those existed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The weights belong to a network with other sizes.</exception>
+    internal static void Restore(BinaryReader reader, Type owner, Action<IEnumerable<Tensor<T>>> setChunks,
+        Action<Vector<T>> setFlat, string note = "")
+    {
+        if (reader is null) throw new ArgumentNullException(nameof(reader));
+        int opening = reader.ReadInt32();
+        if (opening < 0 && !IsMarker(opening))
+            throw new InvalidOperationException($"Unsupported parameter payload marker: {opening}.");
+        try
+        {
+            if (IsMarker(opening)) setChunks(ReadAfterMarker(reader, opening));
+            else setFlat(ReadLegacyFlatBody(reader, opening));
+        }
+        catch (ArgumentException mismatch)
+        {
+            throw new InvalidOperationException(
+                $"The saved weights do not fit this {owner.Name.Split('`')[0]}. Either it was built with other sizes than the saved "
+                + "model, or its network was corrected since the file was written; in that case the file can't be used and the "
+                + $"model must be trained again.{note} Details: {mismatch.Message}", mismatch);
+        }
+    }
+
+    /// <summary>
+    /// Reads the block that follows <paramref name="marker"/>. From a seekable stream the framing is validated first and
     /// the result decodes lazily, one tensor per step, leaving the stream at the end of the block; enumerate it
     /// before reading anything else from the stream. From a forward-only stream every tensor is decoded now, with
     /// storage grown only as values actually arrive.
     /// </summary>
-    internal static IEnumerable<Tensor<T>> ReadAfterMarker(BinaryReader reader)
+    internal static IEnumerable<Tensor<T>> ReadAfterMarker(BinaryReader reader, int marker = Marker)
     {
         if (reader is null) throw new ArgumentNullException(nameof(reader));
+        if (!IsMarker(marker)) throw new ArgumentOutOfRangeException(nameof(marker), marker, "Not the marker of a weight block.");
         RequireLittleEndian();
 
-        int width = reader.ReadInt32();
+        int width = marker == ReleasedMarker ? sizeof(double) : reader.ReadInt32();
         if (width != sizeof(float) && width != sizeof(double))
             throw new InvalidDataException($"The weight block declares an unsupported scalar width of {width} bytes.");
         int chunkCount = reader.ReadInt32();

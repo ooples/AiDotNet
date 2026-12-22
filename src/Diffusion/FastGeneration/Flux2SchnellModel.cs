@@ -118,15 +118,10 @@ public partial class Flux2SchnellModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(FluxDoubleStreamPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
+        // Like FLUX.2 without a pooled text, and like a few-step model without a guidance scale.
         _predictor = predictor ?? new FluxDoubleStreamPredictor<T>(
-            variant: FluxPredictorVariant.Schnell,
-            inputChannels: LATENT_CHANNELS,
-            contextDim: 4096,
-            seed: seed,
-            hiddenSize: PredictorSize.HiddenSize ?? FluxDoubleStreamPredictor<T>.PaperHiddenSize,
-            numJointLayers: PredictorSize.NumLayers ?? FluxDoubleStreamPredictor<T>.PaperNumJointLayers,
-            numSingleLayers: PredictorSize.NumSingleLayers ?? FluxDoubleStreamPredictor<T>.PaperNumSingleLayers,
-            numHeads: PredictorSize.NumHeads ?? FluxDoubleStreamPredictor<T>.PaperNumHeads);
+            new FluxTransformerOptions(FluxPredictorVariant.V2) { InputChannels = LATENT_CHANNELS, UseGuidanceEmbedding = false }.With(PredictorSize),
+            lossFunction: null, seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,

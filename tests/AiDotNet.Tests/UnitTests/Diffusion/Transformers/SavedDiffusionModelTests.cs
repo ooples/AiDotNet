@@ -1,0 +1,200 @@
+using AiDotNet.Data.Loaders;
+using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Diffusion.TextToImage;
+using AiDotNet.Diffusion.VAE;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Results;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Diffusion.Transformers;
+
+/// <summary>Saving and loading diffusion models, one small model per network family, and files of earlier releases.</summary>
+public class SavedDiffusionModelTests
+{
+    public static TheoryData<string> Families =>
+        new() { "unet", "dit", "sit", "flagdit", "emmdit", "mmdit", "mmditx", "flux" };
+
+    [Theory]
+    [MemberData(nameof(Families))]
+    public async Task Builder_SavedResult_PredictsTheSameAfterLoading(string family)
+    {
+        var model = Create(family);
+        model.TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent;
+        var x = Latents(family);
+        var optimizer = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(model,
+            new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 2, BatchSize = 2, UseEarlyStopping = false, InitialLearningRate = 1e-3
+            });
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, x))
+            .BuildAsync();
+        var expected = result.Predict(x).ToArray();
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            result.SaveModel(path);
+            var loaded = AiModelResult<float, Tensor<float>, Tensor<float>>.LoadModel(path, _ => Create(family));
+            Assert.Equal(expected, loaded.Predict(x).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Families))]
+    public void WeightsInTheReleasedLayout_StillLoad(string family)
+    {
+        var source = WithNonzeroWeights(Create(family));
+        var x = Latents(family);
+        var expected = source.Predict(x).ToArray();
+
+        var target = Create(family, seed: 2);
+        Assert.NotEqual(expected, target.Predict(x).ToArray());
+        target.LoadState(new MemoryStream(InReleasedLayout(source)));
+        Assert.Equal(source.GetParameterChunks().Select(c => c.ToArray()), target.GetParameterChunks().Select(c => c.ToArray()));
+        Assert.Equal(expected, target.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void WeightsOfAnotherNetwork_AreRefusedWithWhatToDo()
+    {
+        var state = InReleasedLayout(Create("mmdit"));
+        var other = Create("mmdit", hiddenSize: 64);
+
+        var error = Assert.Throws<InvalidOperationException>(() => other.LoadState(new MemoryStream(state)));
+        Assert.Contains("do not fit this StableDiffusion3Model", error.Message);
+        Assert.Contains("trained again", error.Message);
+        Assert.Contains("corrected to the published one", error.Message);
+    }
+
+    [Fact]
+    public void AnotherScheduler_IsRefusedWithWhatToDo()
+    {
+        // Up to 0.237.0 Stable Diffusion 3 sampled with Stable Diffusion 1.5's DDIM schedule by default.
+        var former = WithNonzeroWeights(
+            Create("mmdit", scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion())));
+        var state = InReleasedLayout(former);
+
+        var error = Assert.Throws<InvalidOperationException>(() => Create("mmdit").LoadState(new MemoryStream(state)));
+        Assert.Contains("Pass that scheduler to the model's constructor", error.Message);
+
+        var same = Create("mmdit", seed: 2, scheduler: new DDIMScheduler<float>(SchedulerConfig<float>.CreateStableDiffusion()));
+        same.LoadState(new MemoryStream(state));
+        Assert.Equal(former.Predict(Latents("mmdit")).ToArray(), same.Predict(Latents("mmdit")).ToArray());
+    }
+
+    [Fact]
+    public void ASchedulerSavedBeforeItHadAShift_LoadsWithoutOne()
+    {
+        // In 0.237.0 this scheduler had no shift setting, so its files name none and it sampled unshifted.
+        var plain = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow());
+        string json = "{\"Config\":" + JsonConvert.SerializeObject(plain.Config) + "}";
+        var loaded = JsonConvert.DeserializeObject<FlowMatchingScheduler<double>>(json);
+
+        Assert.NotNull(loaded);
+        plain.SetTimesteps(5);
+        loaded.SetTimesteps(5);
+        Assert.Equal(plain.Timesteps, loaded.Timesteps);
+        var sample = new Vector<double>(new[] { 0.5, -1.0 });
+        var output = new Vector<double>(new[] { 0.25, 2.0 });
+        foreach (int step in plain.Timesteps)
+            Assert.Equal(plain.Step(output, step, sample, 0.0).ToArray(), loaded.Step(output, step, sample, 0.0).ToArray());
+    }
+
+    /// <summary>The model's state as 0.237.0 wrote it: no scalar width, every value a double.</summary>
+    private static byte[] InReleasedLayout(LatentDiffusionModelBase<float> model)
+    {
+        using var current = new MemoryStream();
+        model.SaveState(current);
+        var bytes = current.ToArray();
+        int at = Enumerable.Range(0, bytes.Length - 3)
+            .First(i => BitConverter.ToInt32(bytes, i) == ChunkedParameterPayload<float>.Marker);
+
+        using var released = new MemoryStream();
+        using var writer = new BinaryWriter(released);
+        writer.Write(bytes, 0, at);
+        writer.Write(ChunkedParameterPayload<float>.ReleasedMarker);
+        var chunks = model.GetParameterChunks().Select(chunk => chunk.ToArray()).ToList();
+        writer.Write(chunks.Count);
+        foreach (var chunk in chunks)
+        {
+            writer.Write(chunk.Length);
+            foreach (float value in chunk) writer.Write((double)value);
+        }
+
+        writer.Flush();
+        return released.ToArray();
+    }
+
+    /// <summary>An untrained network's output layer is zero, so its predictions would not show whether the weights were loaded.</summary>
+    private static LatentDiffusionModelBase<float> WithNonzeroWeights(LatentDiffusionModelBase<float> model)
+    {
+        int offset = 0;
+        model.SetParameterChunks(model.GetParameterChunks().Select(chunk =>
+        {
+            int start = offset;
+            offset += chunk.Length;
+            var values = chunk.ToArray().Select((value, i) => value + 0.05f * (float)Math.Sin(0.7 * (start + i))).ToArray();
+            return new Tensor<float>(new[] { values.Length }, new Vector<float>(values));
+        }).ToList());
+        return model;
+    }
+
+    private static int Channels(string family) => family is "unet" or "dit" ? 4 : 16;
+
+    private static Tensor<float> Latents(string family)
+    {
+        int channels = Channels(family);
+        return new Tensor<float>(new[] { 2, channels, 8, 8 }, new Vector<float>(
+            Enumerable.Range(0, 2 * channels * 64).Select(i => (float)Math.Sin(0.37 * i)).ToArray()));
+    }
+
+    private static LatentDiffusionModelBase<float> Create(
+        string family, int seed = 1, int hiddenSize = 32, INoiseScheduler<float>? scheduler = null)
+    {
+        int channels = Channels(family);
+        var options = new DiffusionModelOptions<float> { Seed = seed };
+        var vae = new StandardVAE<float>(inputChannels: 3, latentChannels: channels, baseChannels: 8,
+            channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1, seed: seed);
+        return family switch
+        {
+            "unet" => new StableDiffusion15Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                unet: new UNetNoisePredictor<float>(baseChannels: 32, channelMultipliers: new[] { 1, 2 }, numResBlocks: 1,
+                    attentionResolutions: new[] { 1 }, contextDim: 16, numHeads: 2, inputHeight: 8, seed: seed)),
+            "dit" => new PixArtModel<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                dit: new DiTNoisePredictor<float>(hiddenSize: hiddenSize, numLayers: 2, numHeads: 2, contextDim: 16,
+                    latentSpatialSize: 8, seed: seed)),
+            "sit" => new CogView4Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                predictor: new SiTPredictor<float>(inputChannels: 16, hiddenSize: hiddenSize, numLayers: 2, numHeads: 2, seed: seed)),
+            "flagdit" => new LuminaImage2Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                predictor: new FlagDiTPredictor<float>(hiddenSize: hiddenSize, numLayers: 2, numHeads: 2, numKVHeads: 1,
+                    contextDim: 16, latentSize: 8, seed: seed)),
+            "emmdit" => new MeissonicModel<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                predictor: new EMMDiTPredictor<float>(inputChannels: 16, contextDim: 16, seed: seed,
+                    hiddenSizeOverride: hiddenSize, numLayersOverride: 2, numHeadsOverride: 2)),
+            "mmdit" => new StableDiffusion3Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                mmdit: new MMDiTNoisePredictor<float>(inputChannels: 16, hiddenSize: hiddenSize, numJointLayers: 2, numHeads: 2,
+                    contextDim: 16, seed: seed)),
+            "mmditx" => new StableDiffusion35Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                predictor: new MMDiTXNoisePredictor<float>(contextDim: 16, seed: seed, hiddenSizeOverride: hiddenSize,
+                    numLayersOverride: 2, numHeadsOverride: 2)),
+            "flux" => new Flux1Model<float>(options: options, scheduler: scheduler, vae: vae, seed: seed,
+                predictor: new FluxDoubleStreamPredictor<float>(inputChannels: 16, hiddenSize: 128, numJointLayers: 2,
+                    numSingleLayers: 2, numHeads: 1, contextDim: 16, seed: seed)),
+            _ => throw new ArgumentOutOfRangeException(nameof(family), family, "Unknown network family.")
+        };
+    }
+}

@@ -81,7 +81,7 @@ public class AsymmDiTPredictor<T> : MMDiTNoisePredictor<T>
                 PooledTextDimension = 0,
                 SampleSize = 64 * 2,
             },
-            numSingleLayers: 0, lossFunction: null, seed: seed)
+            new JointTransformerDesign(), lossFunction: null, seed: seed)
     {
         _asymInputChannels = inputChannels;
         _asymHiddenSize = hiddenSize;
