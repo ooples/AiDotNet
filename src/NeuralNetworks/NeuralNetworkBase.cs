@@ -6696,7 +6696,28 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// things — the generator by a latent vector, the discriminator by an image — so it cannot
     /// resolve either from its own <see cref="Architecture"/>, which mirrors only one of them.
     /// </summary>
-    internal void ResolveLazyLayerShapesFromOwnArchitecture() => ResolveLazyLayerShapes();
+    internal void ResolveLazyLayerShapesFromOwnArchitecture() => ProbeLazyLayerShapes();
+
+    /// <summary>
+    /// Runs <see cref="ResolveLazyLayerShapes"/> as what it is: a forward that resolves shapes and is not a training
+    /// step.
+    /// </summary>
+    /// <remarks>
+    /// Several overrides resolve by running a probe forward on a blank input, and the model is usually still in
+    /// training mode when they run (construction, a parameter read, a mode switch). Inference mode alone suppresses
+    /// only the backward caches, so a training-mode BatchNorm folded the blank input into its running statistics, a
+    /// dropout advanced its mask counter, and a later Predict, clone or reload saw a model the probe had changed. The
+    /// non-step scope is the one the fused session's own shape pass uses: every layer keeps its mode, per-step state
+    /// does not advance and nothing draws, so the probe leaves the model as it found it for every override, without
+    /// each model switching its layers to evaluation mode and back.
+    /// </remarks>
+    internal void ProbeLazyLayerShapes()
+    {
+        using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
+        {
+            ResolveLazyLayerShapes();
+        }
+    }
 
     /// <summary>
     /// The base class's entry to <see cref="ResolveLazyLayerShapes"/>: skipped while a forward that carries the real
@@ -6713,7 +6734,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private void ResolveLazyLayerShapesUnlessDeferred()
     {
         if (_deferLazyShapeResolutionToForward) return;
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
     }
 
     protected virtual void ResolveLazyLayerShapes()
@@ -15408,7 +15429,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (network is null) yield break;
 
         network.EnsureParametersReady();
-        network.ResolveLazyLayerShapes();
+        network.ProbeLazyLayerShapes();
 
         var seen = new List<object>();
         bool IsNew(object candidate)
@@ -15443,7 +15464,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         if (network is null) yield break;
 
         network.EnsureParametersReady();
-        network.ResolveLazyLayerShapes();
+        network.ProbeLazyLayerShapes();
 
         foreach (var tensor in network.GetExtraTrainableTensors())
         {
@@ -25417,7 +25438,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var sourceReadinessLayers = AiDotNet.Helpers.CopyOnWriteCloneHelper.CollectTrainableLayers<T>(this);
         var destinationReadinessLayers = AiDotNet.Helpers.CopyOnWriteCloneHelper.CollectTrainableLayers<T>(copyBase);
         if (sourceReadinessLayers.Count != destinationReadinessLayers.Count)
-            copyBase.ResolveLazyLayerShapes();
+            copyBase.ProbeLazyLayerShapes();
 
         // Shape/readiness work above can replace a nested network's layers. Reconcile both parent
         // views once more before the reflection walk establishes the 1:1 COW correspondence.
