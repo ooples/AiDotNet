@@ -283,7 +283,7 @@ public partial class DecisionTreeRegression<T>
         return true;
     }
 
-    [ScalarKernel("A sweep with running sums: each candidate threshold extends the previous one's left side by one row.")]
+    [AiDotNet.Attributes.ScalarKernel("A sweep with running sums: each candidate threshold extends the previous one's left side by one row.")]
     private void ScanThresholds(
         TreeFit fit, int feature, int observed, int missing, bool missingLeft, NodeTotals totals, int minLeaf,
         ref SplitChoice best)
@@ -328,7 +328,7 @@ public partial class DecisionTreeRegression<T>
     /// Tries one threshold drawn uniformly between the node's smallest and largest value of the feature (extremely
     /// randomized trees). Returns false when the feature is constant in the node.
     /// </summary>
-    [ScalarKernel("One pass per candidate feature over the node's rows, accumulating the two sides of a single random threshold.")]
+    [AiDotNet.Attributes.ScalarKernel("One pass per candidate feature over the node's rows, accumulating the two sides of a single random threshold.")]
     private bool TryRandomSplit(
         TreeFit fit, ReadOnlySpan<int> rows, int feature, NodeTotals totals, int minLeaf, ref SplitChoice best)
     {
