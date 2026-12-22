@@ -16,6 +16,12 @@ internal sealed class StreamingParameterSteps<T>
         new(TensorReferenceComparer<Tensor<T>>.Instance);
     private long _step;
 
+    /// <summary>
+    /// Whether all parameters share the count of logical steps, for an optimizer whose reference keeps one count per
+    /// parameter group (LAMB): a parameter that misses a step then still advances with the others.
+    /// </summary>
+    public bool SharedCount { get; init; }
+
     /// <summary>Starts the next logical step.</summary>
     public void BeginStep() => _step++;
 
@@ -25,6 +31,7 @@ internal sealed class StreamingParameterSteps<T>
     /// </summary>
     public int UpdateNumber(Tensor<T> parameter)
     {
+        if (SharedCount) return checked((int)Math.Max(1L, _step));
         if (_updates.TryGetValue(parameter, out var entry) && entry.LastStep == _step) return entry.Updates;
         int updates = checked(entry.Updates + 1);
         _updates[parameter] = (updates, _step);

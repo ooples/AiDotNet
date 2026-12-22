@@ -70,11 +70,12 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
     protected readonly bool UseBf16Moments;
     /// <summary>Parameters shorter than this keep FP32 moments (bitsandbytes' <c>min_8bit_size</c>); 0 quantizes all.</summary>
     protected readonly int Min8BitSize;
-    private readonly StreamingParameterSteps<T> _parameterSteps = new();
+    private readonly StreamingParameterSteps<T> _parameterSteps;
 
     /// <summary>
     /// The number of updates the parameter being updated has taken, this one included. Bias correction uses it, as
-    /// torch.optim does: a step that brought a parameter no gradient does not count for that parameter.
+    /// torch.optim does: a step that brought a parameter no gradient does not count for that parameter. An optimizer
+    /// built with <c>sharedStepCount</c> counts every step for every parameter instead.
     /// </summary>
     protected int Step { get; private set; }
     protected double LearningRate { get; private set; }
@@ -86,9 +87,11 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         int blockSize = 2048,
         double maxUpdateRatio = 5.0,
         bool useBf16Moments = false,
-        int min8BitSize = 0)
+        int min8BitSize = 0,
+        bool sharedStepCount = false)
     {
         _optimizerName = optimizerName;
+        _parameterSteps = new StreamingParameterSteps<T> { SharedCount = sharedStepCount };
         UseBf16Moments = useBf16Moments;
         Min8BitSize = Math.Max(0, min8BitSize);
         LearningRate = learningRate;

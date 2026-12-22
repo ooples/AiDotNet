@@ -39,19 +39,19 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         => (ScheduleFreeAdamWOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>The fast iterate, which takes the AdamW step.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _z = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeZ = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
     /// <summary>The running average of the fast iterate, and what the method converges on.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _x = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeX = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
     /// <summary>Second moment for the AdamW step.</summary>
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _v = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeV = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
-    private int _step;
+    private int _tapeStep;
 
     /// <summary>
     /// Step count of the flat-vector path (<see cref="UpdateParameters"/>), kept apart from the tape path's
-    /// <see cref="_step"/>: the two paths keep separate state, so switching between them must not restart the
+    /// <see cref="_tapeStep"/>: the two paths keep separate state, so switching between them must not restart the
     /// other's step size, averaging weight or bias correction.
     /// </summary>
     private int _flatStep;
@@ -90,20 +90,23 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     private protected override bool CountsStepsPerParameter => false;
 
     /// <inheritdoc />
+    internal override bool StepNeedsEveryParameter => true;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
-        _step++;
+        _tapeStep++;
 
         double beta = _options.Interpolation;
         double beta2 = _options.Beta2;
         double epsilon = _options.Epsilon;
         double decay = _options.WeightDecay;
         bool applyWeightDecay = double.IsNaN(decay) || Math.Abs(decay) > 0.0;
-        double gamma = StepSize(_step);
+        double gamma = StepSize(_tapeStep);
 
         // Equal-weighted averaging: c = 1/t makes x the running mean of every z so far.
-        double c = 1.0 / _step;
+        double c = 1.0 / _tapeStep;
 
         bool gpuResident = typeof(T) == typeof(float)
             && AiDotNetEngine.Current is DirectGpuTensorEngine;
@@ -118,12 +121,14 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
             {
                 StepParameter(
                     param, gradient, beta, beta2, epsilon, decay, applyWeightDecay, gamma, c, gpuResident);
-                if (param.Length > 0) _lastTapeParameters.Add(param);
             }
+
+            // A parameter this step gave no gradient keeps its average.
+            if (param.Length > 0 && _tapeX.ContainsKey(param)) _lastTapeParameters.Add(param);
         }
     }
 
-    // The parameter tensors the most recent tape step updated (each has an entry in _x), and the model whose
+    // The most recent tape step's parameter tensors that have an average (an entry in _tapeX), and the model whose
     // parameters they are, so AveragedParameters can express the tape average in that model's flat order.
     private readonly List<Tensor<T>> _lastTapeParameters = new();
     private IFullModel<T, TInput, TOutput>? _tapeModel;
@@ -153,7 +158,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         // z and x both start at the initial point, which is what the parameters hold before the
         // first step. Seeding them from y afterwards would fold the interpolation into itself.
         // Allocate persistent state tensors BEFORE entering TensorScope so they are never reclaimed.
-        if (!_z.TryGetValue(parameter, out var z))
+        if (!_tapeZ.TryGetValue(parameter, out var z))
         {
             if (gpuResident)
             {
@@ -164,10 +169,10 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
             {
                 z = parameter.Clone();
             }
-            _z[parameter] = z;
+            _tapeZ[parameter] = z;
         }
 
-        if (!_x.TryGetValue(parameter, out var x))
+        if (!_tapeX.TryGetValue(parameter, out var x))
         {
             if (gpuResident)
             {
@@ -178,14 +183,14 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
             {
                 x = parameter.Clone();
             }
-            _x[parameter] = x;
+            _tapeX[parameter] = x;
         }
 
-        var v = _v.GetOrAdd(parameter, _ => CreateOptimizerStateTensor(parameter._shape, gpuResident));
+        var v = _tapeV.GetOrAdd(parameter, _ => CreateOptimizerStateTensor(parameter._shape, gpuResident));
 
         using var scope = TensorScope.Begin();
         var g = gradient._shape.SequenceEqual(parameter._shape) ? gradient : engine.Reshape(gradient, parameter._shape);
-        var y = ScheduleFreeStep(g, z, x, v, _step, beta, beta2, epsilon, decay, applyWeightDecay, gamma, averagingWeight);
+        var y = ScheduleFreeStep(g, z, x, v, _tapeStep, beta, beta2, epsilon, decay, applyWeightDecay, gamma, averagingWeight);
         engine.TensorCopy(y, parameter);
     }
 
@@ -283,7 +288,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     /// </remarks>
     public Vector<T> AveragedParameters()
     {
-        if (_lastTapeParameters.Count > 0 && (_tapeModel ?? Model) is { } model)
+        if (_lastTapeParameters.Any(_tapeX.ContainsKey) && (_tapeModel ?? Model) is { } model)
         {
             var engine = Engine;
             var saved = new Tensor<T>?[_lastTapeParameters.Count];
@@ -292,7 +297,7 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
                 for (int i = 0; i < _lastTapeParameters.Count; i++)
                 {
                     var parameter = _lastTapeParameters[i];
-                    if (!_x.TryGetValue(parameter, out var average)) continue;
+                    if (!_tapeX.TryGetValue(parameter, out var average)) continue;
                     saved[i] = parameter.Clone();
                     engine.TensorCopy(average, parameter);
                 }
@@ -307,6 +312,13 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
                         engine.TensorCopy(original, _lastTapeParameters[i]);
                 }
             }
+        }
+
+        if (HasRestoredTapeTensorState)
+        {
+            throw new InvalidOperationException(
+                "The averaged parameters were restored from a checkpoint and are bound to the model's parameters by the " +
+                "next training step; run one before reading them.");
         }
 
         return _flatX.Clone();
@@ -325,15 +337,15 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _z.Clear();
-        _x.Clear();
-        _v.Clear();
+        _tapeZ.Clear();
+        _tapeX.Clear();
+        _tapeV.Clear();
         _lastTapeParameters.Clear();
         _tapeModel = null;
         _flatZ = new Vector<T>(0);
         _flatX = new Vector<T>(0);
         _flatV = new Vector<T>(0);
-        _step = 0;
+        _tapeStep = 0;
         _flatStep = 0;
         InitializeAdaptiveParameters();
 
