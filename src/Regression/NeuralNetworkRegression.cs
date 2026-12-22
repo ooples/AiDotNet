@@ -759,14 +759,14 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// Otherwise, a simple gradient descent update is applied using the learning rate from the options.
     /// </para>
     /// <para>
-    /// After updating the parameters, regularization is applied to help prevent overfitting.
+    /// The regularization penalty's gradient is added to the weights' gradients to help prevent overfitting.
     /// </para>
     /// <para>
     /// For Beginners:
     /// This method applies the adjustments calculated during the backward pass to update the network's
     /// internal values (weights and biases). It first averages the adjustments across all examples in the batch,
     /// then uses an optimization algorithm to apply these adjustments in a way that helps the network learn
-    /// efficiently. Finally, it applies regularization, which is like adding a penalty for complexity to prevent
+    /// efficiently. The adjustments include regularization, which is like adding a penalty for complexity to prevent
     /// the network from becoming too specialized to the training data (overfitting).
     /// </para>
     /// </remarks>
@@ -801,16 +801,17 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             var gradientParts = new List<Vector<T>>(2 * _weights.Count);
             for (int i = 0; i < _weights.Count; i++)
             {
-                parameterParts.Add(RegressionEngineOps.FlattenRowMajor(_weights[i]));
+                var weights = RegressionEngineOps.FlattenRowMajor(_weights[i]);
+                parameterParts.Add(weights);
                 parameterParts.Add(_biases[i]);
-                gradientParts.Add(RegressionEngineOps.FlattenRowMajor(weightGradients[i]));
-                gradientParts.Add(biasGradients[i]);
+                gradientParts.Add(PenalizedGradient(weightGradients[i], weights, scaleFactor));
+                gradientParts.Add(Engine.Multiply(biasGradients[i], scaleFactor));
             }
 
             var flatParameters = totalLength == 0 ? new Vector<T>(0) : Vector<T>.Concatenate(parameterParts);
             var flatGradients = totalLength == 0
                 ? new Vector<T>(0)
-                : Engine.Multiply(Vector<T>.Concatenate(gradientParts), scaleFactor);
+                : Vector<T>.Concatenate(gradientParts);
 
             var updated = JoinedParameterStep<T>.Run(gradientOptimizer, flatParameters, flatGradients);
 
@@ -830,19 +831,26 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
 
         for (int i = 0; i < _weights.Count; i++)
         {
-            Matrix<T> avgWeightGradient = Engine.TensorMultiplyScalar(
-                Tensor<T>.FromMatrix(weightGradients[i]), scaleFactor).ToMatrix();
+            var weights = RegressionEngineOps.FlattenRowMajor(_weights[i]);
+            Vector<T> weightGradient = PenalizedGradient(weightGradients[i], weights, scaleFactor);
             Vector<T> avgBiasGradient = Engine.Multiply(biasGradients[i], scaleFactor);
 
             // For non-gradient-based optimizers, we'll use a simple update rule
-            _weights[i] = _weights[i].Subtract(avgWeightGradient.Multiply(NumOps.FromDouble(_options.LearningRate)));
+            _weights[i] = RegressionEngineOps2.FromRowMajor(
+                Engine.Subtract(weights, Engine.Multiply(weightGradient, NumOps.FromDouble(_options.LearningRate))),
+                _weights[i].Rows, _weights[i].Columns);
             _biases[i] = _biases[i].Subtract(avgBiasGradient.Multiply(NumOps.FromDouble(_options.LearningRate)));
-
-            // Regularization for neural network weights is applied through
-            // gradient-based methods (L2 weight decay), not post-hoc matrix replacement.
-            // The Regularize(Matrix) API returns a penalty matrix, not regularized weights.
         }
     }
+
+    /// <summary>
+    /// The gradient of the mean batch loss plus the penalty, for one layer's weights. Biases are not penalized. With the
+    /// default mean squared error and an L2 penalty of <c>Strength</c> s, that is the objective of scikit-learn's
+    /// <c>alpha</c> = s times half the batch size.
+    /// </summary>
+    private Vector<T> PenalizedGradient(Matrix<T> summedGradient, Vector<T> weights, T scaleFactor)
+        => Regularization.Regularize(
+            Engine.Multiply(RegressionEngineOps.FlattenRowMajor(summedGradient), scaleFactor), weights);
 
     /// <summary>
     /// Makes predictions for the given input data.
