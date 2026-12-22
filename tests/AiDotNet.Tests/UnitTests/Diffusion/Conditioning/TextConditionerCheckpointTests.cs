@@ -27,6 +27,9 @@ public class TextConditionerCheckpointTests
             "siglip" => new SigLIPTextConditionerOptions { Pretrained = source },
             "siglip2" => new SigLIP2TextConditionerOptions { Pretrained = source },
             "distilled" => new DistilledT5TextConditionerOptions { Pretrained = source, NumLayers = 2 },
+            "qwen2_text" => new Qwen2TextConditionerOptions { Pretrained = source },
+            "gemma_text" => new GemmaTextConditionerOptions { Pretrained = source },
+            "chatglm3_text" => new ChatGLM3TextConditionerOptions { Pretrained = source },
             _ => new T5TextConditionerOptions { Pretrained = source },
         };
         edit?.Invoke(options);
@@ -37,6 +40,9 @@ public class TextConditionerCheckpointTests
             SigLIPTextConditionerOptions o => new SigLIPTextConditioner<double>(tokenizer, options: o),
             SigLIP2TextConditionerOptions o => new SigLIP2TextConditioner<double>(tokenizer, options: o),
             DistilledT5TextConditionerOptions o => new DistilledT5TextConditioner<double>(tokenizer, options: o),
+            Qwen2TextConditionerOptions o => new Qwen2TextConditioner<double>(tokenizer, options: o),
+            GemmaTextConditionerOptions o => new GemmaTextConditioner<double>(tokenizer, options: o),
+            ChatGLM3TextConditionerOptions o => new ChatGLM3TextConditioner<double>(tokenizer, options: o),
             T5TextConditionerOptions o => new T5TextConditioner<double>(tokenizer, options: o),
             _ => throw new ArgumentException(name),
         };
@@ -51,6 +57,9 @@ public class TextConditionerCheckpointTests
     [InlineData("siglip")]
     [InlineData("siglip2")]
     [InlineData("t5_v11")]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
     [InlineData("distilled")]
     public async Task MissingWeightsConfigOrTensor_Throws_InsteadOfRandomWeights(string name)
     {
@@ -67,7 +76,9 @@ public class TextConditionerCheckpointTests
 
         // The last block's feed-forward output is missing.
         var noTensor = reference.Checkpoint(rename: n => n.EndsWith("layers.1.mlp.fc2.weight", StringComparison.Ordinal)
-            || n.EndsWith("block.1.layer.1.DenseReluDense.wo.weight", StringComparison.Ordinal) ? null : n);
+            || n.EndsWith("block.1.layer.1.DenseReluDense.wo.weight", StringComparison.Ordinal)
+            || n.EndsWith("layers.1.mlp.down_proj.weight", StringComparison.Ordinal)
+            || n.EndsWith("layers.1.mlp.dense_4h_to_h.weight", StringComparison.Ordinal) ? null : n);
         Assert.ThrowsAny<Exception>(() => Create(name, noTensor));
 
         Assert.Throws<NotSupportedException>(() => Create(name, reference.Checkpoint(config: c => c["model_type"] = "bert")));
@@ -81,6 +92,9 @@ public class TextConditionerCheckpointTests
         Assert.Throws<ArgumentNullException>(() => new CLIPTextConditioner<double>());
         Assert.Throws<ArgumentNullException>(() => new T5TextConditioner<double>());
         Assert.Throws<ArgumentNullException>(() => new SigLIPTextConditioner<double>());
+        Assert.Throws<ArgumentNullException>(() => new Qwen2TextConditioner<double>());
+        Assert.Throws<ArgumentNullException>(() => new GemmaTextConditioner<double>());
+        Assert.Throws<ArgumentNullException>(() => new ChatGLM3TextConditioner<double>());
         // The checkpoint directory has no tokenizer files.
         using var reference = new TextEncoderReference("t5_v11");
         Assert.Throws<FileNotFoundException>(() =>
@@ -105,6 +119,9 @@ public class TextConditionerCheckpointTests
     [InlineData("siglip")]
     [InlineData("siglip2")]
     [InlineData("t5_v11")]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
     [InlineData("distilled")]
     public async Task CloneAndSerialize_KeepWeightsAndSizes_WithoutTheCheckpoint(string name)
     {
@@ -134,6 +151,9 @@ public class TextConditionerCheckpointTests
     [InlineData("clip_gelu")]
     [InlineData("siglip")]
     [InlineData("t5_v11")]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
     public async Task Builder_TrainsPredictsSavesAndLoads(string name)
     {
         await Task.Yield();
@@ -167,6 +187,9 @@ public class TextConditionerCheckpointTests
     [InlineData("clip_quick")]
     [InlineData("siglip")]
     [InlineData("t5_v11")]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
     public async Task EpsilonAndDepthOverrides_ChangeALoadedEncoder(string name)
     {
         await Task.Yield();
@@ -182,8 +205,14 @@ public class TextConditionerCheckpointTests
             if (o is CLIPTextConditionerOptions clip) clip.LayerNormEpsilon = 0.1;
             if (o is SigLIPTextConditionerOptions siglip) siglip.LayerNormEpsilon = 0.1;
             if (o is T5TextConditionerOptions t5) t5.LayerNormEpsilon = 0.1;
+            if (o is Qwen2TextConditionerOptions qwen) qwen.LayerNormEpsilon = 0.1;
+            if (o is GemmaTextConditionerOptions gemma) gemma.LayerNormEpsilon = 0.1;
+            if (o is ChatGLM3TextConditionerOptions glm) glm.LayerNormEpsilon = 0.1;
         });
         if (name == "t5_v11") Differs(o => ((T5TextConditionerOptions)o).RelativeAttentionMaxDistance = 9);
+        if (name == "qwen2_text") Differs(o => ((Qwen2TextConditionerOptions)o).RopeTheta = 100);
+        if (name == "gemma_text") Differs(o => ((GemmaTextConditionerOptions)o).RopeTheta = 100);
+        if (name == "chatglm3_text") Differs(o => ((ChatGLM3TextConditionerOptions)o).RopeTheta = 100);
         // A width the stored tensors do not have.
         Assert.ThrowsAny<Exception>(() => Create(name, source, o => o.HiddenSize = 24));
     }
@@ -192,6 +221,9 @@ public class TextConditionerCheckpointTests
     [InlineData("clip_quick")]
     [InlineData("siglip")]
     [InlineData("t5_v11")]
+    [InlineData("qwen2_text")]
+    [InlineData("gemma_text")]
+    [InlineData("chatglm3_text")]
     public async Task Dropout_ActsOnlyWhileTraining(string name)
     {
         await Task.Yield();
@@ -201,6 +233,9 @@ public class TextConditionerCheckpointTests
             if (o is CLIPTextConditionerOptions clip) clip.AttentionDropout = 0.5;
             if (o is SigLIPTextConditionerOptions siglip) siglip.AttentionDropout = 0.5;
             if (o is T5TextConditionerOptions t5) t5.DropoutRate = 0.5;
+            if (o is Qwen2TextConditionerOptions qwen) qwen.AttentionDropout = 0.5;
+            if (o is GemmaTextConditionerOptions gemma) gemma.AttentionDropout = 0.5;
+            if (o is ChatGLM3TextConditionerOptions glm) glm.AttentionDropout = 0.5;
         });
         model.SetTrainingMode(true);
         double[] training;
@@ -238,14 +273,28 @@ public class TextConditionerCheckpointTests
 
         Assert.Throws<ArgumentException>(() => new T5TextConditioner<double>(TextEncoderReference.Tokenizer(),
             options: new T5TextConditionerOptions { VocabularySize = 8 }));
+
+        var gemma = new GemmaTextConditioner<double>(TextEncoderReference.Tokenizer(), options: new GemmaTextConditionerOptions
+        {
+            HiddenSize = 8, NumLayers = 1, NumHeads = 4, NumKvHeads = 2, HeadSize = 6, IntermediateSize = 10, VocabularySize = 20, MaxSequenceLength = 7,
+        });
+        Assert.Equal(20 * 8 + 2 * 8 * 24 + 2 * 8 * 12 + 3 * 8 * 10 + 3 * 8, gemma.ParameterCount);
+        Assert.Equal(new[] { 1, 7, 8 }, gemma.EncodeText(gemma.Tokenize("a cat")).Shape.ToArray());
+        // The published 2 key/value heads do not divide 3 heads.
+        Assert.Throws<ArgumentException>(() => new Qwen2TextConditioner<double>(TextEncoderReference.Tokenizer(),
+            options: new Qwen2TextConditionerOptions { HiddenSize = 12, NumHeads = 3 }));
     }
 
     [Fact(Timeout = 120000)]
     public async Task AttentionMask_IsRefusedWhereItCannotBeHonoured()
     {
         await Task.Yield();
+        // A custom layer list takes no mask.
+        var layers = new List<AiDotNet.Interfaces.ILayer<double>> { new AiDotNet.NeuralNetworks.Layers.EmbeddingLayer<double>(16, 8) };
         var model = new Qwen2TextConditioner<double>(TextEncoderReference.Tokenizer(),
-            options: new Qwen2TextConditionerOptions { HiddenSize = 8, NumLayers = 1, NumHeads = 2, NumKvHeads = 1 });
+            new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(AiDotNet.Enums.InputType.TwoDimensional,
+                AiDotNet.Enums.NeuralNetworkTaskType.Custom, inputSize: 1, layers: layers),
+            new Qwen2TextConditionerOptions { HiddenSize = 8, NumHeads = 2, NumKvHeads = 1 });
         var ids = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 5.0, 6.0, 0.0 }));
         var all = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 1.0, 1.0 }));
         var padded = new Tensor<double>(new[] { 1, 3 }, new Vector<double>(new[] { 1.0, 1.0, 0.0 }));

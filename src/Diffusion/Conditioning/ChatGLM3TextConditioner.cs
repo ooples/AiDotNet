@@ -2,18 +2,16 @@
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
-using AiDotNet.Validation;
 
 namespace AiDotNet.Diffusion.Conditioning;
 
 /// <summary>
-/// ChatGLM3 text encoder conditioning module (Zeng et al. 2023).
-/// Pre-LN RMSNorm Transformer stack with RoPE multi-query attention
-/// (KV heads = 1) and SiLU FFN. Used in Kolors and other Chinese-language
-/// diffusion pipelines.
+/// ChatGLM3 as a text encoder (Team GLM 2024), as Kolors uses it: the language model without its head, giving the
+/// normalized final hidden states. Its decoder rotates half of each attention head, has query, key and value biases, a
+/// SiLU-gated feed-forward network and RMSNorm.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ComponentType(ComponentType.Encoder)]
@@ -30,115 +28,62 @@ namespace AiDotNet.Diffusion.Conditioning;
     Authors = "Aohan Zeng, Xiao Liu, Zhengxiao Du, Zihan Wang, Hanyu Lai, Ming Ding, Zhuoyi Yang, Yifan Xu, Wendi Zheng, Xiao Xia, Weng Lam Tam, Zixuan Ma, Yufei Xue, Jidong Zhai, Wenguang Chen, Peng Zhang, Yuxiao Dong, Jie Tang")]
 public class ChatGLM3TextConditioner<T> : TextConditioningBase<T>
 {
-    private readonly ChatGLM3Variant _variant;
-    /// <summary>Explicit transformer dimensions; null means the variant's paper value.</summary>
-    private readonly int? _hiddenSizeOverride;
-    private readonly int? _numLayersOverride;
-    private readonly int? _numHeadsOverride;
-    private readonly int? _numKvHeadsOverride;
+    private readonly DecoderConfiguration _configuration;
 
     /// <inheritdoc />
     public override bool ProducesPooledOutput => false;
 
-    /// <param name="options">The variant and optional transformer dimensions; each unset dimension
-    /// keeps the variant's paper value, and the embedding dimension follows the hidden size.</param>
-    public ChatGLM3TextConditioner(ITokenizer tokenizer,
+    /// <summary>Creates the encoder, with published weights when <paramref name="options"/> name a source.</summary>
+    /// <param name="tokenizer">The model's own tokenizer. Null reads it from the options' <c>Pretrained</c> source.</param>
+    /// <param name="architecture">A custom layer list, or null for the published network.</param>
+    /// <param name="options">The variant, the source of published weights and the size overrides.</param>
+    public ChatGLM3TextConditioner(ITokenizer? tokenizer = null,
         NeuralNetworkArchitecture<T>? architecture = null,
         ChatGLM3TextConditionerOptions? options = null)
         : base(
-            architecture: architecture ?? BuildDefaultArchitecture((options ??= new ChatGLM3TextConditionerOptions()).Variant),
-            tokenizer: tokenizer,
-            maxSequenceLength: 512,
-            embeddingDimension: (options ??= new ChatGLM3TextConditionerOptions()).HiddenSize ?? GetEmbeddingDim(options.Variant),
+            architecture: architecture ?? BuildDefaultArchitecture(),
+            tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
+            maxSequenceLength: options.MaxSequenceLength ?? 256,
+            embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
-        Guard.NotNull(tokenizer);
-        options.Validate();
-        _variant = options.Variant;
-        int? hiddenSize = options.HiddenSize;
-        int? numLayers = options.NumLayers;
-        int? numHeads = options.NumHeads;
-        int? numKvHeads = options.NumKvHeads;
-        int effectiveHidden = hiddenSize ?? GetHiddenSize(_variant);
-        int effectiveHeads = numHeads ?? GetNumHeads(_variant);
-        if (effectiveHidden % effectiveHeads != 0)
-            throw new ArgumentException(
-                $"hiddenSize ({effectiveHidden}) must be divisible by numHeads ({effectiveHeads}).",
-                nameof(options));
-        int effectiveKvHeads = numKvHeads ?? GetNumKvHeads(_variant);
-        if (effectiveHeads % effectiveKvHeads != 0)
-            throw new ArgumentException(
-                $"numHeads ({effectiveHeads}) must be divisible by numKvHeads ({effectiveKvHeads}).",
-                nameof(options));
-        _hiddenSizeOverride = hiddenSize;
-        _numLayersOverride = numLayers;
-        _numHeadsOverride = numHeads;
-        _numKvHeadsOverride = numKvHeads;
-
-        // Build the layer stack here, where this subclass's own fields are set. The base cannot do
-        // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
-        // call from the base constructor would run before those fields exist - which is why the
-        // stack was previously deferred to the first forward instead.
-        //
-        // Deferring it made ParameterCount, GetParameters, named activations, serialization and
-        // clone all see a model with no layers at all until someone ran a forward (#2151). The
-        // saving that deferral was protecting is unaffected: AiDotNet's layers are weight-lazy
-        // (InputShape[0] = -1 until resolved), so constructing the layer OBJECTS allocates no
-        // weights, and a T5-XXL variant still pays for its parameters only at first forward.
+        _configuration = ResolveConfiguration(options, tokenizer);
+        // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
+        // first used, so a large variant costs nothing yet.
         InitializeLayers();
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, DecoderStack<T>.IsStackTensor);
+        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
     }
 
-    /// <summary>
-    /// Loads a paper-canonical ChatGLM3 conditioner with its real
-    /// pretrained SentencePiece tokenizer from HuggingFace.
-    /// </summary>
-    public static ChatGLM3TextConditioner<T> FromPretrained(
-        ChatGLM3Variant variant = ChatGLM3Variant.SixB,
-        string huggingFaceModelName = "THUDM/chatglm3-6b",
-        string? cacheDir = null)
+    /// <summary>Loads a published state dict, of the whole language model or of its decoder alone.</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        var tokenizer = AutoTokenizer.FromPretrained(huggingFaceModelName, cacheDir);
-        return new ChatGLM3TextConditioner<T>(tokenizer, options: new ChatGLM3TextConditionerOptions { Variant = variant });
+        DecoderStack<T>.Load(Layers, _configuration, source);
+        InvalidateConditionerCompiledPlans();
+    }
+
+    private static DecoderConfiguration ResolveConfiguration(ChatGLM3TextConditionerOptions options, ITokenizer tokenizer)
+    {
+        options.Validate();
+        var published = options.CheckpointConfig is { } config
+            ? DecoderTextConfiguration.ChatGlmFromJson(config)
+            : DecoderTextConfiguration.Published(options.Variant);
+        return published.With(options, tokenizer);
     }
 
     /// <inheritdoc />
-    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() =>
-        LayerHelper<T>.CreateDefaultChatGLM3TextLayers(
-            vocabSize: VocabSize,
-            maxSeqLen: MaxSequenceLength,
-            hiddenSize: _hiddenSizeOverride ?? GetHiddenSize(_variant),
-            numLayers: _numLayersOverride ?? GetNumLayers(_variant),
-            numHeads: _numHeadsOverride ?? GetNumHeads(_variant),
-            numKvHeads: _numKvHeadsOverride ?? GetNumKvHeads(_variant));
+    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() => new DecoderStack<T>(_configuration).Layers;
 
-    /// <inheritdoc />
-    public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings)
-    {
-        int rank = sequenceEmbeddings.Shape.Length;
-        if (rank != 3)
-            throw new ArgumentException(
-                $"GetPooledEmbedding expects rank-3 [B, S, D]; got rank {rank}.");
-        int batch = sequenceEmbeddings.Shape[0];
-        int seqLen = sequenceEmbeddings.Shape[1];
-        int dim = sequenceEmbeddings.Shape[2];
-        // The last-token embedding as a fresh [B, D] tensor, off the gradient tape like the copy it replaces.
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var engine = AiDotNetEngine.Current;
-            return engine.Reshape(engine.TensorNarrow(sequenceEmbeddings, 1, seqLen - 1, 1), new[] { batch, dim }).Clone();
-        }
-    }
+    private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        DecoderStack<T>.ForwardMasked(Layers, tokenIds, attentionMask);
 
-    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture(ChatGLM3Variant variant) =>
+    /// <summary>The embedding of the last position. Pass prompts without padding, or padded on the left.</summary>
+    public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings) => LastPosition(sequenceEmbeddings);
+
+    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture() =>
         new NeuralNetworkArchitecture<T>(
             inputType: InputType.TwoDimensional,
             taskType: NeuralNetworkTaskType.Custom,
             complexity: NetworkComplexity.Deep,
             inputSize: 1);
-
-    private static int GetEmbeddingDim(ChatGLM3Variant _) => 4096;
-    private static int GetHiddenSize(ChatGLM3Variant variant) => GetEmbeddingDim(variant);
-    private static int GetNumLayers(ChatGLM3Variant _) => 28;
-    private static int GetNumHeads(ChatGLM3Variant _) => 32;
-    private static int GetNumKvHeads(ChatGLM3Variant _) => 2;  // ChatGLM3 uses 2-head GQA.
 }

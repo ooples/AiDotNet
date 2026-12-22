@@ -30442,3 +30442,65 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.get -> bool
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.get -> int
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.set -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditioner<T>.ChatGLM3TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditioner<T>.ChatGLM3TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.GemmaTextConditioner<T>.GemmaTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditioner<T>.GemmaTextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions? options = null) -> void
+*REMOVED*AiDotNet.Diffusion.Conditioning.Qwen2TextConditioner<T>.Qwen2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer! tokenizer, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions? options = null) -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditioner<T>.Qwen2TextConditioner(AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions? options = null) -> void
+*REMOVED*static AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditioner<T>.FromPretrained(AiDotNet.Enums.ChatGLM3Variant variant = AiDotNet.Enums.ChatGLM3Variant.SixB, string! huggingFaceModelName = "THUDM/chatglm3-6b", string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.GemmaTextConditioner<T>.FromPretrained(AiDotNet.Enums.GemmaVariant variant = AiDotNet.Enums.GemmaVariant.TwoB, string? huggingFaceModelName = null, string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.GemmaTextConditioner<T>!
+*REMOVED*static AiDotNet.Diffusion.Conditioning.Qwen2TextConditioner<T>.FromPretrained(AiDotNet.Enums.Qwen2Variant variant = AiDotNet.Enums.Qwen2Variant.OnePointFiveB, string? huggingFaceModelName = null, string? cacheDir = null) -> AiDotNet.Diffusion.Conditioning.Qwen2TextConditioner<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultChatGLM3TextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads, int numKvHeads = 2, double ropeTheta = 10000) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGemmaTextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads, double ropeTheta = 10000) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultQwen2TextLayers(int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads, int numKvHeads, double ropeTheta = 1000000) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.HeadSize.get -> int?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.HeadSize.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.RopeTheta.get -> double?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.RopeTheta.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditionerOptions.AttentionDropout.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.NumKvHeads.get -> int?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.NumKvHeads.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.HeadSize.get -> int?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.HeadSize.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.RopeTheta.get -> double?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.RopeTheta.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.GemmaTextConditionerOptions.AttentionDropout.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.Pretrained.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.IntermediateSize.get -> int?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.IntermediateSize.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.HeadSize.get -> int?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.HeadSize.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.VocabularySize.get -> int?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.VocabularySize.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.MaxSequenceLength.get -> int?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.MaxSequenceLength.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.RopeTheta.get -> double?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.RopeTheta.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.LayerNormEpsilon.get -> double?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.LayerNormEpsilon.set -> void
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.AttentionDropout.get -> double?
+AiDotNet.Diffusion.Conditioning.Qwen2TextConditionerOptions.AttentionDropout.set -> void

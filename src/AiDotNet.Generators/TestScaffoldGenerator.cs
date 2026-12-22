@@ -5998,9 +5998,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // (ChatGLM3 is 6B only, Gemma's floor is 2B, Qwen2's 1.5B), and at paper scale the
                 // generated suite reached 4 of 8 classes in 18 minutes while one testhost climbed past
                 // 40 GB. Each conditioner's options (TextConditionerOptions) leave the variant's paper values in place when
-                // unset, so production behaviour is unchanged. NumKvHeads is read only by the two
+                // unset, so production behaviour is unchanged. NumKvHeads is read only by the three
                 // GQA models.
-                bool groupedQuery = model.ClassName is "ChatGLM3TextConditioner" or "Qwen2TextConditioner";
+                bool groupedQuery = model.ClassName is "ChatGLM3TextConditioner" or "GemmaTextConditioner" or "Qwen2TextConditioner";
                 constructorExpr = $"new {typeName}<double>("
                     + "AiDotNet.Tokenization.ClipTokenizerFactory.CreateShapeCompatibleForTesting(), "
                     + $"options: new AiDotNet.Diffusion.Conditioning.{model.ClassName}Options "

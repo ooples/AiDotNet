@@ -974,8 +974,8 @@ namespace AiDotNet.Tests.ModelLoading
             Assert.True(PretrainedArchitectures<double>.TryResolve(config, null, out var factory));
             var net = factory(config, new InMemorySource(t));
             var block = Assert.IsType<PreLNTransformerBlock<double>>(net.Layers[1]);
-            // Biased attention: param count includes q/k/v biases (+ output bias 8) = weights(256) + 24 + 8 = 288.
-            Assert.Equal(288, block.AttentionLayer.ParameterCount);
+            // Weights (256) and the q/k/v biases (24); Qwen2's output projection has none.
+            Assert.Equal(280, block.AttentionLayer.ParameterCount);
 
             var tokens = new Tensor<double>(new[] { 1, 2 });
             tokens[0, 0] = 1; tokens[0, 1] = 3;
@@ -985,14 +985,14 @@ namespace AiDotNet.Tests.ModelLoading
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public void LoadAttentionBiased_PutsEachBiasOnItsOwnProjection(bool withOutputBias)
+        public void LoadAttention_PutsEachBiasOnItsOwnProjection(bool withOutputBias)
         {
             // Zero q/k/v weights and an identity o_proj: every position attends uniformly over identical values, so
             // the output is exactly the value bias (one KV head shared by both query heads) plus the output bias.
             // Large, distinct q/k biases would land in the output if the bias blocks were concatenated out of order.
             int h = 8, heads = 2, kvHeads = 1, headDim = 4, qDim = heads * headDim, kvDim = kvHeads * headDim;
             var attn = new GroupedQueryAttentionLayer<double>(sequenceLength: 16, embeddingDimension: h, numHeads: heads,
-                numKVHeads: kvHeads, useProjectionBias: true, useCausalMask: true);
+                numKVHeads: kvHeads, useProjectionBias: true, useCausalMask: true) { UseOutputBias = withOutputBias };
             attn.Forward(new Tensor<double>(new[] { 1, 3, h }));
 
             var identity = new double[h * qDim];
@@ -1009,7 +1009,7 @@ namespace AiDotNet.Tests.ModelLoading
                 ["l.self_attn.o_proj.weight"] = identity,
             };
             if (withOutputBias) t["l.self_attn.o_proj.bias"] = oBias;
-            LlamaModelBuilder<double>.LoadAttentionBiased(attn, new InMemorySource(t), "l.", heads, kvHeads, headDim, h, permuteRope: true);
+            LlamaModelBuilder<double>.LoadAttention(attn, new InMemorySource(t), "l.", heads, kvHeads, headDim, h, permuteRope: true);
 
             var x = new Tensor<double>(new[] { 1, 3, h });
             for (int i = 0; i < x.Length; i++) x.SetFlat(i, Math.Sin(i));
