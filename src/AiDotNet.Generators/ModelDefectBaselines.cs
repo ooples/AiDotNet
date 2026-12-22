@@ -28,7 +28,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultBASICLayers",
             "CreateDefaultBEATsLayers",
             "CreateDefaultBridgeFusionLayers",
-            "CreateDefaultBSRoFormerLayers",
             "CreateDefaultCanaryLayers",
             "CreateDefaultCIFEncoderLayers",
             "CreateDefaultCMGANLayers",

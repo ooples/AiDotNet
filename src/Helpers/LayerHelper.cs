@@ -7318,30 +7318,14 @@ public static partial class LayerHelper<T>
         int numFreqBins = 1025,
         double dropoutRate = 0.0)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Band-split embedding: map each band to embedding space
-        yield return new DenseLayer<T>(numBands * bandEmbeddingDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Project to transformer dim
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Transformer blocks with rotary embeddings
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (transformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(transformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Mask estimation for each stem
-        yield return new DenseLayer<T>(numFreqBins * numStems * 2, identityActivation);
+        // The published widths cover 1025 frequencies; an even split covers any other choice.
+        var widths = numFreqBins == 1025 && numBands == 62
+            ? new AiDotNet.Audio.SourceSeparation.BSRoFormerOptions().BandWidths
+            : Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        var starts = widths.Select((_, b) => widths.Take(b).Sum()).ToArray();
+        return CreateBandRoFormerLayers(audioChannels: 2, numStems, starts, widths, transformerDim, numTransformerLayers, numAttentionHeads,
+            Math.Max(2, transformerDim / numAttentionHeads / 2 * 2), feedForwardDim, rotary: true, dropoutRate, maskHidden: 4 * transformerDim,
+            maskHiddenLayers: 1, normalizeEachBlock: false);
     }
 
     /// <summary>
@@ -7358,30 +7342,13 @@ public static partial class LayerHelper<T>
         int numFreqBins = 1025,
         double dropoutRate = 0.0)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Mel-band embedding
-        yield return new DenseLayer<T>(numMelBands * bandEmbeddingDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Transformer encoder stack. The residual (skip) connections are ESSENTIAL: the previous
-        // plain MHA -> LN -> FFN -> LN block had NO residual add, so a 12-layer encoder had no gradient
-        // highway — the embedding barely trained and the model collapsed to a uniform, input-insensitive
-        // output after only a few optimizer steps (DifferentInputs_AfterTraining degenerate solution).
-        // TransformerEncoderBlock wraps both sublayers (MHA, FFN) in residual adds + LayerNorm, matching
-        // the transformer architecture (Vaswani et al. 2017) the Mel-Band RoFormer builds on — the same
-        // fix already applied to the BERT / ViT encoders in this helper.
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new TransformerEncoderBlock<T>(
-                transformerDim, numAttentionHeads, feedForwardDim, dropoutRate, reluActivation);
-        }
-
-        yield return new DenseLayer<T>(numFreqBins * numStems * 2, identityActivation);
+        // Bands that overlap by half, as the mel bands do.
+        var edges = Enumerable.Range(0, numMelBands + 2).Select(b => b * numFreqBins / (numMelBands + 1)).ToArray();
+        var starts = Enumerable.Range(0, numMelBands).Select(b => edges[b]).ToArray();
+        var widths = starts.Select((start, b) => edges[b + 2] - start).ToArray();
+        return CreateBandRoFormerLayers(audioChannels: 2, numStems, starts, widths, transformerDim, numTransformerLayers, numAttentionHeads,
+            Math.Max(2, transformerDim / numAttentionHeads / 2 * 2), feedForwardDim, rotary: true, dropoutRate, maskHidden: 4 * transformerDim,
+            maskHiddenLayers: 1, normalizeEachBlock: true);
     }
 
     /// <summary>
@@ -20902,6 +20869,17 @@ public static partial class LayerHelper<T>
         => CreateSCNetLayers(audioChannels: 2, numStems, [Math.Max(1, compressionDim / 4), Math.Max(1, compressionDim / 2), compressionDim],
             0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, numEncoderBlocks, expansion: 1);
 
+    internal static IEnumerable<ILayer<T>> CreateBandRoFormerLayers(
+        int audioChannels, int sources, int[] bandStarts, int[] bandLengths, int channels, int depth, int heads, int headDim,
+        int feedForward, bool rotary, double dropoutRate, int maskHidden, int maskHiddenLayers, bool normalizeEachBlock)
+    {
+        yield return new AiDotNet.Audio.SourceSeparation.BandRoFormerNetworkLayer<T>(2 * audioChannels, sources, bandStarts, bandLengths,
+            channels, depth, heads, headDim, feedForward, rotary, dropoutRate, maskHidden, maskHiddenLayers, normalizeEachBlock);
+    }
+
+    /// <summary>
+    /// Creates SCNet's layers from every option.
+    /// </summary>
     internal static IEnumerable<ILayer<T>> CreateSCNetLayers(
         int audioChannels, int sources, int[] channels, double lowRatio, double midRatio, int[] bandStrides,
         int[] bandKernels, int[] bandDepths, int compression, int kernelSize, int dualPathLayers, int expansion)

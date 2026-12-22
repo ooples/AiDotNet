@@ -190,7 +190,8 @@ public class SCNetPaperTests
         // network keeps their sum: 4 gates x 2 directions x 2 paths fewer for each of the 3 x (128 + 256) units.
         var model = Model(new SCNetOptions());
         model.Predict(new Tensor<double>(new[] { 1, 4, 2049, 2 }));
-        Assert.Equal(10_578_768 - (16 * 3 * (128 + 256)), Network(model).WeightedLayers().Sum(l => l is NormedConv1DLayer<double> conv
+        Assert.Equal(10_578_768 - (16 * 3 * (128 + 256)), Network(model).WeightedLayers()
+            .SelectMany(l => l is SCNetConvolutionModuleLayer<double> module ? module.WeightedLayers() : new[] { l }).Sum(l => l is NormedConv1DLayer<double> conv
             ? conv.GetTrainableParameters().Sum(p => p.Length) : l.GetParameters().Length));
     }
 

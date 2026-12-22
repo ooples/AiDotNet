@@ -64,7 +64,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
 
     private readonly SCNetOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
+    private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -81,9 +81,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowFunction: new WindowFunctions.RectangularWindow<T>());   // the authors pass torch.stft no window
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
@@ -100,9 +98,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowFunction: new WindowFunctions.RectangularWindow<T>());   // the authors pass torch.stft no window
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
@@ -137,25 +133,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
     public SourceSeparationResult<T> Separate(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var mixture = Mixture(audio);
-        var separated = SeparatePieces(mixture);
-        int samples = mixture.Shape[1];
-        var sources = new Dictionary<string, Tensor<T>>();
-        for (int s = 0; s < _options.NumStems && s < _options.Sources.Length; s++)
-        {
-            var source = Engine.Reshape(Engine.TensorSlice(separated, new[] { s * _options.AudioChannels, 0 },
-                new[] { _options.AudioChannels, samples }), new[] { _options.AudioChannels, samples });
-            // A mono recording was copied to every channel, so its sources are the channels' average.
-            sources[_options.Sources[s]] = audio.Rank == 1 ? Engine.ReduceMean(source, new[] { 0 }, keepDims: false) : source;
-        }
-
-        return new SourceSeparationResult<T>
-        {
-            Sources = sources,
-            OriginalMix = audio,
-            SampleRate = _options.SampleRate,
-            Duration = samples / (double)_options.SampleRate
-        };
+        return _separation.Separate(audio);
     }
 
     /// <inheritdoc />
@@ -163,47 +141,26 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
         => Task.Run(() => Separate(audio), ct);
 
     /// <inheritdoc />
-    public Tensor<T> ExtractSource(Tensor<T> audio, string source)
-    {
-        var result = Separate(audio);
-        return result.GetSource(source);
-    }
+    public Tensor<T> ExtractSource(Tensor<T> audio, string source) => Separate(audio).GetSource(source);
 
     /// <inheritdoc />
     public Tensor<T> RemoveSource(Tensor<T> audio, string source)
     {
-        var result = Separate(audio);
-        var output = new Tensor<T>(audio.Shape.ToArray());
-        foreach (var kvp in result.Sources)
-        {
-            if (!string.Equals(kvp.Key, source, StringComparison.OrdinalIgnoreCase))
-                output = Engine.TensorAdd(output, kvp.Value);
-        }
-        return output;
+        ThrowIfDisposed();
+        return _separation.Remove(audio, source);
     }
 
     /// <inheritdoc />
+    /// <remarks>The network predicts spectrograms; the ratio of the source's magnitude to the mixture's is the mask it implies.</remarks>
     public Tensor<T> GetSourceMask(Tensor<T> audio, string source)
     {
         ThrowIfDisposed();
-        int index = Array.IndexOf(_options.Sources, source);
-        if (index < 0 || index >= _options.NumStems) throw new ArgumentException($"Unknown source: {source}", nameof(source));
-        var spectrogram = Spectrogram(Mixture(audio), out _);
-        int width = 2 * _options.AudioChannels, bins = spectrogram.Shape[2], frames = spectrogram.Shape[3];
-        var shape = new[] { width, bins, frames };
-        Tensor<T> Power(Tensor<T> x) => Engine.ReduceSum(Engine.TensorSquare(Engine.Reshape(x, shape)), new[] { 0 }, keepDims: false);
-
-        // SCNet predicts spectrograms; the ratio of the source's magnitude to the mixture's is the mask it implies.
-        var estimate = Engine.TensorSlice(Run(spectrogram), new[] { 0, index * width, 0, 0 }, new[] { 1, width, bins, frames });
-        var ratio = Engine.TensorDivide(Power(estimate), Engine.TensorAddScalar(Power(spectrogram), NumOps.FromDouble(1e-10)));
-        return Engine.TensorTranspose(Engine.TensorClamp(Engine.TensorSqrt(ratio), NumOps.Zero, NumOps.One));
+        return _separation.Mask(audio, source);
     }
 
     /// <inheritdoc />
     public Tensor<T> Remix(SourceSeparationResult<T> separationResult, IReadOnlyDictionary<string, double> sourceVolumes)
-    {
-        return AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
-    }
+        => AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
 
     #endregion
 
@@ -253,7 +210,7 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => Spectrogram(Mixture(rawAudio), out _);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _separation.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
@@ -271,101 +228,21 @@ public partial class SCNet<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator
         return m;
     }
 
-
-
-
-
     #endregion
 
     #region Helpers
 
-    /// <summary>The recording with a row for each of the network's channels: <c>[channels, samples]</c>.</summary>
-    private Tensor<T> Mixture(Tensor<T> audio)
-    {
-        if (audio is null) throw new ArgumentNullException(nameof(audio));
-        int channels = _options.AudioChannels;
-        if (audio.Length == 0) throw new ArgumentException("The recording is empty.", nameof(audio));
-        if (audio.Rank == 1)
-            return Engine.TensorBroadcastTo(Engine.Reshape(audio, new[] { 1, audio.Length }), new[] { channels, audio.Length }).Contiguous();
-        if (audio.Rank != 2 || audio.Shape[0] != channels)
-            throw new ArgumentException($"Expected [samples] or [{channels}, samples], got [{string.Join(",", audio.Shape.ToArray())}].", nameof(audio));
-        return audio;
-    }
-
     private Tensor<T> Run(Tensor<T> spectrogram)
         => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
 
-    /// <summary>Every source of the mixture, <c>[sources x channels, samples]</c>: separated in overlapping pieces whose
-    /// weight falls off toward their ends, as in the authors' <c>apply_model</c>.</summary>
-    private Tensor<T> SeparatePieces(Tensor<T> mixture)
+    private SpectrogramSeparation<T> CreateSeparation()
     {
-        int channels = _options.AudioChannels, samples = mixture.Shape[1], rows = _options.NumStems * channels;
-        int segment = Math.Max(2, (int)(_options.SegmentSeconds * _options.SampleRate));
-        int stride = Math.Max(1, (int)((1 - _options.SegmentOverlap) * segment));
-        var output = new Tensor<T>(new[] { rows, samples });
-        var total = new Tensor<T>(new[] { 1, samples });
-        for (int start = 0; start < samples; start += stride)
-        {
-            int length = Math.Min(segment, samples - start);
-            var piece = SeparatePiece(Engine.TensorSlice(mixture, new[] { 0, start }, new[] { channels, length }));
-            var ramp = new double[length];
-            int half = segment / 2;
-            for (int i = 0; i < length; i++) ramp[i] = (i < half ? i + 1 : segment - i) / (double)(segment - half);
-            var weight = new Tensor<double>(ramp, new[] { 1, length }).Cast<T>();
-            var around = new[] { start, samples - start - length };
-            output = Engine.TensorAdd(output, Engine.TensorConstantPad(
-                Engine.TensorMultiply(piece, Engine.TensorBroadcastTo(weight, new[] { rows, length })), around, NumOps.Zero));
-            total = Engine.TensorAdd(total, Engine.TensorConstantPad(weight, around, NumOps.Zero));
-        }
-
-        return Engine.TensorDivide(output, Engine.TensorBroadcastTo(total, new[] { rows, samples }));
-    }
-
-    private Tensor<T> SeparatePiece(Tensor<T> piece)
-    {
-        int samples = piece.Shape[1], width = 2 * _options.AudioChannels, rows = _options.NumStems * _options.AudioChannels;
-        var spectra = Run(Spectrogram(piece, out int padded));
-        int bins = spectra.Shape[2], frames = spectra.Shape[3];
-        if (spectra.Shape[1] != _options.NumStems * width)
-            throw new InvalidOperationException($"The network returned {spectra.Shape[1]} channels instead of {_options.NumStems * width}.");
-        var scale = NumOps.FromDouble(Math.Sqrt(_stft.NFft));
-        var signals = new Tensor<T>[rows];
-        for (int r = 0; r < rows; r++)
-        {
-            Tensor<T> Part(int index) => Engine.TensorMultiplyScalar(Engine.TensorTranspose(Engine.Reshape(
-                Engine.TensorSlice(spectra, new[] { 0, index, 0, 0 }, new[] { 1, 1, bins, frames }), new[] { bins, frames })), scale);
-            Tensor<T> real = Part(2 * r), imaginary = Part((2 * r) + 1);
-            var magnitude = Engine.TensorSqrt(Engine.TensorAdd(Engine.TensorSquare(real), Engine.TensorSquare(imaginary)));
-            var signal = _stft.InverseFromMagnitudeAndPhase(magnitude, Engine.TensorAtan2(imaginary, real), padded);
-            signals[r] = Engine.Reshape(Engine.TensorSlice(Engine.Reshape(signal, new[] { signal.Length }), new[] { 0 }, new[] { samples }), new[] { 1, samples });
-        }
-
-        return Engine.TensorConcatenate(signals, 0);
-    }
-
-    /// <summary>The normalized complex spectrogram <c>[1, 2 x channels, frequency, time]</c> of <c>[channels, samples]</c>,
-    /// padded at the end to an even number of frames.</summary>
-    private Tensor<T> Spectrogram(Tensor<T> mixture, out int padded)
-    {
-        int channels = mixture.Shape[0], samples = mixture.Shape[1], hop = _options.HopLength;
-        padded = samples + hop - (samples % hop);
-        if (padded / hop % 2 == 0) padded += hop;
-        while (padded <= _stft.NFft / 2) padded += 2 * hop;   // the centered transform reflects half a window
-        var audio = Engine.TensorConstantPad(mixture, new[] { 0, padded - samples }, NumOps.Zero);
-        var scale = NumOps.FromDouble(1.0 / Math.Sqrt(_stft.NFft));
-        var parts = new Tensor<T>[2 * channels];
-        for (int c = 0; c < channels; c++)
-        {
-            _stft.MagnitudeAndPhase(Engine.Reshape(Engine.TensorSlice(audio, new[] { c, 0 }, new[] { 1, padded }), new[] { padded }),
-                out var magnitude, out var phase);
-            int frames = magnitude.Shape[0], bins = magnitude.Shape[1];
-            Tensor<T> Part(Tensor<T> direction) => Engine.Reshape(Engine.TensorTranspose(Engine.TensorMultiplyScalar(
-                Engine.TensorMultiply(magnitude, direction), scale)), new[] { 1, 1, bins, frames });
-            parts[2 * c] = Part(Engine.TensorCos(phase));
-            parts[(2 * c) + 1] = Part(Engine.TensorSin(phase));
-        }
-
-        return Engine.TensorConcatenate(parts, 1);
+        int nFft = NextPowerOfTwo(_options.FftSize);
+        var stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
+            windowFunction: new WindowFunctions.RectangularWindow<T>());   // the authors pass torch.stft no window
+        // As in the authors' apply_model: spectrograms over the root of their length, pieces that fade toward their ends.
+        return new SpectrogramSeparation<T>(stft, _options.HopLength, Run, _options.Sources, _options.NumStems, _options.AudioChannels,
+            _options.SampleRate, _options.SegmentSeconds, _options.SegmentOverlap, scale: 1 / Math.Sqrt(nFft), fade: true, evenFrames: true);
     }
 
     private static int NextPowerOfTwo(int v)

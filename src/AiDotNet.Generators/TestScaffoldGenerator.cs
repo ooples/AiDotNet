@@ -13935,6 +13935,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Audio.SourceSeparation.SCNetOptions { FftSize = 64, HopLength = 16, CompressionDim = 16, " +
                     "NumDualPathLayers = 2, NumStems = 2, Sources = new[] { \"drums\", \"vocals\" } })";
             }
+            else if (model.ClassName is "BSRoFormer" or "MelBandRoFormer" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+            {
+                // The band-split RoFormers (Lu et al. 2023, Wang et al. 2023) read stereo complex spectrograms. Fewer bins,
+                // bands, channels and transformers keep their band projections, rotary attention over both axes and masks.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    $"new {typeName}Options {{ FftSize = 64, HopLength = 16, TransformerDim = 16, NumTransformerLayers = 2, " +
+                    "NumAttentionHeads = 2, NumStems = 2, Sources = new[] { \"drums\", \"vocals\" }, LossWindowSizes = new[] { 128, 64, 32 }, " +
+                    (model.ClassName == "BSRoFormer" ? "LossHopLength = 7 })" : "LossHopLength = 7, NumMelBands = 8 })");
+            }
             else if (model.ClassName == "OnsetsAndFrames" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
             {
@@ -17730,7 +17743,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
             }
-            else if (model.ClassName == "SCNet")
+            else if (model.ClassName is "SCNet" or "BSRoFormer" or "MelBandRoFormer")
             {
                 // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
@@ -19522,23 +19535,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
 
         // Gain-normalized enhancement-mask models intentionally remove a uniform input rescale:
-        // MelBandRoFormer applies per-band LayerNorm, while FullSubNet+ applies LayerNorm after its
-        // full-band, sub-band, and fusion projections. Their physical output is a separation/enhancement
+        // FullSubNet+ applies LayerNorm after its
+        // full-band, sub-band, and fusion projections. Its physical output is an enhancement
         // mask, which should not change merely because the same spectrum is louder. The base
         // ScaledInput_ShouldChangeOutput magnitude probe is therefore not a valid invariant for either
         // paper architecture. Assert the stronger relevant invariant instead: two genuinely different
         // spectral PATTERNS must produce different masks. This executes the real forward path and does
         // not skip or weaken input-sensitivity coverage.
-        if (model.ClassName is "BSRoFormer" or "MelBandRoFormer" or "FullSubNetPlus")
+        if (model.ClassName is "FullSubNetPlus")
         {
-            if (model.ClassName == "MelBandRoFormer")
-            {
-                // Paper-scale default (12 transformer layers, 384-dim) — the 50+200-iteration
-                // MoreData_ShouldNotDegrade probe overruns the 120 s gate (~0.8 s/train-step × 250 = ~200 s).
-                // Smoke-cap the many-iteration convergence probe while leaving the encoder paper-scale.
-                sb.AppendLine("    protected override int MoreDataShortIterations => 3;");
-                sb.AppendLine("    protected override int MoreDataLongIterations => 10;");
-            }
             sb.AppendLine();
             sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
             sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");

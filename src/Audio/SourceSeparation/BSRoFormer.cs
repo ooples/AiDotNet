@@ -3,6 +3,7 @@ using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
@@ -11,23 +12,29 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Audio.SourceSeparation;
 
 /// <summary>
-/// BS-RoFormer (Band-Split Rotary Transformer) for music source separation.
+/// BS-RoFormer (Band-Split RoPE Transformer) music source separation model (Lu et al., 2023).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// BS-RoFormer (Lu et al., 2023) splits the spectrogram into frequency bands, processes each
-/// with Transformer layers using rotary position embeddings, then fuses results for mask estimation.
-/// Achieves 12.8 dB SDR on vocals separation (MUSDB18-HQ).
+/// The network splits the complex spectrogram of a mixture into bands of frequencies, narrow for low pitches and wide for
+/// high ones, and turns each into a vector per frame. Transformers with rotary positions then attend over the frames of each
+/// band and over the bands of each frame in turn, and a small network per source and band returns a complex mask.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> BS-RoFormer separates a mixed song into stems (vocals, drums, bass, other)
-/// by dividing frequencies into bands and using AI to figure out which parts belong to which instrument.
+/// <see cref="Separate"/> takes a mono recording <c>[samples]</c> or one with a row for each channel,
+/// <c>[channels, samples]</c>, and returns every source in the same shape. <c>Predict</c> and <c>Train</c> take the
+/// spectrogram <c>[batch, 2 x channels, frequency, time]</c>, the real and imaginary parts of each channel in turn, and give
+/// the sources' spectrograms <c>[batch, 2 x channels x sources, frequency, time]</c>.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> BSRoFormer splits a song into pitch ranges, follows each one through time, compares them with each other, and hands
+/// back the vocals, drums, bass and everything else as separate recordings.
 ///
 /// <b>Usage:</b>
 /// <code>
 /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 1025, outputSize: 1025);
-/// var model = new BSRoFormer&lt;float&gt;(arch, "bs_roformer.onnx");
+/// var model = new BSRoFormer&lt;float&gt;(arch);
 /// var result = model.Separate(mixedAudio);
 /// var vocals = result.GetSource("vocals");
 /// </code>
@@ -39,25 +46,26 @@ namespace AiDotNet.Audio.SourceSeparation;
 [ModelTask(ModelTask.SourceSeparation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Music Source Separation with Band-Split RNN", "https://doi.org/10.48550/arXiv.2309.02612", Year = 2023, Authors = "Wei-Tsung Lu, Ju-Chiang Wang, Qiuqiang Kong, Yun-Ning Hung")]
+[ResearchPaper("Music Source Separation with Band-Split RoPE Transformer", "https://doi.org/10.48550/arXiv.2309.02612", Year = 2023, Authors = "Wei-Tsung Lu, Ju-Chiang Wang, Qiuqiang Kong, Yun-Ning Hung")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4,
+                Schedule = LearningRateSchedulerType.Step, ScheduleStepMode = SchedulerStepMode.StepPerBatch,
+                StepSize = 40000, DecayRate = 0.9,
+                Source = "Lu et al. 2023: AdamW with a learning rate of 5e-4, reduced by 0.9 every 40k steps.")]
 public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
     /// <inheritdoc />
-    /// <remarks>
-    /// DERIVED, not stored: PredictCore folds over Layers, and the last layer
-    /// CreateDefaultBSRoFormerLayers emits is <c>DenseLayer&lt;T&gt;(numFreqBins * numStems * 2)</c>.
-    /// The trailing x2 is the COMPLEX mask (real and imaginary parts per bin) - dropping it would
-    /// halve the true width. 8200 (1025 x 4 x 2 at the defaults) is stored nowhere.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * _options.NumStems * 2;
+    /// <remarks>Zero: the output's last axis is time, which follows the input.</remarks>
+    protected override int OutputFeatureWidth => 0;
 
     #region Fields
 
     private readonly BSRoFormerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -66,37 +74,32 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     #region Constructors
 
     public BSRoFormer(NeuralNetworkArchitecture<T> architecture, string modelPath, BSRoFormerOptions? options = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BSRoFormerOptions()))
     {
-        _options = options ?? new BSRoFormerOptions();
+        _options = options is null ? new BSRoFormerOptions() : new BSRoFormerOptions(options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
     public BSRoFormer(NeuralNetworkArchitecture<T> architecture, BSRoFormerOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BSRoFormerOptions()))
     {
-        _options = options ?? new BSRoFormerOptions();
+        _options = options is null ? new BSRoFormerOptions() : new BSRoFormerOptions(options);
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
@@ -104,8 +107,13 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     {
         options ??= new BSRoFormerOptions();
         string mp = options.ModelPath ?? string.Empty;
-        if (string.IsNullOrEmpty(mp)) { var dl = new OnnxModelDownloader(); mp = await dl.DownloadAsync("bsroformer", "bs_roformer.onnx", progress: progress, cancellationToken).ConfigureAwait(false); options.ModelPath = mp; }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumStems);
+        if (string.IsNullOrEmpty(mp))
+        {
+            var dl = new OnnxModelDownloader();
+            mp = await dl.DownloadAsync("bsroformer", "bs_roformer.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
+            options.ModelPath = mp;
+        }
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);
         return new BSRoFormer<T>(arch, mp, options);
     }
 
@@ -126,11 +134,7 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     public SourceSeparationResult<T> Separate(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var stft = ComputeSTFT(audio);
-        Tensor<T> masks;
-        if (IsOnnxMode && OnnxEncoder is not null) masks = OnnxEncoder.Run(stft);
-        else masks = Predict(stft);
-        return BuildSeparationResult(audio, stft, masks);
+        return _separation.Separate(audio);
     }
 
     /// <inheritdoc />
@@ -138,44 +142,26 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
         => Task.Run(() => Separate(audio), ct);
 
     /// <inheritdoc />
-    public Tensor<T> ExtractSource(Tensor<T> audio, string source)
-    {
-        var result = Separate(audio);
-        return result.GetSource(source);
-    }
+    public Tensor<T> ExtractSource(Tensor<T> audio, string source) => Separate(audio).GetSource(source);
 
     /// <inheritdoc />
     public Tensor<T> RemoveSource(Tensor<T> audio, string source)
     {
-        var result = Separate(audio);
-        var output = new Tensor<T>([audio.Length]);
-        foreach (var kvp in result.Sources)
-        {
-            if (!string.Equals(kvp.Key, source, StringComparison.OrdinalIgnoreCase))
-                output = AudioEngineOps.AddPrefix(Engine, output, kvp.Value);
-        }
-        return output;
+        ThrowIfDisposed();
+        return _separation.Remove(audio, source);
     }
 
     /// <inheritdoc />
+    /// <remarks>The network predicts spectrograms; the ratio of the source's magnitude to the mixture's is the mask it implies.</remarks>
     public Tensor<T> GetSourceMask(Tensor<T> audio, string source)
     {
-        var stft = ComputeSTFT(audio);
-        Tensor<T> masks;
-        if (IsOnnxMode && OnnxEncoder is not null) masks = OnnxEncoder.Run(stft);
-        else masks = Predict(stft);
-        int idx = Array.IndexOf(_options.Sources, source);
-        if (idx < 0) throw new ArgumentException($"Unknown source: {source}");
-        int frameCount = stft.Shape[0];
-        return AudioEngineOps.GatherFrameBins(Engine, masks, frameCount, _options.NumFreqBins,
-            _options.NumFreqBins * _options.NumStems, idx * _options.NumFreqBins, rowZeroBound: true);
+        ThrowIfDisposed();
+        return _separation.Mask(audio, source);
     }
 
     /// <inheritdoc />
     public Tensor<T> Remix(SourceSeparationResult<T> separationResult, IReadOnlyDictionary<string, double> sourceVolumes)
-    {
-        return AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
-    }
+        => AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
 
     #endregion
 
@@ -185,11 +171,16 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultBSRoFormerLayers(
-            numBands: _options.NumBands, bandEmbeddingDim: _options.BandEmbeddingDim,
-            transformerDim: _options.TransformerDim, numTransformerLayers: _options.NumTransformerLayers,
-            numAttentionHeads: _options.NumAttentionHeads, feedForwardDim: _options.FeedForwardDim,
-            numStems: _options.NumStems, numFreqBins: _options.NumFreqBins, dropoutRate: _options.DropoutRate));
+        else
+        {
+            var (starts, lengths) = Bands();
+            Layers.AddRange(LayerHelper<T>.CreateBandRoFormerLayers(
+                audioChannels: _options.AudioChannels, sources: _options.NumStems, bandStarts: starts, bandLengths: lengths,
+                channels: _options.TransformerDim, depth: _options.NumTransformerLayers, heads: _options.NumAttentionHeads,
+                headDim: _options.HeadDim, feedForward: _options.FeedForwardDim, rotary: _options.UseRotaryEmbedding,
+                dropoutRate: _options.DropoutRate, maskHidden: _options.MaskHiddenDim, maskHiddenLayers: _options.NumMaskHiddenLayers,
+                normalizeEachBlock: false));
+        }
     }
 
     /// <inheritdoc />
@@ -197,7 +188,24 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+
+        return ForwardNative(input);
+    }
+
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        ThrowIfDisposed();
+        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
+
+        EnsureLayerRandomSeedsWired();
+        return ForwardNative(input);
+    }
+
+    private Tensor<T> ForwardNative(Tensor<T> input)
+    {
+        var x = input;
+        foreach (var layer in Layers) x = layer.Forward(x);
+        return x;
     }
 
     /// <inheritdoc />
@@ -206,47 +214,50 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => ComputeSTFT(rawAudio);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _separation.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var m = new ModelMetadata<T> { Name = _useNativeMode ? "BS-RoFormer-Native" : "BS-RoFormer-ONNX", Description = "BS-RoFormer Band-Split Rotary Transformer (Lu et al., 2023)", FeatureCount = _options.NumFreqBins, Complexity = _options.NumTransformerLayers };
-        m.AdditionalInfo["NumBands"] = _options.NumBands.ToString(); m.AdditionalInfo["NumStems"] = _options.NumStems.ToString();
+        var m = new ModelMetadata<T>
+        {
+            Name = _useNativeMode ? "BSRoFormer-Native" : "BSRoFormer-ONNX",
+            Description = "BS-RoFormer (Lu et al., 2023)",
+            Complexity = 2 * _options.NumTransformerLayers
+        };
+        m.AdditionalInfo["TransformerDim"] = _options.TransformerDim.ToString();
+        m.AdditionalInfo["NumStems"] = _options.NumStems.ToString();
         return m;
     }
-
-
-
-
 
     #endregion
 
     #region Helpers
 
-    private Tensor<T> ComputeSTFT(Tensor<T> audio)
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
+
+    private SpectrogramSeparation<T> CreateSeparation()
     {
-        _stft.MagnitudeAndPhase(audio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
+        var stft = new ShortTimeFourierTransform<T>(nFft: NextPowerOfTwo(_options.FftSize), hopLength: _options.HopLength);
+        return new SpectrogramSeparation<T>(stft, _options.HopLength, Run, _options.Sources, _options.NumStems, _options.AudioChannels,
+            _options.SampleRate, _options.SegmentSeconds, _options.SegmentOverlap, scale: 1, fade: false, evenFrames: false);
     }
 
-    private SourceSeparationResult<T> BuildSeparationResult(Tensor<T> audio, Tensor<T> magnitude, Tensor<T> masks)
+    private static BandRoFormerLoss<T> CreateLoss(BSRoFormerOptions options)
+        => new(NextPowerOfTwo(options.FftSize), options.HopLength, options.LossWindowSizes, options.LossHopLength);
+
+    /// <summary>The first frequency of every band, and how many it has.</summary>
+    private (int[] Starts, int[] Lengths) Bands()
     {
-        int nf = magnitude.Shape[0];
-        int numBins = magnitude.Shape[1];
-        var sources = new Dictionary<string, Tensor<T>>();
-        for (int si = 0; si < _options.NumStems && si < _options.Sources.Length; si++)
-        {
-            var maskedMag = AudioEngineOps.MaskedMagnitude(Engine, magnitude, masks, _options.NumStems, si, clamp: true);
-            if (_lastPhase is not null)
-                sources[_options.Sources[si]] = _stft.InverseFromMagnitudeAndPhase(maskedMag, _lastPhase, audio.Length);
-            else
-                sources[_options.Sources[si]] = new Tensor<T>([audio.Length]);
-        }
-        return new SourceSeparationResult<T> { Sources = sources, OriginalMix = audio, SampleRate = _options.SampleRate, Duration = audio.Length / (double)_options.SampleRate };
+        var widths = _options.BandWidths;
+        if (widths.Sum() != _options.NumFreqBins)
+            throw new ArgumentException($"The bands hold {widths.Sum()} frequencies, but a spectrogram has {_options.NumFreqBins}. Set BandWidths to match FftSize.");
+        var starts = new int[widths.Length];
+        for (int b = 1; b < widths.Length; b++) starts[b] = starts[b - 1] + widths[b - 1];
+        return (starts, widths);
     }
 
     private static int NextPowerOfTwo(int v)

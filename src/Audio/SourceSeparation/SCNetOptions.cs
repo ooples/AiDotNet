@@ -32,6 +32,7 @@ public class SCNetOptions : ModelOptions, IConfigurationCopyCompletion
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
 
+        Seed = other.Seed;
         SampleRate = other.SampleRate;
         AudioChannels = other.AudioChannels;
         FftSize = other.FftSize;
