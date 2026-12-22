@@ -1,4 +1,8 @@
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+#endif
 
 namespace AiDotNet.TreeBoosting;
 
@@ -41,11 +45,14 @@ internal sealed class TreeGrowthSettings
 /// </remarks>
 internal sealed class TreeGrower
 {
-    // Gradient sum, hessian sum (unused with unit hessians) and row count.
-    private const int Stride = 3;
+    // A bin's cells are its gradient sum and row count or, when hessians differ, its gradient sum, hessian sum, row count
+    // and an unused cell. Either way one vector addition updates them all.
+    private readonly int _stride;
+    private readonly int _hessianCell;
+    private readonly int _countCell;
     private const double MinCategorySupport = 10;
     private const int ParallelValues = 1 << 15;
-    private const int RowsPerPartitionBlock = 8192;
+    private const int RowsPerBlock = 8192;
 
     private readonly BinnedData _data;
     private readonly TreeGrowthSettings _settings;
@@ -60,10 +67,9 @@ internal sealed class TreeGrower
     private readonly int[] _rightRows;
     // Single precision, as in scikit-learn: sums of these in double are nearly exact, so splits that divide the rows
     // alike get equal gains and the first feature wins, instead of whichever one rounding favours.
+    // Per row the gradient, followed by the hessian unless that is 1 for every row.
     private readonly float[] _gradients;
-    private readonly float[] _hessians;
     private readonly float[] _nodeGradients;
-    private readonly float[] _nodeHessians;
     private readonly Stack<double[]> _freeHistograms = new();
     private readonly SplitCandidate[] _leftSplits;
     private readonly SplitCandidate[] _rightSplits;
@@ -82,26 +88,28 @@ internal sealed class TreeGrower
         _random = random;
         _parallel = parallel;
 
+        _stride = unitHessian ? 2 : 4;
+        // The row count is also the hessian sum when every hessian is 1.
+        _hessianCell = 1;
+        _countCell = unitHessian ? 1 : 2;
         int features = data.Features.Length;
         _offsets = new int[features];
         int bins = 0;
         for (int f = 0; f < features; f++)
         {
-            _offsets[f] = bins * Stride;
+            _offsets[f] = bins * _stride;
             bins += data.Features[f].TotalBins;
         }
 
-        _histogramLength = bins * Stride;
+        _histogramLength = bins * _stride;
         // Equal gains go to the first feature; scikit-learn moves the categorical features to the front.
         _allFeatures = Enumerable.Range(0, features).OrderBy(f => data.Features[f].IsCategorical ? 0 : 1).ToArray();
         _groups = settings.InteractionGroups?.Select(group => new HashSet<int>(group)).ToArray();
         _rows = new int[data.Rows];
         _rightRows = new int[data.Rows];
-        int hessianRows = unitHessian ? 0 : data.Rows;
-        _gradients = new float[data.Rows];
-        _hessians = new float[hessianRows];
-        _nodeGradients = new float[data.Rows];
-        _nodeHessians = new float[hessianRows];
+        int perRow = unitHessian ? 1 : 2;
+        _gradients = new float[data.Rows * perRow];
+        _nodeGradients = new float[data.Rows * perRow];
         _leftSplits = new SplitCandidate[features];
         _rightSplits = new SplitCandidate[features];
     }
@@ -118,12 +126,18 @@ internal sealed class TreeGrower
         for (int i = 0; i < _rows.Length; i++)
         {
             _rows[i] = i;
-            _gradients[i] = (float)gradients[i];
-            gradientSum += _gradients[i];
-            if (!_unitHessian)
+            float gradient = (float)gradients[i];
+            gradientSum += gradient;
+            if (_unitHessian)
             {
-                _hessians[i] = (float)hessians[i];
-                hessianSum += _hessians[i];
+                _gradients[i] = gradient;
+            }
+            else
+            {
+                float hessian = (float)hessians[i];
+                hessianSum += hessian;
+                _gradients[2 * i] = gradient;
+                _gradients[2 * i + 1] = hessian;
             }
         }
 
@@ -363,17 +377,16 @@ internal sealed class TreeGrower
         double[]? restHistogram = rest?.Histogram;
         bool everyRow = summed.RowCount == _rows.Length;
         float[] rowGradients = _gradients;
-        float[] rowHessians = _hessians;
         if (!everyRow)
         {
             // Copied once per node, so each feature reads them in sequence.
             rowGradients = _nodeGradients;
-            rowHessians = _nodeHessians;
-            for (int i = 0; i < summed.RowCount; i++)
+            int blocks = Math.Min(Threads, summed.RowCount / RowsPerBlock);
+            if (blocks <= 1) Gather(summed.Start, 0, summed.RowCount);
+            else
             {
-                int row = _rows[summed.Start + i];
-                rowGradients[i] = _gradients[row];
-                if (!_unitHessian) rowHessians[i] = _hessians[row];
+                Parallel.For(0, blocks, _parallel, b => Gather(summed.Start,
+                    (int)((long)summed.RowCount * b / blocks), (int)((long)summed.RowCount * (b + 1) / blocks)));
             }
         }
 
@@ -382,11 +395,11 @@ internal sealed class TreeGrower
         void Search(int position)
         {
             int f = features[position];
-            Accumulate(f, summed, everyRow, rowGradients, rowHessians, histogram);
+            Accumulate(f, summed, everyRow, rowGradients, histogram);
             if (restHistogram is not null)
             {
-                int end = _offsets[f] + _data.Features[f].TotalBins * Stride;
-                for (int i = _offsets[f]; i < end; i++) restHistogram[i] -= histogram[i];
+                int length = _data.Features[f].TotalBins * _stride;
+                Subtract(histogram.AsSpan(_offsets[f], length), restHistogram.AsSpan(_offsets[f], length));
             }
 
             _leftSplits[position] = searchSummed && (drawnSummed is null || drawnSummed[f])
@@ -430,39 +443,96 @@ internal sealed class TreeGrower
         return drawn;
     }
 
-    private void Accumulate(int feature, GrowingNode node, bool everyRow, float[] gradients, float[] hessians, double[] histogram)
+    private void Gather(int start, int from, int to)
     {
-        int offset = _offsets[feature];
-        Array.Clear(histogram, offset, _data.Features[feature].TotalBins * Stride);
-        if (_data.Narrow[feature] is { } narrow) Sum(new ByteBins(narrow), node, everyRow, gradients, hessians, histogram, offset);
-        else if (_data.Wide[feature] is { } wide) Sum(new WideBins(wide), node, everyRow, gradients, hessians, histogram, offset);
+        float[] source = _gradients;
+        float[] target = _nodeGradients;
+        ReadOnlySpan<int> rows = _rows.AsSpan(start + from, to - from);
+        if (_unitHessian)
+        {
+            for (int i = 0; i < rows.Length; i++) target[from + i] = source[rows[i]];
+            return;
+        }
+
+        for (int i = 0; i < rows.Length; i++)
+        {
+            target[2 * (from + i)] = source[2 * rows[i]];
+            target[2 * (from + i) + 1] = source[2 * rows[i] + 1];
+        }
     }
 
-    private void Sum<TBins>(TBins bins, GrowingNode node, bool everyRow, float[] gradients, float[] hessians,
-        double[] histogram, int offset)
+    private static void Subtract(ReadOnlySpan<double> values, Span<double> from)
+    {
+        int i = 0;
+#if NET8_0_OR_GREATER
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref double source = ref MemoryMarshal.GetReference(values);
+            ref double target = ref MemoryMarshal.GetReference(from);
+            for (; i <= from.Length - Vector256<double>.Count; i += Vector256<double>.Count)
+            {
+                (Vector256.LoadUnsafe(ref target, (nuint)i) - Vector256.LoadUnsafe(ref source, (nuint)i)).StoreUnsafe(ref target, (nuint)i);
+            }
+        }
+#endif
+        for (; i < from.Length; i++) from[i] -= values[i];
+    }
+
+    private void Accumulate(int feature, GrowingNode node, bool everyRow, float[] gradients, double[] histogram)
+    {
+        Span<double> cells = histogram.AsSpan(_offsets[feature], _data.Features[feature].TotalBins * _stride);
+        cells.Clear();
+        ReadOnlySpan<int> rows = everyRow ? default : _rows.AsSpan(node.Start, node.RowCount);
+        ReadOnlySpan<float> values = gradients.AsSpan(0, node.RowCount * (_unitHessian ? 1 : 2));
+        if (_data.Narrow[feature] is { } narrow) Sum(new ByteBins(narrow), rows, values, cells);
+        else if (_data.Wide[feature] is { } wide) Sum(new WideBins(wide), rows, values, cells);
+    }
+
+    /// <summary>
+    /// Adds each row to its bin, in row order. No rows given means all rows. Every bin number is below the feature's
+    /// TotalBins (<see cref="BinnedData"/> assigns them), so the cells are addressed without a check per row.
+    /// </summary>
+    private void Sum<TBins>(TBins bins, ReadOnlySpan<int> rows, ReadOnlySpan<float> values, Span<double> cells)
         where TBins : struct, IBinColumn
     {
-        int count = node.RowCount;
-        // Every bin number is below the feature's TotalBins (BinOf), so the cells stay inside its part of the histogram.
-        // Without that check per row the loop runs about as fast as native code.
-        ref double cells = ref histogram[offset];
-        if (everyRow)
+        ref double first = ref cells[0];
+        if (_unitHessian)
         {
-            for (int i = 0; i < count; i++) Add(ref Unsafe.Add(ref cells, bins[i] * Stride), gradients, hessians, i);
+            if (rows.IsEmpty) for (int i = 0; i < values.Length; i++) Add(ref Unsafe.Add(ref first, bins[i] * 2), values[i]);
+            else for (int i = 0; i < rows.Length; i++) Add(ref Unsafe.Add(ref first, bins[rows[i]] * 2), values[i]);
+            return;
         }
-        else
+
+        int count = values.Length / 2;
+        for (int i = 0; i < count; i++)
         {
-            ReadOnlySpan<int> rows = _rows.AsSpan(node.Start, count);
-            for (int i = 0; i < rows.Length; i++) Add(ref Unsafe.Add(ref cells, bins[rows[i]] * Stride), gradients, hessians, i);
+            int row = rows.IsEmpty ? i : rows[i];
+            Add(ref Unsafe.Add(ref first, bins[row] * 4), values[2 * i], values[2 * i + 1]);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Add(ref double cell, float[] gradients, float[] hessians, int i)
+    private static void Add(ref double cell, float gradient)
     {
-        cell += gradients[i];
-        if (!_unitHessian) Unsafe.Add(ref cell, 1) += hessians[i];
+#if NET8_0_OR_GREATER
+        (Vector128.LoadUnsafe(ref cell) + Vector128.Create(gradient, 1.0)).StoreUnsafe(ref cell);
+#else
+        cell += gradient;
+        Unsafe.Add(ref cell, 1) += 1;
+#endif
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Add(ref double cell, float gradient, float hessian)
+    {
+#if NET8_0_OR_GREATER
+        (Vector256.LoadUnsafe(ref cell) + Vector256.Create(Vector128.Create((double)gradient, hessian), Vector128.CreateScalar(1.0)))
+            .StoreUnsafe(ref cell);
+#else
+        cell += gradient;
+        Unsafe.Add(ref cell, 1) += hessian;
         Unsafe.Add(ref cell, 2) += 1;
+#endif
     }
 
     // Keeps the row order on both sides and returns the number of rows that go left.
@@ -477,7 +547,7 @@ internal sealed class TreeGrower
         where TBins : struct, IBinColumn
     {
         int count = node.RowCount;
-        int blocks = Math.Min(Threads, count / RowsPerPartitionBlock);
+        int blocks = Math.Min(Threads, count / RowsPerBlock);
         if (blocks <= 1)
         {
             int left = PartitionBlock(bins, node.Start, node.Start + count, split);
@@ -568,22 +638,54 @@ internal sealed class TreeGrower
     private void ScanBins(int feature, GrowingNode node, double[] histogram, bool missingGoesLeft, ref SplitCandidate best)
     {
         FeatureBins bins = _data.Features[feature];
-        int offset = _offsets[feature];
-        int hessianCell = _unitHessian ? 2 : 1;
+        ReadOnlySpan<double> cells = histogram.AsSpan(_offsets[feature], bins.TotalBins * _stride);
         var left = new Running();
-        if (missingGoesLeft) left.Add(histogram, offset + bins.Count * Stride, hessianCell);
+        if (missingGoesLeft) left.Add(cells.Slice(bins.Count * _stride), _hessianCell, _countCell);
+
+        bool ordered = _settings.Monotonic is { } directions && directions[feature] != 0;
+        int stride = _stride;
+        int hessianCell = _hessianCell;
+        int countCell = _countCell;
+        double minRows = _settings.MinSamplesLeaf;
+        double minHessian = _settings.MinHessian;
+        double penalty = _settings.L2;
+        double gradientSum = node.GradientSum;
+        double hessianSum = node.HessianSum;
+        double rowCount = node.RowCount;
+        double lower = node.Lower;
+        double upper = node.Upper;
+        double nodeLoss = gradientSum * node.Value;
+        double bestGain = Math.Max(best.Gain, 0);
 
         // With missing values on the right, a split after the last bin puts only them there.
         int end = bins.HasMissing && !missingGoesLeft ? bins.Count : bins.Count - 1;
         for (int bin = 0; bin < end; bin++)
         {
-            left.Add(histogram, offset + bin * Stride, hessianCell);
-            if (left.Rows < _settings.MinSamplesLeaf) continue;
-            if (node.RowCount - left.Rows < _settings.MinSamplesLeaf) break;
-            if (left.Hessian < _settings.MinHessian) continue;
-            if (node.HessianSum - left.Hessian < _settings.MinHessian) break;
+            ReadOnlySpan<double> cell = cells.Slice(bin * stride, stride);
+            double gradient = cell[0];
+            double hessian = cell[hessianCell];
+            double rows = cell[countCell];
+            // Nothing changes in an empty bin, and an equal gain never replaces an earlier one.
+            if (rows == 0 && gradient == 0 && hessian == 0) continue;
+            left.Gradient += gradient;
+            left.Hessian += hessian;
+            left.Rows += rows;
+            if (left.Rows < minRows) continue;
+            if (rowCount - left.Rows < minRows) break;
+            if (left.Hessian < minHessian) continue;
+            double rightHessian = hessianSum - left.Hessian;
+            if (rightHessian < minHessian) break;
 
-            Consider(feature, node, left, bin, missingGoesLeft, ref best);
+            if (!ordered)
+            {
+                // The gain that Consider computes; only a candidate that beats the best goes there.
+                double rightGradient = gradientSum - left.Gradient;
+                double leftValue = Bounded(-left.Gradient / (left.Hessian + penalty + 1e-15), lower, upper);
+                double rightValue = Bounded(-rightGradient / (rightHessian + penalty + 1e-15), lower, upper);
+                if (!(nodeLoss - left.Gradient * leftValue - rightGradient * rightValue > bestGain)) continue;
+            }
+
+            if (Consider(feature, node, left, bin, missingGoesLeft, ref best)) bestGain = best.Gain;
         }
     }
 
@@ -615,10 +717,13 @@ internal sealed class TreeGrower
 
     // Children stay within the node's bounds, which monotonic constraints above it have set.
     private double LeafValue(double gradient, double hessian, GrowingNode node)
+        => Bounded(-gradient / (hessian + _settings.L2 + 1e-15), node.Lower, node.Upper);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Bounded(double value, double lower, double upper)
     {
-        double value = -gradient / (hessian + _settings.L2 + 1e-15);
-        if (value < node.Lower) return node.Lower;
-        return value > node.Upper ? node.Upper : value;
+        if (value < lower) return lower;
+        return value > upper ? upper : value;
     }
 
     /// <summary>
@@ -628,16 +733,15 @@ internal sealed class TreeGrower
     private SplitCandidate FindCategorySplit(int feature, GrowingNode node, double[] histogram)
     {
         FeatureBins bins = _data.Features[feature];
-        int offset = _offsets[feature];
-        int hessianCell = _unitHessian ? 2 : 1;
+        ReadOnlySpan<double> cells = histogram.AsSpan(_offsets[feature], bins.TotalBins * _stride);
         double support = node.RowCount / node.HessianSum;
         var order = new List<(int Bin, double Value)>(bins.TotalBins);
         for (int bin = 0; bin < bins.TotalBins; bin++)
         {
-            double hessian = histogram[offset + bin * Stride + hessianCell];
+            double hessian = cells[bin * _stride + _hessianCell];
             if (hessian * support >= MinCategorySupport)
             {
-                order.Add((bin, histogram[offset + bin * Stride] / (hessian + MinCategorySupport)));
+                order.Add((bin, cells[bin * _stride] / (hessian + MinCategorySupport)));
             }
         }
 
@@ -654,7 +758,7 @@ internal sealed class TreeGrower
             var left = new Running();
             for (int i = 0; i < middle; i++)
             {
-                left.Add(histogram, offset + sorted[fromStart ? i : sorted.Length - 1 - i].Bin * Stride, hessianCell);
+                left.Add(cells.Slice(sorted[fromStart ? i : sorted.Length - 1 - i].Bin * _stride), _hessianCell, _countCell);
                 if (left.Rows < _settings.MinSamplesLeaf || left.Hessian < _settings.MinHessian) continue;
                 if (node.RowCount - left.Rows < _settings.MinSamplesLeaf
                     || node.HessianSum - left.Hessian < _settings.MinHessian) break;
@@ -685,13 +789,13 @@ internal sealed class TreeGrower
     {
         public double Gradient;
         public double Hessian;
-        public int Rows;
+        public double Rows;
 
-        public void Add(double[] histogram, int cell, int hessianCell)
+        public void Add(ReadOnlySpan<double> bin, int hessianCell, int countCell)
         {
-            Gradient += histogram[cell];
-            Hessian += histogram[cell + hessianCell];
-            Rows += (int)histogram[cell + 2];
+            Gradient += bin[0];
+            Hessian += bin[hessianCell];
+            Rows += bin[countCell];
         }
     }
 
