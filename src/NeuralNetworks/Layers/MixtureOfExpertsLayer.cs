@@ -465,6 +465,19 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     }
 
     /// <summary>
+    /// Hands over the latest training forward's routing in place of its own balance term, for a model that balances all
+    /// its mixture layers together: the full router softmax (tape-connected) and the 1/0 top-K selection, both
+    /// [tokens, experts]. Null when no training forward with top-K routing and load balancing ran since the last call.
+    /// </summary>
+    internal (Tensor<T> Probabilities, Tensor<T> Selection)? TakeRouting()
+    {
+        if (TakeSequenceBalanceLoss() is null) return null;
+        return _lastRouterProbabilities is { } probabilities && _lastTopKMask is { } selection
+            ? (probabilities, selection)
+            : null;
+    }
+
+    /// <summary>
     /// The Switch Transformer (Fedus et al. 2021, eqs. 4-6) / GShard load-balancing loss
     /// <c>N · Σ_i f_i · P_i</c>, as a tape-connected [1] tensor.
     /// </summary>

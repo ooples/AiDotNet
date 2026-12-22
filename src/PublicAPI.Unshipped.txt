@@ -30432,3 +30432,30 @@ AiDotNet.Models.Options.ChronosFinanceOptions<T>.T5.set -> void
 override AiDotNet.Models.Options.ChronosFinanceOptions<T>.Validate() -> void
 *REMOVED*AiDotNet.Models.Options.MGTSDOptions<T>.DropoutRate.get -> double
 *REMOVED*AiDotNet.Models.Options.MGTSDOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.UseSideInfo.get -> bool
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.UseSideInfo.set -> void
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.SideInfoDim.get -> int
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.SideInfoDim.set -> void
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.UseAttention.get -> bool
+*REMOVED*AiDotNet.Models.Options.CSDIOptions<T>.UseAttention.set -> void
+*REMOVED*AiDotNet.Models.Options.SundialOptions<T>.UseFlashAttention.get -> bool
+*REMOVED*AiDotNet.Models.Options.SundialOptions<T>.UseFlashAttention.set -> void
+*REMOVED*AiDotNet.Models.Options.TSDiffOptions<T>.KernelSize.get -> int
+*REMOVED*AiDotNet.Models.Options.TSDiffOptions<T>.KernelSize.set -> void
+*REMOVED*AiDotNet.Models.Options.TimerOptions<T>.MaxContextLength.get -> int
+*REMOVED*AiDotNet.Models.Options.TimerOptions<T>.MaxContextLength.set -> void
+AiDotNet.Models.Options.GPT4TSOptions<T>.NumClasses.get -> int?
+AiDotNet.Models.Options.GPT4TSOptions<T>.NumClasses.set -> void
+AiDotNet.Models.Options.GPT4TSOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.GPT4TSOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.MOMENTOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.MOMENTOptions<T>.NumFeatures.set -> void
+override AiDotNet.Models.Options.GPT4TSOptions<T>.Validate() -> void
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Classify(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series, int numClasses) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.CurrentTask.get -> AiDotNet.Enums.TimeSeriesFoundationModelTask
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.DetectAnomalies(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series, double? threshold = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Impute(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! series, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SupportedTasks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.TimeSeriesFoundationModelTask>!
+override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?

@@ -74,6 +74,7 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
         ModelSize = other.ModelSize;
         Task = other.Task;
         NumClasses = other.NumClasses;
+        NumFeatures = other.NumFeatures;
         MaskRatio = other.MaskRatio;
     }
 
@@ -170,8 +171,10 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to <see cref="TimeSeriesFoundationModelTask.Forecasting"/>.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> MOMENT supports multiple tasks. Set this to control
-    /// which task-specific head is used for inference.
+    /// <para><b>For Beginners:</b> MOMENT supports multiple tasks. The task picks the output head that Predict and
+    /// training use: forecasting gives the next <see cref="ForecastHorizon"/> values, classification one score per class
+    /// (<see cref="NumClasses"/>), imputation and anomaly detection a reconstruction of the input window, and embedding
+    /// one vector per series.
     /// </para>
     /// </remarks>
     public TimeSeriesFoundationModelTask Task { get; set; } = TimeSeriesFoundationModelTask.Forecasting;
@@ -183,10 +186,20 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Only needed when <see cref="Task"/> is
     /// <see cref="TimeSeriesFoundationModelTask.Classification"/>. Set this to the
-    /// number of categories you want to classify into.
+    /// number of categories you want to classify into. When it is set, Classify must be asked for the same number.
     /// </para>
     /// </remarks>
     public int? NumClasses { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. The encoder reads each variable on its own; the classification head joins them, as in the published code.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the mask ratio for pretraining and imputation tasks.

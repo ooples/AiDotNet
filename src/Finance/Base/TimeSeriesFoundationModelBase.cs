@@ -387,5 +387,129 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     {
         return NumOps.FromDouble(SeededNoiseTensors.NextStandardNormal(random));
     }
+
+    /// <summary>The loss a task trains with when the caller gives none: cross-entropy on logits for classification,
+    /// mean squared error for the tasks that predict values.</summary>
+    private protected static ILossFunction<T> DefaultTaskLoss(TimeSeriesFoundationModelTask task)
+        => task == TimeSeriesFoundationModelTask.Classification
+            ? new CrossEntropyWithLogitsLoss<T>()
+            : new MeanSquaredErrorLoss<T>();
+
+    /// <summary>
+    /// Views a series as [batch, steps, features]. Accepts [batch, steps, features], one window as [steps, features],
+    /// a flat window, and [batch, steps] when there is one feature.
+    /// </summary>
+    /// <exception cref="ArgumentException">Thrown when the input does not hold whole windows of that size.</exception>
+    private protected Tensor<T> AsSeriesBatch(Tensor<T> input, int steps, int features)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int window = steps * features;
+        bool featuresLast = features == 1 || input.Rank == 1 || input.Shape[input.Rank - 1] == features;
+        if (!featuresLast || input.Length == 0 || input.Length % window != 0)
+            throw new ArgumentException(
+                $"{GetType().Name} reads [batch, {steps} steps, {features} features] but got [{string.Join(", ", input._shape)}].",
+                nameof(input));
+        return Engine.Reshape(input.Contiguous(), new[] { input.Length / window, steps, features });
+    }
+
+    /// <summary>Splits [batch, steps, features] into one row per feature: [batch * features, steps].</summary>
+    private protected Tensor<T> SeriesToRows(Tensor<T> series)
+    {
+        int batch = series.Shape[0], steps = series.Shape[1], features = series.Shape[2];
+        var channelsFirst = features == 1 ? series : Engine.TensorPermute(series, new[] { 0, 2, 1 }).Contiguous();
+        return Engine.Reshape(channelsFirst, new[] { batch * features, steps });
+    }
+
+    /// <summary>Undoes <see cref="SeriesToRows"/>: [batch * features, steps] back to [batch, steps, features].</summary>
+    private protected Tensor<T> RowsToSeries(Tensor<T> rows, int features)
+    {
+        int batch = rows.Shape[0] / features;
+        int steps = rows.Length / rows.Shape[0];
+        if (features == 1) return Engine.Reshape(rows, new[] { batch, steps, 1 });
+        return Engine.TensorPermute(Engine.Reshape(rows, new[] { batch, features, steps }), new[] { 0, 2, 1 }).Contiguous();
+    }
+
+    /// <summary>
+    /// RevIN over each [rows, steps] row using its observed values only (<paramref name="observed"/> is 1 where a value
+    /// was seen and 0 where it is missing). Missing positions come out as zero, the row's mean.
+    /// </summary>
+    /// <remarks>The statistics are constants for the gradient, as in the published imputation code. A row with nothing
+    /// observed has mean 0.</remarks>
+    private protected Tensor<T> NormalizeObservedRows(
+        Tensor<T> rows, Tensor<T>? observed, out Vector<T> mean, out Vector<T> std)
+    {
+        if (observed is null) return NormalizeInstanceReversibly(rows, out mean, out std);
+
+        var axis = new[] { 1 };
+        Tensor<T> meanT, stdT;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var seen = Engine.ReduceSum(observed, axis, keepDims: true);
+            seen = Engine.TensorWhere(Engine.TensorGreaterThan(seen, NumOps.Zero), seen, Engine.TensorFullLike(seen, NumOps.One));
+            meanT = Engine.TensorDivide(Engine.ReduceSum(Engine.TensorMultiply(rows, observed), axis, keepDims: true), seen);
+            var centered = Engine.TensorMultiply(Engine.TensorSubtract(rows, meanT), observed);
+            var variance = Engine.TensorDivide(
+                Engine.ReduceSum(Engine.TensorMultiply(centered, centered), axis, keepDims: true), seen);
+            stdT = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(DefaultRevInEpsilon)));
+        }
+
+        mean = new Vector<T>(meanT.ToArray());
+        std = new Vector<T>(stdT.ToArray());
+        return Engine.TensorDivide(Engine.TensorMultiply(Engine.TensorSubtract(rows, meanT), observed), stdT);
+    }
+
+    /// <summary>
+    /// Reads NaN entries as missing: returns the series with them set to zero, and in <paramref name="observed"/> a 1/0
+    /// mask of the same shape, or null when nothing is missing.
+    /// </summary>
+    private protected Tensor<T> SeparateMissing(Tensor<T> series, out Tensor<T>? observed)
+    {
+        observed = null;
+        var values = series.ToArray();
+        if (!values.Any(value => NumOps.IsNaN(value))) return series;
+
+        var seen = new T[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            bool missing = NumOps.IsNaN(values[i]);
+            seen[i] = missing ? NumOps.Zero : NumOps.One;
+            if (missing) values[i] = NumOps.Zero;
+        }
+
+        observed = new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(seen));
+        return new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(values));
+    }
+
+    /// <summary>
+    /// Fills the missing values of a series: those the mask marks 0 (at most 0.5) or that are NaN come from
+    /// <paramref name="reconstruct"/>, which receives [batch, steps, features] values and their 1/0 mask; the observed
+    /// ones are returned unchanged, in the shape of <paramref name="series"/>.
+    /// </summary>
+    private protected Tensor<T> FillMissing(Tensor<T> series, Tensor<T> mask, int steps, int features,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> reconstruct)
+    {
+        if (series is null) throw new ArgumentNullException(nameof(series));
+        if (mask is null) throw new ArgumentNullException(nameof(mask));
+        if (mask.Length != series.Length)
+            throw new ArgumentException($"The mask has {mask.Length} values but the series has {series.Length}.", nameof(mask));
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var values = SeparateMissing(AsSeriesBatch(series, steps, features), out var finite);
+        var marks = Engine.Reshape(mask.Contiguous(), (int[])values._shape.Clone());
+        if (finite is not null) marks = Engine.TensorMultiply(marks, finite);
+        var keep = Engine.TensorGreaterThan(marks, NumOps.FromDouble(0.5));
+        var zeros = Engine.TensorFullLike(values, NumOps.Zero);
+        var observed = Engine.TensorWhere(keep, Engine.TensorFullLike(values, NumOps.One), zeros);
+        values = Engine.TensorWhere(keep, values, zeros);
+        var filled = Engine.TensorWhere(keep, values, reconstruct(values, observed));
+        return Engine.Reshape(filled.Contiguous(), (int[])series._shape.Clone());
+    }
+
+    /// <summary>The squared error of each time step, averaged over its features: [batch, steps, 1].</summary>
+    private protected Tensor<T> StepErrors(Tensor<T> series, Tensor<T> reconstruction)
+    {
+        var difference = Engine.TensorSubtract(series, reconstruction);
+        return Engine.ReduceMean(Engine.TensorMultiply(difference, difference), new[] { 2 }, keepDims: true);
+    }
     #endregion
 }

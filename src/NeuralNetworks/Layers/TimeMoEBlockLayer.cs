@@ -72,6 +72,9 @@ public partial class TimeMoEBlockLayer<T> : LayerBase<T>, IShapeContract
     public T GetAuxiliaryLoss() =>
         _moe.UseAuxiliaryLoss ? _moe.ComputeAuxiliaryLoss() : NumOps.Zero;
 
+    /// <summary>The latest training forward's routing; see <see cref="MixtureOfExpertsLayer{T}.TakeRouting"/>.</summary>
+    internal (Tensor<T> Probabilities, Tensor<T> Selection)? TakeRouting() => _moe.TakeRouting();
+
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
