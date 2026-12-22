@@ -233,7 +233,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             _baseClassifier.Train(trainX, trainY);
 
             // Get uncalibrated predictions on calibration set
-            var uncalibrated = _baseClassifier.PredictProbabilities(calibX);
+            var uncalibrated = Uncalibrated(_baseClassifier, calibX);
 
             // Fit calibration
             FitCalibration(uncalibrated, calibY);
@@ -295,7 +295,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             foldModel.Train(trainX, trainY);
 
             // Get predictions on test fold
-            var foldPreds = ((IProbabilisticClassifier<T>)foldModel).PredictProbabilities(testX);
+            var foldPreds = Uncalibrated(foldModel, testX);
             foldPredictions[fold] = Tensor<T>.FromMatrix(foldPreds.GetSubMatrix(0, 0, testSize, NumClasses));
         }
 
@@ -312,6 +312,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         // Fit calibration on all out-of-fold predictions
         FitCalibration(allPredictions, y);
     }
+
+    // A classifier without probabilities, such as a support vector machine, is calibrated from its decision values.
+    private static Matrix<T> Uncalibrated(object classifier, Matrix<T> input)
+        => ClassifierProbabilities.OrSquashedDecisions(classifier, input)
+            ?? throw new InvalidOperationException("The base classifier gives neither probabilities nor decision values.");
 
     /// <summary>
     /// Fits the calibration model to uncalibrated predictions.
@@ -792,7 +797,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
             throw new InvalidOperationException("Model must be trained before making predictions.");
         }
 
-        var uncalibrated = _baseClassifier.PredictProbabilities(input);
+        var uncalibrated = Uncalibrated(_baseClassifier, input);
 
         if (_options.CalibrationMethod == ProbabilityCalibrationMethod.None
             || _options.CalibrationMethod == ProbabilityCalibrationMethod.Auto)

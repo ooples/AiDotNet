@@ -112,7 +112,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(MultinomialNaiveBayes<>))] = new(() => new MultinomialNaiveBayes<double>(),
             shiftExclusion: "features are counts whose relative frequencies an offset changes"),
         [Name(typeof(NGBoostClassifier<>))] = new(() => new NGBoostClassifier<double>(new NGBoostClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(NuSupportVectorClassifier<>))] = new(() => new NuSupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 })),
+        [Name(typeof(NuSupportVectorClassifier<>))] = new(() => new NuSupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 7 })),
         [Name(typeof(OneVsOneClassifier<>))] = new(() => new OneVsOneClassifier<double>()),
         [Name(typeof(OneVsRestClassifier<>))] = new(() => new OneVsRestClassifier<double>()),
         [Name(typeof(OnlineNaiveBayesClassifier<>))] = new(() => new OnlineNaiveBayesClassifier<double>(new OnlineNaiveBayesOptions<double> { Seed = 7 })),
@@ -133,7 +133,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(StackingClassifier<>))] = new(() => new StackingClassifier<double>(
             new IClassifier<double>[] { new GaussianNaiveBayes<double>(), new DecisionTreeClassifier<double>(new DecisionTreeClassifierOptions<double> { Seed = 7 }) },
             () => new GaussianNaiveBayes<double>(), new StackingClassifierOptions<double> { Seed = 7 })),
-        [Name(typeof(SupportVectorClassifier<>))] = new(() => new SupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 })),
+        [Name(typeof(SupportVectorClassifier<>))] = new(() => new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true, Seed = 7 })),
         [Name(typeof(TimeSeriesForestClassifier<>))] = new(() => new TimeSeriesForestClassifier<double>(new TimeSeriesForestOptions<double> { Seed = 7, NumTrees = 30 }), DataKind.Series),
         [Name(typeof(VotingClassifier<>))] = new(() => new VotingClassifier<double>(new IClassifier<double>[]
         {

@@ -239,9 +239,8 @@ public partial class OneVsOneClassifier<T> : MetaClassifierBase<T>
             Vector<T> probB;
 
             // Get probability from classifier
-            if (_estimators[p] is IProbabilisticClassifier<T> probClassifier)
+            if (ClassifierProbabilities.OrSquashedDecisions(_estimators[p], samples) is { } pairProbs)
             {
-                var pairProbs = probClassifier.PredictProbabilities(samples);
                 probB = PositiveClassProbability.Extract(_estimators[p], pairProbs);
             }
             else
