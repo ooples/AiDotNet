@@ -74,6 +74,10 @@ public partial class ARDiffusionModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>Li et al. 2024 (arXiv 2406.11838), appendix B: the condition is replaced for 10 % of the samples.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;

@@ -277,6 +277,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Stability-AI/generative-models, example_training/txt2img-clipl.yaml: ucg_rate 0.1. The paper names 10 % as an example only.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner1;
 
     /// <inheritdoc />

@@ -74,6 +74,10 @@ public partial class AutoRegressiveMaskedDiffusion<T> : LatentDiffusionModelBase
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>sail-sg/MDT, masked_diffusion/models.py: class_dropout_prob = 0.1.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;

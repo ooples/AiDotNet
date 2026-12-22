@@ -167,6 +167,10 @@ public partial class OmniGenModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>VectorSpaceLab/OmniGen, train.py: condition_dropout_prob = 0.1.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

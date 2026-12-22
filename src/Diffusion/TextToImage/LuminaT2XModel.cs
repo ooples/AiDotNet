@@ -118,6 +118,10 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>Alpha-VLLM/Lumina-T2X, lumina_t2i/train.py: caption_dropout_prob = 0.1.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => T2X_LATENT_CHANNELS;

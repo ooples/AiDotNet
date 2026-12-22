@@ -11,10 +11,8 @@ namespace AiDotNet.Diffusion.TextToImage;
 /// <para><b>For Beginners:</b> Set <see cref="Pretrained"/> to use the published model. Without it the network starts with random
 /// weights and must be trained before its images mean anything.</para>
 /// </remarks>
-public class StableDiffusion15Options<T> : DiffusionModelOptions<T>, AiDotNet.Models.IConfigurationCopyCompletion
+public class StableDiffusion15Options<T> : TextToImageOptions<T>, AiDotNet.Models.IConfigurationCopyCompletion
 {
-    private double _unconditionalProbability = 0.1;
-
     /// <summary>Initializes the options with the published noise schedule.</summary>
     public StableDiffusion15Options()
     {
@@ -38,11 +36,10 @@ public class StableDiffusion15Options<T> : DiffusionModelOptions<T>, AiDotNet.Mo
         if (other is StableDiffusion15Options<T> options)
         {
             Pretrained = options.Pretrained;
-            UnconditionalProbability = options.UnconditionalProbability;
             Published = options.Published;
             return;
         }
-        if (other.GetType() != typeof(DiffusionModelOptions<T>)) return;
+        if (other.GetType() != typeof(DiffusionModelOptions<T>) && other.GetType() != typeof(TextToImageOptions<T>)) return;
 
         var shared = new DiffusionModelOptions<T>();
         var published = new StableDiffusion15Options<T>();
@@ -63,20 +60,6 @@ public class StableDiffusion15Options<T> : DiffusionModelOptions<T>, AiDotNet.Mo
     /// schedule replaces the one in these options.
     /// </remarks>
     public PretrainedSource? Pretrained { get; set; }
-
-    /// <summary>
-    /// The share of captions training replaces by the empty prompt, so that the model also learns to predict without a text, which
-    /// guidance needs. Default: 0.1.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not between 0 and 1.</exception>
-    [PaperDefault(0.1, Source = "Stable Diffusion v1-5 model card: 10 % dropping of the text-conditioning")]
-    public double UnconditionalProbability
-    {
-        get => _unconditionalProbability;
-        set => _unconditionalProbability = value >= 0 && value <= 1
-            ? value
-            : throw new ArgumentOutOfRangeException(nameof(value), value, "A probability lies between 0 and 1.");
-    }
 
     /// <summary>The published configuration, read when the model is built, so that a copy of the model gets the same sizes.</summary>
     internal StableDiffusionCheckpoint? Published { get; set; }

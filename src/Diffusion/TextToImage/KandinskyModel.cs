@@ -147,6 +147,10 @@ public partial class KandinskyModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>ai-forever/Kandinsky-2, dataset_unclip_2_1.py: drop_text_prob = 0.5.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.5;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

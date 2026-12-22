@@ -120,6 +120,14 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE { get { EnsureInitialized(); return _vae; } }
 
     /// <inheritdoc />
+    /// <remarks>Tencent/HunyuanDiT, hydit/config.py: uncond-p and uncond-p-t5: a rate per text encoder.</remarks>
+    private protected override double DefaultUnconditionalProbability => new HunyuanDiTOptions<T>().RateFor(Conditioner);
+
+    private protected override double CaptionDropoutProbability => DiffusionOptions is HunyuanDiTOptions<T> own
+        ? own.RateFor(Conditioner)
+        : base.CaptionDropoutProbability;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />
@@ -149,6 +157,7 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
             architecture)
     {
         _conditioner = conditioner;
+        if (options is HunyuanDiTOptions<T> own) own.RateFor(conditioner);
         _seed = seed;
         if (dit is not null || vae is not null)
             InitializeLayers(dit, vae, seed);
@@ -252,14 +261,5 @@ public partial class HunyuanDiTModel<T> : LatentDiffusionModelBase<T>
     /// <summary>
     /// HunyuanDiT's noise process (Tencent-Hunyuan/HunyuanDiT-v1.2-Diffusers): scaled-linear betas 0.00085 to 0.018 over 1000 steps, v-prediction.
     /// </summary>
-    private static DiffusionModelOptions<T> CreateDefaultOptions() => new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000,
-            BetaStart = 0.00085,
-            BetaEnd = 0.018,
-            BetaSchedule = BetaSchedule.ScaledLinear,
-            PredictionType = DiffusionPredictionType.VPrediction,
-            TimestepSpacing = TimestepSpacing.Leading,
-            StepsOffset = 1
-        };
+    private static DiffusionModelOptions<T> CreateDefaultOptions() => new HunyuanDiTOptions<T>();
 }
