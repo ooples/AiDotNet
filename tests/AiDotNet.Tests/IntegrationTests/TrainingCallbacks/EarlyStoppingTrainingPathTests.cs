@@ -2,6 +2,9 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation.Privileged;
+using AiDotNet.KnowledgeDistillation.Strategies;
+using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -18,8 +21,8 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.TrainingCallbacks;
 
 /// <summary>
-/// Early stopping on the training loops that run outside the optimizer: streaming, grouped, image-space and the recipe
-/// trainer. Each must stop at a plateau, keep going while the loss falls, and never stop when the option is off.
+/// Early stopping on the training loops that run outside the optimizer: streaming, distillation, grouped, image-space
+/// and the recipe trainer. Each must stop at a plateau, keep going while the loss falls, and never stop when the option is off.
 /// </summary>
 public class EarlyStoppingTrainingPathTests
 {
@@ -121,6 +124,160 @@ public class EarlyStoppingTrainingPathTests
         Assert.Equal(StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: true, minDelta: 0.0, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: false, minDelta: 1e6, validation));
+    }
+
+    // ---- Knowledge distillation ----
+
+    // Not the optimizer's patience, so the count shows whose settings the loop applied.
+    private const int DistillationPatience = Patience + 2;
+
+    private static NeuralNetworkArchitecture<float> TwoOutputs() => new(
+        inputType: InputType.OneDimensional,
+        taskType: NeuralNetworkTaskType.Regression,
+        inputSize: InDim,
+        outputSize: 2,
+        layers: new List<ILayer<float>>
+        {
+            new InputLayer<float>(InDim),
+            new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
+            new DenseLayer<float>(2, activationFunction: new IdentityActivation<float>()),
+        })
+    {
+        RandomSeed = 7,
+    };
+
+    private static Tensor<float> TeacherLogits(Tensor<float> input)
+    {
+        int rows = input.Rank > 1 ? input.Shape[0] : 1;
+        var logits = new Tensor<float>(new[] { rows, 2 });
+        for (int i = 0; i < rows; i++)
+        {
+            logits[i, 0] = 2f;
+            logits[i, 1] = -2f;
+        }
+
+        return logits;
+    }
+
+    private static async Task<int> DistillationEpochs(
+        bool streaming, bool earlyStopping, double minDelta, bool optimizerEarlyStopping = true)
+    {
+        int epochs = 0;
+        var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherForward = TeacherLogits,
+            Alpha = 0.0,
+            BatchSize = Rows,
+            UseEarlyStopping = earlyStopping,
+            EarlyStoppingPatience = DistillationPatience,
+            EarlyStoppingMinDelta = minDelta,
+            OnEpochComplete = (_, _) => epochs++,
+        };
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(new NeuralNetwork<float>(TwoOutputs()))
+            .ConfigureOptimizer(Optimizer(optimizerEarlyStopping, batchSize: Rows))
+            .ConfigureKnowledgeDistillation(kd);
+
+        var (x, _) = LinearRows();
+        if (streaming)
+        {
+            await builder
+                .ConfigureDataLoader(new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+                    sampleCount: Rows,
+                    sampleReader: (i, _) => Task.FromResult((x[i], new Tensor<float>(new[] { 2 }))),
+                    batchSize: Rows,
+                    prefetchCount: 1,
+                    numWorkers: 1))
+                .BuildAsync();
+        }
+        else
+        {
+            await builder.BuildAsync(WithColumns(x, InDim), new Tensor<float>(new[] { Rows, 2 }));
+        }
+
+        return epochs;
+    }
+
+    // The rows as one table; columns past the inputs stay zero.
+    private static Tensor<float> WithColumns(Tensor<float>[] rows, int columns)
+    {
+        var table = new Tensor<float>(new[] { rows.Length, columns });
+        for (int i = 0; i < rows.Length; i++)
+        {
+            for (int d = 0; d < InDim; d++) table[i, d] = rows[i][d];
+        }
+
+        return table;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Distillation_AppliesItsOwnEarlyStoppingOptions(bool streaming)
+    {
+        await Task.Yield();
+        Assert.Equal(1 + DistillationPatience, await DistillationEpochs(streaming, earlyStopping: true, minDelta: 1e6));
+        Assert.Equal(Planned, await DistillationEpochs(streaming, earlyStopping: true, minDelta: 0.0));
+        Assert.Equal(Planned, await DistillationEpochs(streaming, earlyStopping: false, minDelta: 1e6));
+        // The optimizer's switch still turns stopping off.
+        Assert.Equal(Planned, await DistillationEpochs(
+            streaming, earlyStopping: true, minDelta: 1e6, optimizerEarlyStopping: false));
+    }
+
+    // Fitted once per batch, and an epoch is one batch, so it counts the epochs.
+    private sealed class CountingProbe : IImitationGapProbe<float>
+    {
+        public int Fits { get; private set; }
+
+        public float Fit(Tensor<float> studentFeatures, Tensor<float> teacherLogits)
+        {
+            Fits++;
+            return 0f;
+        }
+
+        public Tensor<float> EstimateGap(Tensor<float> studentFeatures, Tensor<float> teacherLogits)
+            => new(new[] { teacherLogits.Shape[0] });
+    }
+
+    private static async Task<int> PrivilegedEpochs(bool earlyStopping)
+    {
+        var probe = new CountingProbe();
+        var (x, _) = LinearRows();
+        var targets = new Tensor<float>(new[] { Rows, 2 });
+        for (int i = 0; i < Rows; i++) targets[i, i % 2] = 1f;
+
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(new NeuralNetwork<float>(TwoOutputs()))
+            .ConfigureOptimizer(Optimizer(earlyStopping: true, batchSize: Rows))
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+            {
+                PrivilegedTeacher = new PrivilegedResidualTeacherModel<float>(
+                    observableInputSize: InDim, privilegedInputSize: 1, outputDimension: 2, seed: 3),
+                PrivilegedFeatureCount = 1,
+                PrivilegedDistillation = new PrivilegedDistillationOptions
+                {
+                    TeacherEpochs = 0,
+                    ProbeWarmupEpochs = 0,
+                    ProbeStepsPerBatch = 1,
+                    StudentEpochs = Planned,
+                    BatchSize = Rows,
+                    Seed = 5,
+                },
+                UseEarlyStopping = earlyStopping,
+                EarlyStoppingPatience = DistillationPatience,
+                EarlyStoppingMinDelta = 1e6,
+            })
+            .ConfigureDistillationStrategy(new AdvisorDistillationStrategy<float>(probe: probe))
+            .BuildAsync(WithColumns(x, InDim + 1), targets);
+        return probe.Fits;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PrivilegedDistillation_StopsAtAPlateau_ButNotWhenOff()
+    {
+        await Task.Yield();
+        Assert.Equal(1 + DistillationPatience, await PrivilegedEpochs(earlyStopping: true));
+        Assert.Equal(Planned, await PrivilegedEpochs(earlyStopping: false));
     }
 
     // ---- Grouped ----

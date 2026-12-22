@@ -641,9 +641,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var trainer = new KnowledgeDistillation.Privileged.PrivilegedDistillationTrainer<T>(
             teacher, strategy, kd.PrivilegedDistillation);
         trainer.FitTeacher(observable, privileged, targets);
-        trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer,
+            (epoch, loss) => OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                optimizer, epoch, () => numOps.FromDouble(loss), DistillationEarlyStopping(kd)));
         _privilegedTrainFeatures = null; // not kept alive past the build
     }
+
+    /// <summary>The early-stopping options of a distillation run, or null when none is configured.</summary>
+    private static (bool Enabled, int Patience, double MinDelta)? DistillationEarlyStopping(
+        KnowledgeDistillationOptions<T, TInput, TOutput>? kd)
+        => kd is null ? null : (kd.UseEarlyStopping, kd.EarlyStoppingPatience, kd.EarlyStoppingMinDelta);
 
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
@@ -733,7 +741,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             multiTokenObjective?.Finish(discard: true);
             throw;
         }
-        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
+        bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
+        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null || stopsEarly;
         long optimizerSteps = 0L;
         T lastStepLoss = numOps.Zero;
         double intervalLossSum = 0.0;
@@ -903,6 +912,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         && !epochBridge.OnEpoch(epoch, epochs, epochLoss, componentMetrics?.TakeEpoch()))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
+                        break;
+                    }
+
+                    if (stopsEarly && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                        optimizer, epoch, () => epochLoss, DistillationEarlyStopping(validatedKd)))
+                    {
                         break;
                     }
                 }
@@ -4162,7 +4177,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             : avgEpochLoss;
                         // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
                         localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
-                            _optimizer, epoch, () => AverageAcrossRanks(distBackend, monitoredLoss));
+                            _optimizer,
+                            epoch,
+                            () => AverageAcrossRanks(distBackend, monitoredLoss),
+                            DistillationEarlyStopping(_knowledgeDistillationOptions));
                     }
 
                     if (SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop))

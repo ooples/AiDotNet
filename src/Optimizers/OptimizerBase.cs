@@ -2099,7 +2099,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         => RecordIterationAndCheckEarlyStopping(iteration, stepData, isLoss: false);
 
     private bool RecordIterationAndCheckEarlyStopping(
-        int iteration, OptimizationStepData<T, TInput, TOutput> stepData, bool isLoss)
+        int iteration,
+        OptimizationStepData<T, TInput, TOutput> stepData,
+        bool isLoss,
+        (int Patience, double MinDelta)? threshold = null)
     {
         // Iterations count up within a run, so one that does not follow the last entry starts a new run. Its patience
         // must not be spent against the best of the run before it.
@@ -2152,7 +2155,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         // Check for early stopping — coordinated with ReduceLROnPlateau when enabled.
-        if (Options.UseEarlyStopping && ShouldEarlyStop())
+        if (Options.UseEarlyStopping
+            && (threshold is { } own
+                ? HasStoppedImproving(_earlyStopHistoryFloor, own.Patience, own.MinDelta)
+                : ShouldEarlyStop()))
         {
             // Reduce-first, stop-only-once-reduction-stops-helping: on a plateau, HALVE the learning rate up to
             // MaxLearningRateReductionsOnPlateau times before actually stopping, each reduction clearing the
@@ -2239,20 +2245,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
 
         // Only the current window counts: the floor moves past a previous run's entries, and past a plateau
         // learning-rate reduction so the lowered rate is not judged against the best from before it.
-        return HasStoppedImproving(Math.Min(_earlyStopHistoryFloor, IterationHistoryList.Count));
+        return HasStoppedImproving(_earlyStopHistoryFloor, Options.EarlyStoppingPatience, Options.EarlyStoppingMinDelta);
     }
 
     /// <summary>
-    /// Whether the last <c>EarlyStoppingPatience</c> iterations all failed to beat the best fitness by more than
-    /// <c>EarlyStoppingMinDelta</c>.
+    /// Whether the last <paramref name="patience"/> iterations all failed to beat the best fitness by more than
+    /// <paramref name="minDelta"/>.
     /// </summary>
     /// <param name="floor">The first history index of the current window.</param>
+    /// <param name="patience">How many iterations in a row may pass without an improvement.</param>
+    /// <param name="minDelta">The gain an improvement must exceed.</param>
     /// <remarks>
     /// The rule of Keras' <c>EarlyStopping</c> and PyTorch Lightning's: the reference moves only on a qualifying
     /// improvement, which also resets the wait, so small gains below the threshold add up against a fixed reference
     /// instead of being forgotten. Patience 0 and 1 both stop at the first iteration without one.
     /// </remarks>
-    private bool HasStoppedImproving(int floor)
+    private bool HasStoppedImproving(int floor, int patience, double minDelta)
     {
         int totalCount = IterationHistoryList.Count;
         if (floor >= totalCount)
@@ -2265,7 +2273,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         for (int i = floor + 1; i < totalCount; i++)
         {
             T candidate = IterationHistoryList[i].Fitness;
-            if (ImprovesOn(candidate, bestFitness))
+            if (ImprovesOn(candidate, bestFitness, minDelta))
             {
                 bestFitness = candidate;
                 wait = 0;
@@ -2276,11 +2284,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             }
         }
 
-        return wait >= Math.Max(1, Options.EarlyStoppingPatience);
+        return wait >= Math.Max(1, patience);
     }
 
-    /// <summary>Whether a fitness beats the reference by more than <c>EarlyStoppingMinDelta</c>.</summary>
-    private bool ImprovesOn(T candidate, T reference)
+    /// <summary>Whether a fitness beats the reference by more than <paramref name="threshold"/>.</summary>
+    private bool ImprovesOn(T candidate, T reference, double threshold)
     {
         // Nothing compares as better than NaN, so a NaN reference would never be replaced.
         if (double.IsNaN(Convert.ToDouble(reference)))
@@ -2288,7 +2296,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             return !double.IsNaN(Convert.ToDouble(candidate));
         }
 
-        T minDelta = NumOps.FromDouble(Options.EarlyStoppingMinDelta);
+        T minDelta = NumOps.FromDouble(threshold);
         if (_historyHoldsLosses)
         {
             return NumOps.LessThan(NumOps.Add(candidate, minDelta), reference);
@@ -2310,14 +2318,26 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// Reads the epoch's loss (lower is better). Called only when early stopping is on, so a run without it pays
     /// nothing.
     /// </param>
+    /// <param name="settings">
+    /// The loop's own early-stopping options, when it has them (knowledge distillation). Their patience and minimum
+    /// delta replace the optimizer's. Both switches default to on, so turning either one off turns stopping off.
+    /// </param>
     /// <returns>True if training should stop.</returns>
     /// <remarks>
     /// The decision is this process's own: a distributed loop must pass a loss every rank agrees on, or combine the
     /// ranks' answers.
     /// </remarks>
     internal static bool RecordLossAndCheckEarlyStopping(
-        IOptimizer<T, TInput, TOutput>? optimizer, int epoch, Func<T> loss)
+        IOptimizer<T, TInput, TOutput>? optimizer,
+        int epoch,
+        Func<T> loss,
+        (bool Enabled, int Patience, double MinDelta)? settings = null)
     {
+        if (settings is { Enabled: false })
+        {
+            return false;
+        }
+
         while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded)
         {
             optimizer = sharded.WrappedOptimizer;
@@ -2338,7 +2358,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return stopping.RecordIterationAndCheckEarlyStopping(
             epoch,
             new OptimizationStepData<T, TInput, TOutput> { FitnessScore = loss() },
-            isLoss: true);
+            isLoss: true,
+            settings is { } own ? (own.Patience, own.MinDelta) : null);
     }
 
     /// <summary>

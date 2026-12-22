@@ -83,13 +83,15 @@ internal class PrivilegedDistillationTrainer<T>
     /// <param name="privileged">The privileged inputs, <c>[rows, PrivilegedInputSize]</c>, read by the teacher only.</param>
     /// <param name="taskTargets">The fallback task loss's targets, <c>[rows, outputs]</c>, or null for none.</param>
     /// <param name="optimizer">The student's optimizer; null uses the student's own.</param>
+    /// <param name="shouldStop">Given each student epoch and its mean batch loss, whether to stop there; null never stops.</param>
     /// <returns>The mean batch loss of the last pass.</returns>
     public double DistillStudent(
         NeuralNetworkBase<T> student,
         Tensor<T> observable,
         Tensor<T> privileged,
         Tensor<T>? taskTargets = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        Func<int, double, bool>? shouldStop = null)
     {
         if (student is null) throw new ArgumentNullException(nameof(student));
         int rows = RowCount(observable, privileged, taskTargets);
@@ -120,6 +122,7 @@ internal class PrivilegedDistillationTrainer<T>
                 return student.TrainWithCustomLoss(
                     x, prediction => Strategy.ComputeWeightedLoss(prediction, teacher, x, targets), optimizer);
             });
+            if (shouldStop is not null && shouldStop(epoch, last)) break;
         }
 
         return last;

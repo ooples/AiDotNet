@@ -394,11 +394,15 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public int SelfDistillationGenerations { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets whether to enable early stopping based on validation loss.
+    /// Gets or sets whether to stop distillation once the loss has stopped improving.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Production:</b> Stops training when validation loss stops improving.
-    /// Prevents overfitting and saves compute time.</para>
+    /// <para>
+    /// The loss is the epoch's mean distillation loss on the training data. Streaming distillation uses the validation
+    /// loss instead when its options compute one. Turning off either this or the optimizer's <c>UseEarlyStopping</c>
+    /// turns stopping off; the patience and minimum delta are the ones set here, not the optimizer's.
+    /// </para>
+    /// <para><b>For Production:</b> Saves compute time once more epochs no longer help.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
 
@@ -414,10 +418,20 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets minimum improvement delta for early stopping.
     /// </summary>
     /// <remarks>
-    /// <para>Loss must improve by at least this amount to count as improvement.
+    /// <para>Loss must improve by more than this amount to count as improvement.
     /// Typical values: 0.001-0.01</para>
     /// </remarks>
-    public double EarlyStoppingMinDelta { get; set; } = 0.001;
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double EarlyStoppingMinDelta
+    {
+        get => _earlyStoppingMinDelta;
+        set => _earlyStoppingMinDelta = value < 0 || double.IsNaN(value) || double.IsInfinity(value)
+            ? throw new ArgumentOutOfRangeException(nameof(EarlyStoppingMinDelta), value,
+                "EarlyStoppingMinDelta must be finite and not negative.")
+            : value;
+    }
+
+    private double _earlyStoppingMinDelta = 0.001;
 
     /// <summary>
     /// Gets or sets whether to save checkpoints during training.
