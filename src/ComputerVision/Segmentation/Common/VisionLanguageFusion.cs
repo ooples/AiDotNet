@@ -13,8 +13,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// </summary>
 /// <remarks>
 /// <c>v' = LN(v) + gamma_v * out_v(softmax_L(A) W_lv LN(l))</c> and <c>l' = LN(l) + gamma_l * out_l(softmax_S(A^T) W_vv LN(v))</c>
-/// with <c>A = (W_v LN(v) / sqrt(d_h)) (W_l LN(l))^T</c> per head, clamped to +-50000 as the reference. Prompt padding is
-/// not needed: every prompt token is valid. In training both attention maps take the reference's dropout (0.1).
+/// with <c>A = (W_v LN(v) / sqrt(d_h)) (W_l LN(l))^T</c> per head, clamped to +-50000 as the reference. With a key mask
+/// (<c>attention_mask_l</c>, <c>fuse_helper.py</c> <c>BiMultiHeadAttention.forward</c>) the padding tokens get -9e15 in
+/// the visual update's softmax over the prompts, so they reach no visual token; the prompt update is computed for every
+/// token as there (a padding token's own output is never read). In training both attention maps take the reference's
+/// dropout (0.1).
 /// </remarks>
 internal sealed class BiAttentionFusionBlock<T>
 {
@@ -107,8 +110,10 @@ internal sealed class BiAttentionFusionBlock<T>
 
     /// <summary>Fuses visual tokens <c>[B, S, Dv]</c> with prompt tokens <c>[B, L, Dl]</c>; returns both updated. With
     /// <paramref name="dropout"/> (training) both attention-probability maps are dropped at <paramref name="rate"/>
-    /// (<c>F.dropout(attn_weights_v / _l, p=0.1)</c>), the masks drawn from it.</summary>
-    public (Tensor<T> Visual, Tensor<T> Text) Forward(Tensor<T> visual, Tensor<T> text, Random? dropout = null, double rate = 0)
+    /// (<c>F.dropout(attn_weights_v / _l, p=0.1)</c>), the masks drawn from it. <paramref name="keyMask"/> <c>[B, L]</c>
+    /// (1 valid, 0 padding; null: every token valid) hides the padding tokens from the visual update.</summary>
+    public (Tensor<T> Visual, Tensor<T> Text) Forward(Tensor<T> visual, Tensor<T> text, Random? dropout = null, double rate = 0,
+        Tensor<T>? keyMask = null)
     {
         var engine = _engine;
         var ops = MathHelper.GetNumericOperations<T>();
@@ -134,7 +139,9 @@ internal sealed class BiAttentionFusionBlock<T>
             return engine.TensorMultiply(probabilities, mask);
         }
 
-        var toVisual = engine.BatchMatMul(Drop(engine.Softmax(scores, axis: 2)), textValues);                // [B*h, S, hd]
+        // attention_mask_l: -9e15 on the padding keys of the visual update only (attn_weights_l is taken before it).
+        var visualScores = keyMask is null ? scores : engine.TensorAdd(scores, PromptTokens<T>.KeyBias(engine, keyMask, _heads, s));
+        var toVisual = engine.BatchMatMul(Drop(engine.Softmax(visualScores, axis: 2)), textValues);          // [B*h, S, hd]
         var toText = engine.BatchMatMul(Drop(engine.Softmax(engine.TensorPermute(scores, new[] { 0, 2, 1 }), axis: 2)), visualValues); // [B*h, L, hd]
         var deltaVisual = KMaXTransformerDecoder.Rows(VisualOutput, Merge(toVisual, s));
         var deltaText = KMaXTransformerDecoder.Rows(TextOutput, Merge(toText, l));
@@ -142,6 +149,76 @@ internal sealed class BiAttentionFusionBlock<T>
         Tensor<T> Scale(DenseLayer<T> layer, Tensor<T> delta)
             => engine.TensorMultiply(delta, engine.TensorBroadcastTo(engine.Reshape(layer.Forward(one), new[] { 1, 1, delta.Shape[2] }), delta.Shape.ToArray()));
         return (engine.TensorAdd(v, Scale(VisualScale, deltaVisual)), engine.TensorAdd(t, Scale(TextScale, deltaText)));
+    }
+}
+
+/// <summary>
+/// The token layout of a prompt sequence <c>[B, L, Dl]</c>: which tokens are real (the attention mask of a token-level text
+/// encoder) and how the token scores become class scores (UNINEXT's positive map of the class-name caption).
+/// </summary>
+/// <remarks>
+/// Pooled prompts (one embedding per class or expression) have no layout: every token is valid and token <c>k</c> is class
+/// <c>k</c>, which is what a null <see cref="PromptTokens{T}"/> means everywhere it is accepted.
+/// </remarks>
+internal sealed class PromptTokens<T>
+{
+    /// <summary>The layout of prompts whose tokens <paramref name="mask"/> marks valid, scored per class through
+    /// <paramref name="classMap"/>.</summary>
+    /// <param name="mask">1 for a real token, 0 for padding, <c>[B, L]</c>.</param>
+    /// <param name="classMap">The class map <c>[L, K]</c>: class <c>k</c>'s score is the average of its tokens' scores
+    /// (<c>convert_grounding_to_od_logits</c>, <c>score_agg="MEAN"</c>), so column <c>k</c> holds <c>1 / n_k</c> on its
+    /// <c>n_k</c> tokens; null keeps the token scores.</param>
+    public PromptTokens(Tensor<T> mask, Tensor<T>? classMap)
+    {
+        Mask = mask ?? throw new ArgumentNullException(nameof(mask));
+        if (mask.Rank != 2) throw new ArgumentException("The prompt mask is [B, L].", nameof(mask));
+        if (classMap is not null && (classMap.Rank != 2 || classMap.Shape[0] != mask.Shape[1]))
+            throw new ArgumentException($"The class map must be [{mask.Shape[1]}, K].", nameof(classMap));
+        ClassMap = classMap;
+    }
+
+    /// <summary>1 for a real token, 0 for padding, <c>[B, L]</c>.</summary>
+    public Tensor<T> Mask { get; }
+
+    /// <summary>The token-to-class averaging map <c>[L, K]</c>, or null for per-token scores.</summary>
+    public Tensor<T>? ClassMap { get; }
+
+    /// <summary>
+    /// <c>agg_lang_feat</c>: the average of the valid tokens of <paramref name="prompts"/> <c>[B, L, D]</c>, <c>[B, 1, D]</c>
+    /// (every token when <paramref name="tokens"/> is null).
+    /// </summary>
+    internal static Tensor<T> Pool(IEngine engine, Tensor<T> prompts, PromptTokens<T>? tokens)
+    {
+        if (tokens is null) return engine.ReduceMean(prompts, new[] { 1 }, true);
+        int b = prompts.Shape[0], l = prompts.Shape[1], d = prompts.Shape[2];
+        var mask = engine.Reshape(tokens.Mask, new[] { b, l, 1 });
+        var sum = engine.ReduceSum(engine.TensorMultiply(prompts, engine.TensorBroadcastTo(mask, new[] { b, l, d })), new[] { 1 }, true);
+        var count = engine.ReduceSum(mask, new[] { 1 }, true);                                             // [B, 1, 1]
+        return engine.TensorDivide(sum, engine.TensorBroadcastTo(count, new[] { b, 1, d }));
+    }
+
+    /// <summary>The class scores <c>[B, N, K]</c> of the token scores <paramref name="logits"/> <c>[B, N, L]</c> (unchanged
+    /// without a class map).</summary>
+    internal static Tensor<T> ToClasses(IEngine engine, Tensor<T> logits, PromptTokens<T>? tokens)
+    {
+        var map = tokens?.ClassMap;
+        if (map is null) return logits;
+        int b = logits.Shape[0], n = logits.Shape[1], l = logits.Shape[2], k = map.Shape[1];
+        if (map.Shape[0] != l) throw new ArgumentException($"The class map covers {map.Shape[0]} tokens; the scores {l}.", nameof(logits));
+        return engine.Reshape(engine.TensorMatMul(engine.Reshape(logits, new[] { b * n, l }), map), new[] { b, n, k });
+    }
+
+    /// <summary>The additive attention bias <c>[B·heads, queries, L]</c> of a key mask <c>[B, L]</c>: 0 on valid keys and
+    /// -9e15 on padding (<c>attention_mask.masked_fill(attention_mask == 0, -9e15)</c>; -infinity where T cannot hold it).</summary>
+    [AiDotNet.Attributes.ScalarKernel("The host key-mask bias is built once per forward from the [B, L] mask.")]
+    internal static Tensor<T> KeyBias(IEngine engine, Tensor<T> mask, int heads, int queries)
+    {
+        int b = mask.Shape[0], l = mask.Shape[1];
+        var values = mask.Cast<double>().ToArray();
+        var bias = new double[values.Length];
+        for (int i = 0; i < values.Length; i++) bias[i] = values[i] > 0.5 ? 0.0 : -9e15;
+        var keys = new Tensor<double>(bias, new[] { b, 1, 1, l }).Cast<T>();
+        return engine.Reshape(engine.TensorBroadcastTo(keys, new[] { b, heads, queries, l }), new[] { b * heads, queries, l });
     }
 }
 

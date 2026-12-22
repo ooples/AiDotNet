@@ -84,14 +84,14 @@ internal static class MaskDinoSetLoss
     /// The training loss of <paramref name="network"/> on <paramref name="image"/>: the denoising groups (when the
     /// network has a denoising budget) and the sampled mask points are drawn from
     /// <see cref="MaskDinoNetwork{T}.TrainingRandom"/>, and the decoder runs with the encoder output and the denoising
-    /// queries. UNINEXT's network retrieves by <paramref name="prompts"/> <c>[B, L, Dl]</c> (one per class), fused with
-    /// the image first.
+    /// queries. UNINEXT's network retrieves by <paramref name="prompts"/> <c>[B, L, Dl]</c> (one per class, or the tokens of
+    /// the class-name caption laid out by <paramref name="layout"/>), fused with the image first.
     /// </summary>
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
-        MaskDinoLossWeights weights, Tensor<T>? prompts = null)
+        MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null)
     {
         var random = network.TrainingRandom;
-        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random);
+        var (maskFeatures, levels, fused) = network.Encode(image, prompts, random, layout);
         var (maskHeight, maskWidth) = network.MaskLogitSize(maskFeatures);
         var truth = Targets<T>.Create(target, classes, maskFeatures.Shape[0], maskHeight, maskWidth, ignoreIndex, weights);
         var c = network.Configuration;
@@ -101,7 +101,7 @@ internal static class MaskDinoSetLoss
                 ? MaskDinoDenoising.CreateContrastive(labels, truth.Boxes, c.DenoisingQueries, UninextBoxNoiseScale, random.NextDouble, random.Next)
                 : MaskDinoDenoising.Create(labels, truth.Boxes, c.Classes, c.DenoisingQueries, MaskDinoDenoising.DefaultNoiseScale,
                     random.NextDouble, random.Next);
-        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts), truth,
+        return Loss(network.Decode(maskFeatures, levels, encoderOutput: true, denoising, fused, image.Shape[2], image.Shape[3], prompts, layout), truth,
             weights, denoising, random.NextDouble);
     }
 
