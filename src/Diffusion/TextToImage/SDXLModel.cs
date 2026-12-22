@@ -972,7 +972,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     /// <summary>
     /// Encodes text using dual text encoders.
     /// </summary>
-    private Tensor<T> EncodeTextDual(string prompt)
+    internal Tensor<T> EncodeTextDual(string prompt)
     {
         if (_conditioner1 == null)
             throw new InvalidOperationException("Primary conditioner not initialized.");
@@ -1060,8 +1060,14 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     private Tensor<T> ConcatenateEmbeddings(Tensor<T> embedding1, Tensor<T> embedding2)
     {
         // Concatenate along embedding (last) dimension. Tensors NuGet rejects axis=-1.
-        return Engine.TensorConcatenate<T>(new[] { embedding1, embedding2 }, axis: embedding1._shape.Length - 1);
+        var both = Engine.TensorConcatenate<T>(new[] { embedding1, embedding2 }, axis: embedding1._shape.Length - 1);
+        if (ReferenceEquals(_pooledTextSource, _conditioner2)) _pooledSequences.Add(both, embedding2);
+        return both;
     }
+
+    // Each dual encoding's second half as its encoder returned it. CLIP pools at the end-of-text token, whose position it
+    // knows for its own output; a slice of the concatenation has lost it.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, Tensor<T>> _pooledSequences = new();
 
     /// <summary>
     /// Creates micro-conditioning vector for aspect ratio handling.
@@ -1128,10 +1134,11 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
                 $"The text embedding is {width} wide but the SDXL add-embedding expects {_pooledSequenceDim}.",
                 nameof(textEmbedding));
 
-        var sequence = textEmbedding.Reshape(new[] { batch, tokens, width });
+        var sequence = shape.Length == 3 ? textEmbedding : textEmbedding.Reshape(new[] { batch, tokens, width });
         if (_pooledTextSource is not null)
         {
-            var own = width == _pooledSequenceDim
+            var own = _pooledSequences.TryGetValue(textEmbedding, out var encoded) ? encoded
+                : width == _pooledSequenceDim
                 ? sequence
                 : Engine.TensorNarrow(sequence, 2, width - _pooledSequenceDim, _pooledSequenceDim);
             var pooled = _pooledTextSource.GetPooledEmbedding(own);
