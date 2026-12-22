@@ -265,9 +265,6 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         double? guidanceScale = null,
         int? seed = null)
     {
-        // Use variant-appropriate default step count
-        var effectiveSteps = numInferenceSteps == 28 ? DefaultSteps : numInferenceSteps;
-
         var effectiveGuidanceScale = guidanceScale ?? DefaultGuidance;
 
         return base.GenerateFromText(
@@ -275,7 +272,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
             negativePrompt,
             width,
             height,
-            effectiveSteps,
+            numInferenceSteps,
             effectiveGuidanceScale,
             seed);
     }

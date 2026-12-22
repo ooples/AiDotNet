@@ -85,6 +85,18 @@ public class MMDiTNoisePredictorPaperTests
     }
 
     [Fact]
+    public void AFreshNetworksBlocks_AreTheIdentity()
+    {
+        // With every modulation at zero neither the timestep nor the text can reach the image tokens.
+        using var model = new MMDiTNoisePredictor<double>(Small("sd35_medium"), seed: 1);
+        using var reference = new DiffusionTransformerReference("sd35_medium");
+        var sample = reference.Input("sample");
+        var first = model.PredictNoise(sample, 10, reference.Input("text"), reference.Input("pooled")).ToArray();
+        Assert.Equal(first, model.PredictNoise(sample, 900).ToArray());
+        Assert.Contains(first, value => value != 0);
+    }
+
+    [Fact]
     public void PooledText_IsRequiredWithText_AndCheckedForItsWidth()
     {
         using var model = new MMDiTNoisePredictor<double>(Small("sd3_medium"));

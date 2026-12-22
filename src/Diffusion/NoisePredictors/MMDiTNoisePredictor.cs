@@ -313,7 +313,8 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         _pooledEmbed1 = pooled ? LazyDense(_options.PooledTextDimension, _hiddenSize, new SiLUActivation<T>()) : null;
         _pooledEmbed2 = pooled ? LazyDense(_hiddenSize, _hiddenSize) : null;
         _contextProj = LazyDense(_contextDim, _hiddenSize);
-        _adalnModulation = LazyDense(_hiddenSize, _hiddenSize * 2);
+        // Every modulation starts at zero, so a fresh block is the identity (adaLN-Zero, Peebles and Xie 2022, Sec. 3.2).
+        _adalnModulation = LazyDenseZero(_hiddenSize, _hiddenSize * 2);
         _outputProj = LazyDense(_hiddenSize, OutputChannels * _patchSize * _patchSize);
 
         if (customJointBlocks != null && customJointBlocks.Count > 0)
@@ -347,7 +348,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         bool imageOnly = IsLastText(index);
         return new MMDiTBlock
         {
-            ImageAdaLN = LazyDense(_hiddenSize, _hiddenSize * (dual ? 9 : 6)),
+            ImageAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * (dual ? 9 : 6)),
             ImageQProj = Projection(),
             ImageKProj = Projection(),
             ImageVProj = Projection(),
@@ -364,7 +365,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             DualQNorm = QueryKeyNorm(dual && normalized),
             DualKNorm = QueryKeyNorm(dual && normalized),
 
-            TextAdaLN = LazyDense(_hiddenSize, _hiddenSize * (imageOnly ? 2 : 6)),
+            TextAdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * (imageOnly ? 2 : 6)),
             TextQProj = Projection(),
             TextKProj = Projection(),
             TextVProj = Projection(),
@@ -386,7 +387,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
             OutProj = Projection(),
             MLP1 = LazyDense(_hiddenSize, MlpHidden, new GELUActivation<T>()),
             MLP2 = LazyDense(MlpHidden, _hiddenSize),
-            AdaLN = LazyDense(_hiddenSize, _hiddenSize * 3)
+            AdaLN = LazyDenseZero(_hiddenSize, _hiddenSize * 3)
         };
 
     /// <summary>
