@@ -534,7 +534,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var numOps = MathHelper.GetNumericOperations<T>();
         double effectiveLr = _optimizer?.GetOptions()?.InitialLearningRate ?? kd.LearningRate;
         T learningRate = numOps.FromDouble(effectiveLr);
-        int maxSubBatchSize = Math.Max(1, kd.BatchSize);
+        int maxSubBatchSize = DistillationBatchSize(kd);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? tensorGradOptimizer =

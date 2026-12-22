@@ -22314,6 +22314,30 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             ? _baseTrainOptimizer
             : TrainingOptimizer ?? _baseTrainOptimizer);
 
+    /// <summary>
+    /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
+    /// an explicitly configured one, else the model's own, else the network default.
+    /// </summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer() => GetOrCreateBaseOptimizer();
+
+    /// <summary>
+    /// Ends an epoch of a loop that calls <see cref="Train(Tensor{T}, Tensor{T})"/> itself, so the learning-rate
+    /// schedule of the optimizer that steps this network advances when it steps per epoch.
+    /// </summary>
+    /// <param name="epochLoss">The epoch's loss, which a metric-driven schedule (reduce on plateau) reads.</param>
+    /// <remarks>
+    /// Call it once per epoch, after the last batch. A loop inside an optimizer's own <c>Optimize</c> must not: it ends
+    /// its epochs itself.
+    /// </remarks>
+    internal void EndTrainingEpoch(T epochLoss)
+    {
+        object? optimizer = ActiveStepOptimizer;
+        while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
+            optimizer = sharded.WrappedOptimizer;
+        if (optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+            gradientOptimizer.OnEpochEnd(NumOps.ToDouble(epochLoss));
+    }
+
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;

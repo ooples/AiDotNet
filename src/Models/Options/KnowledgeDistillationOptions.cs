@@ -238,7 +238,16 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// <para><b>For Beginners:</b> An epoch is one complete pass through the training data.
     /// Typical values: 10-50 epochs depending on dataset size and complexity.</para>
     /// </remarks>
-    public int Epochs { get; set; } = 20;
+    public int Epochs
+    {
+        get => _epochs ?? 20;
+        set => _epochs = value;
+    }
+
+    private int? _epochs;
+
+    /// <summary><see cref="Epochs"/> when the caller set it, else null: the student's own setting applies.</summary>
+    internal int? ConfiguredEpochs => _epochs;
 
     /// <summary>
     /// Gets or sets the batch size for training.
@@ -249,7 +258,16 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// - Medium (64-128): Balanced
     /// - Large (256+): More memory, smoother gradients</para>
     /// </remarks>
-    public int BatchSize { get; set; } = 32;
+    public int BatchSize
+    {
+        get => _batchSize ?? 32;
+        set => _batchSize = value;
+    }
+
+    private int? _batchSize;
+
+    /// <summary><see cref="BatchSize"/> when the caller set it, else null: the student's own setting applies.</summary>
+    internal int? ConfiguredBatchSize => _batchSize;
 
     /// <summary>
     /// Gets or sets the learning rate for student training.
@@ -260,7 +278,16 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// - Too high: Unstable training
     /// - Typical: 0.001-0.01</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate
+    {
+        get => _learningRate ?? 0.001;
+        set => _learningRate = value;
+    }
+
+    private double? _learningRate;
+
+    /// <summary><see cref="LearningRate"/> when the caller set it, else null: the student's own setting applies.</summary>
+    internal double? ConfiguredLearningRate => _learningRate;
 
     /// <summary>
     /// Gets or sets whether to use label smoothing.

@@ -292,7 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo)
         {
-            neuralNet.SetBaseTrainOptimizer(gbo);
+            InstallTrainingOptimizer(neuralNet, gbo);
         }
 
         if (distBackend is null || distBackend.WorldSize <= 1)

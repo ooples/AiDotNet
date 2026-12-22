@@ -364,12 +364,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Ends an epoch for a model the streaming loop updates itself, so a scheduler stepping per epoch advances.
+    /// Ends a streamed epoch, so a scheduler stepping per epoch advances: on the optimizer that steps a neural network,
+    /// or on the configured one for a model the streaming loop updates itself.
     /// </summary>
-    private void EndStreamingGradientModelEpoch()
+    /// <param name="epochLoss">The epoch's loss, the same on every rank, for a schedule that follows a metric.</param>
+    /// <remarks>A distilled model that is not a neural network trains at a fixed rate.</remarks>
+    private void EndStreamingEpoch(T epochLoss)
     {
-        if (_model is not INeuralNetwork<T>
-            && _knowledgeDistillationOptions is null
+        if (_model is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            // A distillation step hands the network its optimizer, so the network does not know it.
+            if (_knowledgeDistillationOptions is null)
+            {
+                network.EndTrainingEpoch(epochLoss);
+            }
+            else if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> distilling)
+            {
+                distilling.OnEpochEnd(MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));
+            }
+        }
+        else if (_knowledgeDistillationOptions is null
+            && _model is not INeuralNetwork<T>
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
             gradientOptimizer.OnEpochEnd();
