@@ -425,11 +425,28 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double EMADecay { get; set; } = 0.99;
 
     /// <summary>
-    /// Gets or sets the number of self-distillation generations (if using self-distillation).
+    /// Gets or sets how many generations of the student are trained, each one taught by the one before (born-again
+    /// networks, Furlanello et al. 2018). The default, 1, trains the student once.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> How many times the model re-teaches itself.
-    /// Typical values: 1-3 generations.</para>
+    /// <para>
+    /// The first generation learns from the configured teacher, or from the labels alone when there is none. For every
+    /// further one, "a new identical model is initialized from a different random seed and trained from the supervision of
+    /// the earlier generation": the trained student becomes the frozen teacher, the student's weights are drawn again and
+    /// the optimizer starts over. The last generation is returned. A seeded student stays reproducible.
+    /// </para>
+    /// <para>
+    /// Each generation runs the full number of epochs, or until early stopping ends it; the epoch numbers reported to
+    /// callbacks continue from one generation to the next. A streaming step budget (<c>MaxSteps</c>) covers all of them.
+    /// In a later generation a <see cref="FeatureLayerPairs"/> or <see cref="AttentionLayers"/> entry reads the pair's
+    /// student layer from both models, since the teacher is then a copy of the student.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student without LoRA. It is not supported with a privileged teacher,
+    /// nor with a streaming run that is distributed, resumed, pruned or quantization-aware.
+    /// </para>
+    /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
+    /// three generations are typical; each one costs a full training run.</para>
     /// </remarks>
     public int SelfDistillationGenerations { get; set; } = 1;
 
@@ -538,6 +555,65 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException(
                 "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
                 nameof(SparseTeacherForward));
+    }
+
+    /// <summary>Whether any teacher is configured.</summary>
+    private bool HasTeacher => Teacher is not null || Teachers is not null || TeacherModel is not null
+        || TeacherForward is not null || SparseTeacherForward is not null || PrivilegedTeacher is not null;
+
+    /// <summary>Checks <see cref="SelfDistillationGenerations"/> and returns it.</summary>
+    internal int ResolveGenerations()
+    {
+        if (SelfDistillationGenerations < 1)
+            throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
+        if (SelfDistillationGenerations > 1 && (PrivilegedTeacher is not null || PrivilegedFeatureCount > 0))
+            throw new NotSupportedException("More than one generation is not supported with a privileged teacher.");
+        return SelfDistillationGenerations;
+    }
+
+    /// <summary>
+    /// The options the first of several generations trains with: these, or without a teacher the hard labels alone.
+    /// </summary>
+    /// <param name="student">Gives the distillation loss logits of the right shape, which it then weights by zero.</param>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForFirstGeneration(Func<TInput, TOutput> student)
+    {
+        if (HasTeacher) return this;
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.TeacherForward = student;
+        options.Strategy = null;
+        options.Alpha = 1.0;
+        options.FeatureLayerPairs = null;
+        options.AttentionLayers = null;
+        return options;
+    }
+
+    /// <summary>The options a later generation trains with: the previous generation is its only teacher.</summary>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForNextGeneration(IFullModel<T, TInput, TOutput> previous)
+    {
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.Teacher = null;
+        options.Teachers = null;
+        options.EnsembleWeights = null;
+        options.TeacherForward = null;
+        options.SparseTeacherForward = null;
+        options.TeacherModel = previous;
+        options.FreezeTeacher = true;
+        options.FeatureLayerPairs = StudentLayers(FeatureLayerPairs);
+        options.AttentionLayers = StudentLayers(AttentionLayers);
+        return options;
+    }
+
+    // "teacher:student" becomes "student:student"; a single name stands for both already.
+    private static Vector<string>? StudentLayers(Vector<string>? pairs)
+    {
+        if (pairs is null) return null;
+        return new Vector<string>(pairs.ToArray().Select(pair =>
+        {
+            int separator = pair.LastIndexOf(':');
+            if (separator < 0) return pair;
+            string student = pair.Substring(separator + 1);
+            return $"{student}:{student}";
+        }).ToArray());
     }
 
     /// <summary>The smoothing the hard-label loss uses: <see cref="LabelSmoothingFactor"/> when on, otherwise 0.</summary>

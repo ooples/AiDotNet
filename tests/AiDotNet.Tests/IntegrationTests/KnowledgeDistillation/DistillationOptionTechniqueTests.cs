@@ -41,7 +41,13 @@ public class DistillationOptionTechniqueTests
 
         public int OutputDimension => _logits.Length;
 
-        public Tensor<double> GetLogits(Tensor<double> input) => Repeat(_logits, input.Rank > 1 ? input.Shape[0] : 1);
+        public int Calls { get; private set; }
+
+        public Tensor<double> GetLogits(Tensor<double> input)
+        {
+            Calls++;
+            return Repeat(_logits, input.Rank > 1 ? input.Shape[0] : 1);
+        }
     }
 
     private static Tensor<double> Repeat(double[] row, int rows, int[]? shape = null)
@@ -78,6 +84,20 @@ public class DistillationOptionTechniqueTests
         prefetchCount: 1,
         numWorkers: 1);
 
+    private static NeuralNetwork<double> Student() => new(
+        new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: InDim, outputSize: Classes,
+            layers: new List<ILayer<double>>
+            {
+                new DenseLayer<double>(6, (IActivationFunction<double>)new ReLUActivation<double>()),
+                new DenseLayer<double>(Classes, (IActivationFunction<double>)new IdentityActivation<double>()),
+            })
+        {
+            RandomSeed = 11,
+        },
+        lossFunction: new CrossEntropyWithLogitsLoss<double>());
+
     /// <summary>
     /// Distills a fresh, identically initialized student (or the given one, on the given sample): each epoch is one
     /// optimizer step. Returns every epoch's loss
@@ -91,18 +111,7 @@ public class DistillationOptionTechniqueTests
         var shape = sampleShape ?? new[] { row.Length };
         var losses = new List<double>();
         var weights = new List<double[]>();
-        var student = given ?? new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
-            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: InDim, outputSize: Classes,
-            layers: new List<ILayer<double>>
-            {
-                new DenseLayer<double>(6, (IActivationFunction<double>)new ReLUActivation<double>()),
-                new DenseLayer<double>(Classes, (IActivationFunction<double>)new IdentityActivation<double>()),
-            })
-        {
-            RandomSeed = 11,
-        },
-        lossFunction: new CrossEntropyWithLogitsLoss<double>());
+        var student = given ?? Student();
         kd.OnEpochComplete = (_, loss) =>
         {
             losses.Add(loss);
@@ -383,5 +392,84 @@ public class DistillationOptionTechniqueTests
 
         await Assert.ThrowsAnyAsync<NotSupportedException>(() => Run($"Layer_2_{typeof(DenseLayer<double>).Name}"));
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Run("no_such_layer"));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_TeachANewlyInitializedStudentWithThePreviousOne(bool streaming)
+    {
+        await Task.Yield();
+
+        KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Kd(int generations)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.SelfDistillationGenerations = generations;
+            return kd;
+        }
+
+        // By hand: train one student, then a newly initialized one with a new optimizer and the first as its teacher.
+        var first = Student();
+        var firstKd = Kd(generations: 1);
+        var firstTeacher = new ConstantTeacher(FirstLogits);
+        firstKd.Teacher = firstTeacher;
+        var firstRun = await Distill(streaming, firstKd, OneHot, given: first);
+
+        var second = Student();
+        var sample = Repeat(Row, 1);
+        _ = second.Predict(sample);
+        var initial = second.GetParameters().ToArray();
+        second.ReinitializeParameters(sample, generation: 1);
+        Assert.True(initial.Zip(second.GetParameters().ToArray(), (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+        var secondKd = Kd(generations: 1);
+        secondKd.TeacherModel = first;
+        var secondRun = await Distill(streaming, secondKd, OneHot, given: second);
+
+        var teacher = new ConstantTeacher(FirstLogits);
+        var bornAgainKd = Kd(generations: 2);
+        bornAgainKd.Teacher = teacher;
+        var bornAgain = await Distill(streaming, bornAgainKd, OneHot);
+
+        Assert.Equal(2 * Epochs, bornAgain.Losses.Count);
+        AssertTrainAlike(firstRun.Losses.Concat(secondRun.Losses).ToArray(), bornAgain.Losses.ToArray());
+        AssertTrainAlike(secondRun.Final, bornAgain.Final);
+        // The configured teacher taught the first generation only.
+        Assert.Equal(firstTeacher.Calls, teacher.Calls);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_WithoutATeacher_StartFromTheLabels(bool streaming)
+    {
+        await Task.Yield();
+        var labelsOnly = Options(alpha: 1.0);
+        labelsOnly.Teacher = new ConstantTeacher(FirstLogits);
+        var expected = await EpochLosses(streaming, labelsOnly, OneHot);
+
+        var kd = Options(alpha: 0.5);
+        kd.SelfDistillationGenerations = 2;
+        var losses = (await Distill(streaming, kd, OneHot)).Losses;
+
+        Assert.Equal(2 * Epochs, losses.Count);
+        AssertTrainAlike(expected, losses.Take(Epochs).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_StopEarlyOneAtATime(bool streaming)
+    {
+        await Task.Yield();
+        const int patience = 2;
+        var kd = Options(alpha: 0.5);
+        kd.Teacher = new ConstantTeacher(FirstLogits);
+        kd.SelfDistillationGenerations = 2;
+        kd.UseEarlyStopping = true;
+        kd.EarlyStoppingPatience = patience;
+        kd.EarlyStoppingMinDelta = 1e6;
+
+        // No loss improves by that much, so each generation runs its first epoch and then its patience out.
+        Assert.Equal(2 * (1 + patience), (await Distill(streaming, kd, OneHot)).Losses.Count);
     }
 }

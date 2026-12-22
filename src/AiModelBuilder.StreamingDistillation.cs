@@ -141,6 +141,40 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return new ComputerVision.Segmentation.Foundation.PromptInTheLoopObjective<T>(samStudent, samTeacher, strategy.Options);
     }
 
+    /// <summary>The student as the network that several generations of distillation need.</summary>
+    private NeuralNetworks.NeuralNetworkBase<T> GenerationStudent(object student)
+    {
+        if (student is not NeuralNetworks.NeuralNetworkBase<T> network || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>))
+        {
+            throw new NotSupportedException(
+                "SelfDistillationGenerations above 1 draws the student's weights again for each generation, which needs a "
+                + $"neural-network student over Tensor<T>; got '{student.GetType().Name}'.");
+        }
+
+        if (_loraConfiguration is not null)
+        {
+            throw new NotSupportedException(
+                "SelfDistillationGenerations above 1 is not supported with LoRA: each generation starts from newly drawn "
+                + "weights, which would discard the base model the adapters extend.");
+        }
+
+        return network;
+    }
+
+    /// <summary>
+    /// Copies the trained student as the next generation's teacher, then draws the student's weights again and starts the
+    /// optimizer over. Returns the teacher.
+    /// </summary>
+    private static IFullModel<T, TInput, TOutput> BeginNextGeneration(
+        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput, int generation)
+    {
+        var teacher = (IFullModel<T, TInput, TOutput>)(object)student.DeepCopy();
+        student.ReinitializeParameters(sampleInput, generation);
+        optimizer?.Reset();
+        return teacher;
+    }
+
     /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>
     private VisionLanguage.EmaTeacher<T>? _studentWeightAverage;
 
@@ -168,7 +202,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         out StreamingDistillationAccumulator? accumulator,
         int? rolloutSeed = null,
         long rolloutStartBatch = 0,
-        StreamingQatSession? streamingQat = null)
+        StreamingQatSession? streamingQat = null,
+        KnowledgeDistillationOptions<T, TInput, TOutput>? generationOptions = null)
     {
         endDistillationSession = null;
         accumulator = null;
@@ -181,7 +216,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             };
         }
 
-        var kd = _knowledgeDistillationOptions;
+        var kd = generationOptions ?? _knowledgeDistillationOptions;
         if (kd is null)
         {
             return null;
