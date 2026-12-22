@@ -222,14 +222,20 @@ public static class OptionSensitivityHarness
     /// <param name="option">The options property to perturb.</param>
     /// <param name="probe">How the family builds, observes and trains its model.</param>
     /// <param name="controlProbe">Optional option-independent probe used to populate the default shared control (<c>""</c>) without capturing <paramref name="option"/>.</param>
+    /// <param name="defaultsProbe">
+    /// The same probe over a shell without its optimizer and loss, so the rebuilt model's constructor builds both from
+    /// the options. Consulted only when <paramref name="probe"/> finds the option insensitive.
+    /// </param>
+    /// <param name="defaultsControlProbe">The option-independent form of <paramref name="defaultsProbe"/>.</param>
     public static void AssertChangesObservableBehaviour<TModel>(Type fixtureType, string option, OptionSensitivityProbe<TModel> probe,
-        OptionSensitivityProbe<TModel>? controlProbe = null)
+        OptionSensitivityProbe<TModel>? controlProbe = null, OptionSensitivityProbe<TModel>? defaultsProbe = null,
+        OptionSensitivityProbe<TModel>? defaultsControlProbe = null)
         where TModel : class
     {
         OptionSensitivityReport report;
         try
         {
-            report = Measure(fixtureType, option, probe, controlProbe);
+            report = MeasureWithDefaults(fixtureType, option, probe, controlProbe, defaultsProbe, defaultsControlProbe);
         }
         catch (Exception ex)
         {
@@ -280,9 +286,40 @@ public static class OptionSensitivityHarness
         Assert.Fail($"Option '{report.Option}' of {report.ModelKey}: {report.Outcome}. {report.Detail}{listed}");
     }
 
+    /// <summary>The control-group prefix of measurements over a shell without its optimizer and loss.</summary>
+    internal const string DefaultsVariant = "constructor-defaults/";
+
+    /// <summary>The candidates the second measurement tries; the first one has already tried them all.</summary>
+    private const int DefaultsCandidates = 2;
+
+    /// <summary>
+    /// Measures an option and, when the fixture's own model does not react to it, measures it again on a model whose
+    /// constructor built its optimizer and loss.
+    /// </summary>
+    /// <remarks>
+    /// A rebuilt model keeps the optimizer and loss its shell holds: the fixture's, or the ones the shell's constructor
+    /// built from the unperturbed options. An option that only configures those (a learning rate, a loss weight) then
+    /// reads as ignored on a model that honours it (#3176). Only a Sensitive second verdict replaces the first: control
+    /// and candidate still differ in that one option alone, and anything else proves nothing new.
+    /// </remarks>
+    internal static OptionSensitivityReport MeasureWithDefaults<TModel>(Type fixtureType, string option,
+        OptionSensitivityProbe<TModel> probe, OptionSensitivityProbe<TModel>? controlProbe,
+        OptionSensitivityProbe<TModel>? defaultsProbe, OptionSensitivityProbe<TModel>? defaultsControlProbe)
+        where TModel : class
+    {
+        var report = Measure(fixtureType, option, probe, controlProbe);
+        if (report.Outcome != OptionSensitivityOutcome.Insensitive || defaultsProbe is null) return report;
+
+        var defaults = Measure(fixtureType, option, defaultsProbe, defaultsControlProbe, DefaultsVariant, DefaultsCandidates);
+        return defaults.Outcome == OptionSensitivityOutcome.Sensitive
+            ? new OptionSensitivityReport(defaults.ModelKey, option, defaults.Outcome,
+                defaults.Detail + " Measured with the optimizer and loss the constructor builds from the options.")
+            : report;
+    }
+
     /// <summary>Measures one option without enforcing anything.</summary>
     public static OptionSensitivityReport Measure<TModel>(Type fixtureType, string option, OptionSensitivityProbe<TModel> probe,
-        OptionSensitivityProbe<TModel>? controlProbe = null)
+        OptionSensitivityProbe<TModel>? controlProbe = null, string variant = "", int maxCandidates = int.MaxValue)
         where TModel : class
     {
         if (fixtureType is null) throw new ArgumentNullException(nameof(fixtureType));
@@ -329,7 +366,7 @@ public static class OptionSensitivityHarness
         string effectiveGroup = optionsPreparationDiverges ? "auto-prep:" + option : probe.ControlGroup;
         bool isolatedToOption = effectiveGroup.Length > 0;
         var effectiveControlProbe = isolatedToOption ? probe : (controlProbe ?? probe);
-        var control = s_controls.GetOrAdd((fixtureType, effectiveGroup),
+        var control = s_controls.GetOrAdd((fixtureType, variant + effectiveGroup),
             _ => new Lazy<ControlFingerprint>(() => MeasureControl(effectiveControlProbe, declaredOptions))).Value;
         if (control.Failure is not null)
         {
@@ -339,7 +376,7 @@ public static class OptionSensitivityHarness
         ControlFingerprint IsolateOptionControl(string prefix)
         {
             isolatedToOption = true;
-            return s_controls.GetOrAdd((fixtureType, prefix + option),
+            return s_controls.GetOrAdd((fixtureType, variant + prefix + option),
                 _ => new Lazy<ControlFingerprint>(() => MeasureControl(probe, declaredOptions))).Value;
         }
 
@@ -347,7 +384,7 @@ public static class OptionSensitivityHarness
         var rejected = new List<string>();
         var notHeld = new List<string>();
         var measured = new List<string>();
-        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, option))
+        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, option).Take(maxCandidates))
         {
             TModel? perturbed;
             // What the options property reads back after the set: a setter may clamp or normalise the candidate.
@@ -701,7 +738,10 @@ public static class OptionSensitivityHarness
         {
             var a = DescribeControlBuild(probe, declaredOptions, train);
             var b = DescribeControlBuild(probe, declaredOptions, train);
-            return " Diagnostic replay:" + DescribeDifference(a, b);
+            string difference = DescribeDifference(a, b);
+            return difference.Length > 0
+                ? " Diagnostic replay:" + difference
+                : " Two further builds agree with each other, so what differs is state the first build left in the process.";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -944,6 +984,11 @@ public static class OptionSensitivityHarness
         if (IsNumeric(underlying))
         {
             IEnumerable<object> candidates = NumericCandidates(underlying, current);
+            if (IsGradientLimit(option) && (underlying == typeof(double) || underlying == typeof(float)))
+                // A limit only acts on a gradient above it. Every generic candidate for a limit of 1 is at least 0.5
+                // (or 0, which disables clipping), so a model with smaller gradients read as ignoring the option.
+                candidates = new object[] { Convert.ChangeType(1e-6, underlying) }.Concat(candidates).Distinct()
+                    .Where(value => !Equals(value, current));
             if (option == "SlmGradientThreshold")
                 // Exercise both sides of the actual conditional normalization, rather than eight
                 // nearby thresholds that all leave a compact predictor in the same branch.
@@ -1051,6 +1096,12 @@ public static class OptionSensitivityHarness
                 yield return BuildList(propertyType, element, items.Take(items.Count - 1).ToList());
         }
     }
+
+    private static bool IsGradientLimit(string? option)
+        => option is not null && (option.EndsWith("GradNorm", StringComparison.Ordinal)
+            || option.EndsWith("GradientNorm", StringComparison.Ordinal)
+            || option.EndsWith("ClipNorm", StringComparison.Ordinal)
+            || option.EndsWith("ClipValue", StringComparison.Ordinal));
 
     private static IEnumerable<object> NumericCandidates(Type type, object? current)
     {

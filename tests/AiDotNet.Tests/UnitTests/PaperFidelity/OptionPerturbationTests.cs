@@ -38,6 +38,98 @@ public class OptionPerturbationTests
         Assert.Equal(0, SequentialTrainingModel.LiveTrained);
     }
 
+    /// <summary>The option only configures the loss the constructor builds, as a learning rate only configures the optimizer.</summary>
+    public class LossOwningModel
+    {
+        private readonly ThresholdOptions _options;
+        private readonly AiDotNet.Interfaces.ILossFunction<double> _lossFunction;
+
+        public LossOwningModel(ThresholdOptions options, AiDotNet.Interfaces.ILossFunction<double>? lossFunction = null)
+        {
+            _options = options;
+            _lossFunction = lossFunction ?? new AiDotNet.LossFunctions.HuberLoss<double>(options.Threshold);
+        }
+
+        public long Output => BitConverter.DoubleToInt64Bits(
+            _lossFunction.CalculateLoss(new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 10.0 })));
+    }
+
+    /// <summary>The same shape, but the constructor never reads the option.</summary>
+    public sealed class LossIgnoringOptionModel
+    {
+        private readonly ThresholdOptions _options;
+        private readonly AiDotNet.Interfaces.ILossFunction<double> _lossFunction;
+
+        public LossIgnoringOptionModel(ThresholdOptions options, AiDotNet.Interfaces.ILossFunction<double>? lossFunction = null)
+        {
+            _options = options;
+            _lossFunction = lossFunction ?? new AiDotNet.LossFunctions.HuberLoss<double>(1.0);
+        }
+
+        public long Output => BitConverter.DoubleToInt64Bits(
+            _lossFunction.CalculateLoss(new Vector<double>(new[] { 0.0 }), new Vector<double>(new[] { 10.0 })));
+    }
+
+    public sealed class RequiredLossModel
+    {
+        private readonly AiDotNet.Interfaces.ILossFunction<double> _lossFunction;
+        public RequiredLossModel(AiDotNet.Interfaces.ILossFunction<double> lossFunction) => _lossFunction = lossFunction;
+        public bool HasLoss => _lossFunction is not null;
+    }
+
+    private static OptionSensitivityProbe<TModel> LossProbe<TModel>(Func<TModel> create, Func<TModel, long> observe,
+        bool constructorDefaults) where TModel : class
+        => new(() =>
+        {
+            var model = create();
+            if (constructorDefaults) Assert.True(OptionSensitivityFixtureSetup.UseConstructorDefaults(model));
+            return model;
+        }, observe, train: null);
+
+    [Fact]
+    public void AnOptionThatOnlyConfiguresTheConstructorsLossIsSeenOnTheSecondMeasurement()
+    {
+        var probe = LossProbe<LossOwningModel>(() => new(new ThresholdOptions()), model => model.Output, false);
+        var defaults = LossProbe<LossOwningModel>(() => new(new ThresholdOptions()), model => model.Output, true);
+
+        var first = OptionSensitivityHarness.MeasureWithDefaults(typeof(LossOwningModel), "Threshold", probe, null, null, null);
+        var second = OptionSensitivityHarness.MeasureWithDefaults(typeof(LossOwningModel), "Threshold", probe, null, defaults, null);
+
+        Assert.Equal(OptionSensitivityOutcome.Insensitive, first.Outcome);
+        Assert.Equal(OptionSensitivityOutcome.Sensitive, second.Outcome);
+        Assert.Contains("the constructor builds from the options", second.Detail);
+    }
+
+    [Fact]
+    public void AnOptionTheConstructorIgnoresStaysInsensitiveOnTheSecondMeasurement()
+    {
+        var probe = LossProbe<LossIgnoringOptionModel>(() => new(new ThresholdOptions()), model => model.Output, false);
+        var defaults = LossProbe<LossIgnoringOptionModel>(() => new(new ThresholdOptions()), model => model.Output, true);
+
+        var report = OptionSensitivityHarness.MeasureWithDefaults(typeof(LossIgnoringOptionModel), "Threshold", probe, null, defaults, null);
+
+        Assert.Equal(OptionSensitivityOutcome.Insensitive, report.Outcome);
+    }
+
+    [Fact]
+    public void ALossTheConstructorRequiresIsKept()
+    {
+        var model = new RequiredLossModel(new AiDotNet.LossFunctions.HuberLoss<double>());
+        Assert.False(OptionSensitivityFixtureSetup.UseConstructorDefaults(model));
+        Assert.True(model.HasLoss);
+    }
+
+    [Theory]
+    [InlineData("MaxGradNorm")]
+    [InlineData("MaxGradientNorm")]
+    [InlineData("GradientClipValue")]
+    public void GradientLimitsIncludeOneEveryGradientExceeds(string option)
+    {
+        Assert.Equal(1e-6, OptionSensitivityHarness.Perturbations(typeof(double), 1.0, option).First());
+        Assert.DoesNotContain(1e-6, OptionSensitivityHarness.Perturbations(typeof(double), 1.0, "Threshold"));
+        Assert.DoesNotContain(1e-6, OptionSensitivityHarness.Perturbations(typeof(double), 1e-6, option));
+    }
+
     [Theory]
     [InlineData("Temperature")]
     [InlineData("TextToSemanticTemperature")]
