@@ -1,0 +1,98 @@
+using AiDotNet.Attributes;
+
+namespace AiDotNet.Models.Options;
+
+/// <summary>Options for histogram gradient boosting classification, with scikit-learn's defaults.</summary>
+/// <typeparam name="T">The numeric type of the classifier.</typeparam>
+/// <remarks>
+/// <para>
+/// The model groups each feature's values into bins and grows its trees on the bins, which is much faster than sorting
+/// the values. It handles missing values (NaN) itself.
+/// </para>
+/// <para><b>For Beginners:</b> Start with the defaults. If the model classifies the training data much better than new
+/// data, lower <see cref="LearningRate"/> or <see cref="MaxLeafNodes"/>, or raise <see cref="MinSamplesLeaf"/>.</para>
+/// </remarks>
+public class HistGradientBoostingClassifierOptions<T> : ClassifierOptions<T>
+{
+    /// <summary>Gets or sets the most bins per feature for present values, from 2 to 65,535.</summary>
+    /// <value>Defaults to 255, as in scikit-learn, which allows no more. Above 255 (254 with missing values) a
+    /// feature takes two bytes per value instead of one.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Similar values are grouped into bins and the trees only split between bins. More bins
+    /// are more precise and slower.</para>
+    /// </remarks>
+    public int MaxBins { get; set; } = 255;
+
+    /// <summary>Gets or sets the number of boosting iterations; each adds one tree, or one per class.</summary>
+    /// <value>Defaults to 100. Early stopping can end training sooner.</value>
+    public int NumberOfIterations { get; set; } = 100;
+
+    /// <summary>Gets or sets the factor on every tree's contribution.</summary>
+    /// <value>Defaults to 0.1. A lower rate needs more iterations and often predicts new data better.</value>
+    [PaperDefault(0.1, Source = "Chen and Guestrin 2016, Sec. 6.2: shrinkage equals 0.1")]
+    public double LearningRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the most splits on a path from the root to a leaf, or null for no limit.</summary>
+    /// <value>Defaults to null; <see cref="MaxLeafNodes"/> limits the trees.</value>
+    public int? MaxDepth { get; set; }
+
+    /// <summary>Gets or sets the most leaves per tree, at least 2, or null for no limit.</summary>
+    /// <value>Defaults to 31. The most useful split is made first, wherever it is in the tree.</value>
+    public int? MaxLeafNodes { get; set; } = 31;
+
+    /// <summary>Gets or sets the fewest training rows in a leaf.</summary>
+    /// <value>Defaults to 20. Use less for datasets of a few hundred rows or fewer.</value>
+    public int MinSamplesLeaf { get; set; } = 20;
+
+    /// <summary>Gets or sets the L2 penalty on leaf values.</summary>
+    /// <value>Defaults to 0.</value>
+    public double L2Regularization { get; set; }
+
+    /// <summary>Gets or sets the share of the features drawn at random for each split, above 0 and at most 1.</summary>
+    /// <value>Defaults to 1, every feature.</value>
+    [PaperDefault(1.0, Source = "Chen and Guestrin 2016, Sec. 6.2: no column subsampling")]
+    public double MaxFeatures { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the indices of the categorical features, or null for none.</summary>
+    /// <value>
+    /// Defaults to null. Any numbers can stand for the categories, up to <see cref="MaxBins"/> of them. A category that
+    /// training did not see is treated as missing.
+    /// </value>
+    public int[]? CategoricalFeatures { get; set; }
+
+    /// <summary>
+    /// Gets or sets one entry per feature: 1 where the prediction may only rise with the feature, -1 where it may only
+    /// fall, 0 for no constraint.
+    /// </summary>
+    /// <value>Defaults to null, no constraints.</value>
+    public int[]? MonotonicConstraints { get; set; }
+
+    /// <summary>
+    /// Gets or sets the groups of feature indices that may be used together on a path, or null for no limit. Features
+    /// in no group form a group of their own.
+    /// </summary>
+    /// <value>Defaults to null.</value>
+    public int[][]? InteractionConstraints { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether training stops when the loss no longer improves; null turns this on above 10,000 rows.
+    /// </summary>
+    /// <value>Defaults to null.</value>
+    public bool? UseEarlyStopping { get; set; }
+
+    /// <summary>Gets or sets the share of the rows held out to measure the loss for early stopping, below 1.</summary>
+    /// <value>Defaults to 0.1. With 0 every row trains and early stopping watches the training loss.</value>
+    public double ValidationFraction { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the number of iterations without improvement after which training stops.</summary>
+    /// <value>Defaults to 10.</value>
+    public int EarlyStoppingRounds { get; set; } = 10;
+
+    /// <summary>Gets or sets how much the loss must fall to count as an improvement.</summary>
+    /// <value>Defaults to 1e-7.</value>
+    public double Tolerance { get; set; } = 1e-7;
+
+    /// <summary>Gets or sets the number of threads; a negative number counts back from the processor count.</summary>
+    /// <value>Defaults to -1, every processor. The trained model does not depend on it.</value>
+    public int NJobs { get; set; } = -1;
+}

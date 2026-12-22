@@ -1,0 +1,318 @@
+using System.IO;
+
+namespace AiDotNet.TreeBoosting;
+
+/// <summary>One fitted tree as an array of nodes, the root first. It reads raw feature values, not bins.</summary>
+internal sealed class BoostedTree
+{
+    public BoostedTree(Node[] nodes, ulong[][] categorySets)
+    {
+        Nodes = nodes;
+        CategorySets = categorySets;
+    }
+
+    public Node[] Nodes { get; }
+
+    /// <summary>For each categorical split, the category numbers that go left, one bit each.</summary>
+    public ulong[][] CategorySets { get; }
+
+    public struct Node
+    {
+        /// <summary>The split feature, or -1 for a leaf.</summary>
+        public int Feature;
+
+        /// <summary>The largest value that goes left, or the leaf's value.</summary>
+        public double Value;
+
+        public int Left;
+
+        public int Right;
+
+        /// <summary>Index into <see cref="CategorySets"/>, or -1 for a numeric split.</summary>
+        public int CategorySet;
+
+        /// <summary>Where missing values and categories not seen in training go.</summary>
+        public bool MissingGoesLeft;
+
+        /// <summary>Loss reduction of the split.</summary>
+        public double Gain;
+
+        /// <summary>Training rows in the node.</summary>
+        public int Rows;
+    }
+
+    public double Predict(double[][] columns, double[]?[] categories, int row)
+    {
+        Node[] nodes = Nodes;
+        int index = 0;
+        while (true)
+        {
+            ref Node node = ref nodes[index];
+            if (node.Feature < 0) return node.Value;
+
+            double value = columns[node.Feature][row];
+            bool left;
+            if (node.CategorySet >= 0)
+            {
+                double[]? known = categories[node.Feature];
+                int code = known is null || double.IsNaN(value) ? -1 : Array.BinarySearch(known, value);
+                left = code < 0 ? node.MissingGoesLeft : (CategorySets[node.CategorySet][code >> 6] >> (code & 63) & 1) != 0;
+            }
+            else
+            {
+                left = value <= node.Value || (double.IsNaN(value) && node.MissingGoesLeft);
+            }
+
+            index = left ? node.Left : node.Right;
+        }
+    }
+}
+
+/// <summary>A fitted boosted model: starting scores and, per iteration, one tree per output.</summary>
+internal sealed class BoostedTreeModel
+{
+    private const int RowsPerBlock = 512;
+
+    /// <param name="featureCount">Features in the training data.</param>
+    /// <param name="initialScores">Starting score of each output.</param>
+    /// <param name="trees"><c>trees[iteration][output]</c>.</param>
+    /// <param name="categories">The known categories of each categorical feature; null for a numeric one.</param>
+    public BoostedTreeModel(int featureCount, double[] initialScores, List<BoostedTree[]> trees, double[]?[] categories)
+    {
+        FeatureCount = featureCount;
+        InitialScores = initialScores;
+        Trees = trees;
+        Categories = categories;
+    }
+
+    public int FeatureCount { get; }
+
+    public double[] InitialScores { get; }
+
+    public List<BoostedTree[]> Trees { get; }
+
+    public double[]?[] Categories { get; }
+
+    /// <summary>The raw scores, <c>[output][row]</c>.</summary>
+    public double[][] RawScores(double[][] columns, int rows, ParallelOptions parallel)
+    {
+        if (columns.Length != FeatureCount)
+        {
+            throw new ArgumentException($"The model was trained on {FeatureCount} features; the input has {columns.Length}.");
+        }
+
+        var raw = new double[InitialScores.Length][];
+        for (int k = 0; k < raw.Length; k++) raw[k] = new double[rows];
+
+        void Fill(int block)
+        {
+            int from = block * RowsPerBlock;
+            int to = Math.Min(rows, from + RowsPerBlock);
+            for (int k = 0; k < raw.Length; k++)
+            {
+                double[] scores = raw[k];
+                for (int i = from; i < to; i++) scores[i] = InitialScores[k];
+                foreach (BoostedTree[] iteration in Trees)
+                {
+                    BoostedTree tree = iteration[k];
+                    for (int i = from; i < to; i++) scores[i] += tree.Predict(columns, Categories, i);
+                }
+            }
+        }
+
+        int blocks = (rows + RowsPerBlock - 1) / RowsPerBlock;
+        if (blocks == 1) Fill(0);
+        else Parallel.For(0, blocks, parallel, Fill);
+        return raw;
+    }
+
+    /// <summary>Each feature's share of the total loss reduction; all zero when no tree split.</summary>
+    public double[] Importances()
+    {
+        var gains = new double[FeatureCount];
+        double total = 0;
+        foreach (BoostedTree[] iteration in Trees)
+        {
+            foreach (BoostedTree tree in iteration)
+            {
+                foreach (BoostedTree.Node node in tree.Nodes)
+                {
+                    if (node.Feature < 0) continue;
+                    gains[node.Feature] += node.Gain;
+                    total += node.Gain;
+                }
+            }
+        }
+
+        if (total > 0)
+        {
+            for (int f = 0; f < gains.Length; f++) gains[f] /= total;
+        }
+
+        return gains;
+    }
+
+    /// <summary>The features any tree splits on, ascending.</summary>
+    public int[] UsedFeatures()
+        => Trees.SelectMany(iteration => iteration).SelectMany(tree => tree.Nodes)
+            .Where(node => node.Feature >= 0).Select(node => node.Feature).Distinct().OrderBy(f => f).ToArray();
+
+    /// <summary>The adjustable numbers: starting scores, then every leaf value in tree order.</summary>
+    public double[] GetValues()
+    {
+        var values = new List<double>(InitialScores);
+        foreach (BoostedTree[] iteration in Trees)
+        {
+            foreach (BoostedTree tree in iteration)
+            {
+                foreach (BoostedTree.Node node in tree.Nodes)
+                {
+                    if (node.Feature < 0) values.Add(node.Value);
+                }
+            }
+        }
+
+        return values.ToArray();
+    }
+
+    /// <summary>The same trees with the numbers of <see cref="GetValues"/> replaced; this model does not change.</summary>
+    public BoostedTreeModel WithValues(double[] values)
+    {
+        int expected = GetValues().Length;
+        if (values.Length != expected)
+        {
+            throw new ArgumentException($"Expected {expected} values (starting scores and leaf values), got {values.Length}.");
+        }
+
+        int next = 0;
+        var scores = new double[InitialScores.Length];
+        for (int k = 0; k < scores.Length; k++) scores[k] = values[next++];
+
+        var trees = new List<BoostedTree[]>(Trees.Count);
+        foreach (BoostedTree[] iteration in Trees)
+        {
+            var copies = new BoostedTree[iteration.Length];
+            for (int k = 0; k < copies.Length; k++)
+            {
+                var nodes = (BoostedTree.Node[])iteration[k].Nodes.Clone();
+                for (int i = 0; i < nodes.Length; i++)
+                {
+                    if (nodes[i].Feature < 0) nodes[i].Value = values[next++];
+                }
+
+                copies[k] = new BoostedTree(nodes, iteration[k].CategorySets);
+            }
+
+            trees.Add(copies);
+        }
+
+        return new BoostedTreeModel(FeatureCount, scores, trees, Categories);
+    }
+
+    public byte[] ToBytes()
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(FeatureCount);
+            WriteDoubles(writer, InitialScores);
+            foreach (double[]? categories in Categories)
+            {
+                writer.Write(categories is not null);
+                if (categories is not null) WriteDoubles(writer, categories);
+            }
+
+            writer.Write(Trees.Count);
+            foreach (BoostedTree[] iteration in Trees)
+            {
+                foreach (BoostedTree tree in iteration) WriteTree(writer, tree);
+            }
+        }
+
+        return stream.ToArray();
+    }
+
+    public static BoostedTreeModel FromBytes(byte[] data)
+    {
+        using var reader = new BinaryReader(new MemoryStream(data));
+        int featureCount = reader.ReadInt32();
+        double[] scores = ReadDoubles(reader);
+        var categories = new double[]?[featureCount];
+        for (int f = 0; f < featureCount; f++) categories[f] = reader.ReadBoolean() ? ReadDoubles(reader) : null;
+
+        int iterations = reader.ReadInt32();
+        var trees = new List<BoostedTree[]>(iterations);
+        for (int i = 0; i < iterations; i++)
+        {
+            var iteration = new BoostedTree[scores.Length];
+            for (int k = 0; k < iteration.Length; k++) iteration[k] = ReadTree(reader);
+            trees.Add(iteration);
+        }
+
+        return new BoostedTreeModel(featureCount, scores, trees, categories);
+    }
+
+    private static void WriteTree(BinaryWriter writer, BoostedTree tree)
+    {
+        writer.Write(tree.Nodes.Length);
+        foreach (BoostedTree.Node node in tree.Nodes)
+        {
+            writer.Write(node.Feature);
+            writer.Write(node.Value);
+            writer.Write(node.Left);
+            writer.Write(node.Right);
+            writer.Write(node.CategorySet);
+            writer.Write(node.MissingGoesLeft);
+            writer.Write(node.Gain);
+            writer.Write(node.Rows);
+        }
+
+        writer.Write(tree.CategorySets.Length);
+        foreach (ulong[] set in tree.CategorySets)
+        {
+            writer.Write(set.Length);
+            foreach (ulong bits in set) writer.Write(bits);
+        }
+    }
+
+    private static BoostedTree ReadTree(BinaryReader reader)
+    {
+        var nodes = new BoostedTree.Node[reader.ReadInt32()];
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            nodes[i] = new BoostedTree.Node
+            {
+                Feature = reader.ReadInt32(),
+                Value = reader.ReadDouble(),
+                Left = reader.ReadInt32(),
+                Right = reader.ReadInt32(),
+                CategorySet = reader.ReadInt32(),
+                MissingGoesLeft = reader.ReadBoolean(),
+                Gain = reader.ReadDouble(),
+                Rows = reader.ReadInt32(),
+            };
+        }
+
+        var sets = new ulong[reader.ReadInt32()][];
+        for (int s = 0; s < sets.Length; s++)
+        {
+            sets[s] = new ulong[reader.ReadInt32()];
+            for (int i = 0; i < sets[s].Length; i++) sets[s][i] = reader.ReadUInt64();
+        }
+
+        return new BoostedTree(nodes, sets);
+    }
+
+    private static void WriteDoubles(BinaryWriter writer, double[] values)
+    {
+        writer.Write(values.Length);
+        foreach (double value in values) writer.Write(value);
+    }
+
+    private static double[] ReadDoubles(BinaryReader reader)
+    {
+        var values = new double[reader.ReadInt32()];
+        for (int i = 0; i < values.Length; i++) values[i] = reader.ReadDouble();
+        return values;
+    }
+}
