@@ -186,18 +186,21 @@ internal static class SvmReference
         state.Declare($"{owner}._xTrain", () => support, _ => { });
         state.Declare($"{owner}._yTrain", () => targets, _ => { });
         state.Declare($"{owner}._alphas", () => multipliers, _ => { });
-        byte[] inner = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
+        return AiDotNet.Models.ModelStateEnvelope.Append(state, Header(labels, support.Columns));
+    }
+
+    /// <summary>The part of a saved classifier in front of its state.</summary>
+    internal static byte[] Header(Vector<double> labels, int features)
+        => System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
         {
             ModelData = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
             {
                 NumClasses = labels.Length,
-                NumFeatures = support.Columns,
+                NumFeatures = features,
                 TaskType = 0,
                 ClassLabels = labels.ToArray(),
             })),
         }));
-        return AiDotNet.Models.ModelStateEnvelope.Append(state, inner);
-    }
 }
 
 /// <summary>

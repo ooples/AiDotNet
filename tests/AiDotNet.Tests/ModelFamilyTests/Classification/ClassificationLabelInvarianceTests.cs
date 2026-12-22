@@ -104,7 +104,7 @@ public class ClassificationLabelInvarianceTests
         [Name(typeof(LabelPropagation<>))] = new(() => new LabelPropagation<double>()),
         [Name(typeof(LabelSpreading<>))] = new(() => new LabelSpreading<double>()),
         [Name(typeof(LinearDiscriminantAnalysis<>))] = new(() => new LinearDiscriminantAnalysis<double>()),
-        [Name(typeof(LinearSupportVectorClassifier<>))] = new(() => new LinearSupportVectorClassifier<double>(new SVMOptions<double> { Seed = 7 }),
+        [Name(typeof(LinearSupportVectorClassifier<>))] = new(() => new LinearSupportVectorClassifier<double>(),
             shiftExclusion: "liblinear penalizes the intercept with the weights (intercept_scaling), so an offset changes the fit"),
         [Name(typeof(MiniRocketClassifier<>))] = new(() => new MiniRocketClassifier<double>(new MiniRocketOptions<double> { Seed = 7, NumFeatures = 840 }), DataKind.Series,
             shiftExclusion: "its bias quantiles and positive-proportion features are taken from padded convolutions, which an offset changes at the edges"),

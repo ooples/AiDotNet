@@ -7,9 +7,30 @@ internal static class DoubleArrays
 {
     /// <summary>The entries of a matrix, row by row.</summary>
     internal static double[] From<T>(Matrix<T> matrix)
-        => matrix.Rows == 0 || matrix.Columns == 0
-            ? Array.Empty<double>()
-            : Tensor<T>.FromMatrix(matrix).Contiguous().Cast<double>().ToArray();
+    {
+        if (matrix.Rows == 0 || matrix.Columns == 0) return Array.Empty<double>();
+        int columns = matrix.Columns;
+        var values = new double[matrix.Rows * columns];
+        if (values is T[] same)
+        {
+            for (int i = 0; i < matrix.Rows; i++) matrix.GetRowReadOnlySpan(i).CopyTo(same.AsSpan(i * columns, columns));
+            return values;
+        }
+
+        var single = new float[columns];
+        if (single is T[] row)
+        {
+            for (int i = 0; i < matrix.Rows; i++)
+            {
+                matrix.GetRowReadOnlySpan(i).CopyTo(row);
+                for (int j = 0; j < columns; j++) values[i * columns + j] = single[j];
+            }
+
+            return values;
+        }
+
+        return Tensor<T>.FromMatrix(matrix).Contiguous().Cast<double>().ToArray();
+    }
 
     /// <summary>The entries of a vector.</summary>
     internal static double[] From<T>(Vector<T> vector)

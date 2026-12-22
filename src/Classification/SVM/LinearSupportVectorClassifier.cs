@@ -1,445 +1,303 @@
-using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Classification;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
-using AiDotNet.Tensors.Helpers;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.Classification.SVM;
 
-
-
 /// <summary>
-/// Linear Support Vector Classifier optimized for linear classification.
+/// A linear support vector classifier: it separates classes with straight boundaries that keep the largest possible distance
+/// to the rows.
 /// </summary>
 /// <typeparam name="T">The numeric data type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// This implementation uses a primal formulation with stochastic gradient descent (SGD)
-/// for efficient training on large datasets. Unlike the standard SVC which uses the kernel
-/// trick, this classifier works directly in the original feature space.
+/// It finds the weights of the features directly instead of comparing rows through a kernel, so it suits many rows. With the
+/// same options it reaches the weights of scikit-learn's LinearSVC. The intercept is the weight of a constant feature and is
+/// penalized with the others, which is why the model differs a little from <see cref="SupportVectorClassifier{T}"/> with a
+/// linear kernel.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b>
-/// Linear SVC is a simplified version of SVM that only draws straight lines to separate classes.
-/// It's much faster to train than the regular SVC because it doesn't need to compute kernel
-/// values between all pairs of training points.
-///
-/// Use Linear SVC when:
-/// - You have a large dataset (thousands of samples)
-/// - Your data is linearly separable or nearly so
-/// - You need fast training and prediction
-/// - You have high-dimensional data (many features)
-///
-/// Example use cases:
-/// - Text classification (spam detection, sentiment)
-/// - Document categorization
-/// - High-dimensional bioinformatics data
+/// The model has no probabilities. <see cref="DecisionFunction"/> says how far a row is from the boundary. For probabilities
+/// use <see cref="SupportVectorClassifier{T}"/> with a linear kernel and <c>Probability</c> set to true.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Use it when straight boundaries are good enough, for example on text with one feature per word.
+/// Scale the features to similar ranges first. For curved boundaries use <see cref="SupportVectorClassifier{T}"/>.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create linear SVC for fast large-scale classification
-/// var options = new SVMOptions&lt;double&gt;();
-///
-/// // Prepare training data: 6 samples with 2 features
-/// var features = new Matrix&lt;double&gt;(6, 2);
-/// features[0, 0] = 1.0; features[0, 1] = 1.1;
-/// features[1, 0] = 1.2; features[1, 1] = 0.9;
-/// features[2, 0] = 0.8; features[2, 1] = 1.0;
-/// features[3, 0] = 5.0; features[3, 1] = 5.1;
-/// features[4, 0] = 5.2; features[4, 1] = 4.9;
-/// features[5, 0] = 4.8; features[5, 1] = 5.0;
+/// // Six rows with two features, in two groups
+/// var features = new Matrix&lt;double&gt;(new double[,]
+/// {
+///     { 1.0, 1.1 }, { 1.2, 0.9 }, { 0.8, 1.0 }, { 5.0, 5.1 }, { 5.2, 4.9 }, { 4.8, 5.0 }
+/// });
 /// var labels = new Vector&lt;double&gt;(new double[] { 0, 0, 0, 1, 1, 1 });
 ///
-/// // Train using primal SGD in original feature space
+/// var options = new LinearSupportVectorClassifierOptions&lt;double&gt; { C = 1.0 };
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
 ///     .ConfigureModel(new LinearSupportVectorClassifier&lt;double&gt;(options))
 ///     .Build(features, labels);
 ///
-/// // Predict class using learned linear hyperplane
-/// var newSample = new Matrix&lt;double&gt;(1, 2);
-/// newSample[0, 0] = 1.1; newSample[0, 1] = 1.0;
-/// var prediction = result.Predict(newSample);
-/// // Result is available in the returned value
+/// var prediction = result.Predict(new Matrix&lt;double&gt;(new double[,] { { 1.1, 1.0 } }));
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.SVM)]
 [ModelCategory(ModelCategory.Linear)]
 [ModelTask(ModelTask.Classification)]
-[ModelComplexity(ModelComplexity.Medium)]
+[ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("A Training Algorithm for Optimal Margin Classifiers", "https://doi.org/10.1145/130385.130401")]
-public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
+[ResearchPaper("LIBLINEAR: A Library for Large Linear Classification", "https://www.jmlr.org/papers/v9/fan08a.html", Year = 2008, Authors = "Rong-En Fan, Kai-Wei Chang, Cho-Jui Hsieh, Xiang-Rui Wang, Chih-Jen Lin")]
+public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDecisionFunctionClassifier<T>, IFitReport<T>,
+    ITrainingEpochReporter<T>
 {
-    /// <summary>
-    /// Weight vector for linear classification.
-    /// </summary>
+    // One row per machine and one column per feature.
     [FittedParameter]
-    private Vector<T>? _weights;
-
-    /// <summary>
-    /// Bias term (intercept) for the linear classifier.
-    /// </summary>
+    private Matrix<T>? _coefficients;
 
     [FittedParameter]
-    private T _bias;
+    private Vector<T>? _intercepts;
 
-
-    /// <summary>
-    /// Random number generator for SGD.
-    /// </summary>
-    private Random? _random;
-
-    /// <summary>
-    /// Initializes a new instance of the LinearSupportVectorClassifier class.
-    /// </summary>
-    /// <param name="options">Configuration options for the Linear SVC.</param>
-    public LinearSupportVectorClassifier(SVMOptions<T>? options = null)
-        : base(options)
-    {
-        _bias = NumOps.Zero;
-        // Override kernel to Linear for this classifier
-        if (Options.Kernel != KernelType.Linear)
-        {
-            Options.Kernel = KernelType.Linear;
-        }
-    }
+    private int _iterationCount = -1;
+    private int _stopReason = -1;
+    private string _stopMessage = string.Empty;
+    private Vector<T> _objectiveHistory = new Vector<T>(0);
 
     /// <summary>
-    /// Returns the model type identifier for this classifier.
+    /// Creates a linear support vector classifier.
     /// </summary>
-
-    /// <summary>
-    /// Trains the Linear SVC on the provided data using SGD.
-    /// </summary>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <param name="options">The settings, or null for the defaults.</param>
+    public LinearSupportVectorClassifier(LinearSupportVectorClassifierOptions<T>? options = null)
+        : base(options ?? new LinearSupportVectorClassifierOptions<T>(), null, new HingeLoss<T>())
     {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of samples in X must match length of y.");
-        }
-
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        _random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSeededRandom(42);
-
-        // Convert labels to +1/-1 for binary classification
-        if (NumClasses > 2)
-        {
-            TrainOneVsRest(x, y);
-            return;
-        }
-
-        T positiveClass = ClassLabels[ClassLabels.Length - 1];
-        var yBinary = y.Length == 0
-            ? new Vector<T>(0)
-            : Engine.TensorSubtractScalar(
-                Engine.TensorMultiplyScalar(Engine.TensorEquals(y.AsTensor(), positiveClass), NumOps.FromDouble(2.0)),
-                NumOps.One).ToVector();
-
-        // Train using SGD with hinge loss
-        TrainSGD(x, yBinary);
-
-        // Set up support vectors (all training points for linear SVC)
-        // In practice, we only store weights, but we can compute effective support vectors
-        _intercept = new Vector<T>(1);
-        _intercept[0] = _bias;
     }
 
-    /// <summary>
-    /// Trains using Stochastic Gradient Descent with hinge loss.
-    /// </summary>
-    // More than two classes: one linear machine per class against the rest, as LIBLINEAR-based linear SVMs do.
-    // The weights are a [features, classes] table in row-major order and the intercepts one per class.
-    private void TrainOneVsRest(Matrix<T> x, Vector<T> y)
-    {
-        if (ClassLabels is null)
-        {
-            throw new InvalidOperationException("Class labels have not been initialized.");
-        }
-
-        _fitOneVsRest = true;
-        int classes = NumClasses;
-        int features = x.Columns;
-        T[] labels = ClassLabels.ToArray();
-        T[] table = FilledVector(features * classes, NumOps.Zero).ToArray();
-        var biases = new T[classes];
-        T two = NumOps.FromDouble(2.0);
-        T one = NumOps.One;
-        var targets = y.AsTensor();
-        for (int c = 0; c < classes; c++)
-        {
-            var signed = Engine.TensorSubtractScalar(
-                Engine.TensorMultiplyScalar(Engine.TensorEquals(targets, labels[c]), two), one).ToVector();
-            TrainSGD(x, signed);
-            T[] weights = _weights is null ? Array.Empty<T>() : _weights.ToArray();
-            for (int j = 0; j < weights.Length; j++) table[j * classes + c] = weights[j];
-            biases[c] = _bias;
-        }
-
-        _weights = new Vector<T>(table);
-        _bias = NumOps.Zero;
-        _intercept = new Vector<T>(biases);
-    }
-
-    // One score per class for a fit on more than two classes, row-major [rows, classes].
-    private double[] MultiClassScores(Matrix<T> input)
-    {
-        if (_weights is null || _intercept is null || _weights.Length != NumFeatures * NumClasses)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        var sums = Engine.TensorMatMul(Tensor<T>.FromMatrix(input), _weights.AsTensor().Reshape(NumFeatures, NumClasses));
-        return AddIntercepts(sums, _intercept, input.Rows);
-    }
-
-    private void TrainSGD(Matrix<T> x, Vector<T> y)
-    {
-        if (_random is null)
-        {
-            throw new InvalidOperationException("Random number generator not initialized.");
-        }
-
-        int n = x.Rows;
-        int d = x.Columns;
-
-        // Initialize weights to zeros
-        _weights = new Vector<T>(d);
-        _bias = NumOps.Zero;
-
-        T C = NumOps.FromDouble(Options.C);
-        T learningRate = NumOps.FromDouble(0.01);
-        int maxIter = Options.MaxIterations < 0 ? 1000 : Options.MaxIterations;
-        T tolerance = NumOps.FromDouble(Options.Tolerance);
-
-        // Create indices for shuffling
-        var indices = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            indices[i] = i;
-        }
-
-        T prevLoss = NumOps.MaxValue;
-        var targets = y.ToArray();
-
-        // L2 regularization strength on weights (not bias)
-        T lambda = NumOps.Divide(NumOps.One, NumOps.Multiply(C, NumOps.FromDouble(n)));
-
-        for (int epoch = 0; epoch < maxIter; epoch++)
-        {
-            // Shuffle indices
-            ShuffleArray(indices);
-
-            var sampleLosses = new T[n];
-
-            for (int idx = 0; idx < n; idx++)
-            {
-                int i = indices[idx];
-                sampleLosses[idx] = HingeStep(GetRow(x, i), targets[i], learningRate, lambda);
-            }
-
-            T epochLoss = n == 0 ? NumOps.Zero : Engine.Sum(Vector<T>.Wrap(sampleLosses));
-
-            // Check convergence
-            if (HasConverged(epochLoss, prevLoss, tolerance) && epoch > 10)
-            {
-                break;
-            }
-
-            prevLoss = epochLoss;
-
-            // Decrease learning rate
-            learningRate = DecayLearningRate(learningRate, epoch);
-        }
-    }
-
-    /// <summary>
-    /// Whether the epoch loss changed by less than the tolerance.
-    /// </summary>
-    private bool HasConverged(T epochLoss, T prevLoss, T tolerance)
-    {
-        return NumOps.Compare(NumOps.Abs(NumOps.Subtract(epochLoss, prevLoss)), tolerance) < 0;
-    }
-
-    /// <summary>
-    /// learningRate / (1 + 0.001 * epoch).
-    /// </summary>
-    private T DecayLearningRate(T learningRate, int epoch)
-    {
-        return NumOps.Divide(learningRate, NumOps.FromDouble(1.0 + 0.001 * epoch));
-    }
-
-    /// <summary>
-    /// Computes the linear output w · x + b.
-    /// </summary>
-    /// <summary>
-    /// One SGD step on a sample; returns its hinge loss (0 when the margin is at least 1).
-    /// </summary>
-    private T HingeStep(Vector<T> xi, T yi, T learningRate, T lambda)
-    {
-        if (_weights is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        // Compute margin: y * (w · x + b)
-        T margin = NumOps.Multiply(yi, ComputeLinearOutput(xi));
-        T loss = NumOps.Zero;
-
-        if (NumOps.Compare(margin, NumOps.One) < 0)
-        {
-            // Hinge loss is active: loss = 1 - margin
-            loss = NumOps.Subtract(NumOps.One, margin);
-
-            // Update weights: w = w + lr * y * x; bias: b = b + lr * y. The per-sample shrink below uses
-            // lambda = 1 / (C n), so one epoch follows the gradient of ||w||^2 / (2C) + sum(hinge), i.e. the
-            // standard SVM objective ||w||^2 / 2 + C sum(hinge) up to the factor 1/C. Scaling this step by C as
-            // well applied C twice and solved the SVM at C^2 instead of C.
-            T step = NumOps.Multiply(learningRate, yi);
-            _weights = Engine.Add(_weights, Engine.Multiply(xi, step));
-            _bias = NumOps.Add(_bias, step);
-        }
-
-        // L2 regularization: w = w * (1 - lr * lambda)
-        _weights = Engine.Multiply(_weights, NumOps.Subtract(NumOps.One, NumOps.Multiply(learningRate, lambda)));
-        return loss;
-    }
-
-    private T ComputeLinearOutput(Vector<T> x)
-    {
-        if (_weights is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        T output = _bias;
-        output = NumOps.Add(output, Engine.DotProduct(_weights, x));
-        return output;
-    }
-
-    /// <summary>
-    /// Shuffles an array in place.
-    /// </summary>
-    private void ShuffleArray(int[] array)
-    {
-        if (_random is null)
-        {
-            return;
-        }
-
-        for (int i = array.Length - 1; i > 0; i--)
-        {
-            int j = _random.Next(i + 1);
-            (array[i], array[j]) = (array[j], array[i]);
-        }
-    }
+    private new LinearSupportVectorClassifierOptions<T> Options => (LinearSupportVectorClassifierOptions<T>)base.Options;
 
     /// <inheritdoc/>
-    public override Matrix<T> DecisionFunction(Matrix<T> input)
+    public override bool SupportsSampleWeights => true;
+
+    /// <summary>
+    /// Gets the rounds of training over all machines, or null before training.
+    /// </summary>
+    /// <remarks>
+    /// A round is one Newton step, or one pass over the rows for <see cref="LinearSvmMultiClass.CrammerSinger"/>. A model
+    /// from a file of version 0.238.0 or older has no report.
+    /// </remarks>
+    public int? IterationCount => _iterationCount < 0 ? null : _iterationCount;
+
+    /// <summary>Gets whether every machine reached the tolerance, or null before training.</summary>
+    public bool? Converged => _stopReason < 0 ? null : _stopReason == (int)SolverStopReason.Converged;
+
+    /// <summary>Gets why training stopped, or null before training.</summary>
+    public SolverStopReason? StopReason => _stopReason < 0 ? null : (SolverStopReason)_stopReason;
+
+    /// <summary>Gets what to do when training did not converge, else null.</summary>
+    public string? StopMessage => _stopMessage.Length == 0 ? null : _stopMessage;
+
+    /// <summary>
+    /// Gets the objective before every round, or null before training.
+    /// </summary>
+    /// <remarks>
+    /// Machines are trained one after another, and each value includes the finished ones, so it grows from one machine to the
+    /// next.
+    /// </remarks>
+    public Vector<T>? ObjectiveHistory => _objectiveHistory.Length == 0 ? null : _objectiveHistory.Clone();
+
+    /// <inheritdoc/>
+    [Newtonsoft.Json.JsonIgnore]
+    public Func<TrainingProgress<T>, bool>? TrainingEpochCallback { get; set; }
+
+    // The model keeps weights and no training rows.
+    Matrix<T>? IDecisionFunctionClassifier<T>.SupportVectors => null;
+
+    int IDecisionFunctionClassifier<T>.NSupportVectors => 0;
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (_weights is null)
+        Options.Validate();
+        var data = SvmTrainingRows.Create(x, y, sampleWeights, Options, balanceBySampleWeight: true);
+        int rows = x.Rows, features = x.Columns, columns = features + (Options.UseIntercept ? 1 : 0);
+        double[] values = data.Values;
+        if (Options.UseIntercept)
         {
-            throw new InvalidOperationException("Model has not been trained.");
+            values = new double[rows * columns];
+            for (int i = 0; i < rows; i++)
+            {
+                Array.Copy(data.Values, i * features, values, i * columns, features);
+                values[i * columns + features] = Options.InterceptScaling;
+            }
         }
 
-        // w · x + b for every row
-        if (NumClasses > 2)
+        bool together = Options.MultiClass == LinearSvmMultiClass.CrammerSinger;
+        if (together) Options.Seed ??= RandomHelper.CreateSecureRandom().Next();
+        var costs = new double[rows];
+        for (int i = 0; i < rows; i++) costs[i] = Options.C * (data.Weights is { } weights ? weights[i] : 1.0);
+        var fit = LinearSvmFit.Fit(values, columns, data.ClassOfRow, data.Labels.Length, costs, new LinearSvmSettings
         {
-            return input.Rows == 0
-                ? new Matrix<T>(0, NumClasses)
-                : ToMatrix(MultiClassScores(input), input.Rows, NumClasses);
+            Hinge = Options.Loss == LinearSvmLoss.Hinge,
+            L1Ratio = Options.L1Ratio,
+            CrammerSinger = together,
+            Tolerance = Options.Tolerance,
+            MaxRounds = Options.MaxIterations,
+            Random = together && Options.Seed is { } seed ? RandomHelper.CreateSeededRandom(seed) : null,
+            OnRound = ProgressReporter(),
+        });
+
+        var coefficients = new double[fit.Machines * features];
+        var intercepts = new double[fit.Machines];
+        for (int m = 0; m < fit.Machines; m++)
+        {
+            Array.Copy(fit.Weights, m * columns, coefficients, m * features, features);
+            if (Options.UseIntercept) intercepts[m] = Options.InterceptScaling * fit.Weights[m * columns + features];
         }
 
-        if (input.Rows == 0)
+        NumFeatures = features;
+        ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
+        NumClasses = data.Labels.Length;
+        TaskType = InferTaskType(y);
+        _coefficients = DoubleArrays.ToMatrix<T>(coefficients, fit.Machines, features);
+        _intercepts = DoubleArrays.ToVector<T>(intercepts);
+        _iterationCount = fit.Rounds;
+        _stopReason = (int)fit.StopReason;
+        _objectiveHistory = DoubleArrays.ToVector<T>(fit.History);
+        _stopMessage = fit.StopReason switch
         {
-            return new Matrix<T>(0, 1);
+            SolverStopReason.IterationLimit =>
+                $"A machine reached MaxIterations ({Options.MaxIterations}) before the tolerance. Raise it, lower C, or scale the features.",
+            SolverStopReason.NoProgress =>
+                "Rounding errors kept a machine above the tolerance. Raise Tolerance, or scale the features.",
+            _ => string.Empty,
+        };
+        if (_stopMessage.Length > 0) System.Diagnostics.Trace.TraceWarning($"[AiDotNet] Warning: {TrainingWeights.NameOf(this)}: {_stopMessage}");
+    }
+
+    private Func<int, double, bool>? ProgressReporter()
+    {
+        if (TrainingEpochCallback is not { } callback) return null;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        // The number of rounds is not known in advance.
+        return (round, objective) => callback(new TrainingProgress<T>(
+            round, 0, NumOps.FromDouble(objective), metrics: null, elapsed: watch.Elapsed));
+    }
+
+    // One value per row and machine.
+    private double[] Decisions(Matrix<T> input)
+    {
+        if (_coefficients is null || _intercepts is null) throw new InvalidOperationException("Model must be trained before prediction.");
+        if (input.Columns != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"The input has {input.Columns} columns but the model was trained on {NumFeatures}.", nameof(input));
         }
 
-        var scores = Engine.TensorAddScalar(
-            Engine.TensorMatMul(Tensor<T>.FromMatrix(input), _weights.AsTensor().Reshape(_weights.Length, 1)), _bias);
-        return scores.ToMatrix();
+        return LinearSvmFit.Decide(
+            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, NumFeatures, DoubleArrays.From(_coefficients), DoubleArrays.From(_intercepts));
+    }
+
+    /// <summary>
+    /// Computes how far each row is from the boundary, and on which side.
+    /// </summary>
+    /// <param name="input">The rows.</param>
+    /// <returns>
+    /// One column for two classes, positive for the second class. One column per class for more; the largest is predicted.
+    /// </returns>
+    public Matrix<T> DecisionFunction(Matrix<T> input)
+    {
+        double[] decisions = Decisions(input);
+        return DoubleArrays.ToMatrix<T>(decisions, input.Rows, NumClasses == 2 ? 1 : NumClasses);
     }
 
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (ClassLabels is null)
+        double[] decisions = Decisions(input), labels = ClassLabels is { } known ? DoubleArrays.From(known) : Array.Empty<double>();
+        var predicted = new double[input.Rows];
+        for (int i = 0; i < predicted.Length; i++)
         {
-            throw new InvalidOperationException("Model has not been trained.");
+            int best = 0;
+            if (NumClasses == 2) best = decisions[i] > 0.0 ? 1 : 0;
+            for (int c = 1; c < NumClasses && NumClasses > 2; c++)
+            {
+                if (decisions[i * NumClasses + c] > decisions[i * NumClasses + best]) best = c;
+            }
+
+            predicted[i] = labels[best];
         }
 
-        var decisions = DecisionFunction(input);
-        if (input.Rows == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        // Positive decision -> positive class, negative -> negative class
-        if (NumClasses > 2)
-        {
-            return LabelsOfLargest(decisions);
-        }
-
-        var engine = Engine;
-        var isPositive = AtLeast(decisions.GetColumn(0), NumOps.Zero);
-        var positive = FilledVector(input.Rows, ClassLabels[ClassLabels.Length - 1]).AsTensor();
-        var negative = FilledVector(input.Rows, ClassLabels[0]).AsTensor();
-        return engine.TensorWhere(isPositive.AsTensor(), positive, negative).ToVector();
-    }
-
-    /// <inheritdoc/>
-    public override Matrix<T> PredictProbabilities(Matrix<T> input)
-    {
-        if (NumClasses > 2)
-        {
-            return input.Rows == 0
-                ? new Matrix<T>(0, NumClasses)
-                : ToMatrix(SoftmaxRows(MultiClassScores(input), input.Rows, NumClasses), input.Rows, NumClasses);
-        }
-
-        // Use Platt scaling approximation for probability estimates
-        var decisions = DecisionFunction(input);
-        if (input.Rows == 0 || NumClasses == 0)
-        {
-            return new Matrix<T>(input.Rows, NumClasses);
-        }
-
-        // Sigmoid transformation: p = 1 / (1 + exp(-decision)); columns [1 - p, p, 0, ...]
-        var engine = Engine;
-        var decision = Tensor<T>.FromMatrix(decisions);
-        var ones = new Tensor<T>(new[] { input.Rows, 1 });
-        engine.TensorFill(ones, NumOps.One);
-        var prob = engine.TensorDivide(ones, engine.TensorAddScalar(engine.TensorExp(engine.TensorNegate(decision)), NumOps.One));
-        var columns = new List<Tensor<T>> { engine.ScalarMinusTensor(NumOps.One, prob) };
-        if (NumClasses > 1)
-        {
-            columns.Add(prob);
-        }
-
-        if (NumClasses > 2)
-        {
-            columns.Add(new Tensor<T>(new[] { input.Rows, NumClasses - 2 }));
-        }
-
-        return (columns.Count == 1 ? columns[0] : engine.TensorConcatenate(columns.ToArray(), 1)).ToMatrix();
+        return DoubleArrays.ToVector<T>(predicted);
     }
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         var metadata = base.GetModelMetadata();
-        metadata.AdditionalInfo["Algorithm"] = "SGD";
-        metadata.AdditionalInfo["WeightCount"] = _weights?.Length ?? 0;
+        metadata.AdditionalInfo["C"] = Options.C;
+        metadata.AdditionalInfo["Loss"] = Options.Loss.ToString();
+        metadata.AdditionalInfo["L1Ratio"] = Options.L1Ratio;
+        metadata.AdditionalInfo["MultiClass"] = Options.MultiClass.ToString();
         return metadata;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Up to 0.238.0 the weights were one vector, with an intercept for two classes and a vector of them for more.
+        Vector<T>? weights = null, intercepts = null;
+        T intercept = NumOps.Zero;
+        const string Weights = "LinearSupportVectorClassifier._weights";
+        const string Intercept = "LinearSupportVectorClassifier._bias";
+        const string Intercepts = "SVMBase._intercept";
+        state.Declare(Weights, () => weights, (Vector<T>? value) => weights = value);
+        state.DeclareScalar(Intercept, () => intercept, value => intercept = value);
+        state.Declare(Intercepts, () => intercepts, (Vector<T>? value) => intercepts = value);
+        foreach (string name in new[] { Weights, Intercept, Intercepts }) state.ReadOnlyFromLegacyPayloads(name);
+        state.DeclareLayoutVersion("LinearSupportVectorClassifier.$layout", 1, saved =>
+        {
+            if (saved == 0) RestoreOlderLayout(weights, NumClasses == 2 ? new Vector<T>(new[] { intercept }) : intercepts);
+            (weights, intercepts, intercept) = (null, null, NumOps.Zero);
+        });
+    }
+
+    private void RestoreOlderLayout(Vector<T>? weights, Vector<T>? intercepts)
+    {
+        (_coefficients, _intercepts, _iterationCount, _stopReason) = (null, null, -1, -1);
+        (_stopMessage, _objectiveHistory) = (string.Empty, new Vector<T>(0));
+        if (NumClasses == 0) return;
+        if (weights is null || intercepts is null)
+        {
+            throw new InvalidDataException("This file holds no weights, so the model cannot be restored. Train it again.");
+        }
+
+        int machines = NumClasses == 2 ? 1 : NumClasses;
+        if (NumClasses < 2 || weights.Length != machines * NumFeatures || intercepts.Length != machines)
+        {
+            throw new InvalidDataException(
+                $"This file holds {weights.Length} weights, but {NumClasses} classes and {NumFeatures} features need " +
+                $"{machines * NumFeatures}. Up to 0.237.0 a fit on three or more classes trained only one machine, which tells the " +
+                "last class from the rest, so the predictions of that model were wrong as well. Train it again with this version.");
+        }
+
+        // The old order was feature by feature.
+        double[] old = DoubleArrays.From(weights);
+        var coefficients = new double[old.Length];
+        for (int m = 0; m < machines; m++)
+        {
+            for (int j = 0; j < NumFeatures; j++) coefficients[m * NumFeatures + j] = old[j * machines + m];
+        }
+
+        _coefficients = DoubleArrays.ToMatrix<T>(coefficients, machines, NumFeatures);
+        _intercepts = intercepts;
+        if (Options.MaxIterations < 1) Options.MaxIterations = new LinearSupportVectorClassifierOptions<T>().MaxIterations;
     }
 }

@@ -1,0 +1,268 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using AiDotNet.Classification.SVM;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
+using Xunit;
+using RowData = AiDotNet.Models.Inputs.TrainingRowData<
+    double, AiDotNet.Tensors.LinearAlgebra.Matrix<double>, AiDotNet.Tensors.LinearAlgebra.Vector<double>>;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Classification;
+
+/// <summary>
+/// The linear classifiers of LIBLINEAR (Fan and others, 2008), checked against scikit-learn's LinearSVC and, where it has no
+/// such option, against SciPy. scripts/reference-fixtures/linear_svm.py writes the answers.
+/// </summary>
+public class LinearSupportVectorClassifierPaperTests
+{
+    private static readonly Lazy<JsonElement> File = new(() =>
+    {
+        using var document = JsonDocument.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            Path.Combine("ModelFamilyTests", "Classification", "ReferenceData", "linear-svm.json"))));
+        return document.RootElement.Clone();
+    });
+
+    private static (Matrix<double> X, Vector<double> Y, Matrix<double> Query, Vector<double> Weights) Data(string name)
+    {
+        var data = File.Value.GetProperty("datasets").GetProperty(name);
+        return (SvmReference.Rows(data.GetProperty("x")), new Vector<double>(SvmReference.Numbers(data.GetProperty("y"))),
+            SvmReference.Rows(data.GetProperty("query")), new Vector<double>(SvmReference.Numbers(data.GetProperty("weights"))));
+    }
+
+    public static IEnumerable<object[]> Cases()
+        => Enumerable.Range(0, File.Value.GetProperty("cases").GetArrayLength()).Select(index => new object[] { index });
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void WeightsDecisionsAndLabels_AreThoseOfTheReference(int index)
+    {
+        var entry = File.Value.GetProperty("cases")[index];
+        string name = entry.GetProperty("data").GetString() ?? string.Empty;
+        var (x, y, query, weights) = Data(name);
+        bool together = entry.GetProperty("together").GetBoolean();
+        var options = new LinearSupportVectorClassifierOptions<double>
+        {
+            C = entry.GetProperty("c").GetDouble(),
+            Loss = entry.GetProperty("hinge").GetBoolean() ? LinearSvmLoss.Hinge : LinearSvmLoss.SquaredHinge,
+            L1Ratio = entry.GetProperty("l1Ratio").GetDouble(),
+            MultiClass = together ? LinearSvmMultiClass.CrammerSinger : LinearSvmMultiClass.OneVsRest,
+            UseIntercept = entry.GetProperty("intercept").GetBoolean(),
+            InterceptScaling = entry.GetProperty("scaling").GetDouble(),
+            Tolerance = 1e-6,
+            MaxIterations = together ? 100_000 : 1000,
+        };
+        string? classWeight = entry.GetProperty("classWeight").GetString();
+        if (classWeight == "balanced") options.ClassWeightMode = ClassWeightMode.Balanced;
+        if (classWeight == "custom")
+        {
+            options.ClassWeightMode = ClassWeightMode.Custom;
+            options.ClassWeights = File.Value.GetProperty("classWeights").GetProperty(name).EnumerateArray()
+                .ToDictionary(pair => pair[0].GetDouble(), pair => pair[1].GetDouble());
+        }
+
+        var model = new LinearSupportVectorClassifier<double>(options);
+        if (entry.GetProperty("weighted").GetBoolean()) model.Train(x, y, weights);
+        else model.Train(x, y);
+
+        Assert.True(model.Converged, model.StopMessage);
+        var coefficients = SvmReference.Rows(entry.GetProperty("coefficients"));
+        double[] intercepts = SvmReference.Numbers(entry.GetProperty("intercepts"));
+        double[] expected = Enumerable.Range(0, coefficients.Rows).SelectMany(i => coefficients.GetRow(i).ToArray()).Concat(intercepts).ToArray();
+        double[] actual = model.GetParameters().ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 2e-6, $"Parameter {i}: expected {expected[i]:R}, got {actual[i]:R}.");
+            if (options.L1Ratio > 0.0 && expected[i] == 0.0) Assert.Equal(0.0, actual[i]);
+        }
+
+        SvmReference.Close(SvmReference.Rows(entry.GetProperty("decision")), model.DecisionFunction(query), 2e-5);
+        Assert.Equal(SvmReference.Numbers(entry.GetProperty("labels")), model.Predict(query).ToArray());
+    }
+
+    [Theory]
+    [InlineData(LinearSvmLoss.SquaredHinge)]
+    [InlineData(LinearSvmLoss.Hinge)]
+    public void AtTheDefaultTolerance_TheWeightsAreAsCloseAsPromised(LinearSvmLoss loss)
+    {
+        var (x, y, _, _) = Data("three");
+        double[] Weights(double tolerance)
+        {
+            var model = new LinearSupportVectorClassifier<double>(
+                new LinearSupportVectorClassifierOptions<double> { Loss = loss, Tolerance = tolerance });
+            model.Train(x, y);
+            Assert.True(model.Converged);
+            return model.GetParameters().ToArray();
+        }
+
+        // Objective / 2 of a machine is at least the squared distance over the squared tolerance; each stays below 60.
+        double distance = Math.Sqrt(Weights(1e-4).Zip(Weights(1e-6), (a, b) => (a - b) * (a - b)).Sum());
+        Assert.True(distance <= 1e-4 * Math.Sqrt(2.0 * 3.0 * 60.0), $"The weights are {distance:R} from the best ones.");
+    }
+
+    [Fact]
+    public void ALoadedOrClonedModel_PredictsTheSame()
+    {
+        var (x, y, query, _) = Data("three");
+        var model = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { C = 0.3, L1Ratio = 0.5 });
+        model.Train(x, y);
+        var loaded = new LinearSupportVectorClassifier<double>();
+        loaded.Deserialize(model.Serialize());
+        foreach (var copy in new[] { loaded, (LinearSupportVectorClassifier<double>)model.Clone() })
+        {
+            SvmReference.Close(model.DecisionFunction(query), copy.DecisionFunction(query), 0.0);
+            Assert.Equal(model.Predict(query).ToArray(), copy.Predict(query).ToArray());
+        }
+    }
+
+    [Fact]
+    public void TheBuilder_TrainsSavesAndLoadsTheSameModel()
+    {
+        var (x, y, query, weights) = Data("three");
+        var direct = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { Tolerance = 1e-6 });
+        direct.Train(x, y, weights);
+
+        // With validation rows of its own, the builder trains on every row of x.
+        var data = new RowData { SampleWeights = weights, ValidationFeatures = x, ValidationLabels = y };
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { Tolerance = 1e-6 }))
+            .Build(x, y, data);
+        var restored = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(result.Serialize());
+        Assert.Equal(direct.Predict(query).ToArray(), result.Predict(query).ToArray());
+        Assert.Equal(direct.Predict(query).ToArray(), restored.Predict(query).ToArray());
+    }
+
+    [Fact]
+    public void AFileOf0236_StillPredictsTheSame()
+    {
+        var (file, query, labels, decision) = SvmReference.Old("LinearSupportVectorClassifier");
+        var model = new LinearSupportVectorClassifier<double>();
+        model.Deserialize(file);
+        Assert.Equal(labels, model.Predict(query).ToArray());
+        SvmReference.Close(
+            new Vector<double>(decision).AsTensor().Reshape(decision.Length, 1).ToMatrix(), model.DecisionFunction(query), 1e-12);
+        Assert.Null(model.Converged);
+    }
+
+    [Fact]
+    public void AThreeClassFileOf0236_IsRefused_BecauseItHoldsOneMachine()
+        => Assert.Contains("the predictions of that model were wrong as well", Assert.Throws<InvalidDataException>(
+            () => new LinearSupportVectorClassifier<double>().Deserialize(SvmReference.Old("LinearThreeClasses").File)).Message);
+
+    [Fact]
+    public void AThreeClassFileInTheLayoutOf0238_Loads()
+    {
+        // Two features and three classes: the weights of the first feature come first.
+        var labels = new Vector<double>(new[] { 1.0, 2.0, 7.0 });
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        state.Declare("ClassifierBase.ClassLabels", () => labels, _ => { });
+        state.DeclareInt32("ClassifierBase.NumClasses", () => 3, _ => { });
+        state.DeclareInt32("ClassifierBase.NumFeatures", () => 2, _ => { });
+        state.Declare("LinearSupportVectorClassifier._weights", () => new Vector<double>(new[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 }), _ => { });
+        state.DeclareScalar("LinearSupportVectorClassifier._bias", () => 0.0, _ => { });
+        state.Declare("SVMBase._intercept", () => new Vector<double>(new[] { 0.1, 0.2, -9.0 }), _ => { });
+        var model = new LinearSupportVectorClassifier<double>();
+        model.Deserialize(AiDotNet.Models.ModelStateEnvelope.Append(state, SvmReference.Header(labels, 2)));
+
+        var query = new Matrix<double>(new[,] { { 1.0, 0.0 }, { 0.0, 1.0 } });
+        SvmReference.Close(new Matrix<double>(new[,] { { 1.1, 2.2, -6.0 }, { 4.1, 5.2, -3.0 } }), model.DecisionFunction(query), 1e-12);
+        Assert.Equal(new[] { 2.0, 2.0 }, model.Predict(query).ToArray());
+    }
+
+    [Fact]
+    public void TheReport_CountsRoundsAndTellsWhyTrainingStopped()
+    {
+        var (x, y, _, _) = Data("three");
+        var seen = new List<TrainingProgress<double>>();
+        var model = new LinearSupportVectorClassifier<double>(new LinearSupportVectorClassifierOptions<double> { Loss = LinearSvmLoss.Hinge })
+        {
+            TrainingEpochCallback = progress =>
+            {
+                seen.Add(progress);
+                return true;
+            },
+        };
+        model.Train(x, y);
+        Assert.Equal(SolverStopReason.Converged, model.StopReason);
+        Assert.Equal(model.IterationCount, model.ObjectiveHistory?.Length);
+        Assert.Equal(model.ObjectiveHistory?.ToArray(), seen.Select(progress => progress.Loss).ToArray());
+
+        var limited = new LinearSupportVectorClassifier<double>(
+            new LinearSupportVectorClassifierOptions<double> { Loss = LinearSvmLoss.Hinge, MaxIterations = 2 });
+        limited.Train(x, y);
+        Assert.Equal(SolverStopReason.IterationLimit, limited.StopReason);
+        Assert.False(limited.Converged);
+        Assert.Contains("MaxIterations", limited.StopMessage);
+
+        var stopped = new LinearSupportVectorClassifier<double> { TrainingEpochCallback = progress => progress.Epoch < 2 };
+        stopped.Train(x, y);
+        Assert.Equal(SolverStopReason.StoppedByCallback, stopped.StopReason);
+        Assert.Equal(2, stopped.IterationCount);
+
+        // The other classes got one step each, so all three can still be predicted.
+        Assert.Equal(3, stopped.Predict(x).ToArray().Distinct().Count());
+    }
+
+    [Fact]
+    public void CrammerSinger_RepeatsWithItsSeed_AndRecordsTheOneItUsed()
+    {
+        var (x, y, query, _) = Data("three");
+        var options = new LinearSupportVectorClassifierOptions<double> { MultiClass = LinearSvmMultiClass.CrammerSinger };
+        var model = new LinearSupportVectorClassifier<double>(options);
+        model.Train(x, y);
+        Assert.NotNull(options.Seed);
+        var again = new LinearSupportVectorClassifier<double>(
+            new LinearSupportVectorClassifierOptions<double> { MultiClass = LinearSvmMultiClass.CrammerSinger, Seed = options.Seed });
+        again.Train(x, y);
+        SvmReference.Close(model.DecisionFunction(query), again.DecisionFunction(query), 0.0);
+    }
+
+    [Fact]
+    public void ItDoesNotClaimProbabilities()
+        => Assert.False(typeof(IProbabilisticClassifier<double>).IsAssignableFrom(typeof(LinearSupportVectorClassifier<double>)));
+
+    public static IEnumerable<object[]> BadOptions() => new Action<LinearSupportVectorClassifierOptions<double>>[]
+    {
+        o => o.C = 0.0, o => o.C = double.NaN, o => o.Loss = (LinearSvmLoss)9, o => o.L1Ratio = 1.1, o => o.L1Ratio = -0.1,
+        o => o.MultiClass = (LinearSvmMultiClass)9, o => o.Tolerance = 0.0, o => o.MaxIterations = 0, o => o.InterceptScaling = 0.0,
+        o => o.DecisionThreshold = 0.4,
+        o =>
+        {
+            o.MultiClass = LinearSvmMultiClass.CrammerSinger;
+            o.L1Ratio = 0.5;
+        },
+    }.Select(change => new object[] { change });
+
+    [Theory]
+    [MemberData(nameof(BadOptions))]
+    public void UnusableOptions_AreRefused(Action<LinearSupportVectorClassifierOptions<double>> change)
+    {
+        var options = new LinearSupportVectorClassifierOptions<double>();
+        change(options);
+        var (x, y, _, _) = Data("two");
+        Assert.Throws<InvalidOperationException>(() => new LinearSupportVectorClassifier<double>(options).Train(x, y));
+    }
+
+    [Fact]
+    public void UnusableData_IsRefused()
+    {
+        var (x, y, query, _) = Data("two");
+        var model = new LinearSupportVectorClassifier<double>();
+        Assert.Throws<InvalidOperationException>(() => model.Predict(query));
+        Assert.Throws<ArgumentException>(() => model.Train(x, new Vector<double>(x.Rows)));
+        Assert.Throws<ArgumentException>(() => model.Train(x, y, new Vector<double>(x.Rows)));
+        model.Train(x, y);
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(1, x.Columns + 1)));
+        var bad = x.Clone();
+        bad[0, 0] = double.NaN;
+        Assert.Throws<ArgumentException>(() => model.Train(bad, y));
+    }
+}
