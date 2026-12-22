@@ -13,7 +13,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class XDecoderOptions : PanopticSegmentationOptions
+public class XDecoderOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public XDecoderOptions()
@@ -38,6 +38,7 @@ public class XDecoderOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;

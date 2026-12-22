@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// trainable parameters. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class OMGSegOptions : PanopticSegmentationOptions
+public class OMGSegOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OMGSegOptions()
@@ -36,6 +36,7 @@ public class OMGSegOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ArchitectureOverride = other.ArchitectureOverride;

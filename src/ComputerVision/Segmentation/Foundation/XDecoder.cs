@@ -344,16 +344,23 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
+            bool backbone = SuppliesBackbone(_options.CustomLayerRole);
             if (Layers.Count > 0) return;
             var enc = _options.EncoderLayerCount;
-            if (enc is int encVal && (encVal <= 0 || encVal >= Architecture.Layers.Count))
+            if (!backbone && enc is int encVal && (encVal <= 0 || encVal >= Architecture.Layers.Count))
                 throw new ArgumentOutOfRangeException(nameof(_options.EncoderLayerCount),
                     $"EncoderLayerCount must be between 1 and {Architecture.Layers.Count - 1}.");
             Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = enc ?? Architecture.Layers.Count / 2;
-            return;
+            if (!backbone)
+            {
+                _encoderLayerEnd = enc ?? Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
@@ -365,9 +372,9 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
             configuration.Classes, XDecoderNetwork<T>.PromptTemplate, XDecoderNetwork<T>.BackgroundText, configuration.TextDim, random,
             stripDatasetSuffixes: true);
         var layers = new List<LayerBase<T>>();
-        _network = new XDecoderNetwork<T>(Engine, layers, configuration, random, classEmbeddings);
+        _network = new XDecoderNetwork<T>(Engine, layers, configuration, random, classEmbeddings, supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
@@ -568,8 +575,9 @@ internal sealed class XDecoderNetwork<T>
     /// <param name="configuration">The configuration.</param>
     /// <param name="random">The initialization source.</param>
     /// <param name="classEmbeddings">The unit class embeddings <c>[E, K + 1]</c>, the last column "background".</param>
+    /// <param name="suppliedBackbone">The backbone whose layers the model already holds, or null to build the configuration's.</param>
     public XDecoderNetwork(IEngine engine, List<LayerBase<T>> layers, XDecoderConfiguration configuration, Random random,
-        Tensor<T> classEmbeddings)
+        Tensor<T> classEmbeddings, Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         if (classEmbeddings is null) throw new ArgumentNullException(nameof(classEmbeddings));
         if (classEmbeddings.Rank != 2 || classEmbeddings.Shape[0] != configuration.TextDim || classEmbeddings.Shape[1] != configuration.Classes + 1)
@@ -590,7 +598,7 @@ internal sealed class XDecoderNetwork<T>
             return layer;
         }
 
-        Backbone = Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
+        Backbone = suppliedBackbone ?? Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
         var channels = Backbone.Channels;
         IActivationFunction<T> relu = new AiDotNet.ActivationFunctions.ReLUActivation<T>();
         _inputProjection = Own(ConvolutionalLayer<T>.WithInputDepth(channels[3], d, 1));

@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// simplifies deployment.
 /// </para>
 /// </remarks>
-public class OneFormerOptions : PanopticSegmentationOptions
+public class OneFormerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OneFormerOptions()
@@ -38,6 +38,7 @@ public class OneFormerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDimensions = other.ChannelDimensions?.ToArray();

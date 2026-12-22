@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -33,7 +34,7 @@ internal sealed class SuppliedLayersBackbone<T> : IMultiScaleBackbone<T>
         if (count < 1 || count > layers.Count) throw new ArgumentOutOfRangeException(nameof(count));
         _count = count;
         int height = probe.Shape[2], width = probe.Shape[3];
-        var (output, maps) = FeaturePyramidOps.RunAndTapStages(layers, 0, count, probe);
+        var (output, maps) = Run(probe);
         string shape = string.Join(", ", output.Shape.ToArray());
         if (output.Rank != 4 || output.Shape[0] != probe.Shape[0])
             throw new ArgumentException(
@@ -68,10 +69,13 @@ internal sealed class SuppliedLayersBackbone<T> : IMultiScaleBackbone<T>
 
     public IReadOnlyList<int> Channels { get; }
 
+    /// <summary>The supplied layers as the model holds them now.</summary>
+    public IReadOnlyList<ILayer<T>> Layers => _layers.Take(_count).ToList();
+
     public List<Tensor<T>> Forward(Tensor<T> image)
     {
         int height = image.Shape[2], width = image.Shape[3];
-        var (_, maps) = FeaturePyramidOps.RunAndTapStages(_layers, 0, _count, image);
+        var (_, maps) = Run(image);
         if (maps.Count != _maps)
             throw new ArgumentException(
                 $"The supplied backbone passes through {maps.Count} resolutions for a {height}x{width} image but {_maps} at the size the model was built for.",
@@ -87,6 +91,26 @@ internal sealed class SuppliedLayersBackbone<T> : IMultiScaleBackbone<T>
         }
 
         return features;
+    }
+
+    /// <summary>
+    /// Runs the layers. A forward under <see cref="InferenceMode"/> may be a shape probe on a blank image of a model in
+    /// training mode, which normalization statistics must not take in: such a forward uses evaluation mode.
+    /// </summary>
+    private (Tensor<T> Output, List<Tensor<T>> Maps) Run(Tensor<T> image)
+    {
+        var training = InferenceMode.IsActive
+            ? _layers.Take(_count).OfType<LayerBase<T>>().Where(layer => layer.InTrainingMode).ToList()
+            : new List<LayerBase<T>>();
+        foreach (var layer in training) layer.SetTrainingMode(false);
+        try
+        {
+            return FeaturePyramidOps.RunAndTapStages(_layers, 0, _count, image);
+        }
+        finally
+        {
+            foreach (var layer in training) layer.SetTrainingMode(true);
+        }
     }
 
     private static int Side(int size, int stride) => (size + stride - 1) / stride;

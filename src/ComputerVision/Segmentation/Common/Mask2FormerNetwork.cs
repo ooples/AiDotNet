@@ -1038,8 +1038,9 @@ internal sealed class Mask2FormerNetwork<T>
     private readonly IEngine _engine;
     private readonly List<ILayer<T>> _decoderLayers;
 
-    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random)
-        : this(engine, layers, configuration, MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random), random)
+    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random,
+        IMultiScaleBackbone<T>? suppliedBackbone = null)
+        : this(engine, layers, configuration, suppliedBackbone ?? MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random), random)
     {
     }
 
@@ -1061,7 +1062,8 @@ internal sealed class Mask2FormerNetwork<T>
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.");
         Backbone = backbone ?? throw new ArgumentNullException(nameof(backbone));
-        PixelDecoderLayerStart = layers.Count;
+        // Supplied layers are in the model's list but not in this one, which follows them there.
+        PixelDecoderLayerStart = layers.Count + ((backbone as SuppliedLayersBackbone<T>)?.Layers.Count ?? 0);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration);
         Spec = configuration.DecoderSpec;
         _decoderLayers = Mask2FormerTransformerDecoder.CreateLayers<T>(Spec).ToList();
@@ -1083,7 +1085,7 @@ internal sealed class Mask2FormerNetwork<T>
     public IMultiScaleBackbone<T> Backbone { get; }
 
     /// <summary>
-    /// The index in the layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
+    /// The index in the model's layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
     /// </summary>
     public int PixelDecoderLayerStart { get; }
 

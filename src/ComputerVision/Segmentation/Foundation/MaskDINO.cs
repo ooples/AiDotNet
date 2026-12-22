@@ -348,7 +348,9 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
@@ -407,18 +409,24 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     {
         if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers is { Count: > 0 })
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration,
-            _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), suppliedBackbone: supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

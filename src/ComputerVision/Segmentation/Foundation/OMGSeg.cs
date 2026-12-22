@@ -291,19 +291,25 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         int seed = _options.Seed ?? 42;
         _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), TextSpaceDim(),
-            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed), supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
@@ -374,10 +380,11 @@ internal sealed class OMGSegNetwork<T>
     private readonly DenseLayer<T> _class2;
     private readonly DenseLayer<T> _class3;
 
-    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random)
+    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random,
+        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random, suppliedBackbone);
         if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>

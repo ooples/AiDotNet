@@ -412,7 +412,9 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
@@ -467,11 +469,17 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     {
         if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers is { Count: > 0 })
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
@@ -480,9 +488,9 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         var classEmbeddings = Common.TextEmbeddingClassifier.ClassEmbeddingColumns(_textEncoder, _options.ClassNames,
             _configuration.Classes, "{0}", null, _configuration.TextDim, random, stripDatasetSuffixes: false);
         var layers = new List<LayerBase<T>>();
-        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random, classEmbeddings);
+        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random, classEmbeddings, supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>The label embeddings are model state: a text encoder's output is not re-derivable without the encoder.</summary>

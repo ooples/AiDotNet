@@ -608,7 +608,9 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
@@ -663,22 +665,28 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     {
         if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers is { Count: > 0 })
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
-        if (_options.ModelSize == UNINEXTModelSize.ViTHuge && _options.ArchitectureOverride is null)
+        if (supplied is null && _options.ModelSize == UNINEXTModelSize.ViTHuge && _options.ArchitectureOverride is null)
             throw new NotSupportedException(
                 "UNINEXT's ViT-H backbone (a ViTDet simple feature pyramid over a plain ViT) is not available in this library; " +
-                "use R50 or SwinLarge, supply the backbone through Architecture.Layers, or load an ONNX model.");
+                "use R50 or SwinLarge, supply the backbone through Architecture.Layers with UNINEXTOptions.CustomLayerRole = CustomLayerRole.Backbone, or load an ONNX model.");
         var layers = new List<LayerBase<T>>();
         var random = _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random);
+        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random, suppliedBackbone: supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
         var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
         if (names.Length != _numClasses)
             throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");

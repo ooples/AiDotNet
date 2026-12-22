@@ -660,6 +660,28 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
         }
     }
 
+    /// <summary>Whether the architecture's layers replace the backbone (true) or the whole network (false).</summary>
+    /// <exception cref="ArgumentException"><paramref name="role"/> is not a defined value.</exception>
+    private protected static bool SuppliesBackbone(AiDotNet.Enums.CustomLayerRole role) => role switch
+    {
+        AiDotNet.Enums.CustomLayerRole.Backbone => true,
+        AiDotNet.Enums.CustomLayerRole.WholeNetwork => false,
+        _ => throw new ArgumentException($"CustomLayerRole {(int)role} is not defined.", nameof(role)),
+    };
+
+    /// <summary>
+    /// The architecture's layers, already the first of <see cref="NeuralNetworkBase{T}.Layers"/>, as the backbone of a
+    /// network whose own layers follow them.
+    /// </summary>
+    /// <exception cref="ArgumentException">The layers' output cannot feed a decoder.</exception>
+    private protected IMultiScaleBackbone<T> SuppliedBackbone()
+    {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var inference = InferenceMode.Enter();
+        return new SuppliedLayersBackbone<T>(Layers, Architecture.Layers?.Count ?? 0, new Tensor<T>(new[] { 1, _channels, _height, _width }));
+    }
+
     #endregion
 
     #region Dispose

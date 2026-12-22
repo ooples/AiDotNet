@@ -67,6 +67,7 @@ public class ODISEOptions : SegmentationModelOptions
     /// <para><b>For Beginners:</b> Leave this alone to plug your own image encoder into ODISE. Choose WholeNetwork if your
     /// layers already produce the final per-class scores.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
     public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.Backbone;
 
     /// <summary>

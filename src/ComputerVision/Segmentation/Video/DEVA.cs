@@ -358,18 +358,25 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     {
         if (_options is null || _image is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count > 0) return;
-            Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            Layers.AddRange(Architecture.Layers);
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var configuration = Configuration();
         var layers = new List<LayerBase<T>>();
         _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image,
-            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
-        _encoderLayerEnd = layers.Count;
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
+        _encoderLayerEnd = Layers.Count + layers.Count;
         _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation);
         Layers.AddRange(layers);
     }

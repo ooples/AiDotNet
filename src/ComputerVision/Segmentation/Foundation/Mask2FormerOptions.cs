@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// masked cross-attention in its transformer decoder.
 /// </para>
 /// </remarks>
-public class Mask2FormerOptions : PanopticSegmentationOptions
+public class Mask2FormerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public Mask2FormerOptions()
@@ -50,6 +50,7 @@ public class Mask2FormerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;

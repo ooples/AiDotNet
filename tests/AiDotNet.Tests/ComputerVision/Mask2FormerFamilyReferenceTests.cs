@@ -1,10 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
+using AiDotNet.ComputerVision.Segmentation.Panoptic;
 using AiDotNet.ComputerVision.Segmentation.Video;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -20,9 +26,9 @@ public class Mask2FormerFamilyReferenceTests
     private const int Size = 32;
     private const int Classes = 3;
 
-    private static NeuralNetworkArchitecture<double> Architecture() => new(
+    private static NeuralNetworkArchitecture<double> Architecture(params ILayer<double>[] layers) => new(
         inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
-        inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes);
+        inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: Classes, layers: layers.Length == 0 ? null : layers.ToList());
 
     private static Mask2FormerNetworkConfiguration Tiny(MultiScaleBackboneConfiguration backbone) => new()
     {
@@ -196,35 +202,53 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(model.EvaluateTrainingObjective(x, y), objective.EvaluateTrainingObjective(x, y), 12);
     }
 
-    /// <summary>The five set-prediction models on reduced configurations, built with <paramref name="seed"/>.</summary>
-    private static NeuralNetworkBase<double> TinyModel(string name, int seed)
+    /// <summary>
+    /// The models that offer <see cref="CustomLayerRole"/> on reduced configurations, built with <paramref name="seed"/> and,
+    /// when given, <paramref name="layers"/> in <paramref name="role"/> (null leaves the option at its default).
+    /// </summary>
+    private static NeuralNetworkBase<double> TinyModel(string name, int seed, CustomLayerRole? role = null, params ILayer<double>[] layers)
     {
+        TOptions With<TOptions>(TOptions options)
+        {
+            if (role is not { } value) return options;
+            switch (options)
+            {
+                case CustomBackboneSegmentationOptions shared: shared.CustomLayerRole = value; break;
+                case U2SegOptions u2seg: u2seg.CustomLayerRole = value; break;
+                case UniVSOptions univs: univs.CustomLayerRole = value; break;
+                case DEVAOptions video: video.CustomLayerRole = value; break;
+                default: throw new ArgumentException($"{typeof(TOptions).Name} has no CustomLayerRole.", nameof(options));
+            }
+
+            return options;
+        }
+
         switch (name)
         {
             case "Mask2Former":
                 var m2f = Tiny(TinyResNet());
-                return new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
-                { NumClasses = Classes, NumQueries = m2f.Queries, ArchitectureOverride = m2f, Seed = seed });
+                return new Mask2Former<double>(Architecture(layers), options: With(new Mask2FormerOptions
+                { NumClasses = Classes, NumQueries = m2f.Queries, ArchitectureOverride = m2f, Seed = seed }));
             case "OneFormer":
-                return new OneFormer<double>(Architecture(), options: new OneFormerOptions
+                return new OneFormer<double>(Architecture(layers), options: With(new OneFormerOptions
                 {
                     NumClasses = Classes, NumQueries = 4, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 32, 64 },
                     StageDepths = new[] { 1, 1, 1, 1 }, AttentionHeads = new[] { 1, 2, 4, 8 }, DecoderDimension = 16,
                     WindowSize = 4, MlpRatio = 2, Seed = seed,
-                });
+                }));
             case "OMGSeg":
                 var omg = Tiny(MultiScaleBackboneConfiguration.ConvNeXt(8, new[] { 1, 1, 2, 1 })) with
                 { LinearClassHead = false, InputProjectionBias = false };
-                return new OMGSeg<double>(Architecture(), options: new OMGSegOptions
-                { NumClasses = Classes, NumQueries = omg.Queries, ArchitectureOverride = omg, TextDimOverride = 12, Seed = seed });
+                return new OMGSeg<double>(Architecture(layers), options: With(new OMGSegOptions
+                { NumClasses = Classes, NumQueries = omg.Queries, ArchitectureOverride = omg, TextDimOverride = 12, Seed = seed }));
             case "XDecoder":
                 var xd = new XDecoderConfiguration
                 {
                     Backbone = TinySwin(), Hidden = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32,
                     DecoderLayers = 3, Queries = 6, TextDim = 12, Classes = Classes,
                 };
-                return new XDecoder<double>(Architecture(), options: new XDecoderOptions
-                { NumClasses = Classes, NumQueries = xd.Queries, ArchitectureOverride = xd, Seed = seed });
+                return new XDecoder<double>(Architecture(layers), options: With(new XDecoderOptions
+                { NumClasses = Classes, NumQueries = xd.Queries, ArchitectureOverride = xd, Seed = seed }));
             case "DEVA":
                 var deva = new DEVAConfiguration
                 {
@@ -232,8 +256,33 @@ public class Mask2FormerFamilyReferenceTests
                     Propagation = new DEVAPropagationConfiguration
                     { KeyEncoder = ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8 },
                 };
-                return new DEVA<double>(Architecture(), options: new DEVAOptions
-                { NumClasses = Classes, ArchitectureOverride = deva, Seed = seed });
+                return new DEVA<double>(Architecture(layers), options: With(new DEVAOptions
+                { NumClasses = Classes, ArchitectureOverride = deva, Seed = seed }));
+            case "UniVS":
+                return new UniVS<double>(Architecture(layers), options: With(new UniVSOptions
+                { NumClasses = Classes, ArchitectureOverride = Tiny(TinyResNet()), Seed = seed }));
+            case "U2Seg":
+                return new U2Seg<double>(Architecture(layers), options: With(new U2SegOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = new U2SegConfiguration
+                    { Backbone = TinyResNet(), FpnDim = 16, SemanticDim = 8, Groups = 4, SemanticClasses = Classes, InstanceClasses = 0 },
+                }));
+            case "MaskDINO":
+                return new MaskDINO<double>(Architecture(layers), options: With(new MaskDINOOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyMaskDino(TinyResNet(), 4, 0, false),
+                }));
+            case "MixedQueryTransformer":
+                return new MixedQueryTransformer<double>(Architecture(layers), options: With(new MixedQueryTransformerOptions
+                {
+                    NumClasses = Classes, Seed = seed,
+                    ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyMaskDino(TinyResNet(), 4, 2, false) with { TextDim = 12 },
+                }));
+            case "UNINEXT":
+                return new UNINEXT<double>(Architecture(layers), options: With(new UNINEXTOptions
+                { NumClasses = Classes, Seed = seed, ArchitectureOverride = MaskQueryTransformerArchitectureTests.TinyUninext() }));
             default:
                 throw new ArgumentOutOfRangeException(nameof(name));
         }
@@ -279,6 +328,153 @@ public class Mask2FormerFamilyReferenceTests
         double original = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(x, y);
         double cloned = ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)clone).EvaluateTrainingObjective(x, y);
         Assert.Equal(original, cloned, 10);
+    }
+
+    // ---- CustomLayerRole: what the architecture's layers stand for ----
+
+    private static ConvolutionalLayer<double> Conv(int channels, int stride)
+        => new(channels, 3, stride, 1, (IActivationFunction<double>)new IdentityActivation<double>());
+
+    // Three stride-2 convolutions: 16x16, 8x8 and 4x4 maps of a 32x32 image.
+    private static NeuralNetworkBase<double> OnCustomBackbone(string name)
+        => TinyModel(name, 31, CustomLayerRole.Backbone, Conv(4, 2), Conv(6, 2), Conv(8, 2));
+
+    /// <summary>
+    /// Layers in the Backbone role: the model builds its own network behind them, trains both, and survives save/load and
+    /// cloning.
+    /// </summary>
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    [InlineData("XDecoder")]
+    [InlineData("U2Seg")]
+    [InlineData("UniVS")]
+    [InlineData("DEVA")]
+    public void CustomBackbone_PredictsTrainsClonesAndReloads(string name)
+    {
+        using var model = OnCustomBackbone(name);
+        Assert.True(model.Layers.Count > 3, "The model built no network of its own behind the supplied layers.");
+        var image = Image(3);
+        var prediction = model.Predict(image);
+        Assert.Equal(new[] { 1, Classes, Size, Size }, prediction.Shape.ToArray());
+
+        using var restored = OnCustomBackbone(name);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(prediction.ToArray(), restored.Predict(image).ToArray());
+
+        using var clone = (NeuralNetworkBase<double>)model.Clone();
+        Assert.Equal(model.Layers.Count, clone.Layers.Count);
+        Assert.Equal(prediction.ToArray(), clone.Predict(image).ToArray());
+
+        // One step moves the supplied layers and the network behind them; the clone's step leaves the model alone.
+        var supplied = clone.Layers[0].GetParameters().ToArray();
+        var behind = clone.Layers.Skip(3).SelectMany(layer => layer.GetParameters().ToArray()).ToArray();
+        AssertTrainingStepMoves(clone.Predict, (x, y) => clone.Train(x, y));
+        Assert.NotEqual(supplied, clone.Layers[0].GetParameters().ToArray());
+        Assert.NotEqual(behind, clone.Layers.Skip(3).SelectMany(layer => layer.GetParameters().ToArray()).ToArray());
+        Assert.Equal(prediction.ToArray(), model.Predict(image).ToArray());
+    }
+
+    [Theory]
+    [InlineData("UniVS")]
+    [InlineData("DEVA")]
+    public void CustomBackbone_VideoModels_TrackObjectsOverSeveralFrames(string name)
+    {
+        using var model = (VideoSegmentationBase<double>)OnCustomBackbone(name);
+        var masks = new Tensor<double>(new[] { 2, Size, Size });
+        for (int r = 0; r < Size / 2; r++)
+            for (int c = 0; c < Size; c++)
+                masks[c < Size / 2 ? 0 : 1, r, c] = 1;
+        model.InitializeTracking(Image(9), masks, new[] { 1, 2 });
+        for (int frame = 1; frame <= 6; frame++) // DEVA merges its image-level detections at the fifth
+        {
+            var result = model.PropagateToFrame(Image(9 + frame));
+            Assert.Contains(1, result.ObjectIds);
+            Assert.Contains(2, result.ObjectIds);
+            Assert.Equal(new[] { result.ObjectIds.Length, Size, Size }, result.Masks.Shape.ToArray());
+            Assert.All(result.Masks.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+        }
+    }
+
+    /// <summary>
+    /// The default role leaves custom layers as they were before the option: the only layers of the model, run as a chain.
+    /// One model per options base (<see cref="CustomBackboneSegmentationOptions"/>, <see cref="SegmentationModelOptions"/>).
+    /// A saved model does not record the role, so one saved before the option existed loads the same way.
+    /// </summary>
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("U2Seg")]
+    public void CustomLayers_ByDefault_AreTheWholeNetwork(string name)
+    {
+        NeuralNetworkBase<double> Build(CustomLayerRole? role) => TinyModel(name, 31, role, Conv(6, 1), Conv(Classes, 1));
+        using var model = Build(null);
+        var image = Image(3);
+        var prediction = model.Predict(image).ToArray();
+        Assert.Equal(2, model.Layers.Count);
+        var chain = model.Layers[1].Forward(model.Layers[0].Forward(image)).ToArray();
+        Assert.Equal(chain.Length, prediction.Length);
+        for (int i = 0; i < chain.Length; i++) Assert.Equal(chain[i], prediction[i], 12);
+
+        using var restored = Build(CustomLayerRole.WholeNetwork);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(prediction, restored.Predict(image).ToArray());
+
+        using var clone = (NeuralNetworkBase<double>)model.Clone();
+        Assert.Equal(2, clone.Layers.Count);
+        Assert.Equal(prediction, clone.Predict(image).ToArray());
+        AssertTrainingStepMoves(clone.Predict, (x, y) => clone.Train(x, y));
+    }
+
+    /// <summary>Options saved without the setting read back as the model's default, and a copy keeps a chosen role.</summary>
+    [Theory]
+    [InlineData(typeof(Mask2FormerOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(OneFormerOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(OMGSegOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(MaskDINOOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(MixedQueryTransformerOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(UNINEXTOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(XDecoderOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(U2SegOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(UniVSOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(DEVAOptions), CustomLayerRole.WholeNetwork)]
+    [InlineData(typeof(ODISEOptions), CustomLayerRole.Backbone)]
+    public void CustomLayerRole_DefaultsWhenUnsaved_AndIsCopied(Type options, CustomLayerRole expected)
+    {
+        var property = options.GetProperty("CustomLayerRole") ?? throw new InvalidOperationException(options.Name);
+        var unsaved = Newtonsoft.Json.JsonConvert.DeserializeObject("{\"NumClasses\": 3}", options)
+            ?? throw new InvalidOperationException(options.Name);
+        Assert.Equal(expected, property.GetValue(unsaved));
+
+        var chosen = expected == CustomLayerRole.Backbone ? CustomLayerRole.WholeNetwork : CustomLayerRole.Backbone;
+        property.SetValue(unsaved, chosen);
+        Assert.Equal(chosen, property.GetValue(Activator.CreateInstance(options, unsaved)));
+    }
+
+    [Fact]
+    public void CustomBackbone_KeepsTheSolversBackboneGroup_AndProbesInEvaluationMode()
+    {
+        var norm = new BatchNormalizationLayer<double>();
+        using var model = (Mask2Former<double>)TinyModel("Mask2Former", 31, CustomLayerRole.Backbone, Conv(4, 2), norm);
+        var network = model.Network ?? throw new InvalidOperationException("native network expected");
+        Assert.Equal(2, network.PixelDecoderLayerStart); // the backbone's learning rate applies to the supplied layers
+        model.GetParameterCount();                       // resolves every shape through a forward on a blank image
+        Assert.All(norm.GetRunningVariance().ToArray(), v => Assert.Equal(1.0, v));
+
+        using var mq = (MixedQueryTransformer<double>)OnCustomBackbone("MixedQueryTransformer");
+        var backbone = (mq.Network ?? throw new InvalidOperationException("native network expected")).BackboneLayers;
+        Assert.Equal(mq.Layers.Take(3), backbone);
+    }
+
+    [Fact]
+    public void UNINEXT_ViTHuge_NamesTheOptionThatSuppliesItsBackbone()
+    {
+        var error = Assert.Throws<NotSupportedException>(() => new UNINEXT<double>(Architecture(),
+            options: new UNINEXTOptions { NumClasses = Classes, ModelSize = UNINEXTModelSize.ViTHuge }));
+        Assert.Contains("CustomLayerRole.Backbone", error.Message, StringComparison.Ordinal);
     }
 
     // The sampled loss draws its points from the model's generator, so a clone of a trained model continues that stream.

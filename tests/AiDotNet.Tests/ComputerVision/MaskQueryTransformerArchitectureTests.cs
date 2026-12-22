@@ -73,7 +73,7 @@ public class MaskQueryTransformerArchitectureTests
             inputSize: 0, inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: Classes, layers: layers);
 
     // The smallest ResNet the library's torchvision backbone builds: ResNet-18 (basic blocks).
-    private static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false);
+    internal static MultiScaleBackboneConfiguration TinyResNet() => MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false);
 
     private static MultiScaleBackboneConfiguration TinySwin()
         => MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, Size, Size, 0.0);
@@ -89,13 +89,13 @@ public class MaskQueryTransformerArchitectureTests
     };
 
     // Mask DINO and MQ-Former train with denoising and look-forward-twice boxes; UNINEXT (per-layer box heads) without.
-    private static MaskDinoNetworkConfiguration TinyMaskDino(MultiScaleBackboneConfiguration backbone, int selected, int learnable, bool perLayerBoxHeads)
+    internal static MaskDinoNetworkConfiguration TinyMaskDino(MultiScaleBackboneConfiguration backbone, int selected, int learnable, bool perLayerBoxHeads)
         => new(TinyPixel(backbone, 1), DecoderLayers: 2, DecoderFeedForward: 32, DecoderHeads: 4, DecoderPoints: 2,
             SelectedQueries: selected, LearnableQueries: learnable, Classes: Classes, PerLayerBoxHeads: perLayerBoxHeads,
             DenoisingQueries: perLayerBoxHeads ? 0 : 4, LookForwardTwice: !perLayerBoxHeads, MaskBoxInitialization: !perLayerBoxHeads);
 
     /// <summary>A tiny UNINEXT: width 32 (CondInst's mask branch narrows to D / 32), 16-wide prompts, 4 fusion heads.</summary>
-    private static MaskDinoNetworkConfiguration TinyUninext(int textDim = 16)
+    internal static MaskDinoNetworkConfiguration TinyUninext(int textDim = 16)
     {
         var tiny = TinyMaskDino(TinyResNet(), 6, 0, true);
         return tiny with

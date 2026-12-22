@@ -413,7 +413,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         var layers = new List<LayerBase<T>>();
         if (Layers.Count > 0)
         {
-            var backbone = ProbeLayers(image => new Common.SuppliedLayersBackbone<T>(Layers, _encoderLayerEnd, image));
+            var backbone = SuppliedBackbone();
             _heads = new ODISEHeads<T>(Engine, layers, configuration, backbone, classes, random);
             _heads.Initialize();
             Layers.AddRange(layers);
