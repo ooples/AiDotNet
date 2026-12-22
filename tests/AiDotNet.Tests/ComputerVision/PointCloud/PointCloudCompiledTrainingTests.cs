@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -855,5 +857,116 @@ public class PointCloudCompiledTrainingTests
             Assert.True(run.FusedSteps == (compile ? warmup + measured : 0),
                 $"{name} ran {run.FusedSteps} fused steps; last miss: {run.Miss}");
         }
+    }
+
+    /// <summary>A network whose auxiliary head only a custom loss reaches: no forward of its own can size that head.</summary>
+    private sealed class LossHeadNetwork : FeedForwardNeuralNetwork<double>
+    {
+        internal const double LearningRate = 0.01;
+
+        internal FullyConnectedLayer<double> Head { get; } = new(1, (IActivationFunction<double>)new IdentityActivation<double>());
+        internal FullyConnectedLayer<double> LastLayer { get; } = new(2, (IActivationFunction<double>)new IdentityActivation<double>());
+        internal int LossCalls { get; private set; }
+
+        internal LossHeadNetwork() : base(
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 3) { RandomSeed = 42 },
+            new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = LearningRate,
+                UseAdaptiveLearningRate = false,
+            }),
+            new MeanSquaredErrorLoss<double>())
+        {
+            Layers.Add(LastLayer);
+        }
+
+        protected override IEnumerable<LayerBase<double>?> GetExtraTrainableLayers()
+        {
+            foreach (var layer in base.GetExtraTrainableLayers()) yield return layer;
+            yield return Head;
+        }
+
+        internal double Step(Tensor<double> input, Tensor<double> target, Tensor<double> headTarget)
+            => TrainWithCustomLoss(input, prediction =>
+            {
+                LossCalls++;
+                var loss = new MeanSquaredErrorLoss<double>();
+                return Engine.TensorAdd(loss.ComputeTapeLoss(prediction, target), loss.ComputeTapeLoss(Head.Forward(prediction), headTarget));
+            });
+    }
+
+    private static Tensor<double> Wave(int seed, int rows, int columns)
+        => new(Enumerable.Range(0, rows * columns).Select(i => Math.Sin(0.7 * i + 1.3 * seed)).ToArray(), new[] { rows, columns });
+
+    // Trains the network above, with its head and its last layer sized beforehand or left lazy.
+    private static (double[] Losses, double[][] Network, double[][] Head, int LossCalls, int FusedSteps, string Miss) TrainLossHead(
+        bool compile, bool sizeHead, bool sizeNetwork, int steps = 4)
+    {
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            using var model = new LossHeadNetwork();
+            if (sizeNetwork) model.Predict(Wave(0, 4, 6));
+            if (sizeHead) model.Head.Forward(Wave(0, 4, 2));
+            Assert.Equal(sizeHead, model.Head.IsShapeResolved);
+            Assert.Equal(!(sizeHead && sizeNetwork), model.HasUninitializedParameters);
+            var losses = new double[steps];
+            var network = new double[steps][];
+            var head = new double[steps][];
+            for (int step = 0; step < steps; step++)
+            {
+                losses[step] = model.Step(Wave(step, 4, 6), Wave(100 + step, 4, 2), Wave(200 + step, 4, 1));
+                Assert.False(model.HasUninitializedParameters);
+                network[step] = model.GetParameters().ToArray();
+                head[step] = model.Head.GetParameters().ToArray();
+            }
+
+            return (losses, network, head, model.LossCalls, model.CustomFusedStepCount, model.LastObjectiveMissReason ?? "none recorded");
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_TrainsALazyHeadOnlyTheLossReaches_FromTheFirstCompiledStep()
+    {
+        await Task.Yield();
+        var eager = TrainLossHead(compile: false, sizeHead: false, sizeNetwork: false);
+        var compiled = TrainLossHead(compile: true, sizeHead: false, sizeNetwork: false);
+
+        Assert.Equal(0, eager.FusedSteps);
+        Assert.True(compiled.FusedSteps == compiled.Losses.Length,
+            $"{compiled.FusedSteps} of {compiled.Losses.Length} steps ran on a compiled plan; last miss: {compiled.Miss}");
+        for (int step = 0; step < eager.Losses.Length; step++)
+            AssertSameLoss($"step {step}", eager.Losses[step], compiled.Losses[step], step == 0 ? FirstLossTolerance : LaterLossTolerance);
+
+        // Both runs draw the same weights, so equal weights after step one mean the plan's first step already trained the head.
+        Assert.Equal(eager.Head[0].Length, compiled.Head[0].Length);
+        for (int i = 0; i < eager.Head[0].Length; i++)
+            Assert.True(Math.Abs(eager.Head[0][i] - compiled.Head[0][i]) <= UpdateTolerance * LossHeadNetwork.LearningRate,
+                $"head value {i} after step one: compiled {compiled.Head[0][i]:R}, eager {eager.Head[0][i]:R}");
+        for (int step = 1; step < eager.Losses.Length; step++)
+        {
+            AssertSameUpdate($"head, step {step}", eager.Head[step - 1], eager.Head[step], compiled.Head[step - 1], compiled.Head[step]);
+            AssertSameUpdate($"network, step {step}", eager.Network[step - 1], eager.Network[step], compiled.Network[step - 1], compiled.Network[step]);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_IsCalledOnceMoreOnlyWhenItAloneReachesALazyLayer()
+    {
+        await Task.Yield();
+        int sized = TrainLossHead(compile: true, sizeHead: true, sizeNetwork: true).LossCalls;
+
+        // The network's own forward sizes its layers; only a head behind the loss needs the loss to run once for its shape.
+        Assert.Equal(sized, TrainLossHead(compile: true, sizeHead: true, sizeNetwork: false).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, sizeHead: false, sizeNetwork: true).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, sizeHead: false, sizeNetwork: false).LossCalls);
     }
 }
