@@ -33336,8 +33336,12 @@ public static partial class LayerHelper<T>
         => CreateDefaultKronosLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, patchLength: patchLength, hiddenDimension: hiddenDimension, numLayers: numLayers, numHeads: numHeads, intermediateSize: intermediateSize, numCandlestickFeatures: numCandlestickFeatures, dropout: dropout);
 
     /// <summary>
-    /// Creates default layers for the TOTO observability foundation model.
+    /// Creates the Toto 1.0 layers (Cohen et al. 2025) for one series per sample and 24 Student-t components.
     /// </summary>
+    /// <remarks>
+    /// They read patches [series, patches, patchLength] and predict, for every step of the patch after each one, the
+    /// parameters of the mixture. The same layers serve any context and any horizon, so those two arguments size nothing.
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTOTOLayers(
         int contextLength = 2048, int forecastHorizon = 96, int patchLength = 32,
         int hiddenDimension = 768, int numLayers = 12, int numHeads = 12,
@@ -33346,22 +33350,25 @@ public static partial class LayerHelper<T>
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
 
-        int numPatches = contextLength / patchLength;
+        return CreateTotoLayers(
+            patchLength, hiddenDimension, numLayers, numHeads, intermediateSize, dropout,
+            numSeries: 1, spacewiseCadence: 12, mixtureComponents: 24);
+    }
 
-        // TOTO (observability time-series foundation model): patches are
-        // sequence positions, same numPatches^2 * hiddenDim^2 bloat as the
-        // other Foundation helpers. Rewrite to paper shape.
-        yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-
-        for (int layer = 0; layer < numLayers; layer++)
-        {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
-            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-        }
-
-        yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+    /// <summary>
+    /// The Toto 1.0 network: a linear patch embedding, transformer layers of which every
+    /// <paramref name="spacewiseCadence"/>-th attends across the series of a sample (none for -1), and the mixture output.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateTotoLayers(
+        int patchLength, int hiddenDimension, int numLayers, int numHeads, int intermediateSize, double dropout,
+        int numSeries, int spacewiseCadence, int mixtureComponents)
+    {
+        yield return AiDotNet.Finance.Forecasting.Foundation.TotoTransformerLayer<T>.Linear(patchLength, hiddenDimension);
+        for (int layer = 1; layer <= numLayers; layer++)
+            yield return new AiDotNet.Finance.Forecasting.Foundation.TotoTransformerLayer<T>(
+                hiddenDimension, numHeads, intermediateSize, numSeries,
+                acrossSeries: spacewiseCadence > 0 && layer % spacewiseCadence == 0, dropout);
+        yield return new AiDotNet.Finance.Forecasting.Foundation.TotoMixtureLayer<T>(hiddenDimension, patchLength, mixtureComponents);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

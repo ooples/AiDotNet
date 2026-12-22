@@ -33,6 +33,12 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// designed to handle enterprise-scale workloads like demand forecasting, capacity planning,
 /// and resource allocation. Think of it as a forecasting model that has already learned from
 /// one of the largest e-commerce and cloud platforms in the world.</para>
+/// <para>
+/// <b>Quantiles:</b> the model predicts the 99 levels 0.01 to 0.99 for every future step and trains them together with
+/// the paper's weighted quantile loss (Equation 5 and Appendix B). <c>Forecast(input, levels)</c> returns
+/// [batch, horizon, levels] for any of those levels; the point forecast is the median. Each level is its own output, as in
+/// the paper, so the levels are not forced to be in order. Pass a loss function to train the point forecast with it instead.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -79,6 +85,10 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private FoundationModelSize _modelSize;
 
+    // The official head predicts the levels 0.01, 0.02, ..., 0.99 (quantitleLoss(99, ...) in the released model code).
+    private const int LevelCount = 99;
+    private static readonly double[] Levels = ForecastQuantiles<T>.EvenLevels(LevelCount);
+
     #endregion
 
     #region Properties
@@ -117,7 +127,7 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         YingLongOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -133,7 +143,7 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? CreatePaperOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
     }
@@ -146,7 +156,7 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         YingLongOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new YingLongOptions<T>();
         _options = options;
@@ -157,7 +167,7 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreatePaperOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         // Wire it into the base slot. Without this _optimizer was assigned and never read: as a
         // Finance model, Train routes through FinancialModelBase -> TrainWithTape(.., TrainingOptimizer),
         // TrainingOptimizer defaults to null, and the framework default optimizer won instead.
@@ -233,9 +243,68 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultYingLongLayers(
-                _contextLength, _forecastHorizon, _patchLength,
+                _contextLength, _forecastHorizon * LevelCount, _patchLength,
                 _hiddenDimension, _numLayers, _numHeads, _intermediateSize, _dropout));
         }
+    }
+
+    #endregion
+
+    #region Training
+
+    /// <inheritdoc/>
+    /// <remarks>The official loss (<c>quantitleLoss</c>): the pinball loss of the 99 levels, each divided by
+    /// sqrt(q (1 - q)) and by the series' mean absolute target.</remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || LossFunction is not PublishedForecastLoss<T>) return null;
+
+        EnsureLayerRandomSeedsWired();
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        var actual = ForecastHead<T>.Targets(target, normalized.Shape[0], _forecastHorizon);
+        var scale = ForecastHead<T>.Column(std);
+        var normalizedTarget = Engine.TensorDivide(Engine.TensorSubtract(actual, ForecastHead<T>.Column(mean)), scale);
+        // The official loss compares on the series' own scale: there every error is scale times the normalized one.
+        var weight = Engine.TensorDivide(scale, Engine.TensorAddScalar(
+            Engine.ReduceMean(Engine.TensorAbs(actual), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-4)));
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(
+                new[] { normalized.Contiguous(), normalizedTarget.Contiguous(), weight.Contiguous() },
+                data => WeightedQuantileLoss(PredictLevels(data[0]), data[1], data[2])),
+        };
+    }
+
+    /// <summary>
+    /// The mean over series, steps and levels of seriesWeight x pinball / sqrt(q (1 - q)).
+    /// </summary>
+    /// <param name="predictions">Predictions [batch, horizon, 99].</param>
+    /// <param name="target">Targets [batch, horizon].</param>
+    /// <param name="seriesWeight">One weight per series [batch, 1].</param>
+    internal static Tensor<T> WeightedQuantileLoss(Tensor<T> predictions, Tensor<T> target, Tensor<T> seriesWeight)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int batch = target.Shape[0];
+        int horizon = target.Shape[1];
+        var byLevel = new[] { target.Length, LevelCount };
+        var bySeries = new[] { batch, horizon * LevelCount };
+        var levelWeight = new Tensor<T>(new[] { 1, LevelCount }, new Vector<T>(
+            Levels.Select(q => 1.0 / Math.Sqrt(q * (1.0 - q))).Select(numOps.FromDouble).ToArray()));
+
+        var loss = engine.Reshape(ForecastQuantiles<T>.PinballLoss(predictions, target, Levels), byLevel);
+        loss = engine.TensorMultiply(loss, engine.TensorBroadcastTo(levelWeight, byLevel).Contiguous());
+        loss = engine.TensorMultiply(
+            engine.Reshape(loss, bySeries), engine.TensorBroadcastTo(seriesWeight, bySeries).Contiguous());
+        return engine.TensorMultiplyScalar(
+            engine.ReduceSum(loss, null, keepDims: false), numOps.FromDouble(1.0 / loss.Length));
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_useNativeMode) ForecastHead<T>.RequireWidth(Layers, _forecastHorizon, LevelCount, "YingLong");
     }
 
     #endregion
@@ -288,8 +357,12 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-            throw new NotSupportedException("YingLong does not support quantile forecasting. Pass null for point forecasts.");
+        if (quantiles is { Length: > 0 })
+        {
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+            if (!_useNativeMode) throw ForecastHead<T>.NoOnnxQuantiles("YingLong");
+            return ForecastQuantiles<T>.SelectTrained(ForecastLevels(historicalData), Levels, quantiles);
+        }
 
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
@@ -389,28 +462,27 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         return activations;
     }
 
+    /// <summary>The point forecast, the median: [batch, horizon], or [horizon] for a rank-1 input.</summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var normalized = NormalizeInstanceReversibly(input, out var revinMean, out var revinStd);
+        var median = ForecastHead<T>.Select(ForecastLevels(input), ForecastHead<T>.MedianIndex(Levels));
+        return input.Rank == 1 ? Engine.Reshape(median, new[] { _forecastHorizon }) : median;
+    }
+
+    /// <summary>Every trained level on the series' own scale, [batch, horizon, levels].</summary>
+    private Tensor<T> ForecastLevels(Tensor<T> input)
+    {
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        return DenormalizeInstance(PredictLevels(normalized), mean, std);
+    }
+
+    /// <summary>The network on normalized series [batch, context]: every trained level, [batch, horizon, levels].</summary>
+    private Tensor<T> PredictLevels(Tensor<T> normalized)
+    {
         var current = normalized;
-
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
-        {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
-        }
-
-        // Helper emits a flat, sequentially-composable Layers list
-        // (Reshape → Dense(patch) → N × TransformerEncoderLayer
-        // (+ optional Dropout) → Flatten → Dense(head)).
         foreach (var layer in Layers)
             current = layer.Forward(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return DenormalizeInstance(current, revinMean, revinStd);
+        return ForecastHead<T>.Read(current, normalized.Shape[0], _forecastHorizon, LevelCount, "YingLong");
     }
 
     /// <inheritdoc />
@@ -465,7 +537,7 @@ public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
         total += perLayer * _numLayers;
 
         total += 2L * _hiddenDimension;
-        total += (long)numPatches * _hiddenDimension * _forecastHorizon;
+        total += (long)numPatches * _hiddenDimension * _forecastHorizon * LevelCount;
 
         return (int)Math.Min(total, int.MaxValue);
     }

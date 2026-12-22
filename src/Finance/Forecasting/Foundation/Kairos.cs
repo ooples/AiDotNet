@@ -38,6 +38,12 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <b>Reference:</b> "Kairos: Towards Adaptive and Generalizable Time Series Foundation Models", 2025.
 /// https://arxiv.org/abs/2509.25826
 /// </para>
+/// <para>
+/// <b>Quantiles:</b> the model predicts the options' <c>QuantileLevels</c> (0.1 to 0.9) for every future step and trains them together with the
+/// paper's quantile loss, which counts early steps more (Appendix H.1.2). <c>Forecast(input, levels)</c> returns
+/// [batch, horizon, levels] for any of those levels; the point forecast is the median. Each level is its own output, as in
+/// the paper, so the levels are not forced to be in order. Pass a loss function to train the point forecast with it instead.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -89,6 +95,9 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private FoundationModelSize _modelSize;
 
+    private double[] _levels = Array.Empty<double>();
+    private bool _useHorizonLossWeights;
+
     #endregion
 
     #region Properties
@@ -127,7 +136,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         KairosOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -145,7 +154,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
     }
@@ -158,7 +167,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         KairosOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new KairosOptions<T>();
         _options = options;
@@ -171,7 +180,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -197,6 +206,8 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchSizes = (int[])options.PatchSizes.Clone();
+        _levels = ForecastHead<T>.TrainedLevels(options.QuantileLevels, nameof(options.QuantileLevels));
+        _useHorizonLossWeights = options.UseHorizonLossWeights;
         _hiddenDimension = options.HiddenDimension;
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
@@ -245,9 +256,72 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultKairosLayers(
-                _contextLength, _forecastHorizon, _patchSizes,
+                _contextLength, _forecastHorizon * _levels.Length, _patchSizes,
                 _hiddenDimension, _numLayers, _numHeads, _intermediateSize, _dropout));
         }
+    }
+
+    #endregion
+
+    #region Training
+
+    /// <inheritdoc/>
+    /// <remarks>Equations 8 and 9 of the paper's Appendix H.1.2, as the official code computes them: twice the pinball loss
+    /// on the normalized target, averaged over the levels, weighted per future step and summed over the horizon.</remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || LossFunction is not PublishedForecastLoss<T>) return null;
+
+        EnsureLayerRandomSeedsWired();
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        var actual = ForecastHead<T>.Targets(target, normalized.Shape[0], _forecastHorizon);
+        var normalizedTarget = Engine.TensorDivide(
+            Engine.TensorSubtract(actual, ForecastHead<T>.Column(mean)), ForecastHead<T>.Column(std));
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(
+                new[] { normalized.Contiguous(), normalizedTarget.Contiguous() },
+                data => HorizonWeightedQuantileLoss(PredictLevels(data[0]), data[1], _levels, _useHorizonLossWeights)),
+        };
+    }
+
+    /// <summary>
+    /// The weight of each future step, (ln H - ln i) / H, with i spaced evenly from 1 + 1e-5 to H - 1e-3 as in the official
+    /// <c>get_log_decay_weights</c>. That formula is zero for a horizon of one step, whose only weight is 1 here.
+    /// </summary>
+    internal static double[] HorizonWeights(int horizon)
+    {
+        if (horizon == 1) return new[] { 1.0 };
+        const double first = 1.0 + 1e-5;
+        double spacing = (horizon - 1e-3 - first) / (horizon - 1);
+        return Enumerable.Range(0, horizon)
+            .Select(i => (Math.Log(horizon) - Math.Log(first + i * spacing)) / horizon).ToArray();
+    }
+
+    /// <summary>The training loss of normalized predictions [batch, horizon, levels] against normalized targets [batch, horizon].
+    /// Without the horizon weights every step counts once, as with the official <c>loss_weight_scheme = "none"</c>.</summary>
+    internal static Tensor<T> HorizonWeightedQuantileLoss(
+        Tensor<T> predictions, Tensor<T> target, double[] levels, bool useHorizonWeights = true)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int batch = target.Shape[0];
+        int horizon = target.Shape[1];
+        var grid = new[] { batch, horizon };
+        var weights = new Tensor<T>(new[] { 1, horizon }, new Vector<T>(
+            (useHorizonWeights ? HorizonWeights(horizon) : Enumerable.Repeat(1.0, horizon)).Select(numOps.FromDouble).ToArray()));
+
+        var perStep = engine.ReduceSum(ForecastQuantiles<T>.PinballLoss(predictions, target, levels), new[] { 2 }, keepDims: false);
+        var weighted = engine.TensorMultiply(perStep, engine.TensorBroadcastTo(weights, grid).Contiguous());
+        return engine.TensorMultiplyScalar(
+            engine.ReduceSum(weighted, null, keepDims: false), numOps.FromDouble(2.0 / (levels.Length * batch)));
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_useNativeMode) ForecastHead<T>.RequireWidth(Layers, _forecastHorizon, _levels.Length, "Kairos");
     }
 
     #endregion
@@ -309,8 +383,12 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-            throw new NotSupportedException("Kairos does not support quantile forecasting. Pass null for point forecasts.");
+        if (quantiles is { Length: > 0 })
+        {
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+            if (!_useNativeMode) throw ForecastHead<T>.NoOnnxQuantiles("Kairos");
+            return ForecastQuantiles<T>.SelectTrained(ForecastLevels(historicalData), _levels, quantiles);
+        }
 
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
@@ -374,27 +452,27 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward
 
+    /// <summary>The point forecast, the median: [batch, horizon], or [horizon] for a rank-1 input.</summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        // Kairos (Mixture-of-Size Encoder). The helper emits a
-        // KairosMultiSizePatchLayer that runs every patch-size path in
-        // parallel, mean-pools each to [B, hiddenDim], and combines them via
-        // a softmax router — producing a single [B, hiddenDim] summary. That
-        // feeds a Reshape → N × TransformerEncoderLayer → Flatten → Dense
-        // forecast-head stack. ForwardNative is a straight sequential dispatch;
-        // the router and per-path Dense embeddings are all trainable and
-        // gradient-connected via Engine-ops in
-        // KairosMultiSizePatchLayer.Forward.
-        var current = PrepareNativeInput(input, out bool addedBatchDim, out var revinMean, out var revinStd);
+        var median = ForecastHead<T>.Select(ForecastLevels(input), ForecastHead<T>.MedianIndex(_levels));
+        return input.Rank == 1 ? Engine.Reshape(median, new[] { _forecastHorizon }) : median;
+    }
 
+    /// <summary>Every trained level on the series' own scale, [batch, horizon, levels].</summary>
+    private Tensor<T> ForecastLevels(Tensor<T> input)
+    {
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        return DenormalizeInstance(PredictLevels(normalized), mean, std);
+    }
+
+    /// <summary>The network on normalized series [batch, context]: every trained level, [batch, horizon, levels].</summary>
+    private Tensor<T> PredictLevels(Tensor<T> normalized)
+    {
+        var current = normalized;
         foreach (var layer in Layers)
             current = layer.Forward(current);
-
-        // RevIN is reversible (Kim et al. 2022): the forecast goes back onto the window's own scale.
-        current = DenormalizeInstance(current, revinMean, revinStd);
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-        return current;
+        return ForecastHead<T>.Read(current, normalized.Shape[0], _forecastHorizon, _levels.Length, "Kairos");
     }
 
     private Tensor<T> PrepareNativeInput(Tensor<T> input, out bool addedBatchDim, out Vector<T> revinMean, out Vector<T> revinStd)
@@ -452,7 +530,7 @@ public partial class Kairos<T> : TimeSeriesFoundationModelBase<T>
         total += 2L * _hiddenDimension;
         int minPatch = _patchSizes.Length > 0 ? _patchSizes[0] : 16;
         int numPatches = _contextLength / minPatch;
-        total += (long)numPatches * _hiddenDimension * _forecastHorizon;
+        total += (long)numPatches * _hiddenDimension * _forecastHorizon * _levels.Length;
 
         return (int)Math.Min(total, int.MaxValue);
     }

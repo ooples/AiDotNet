@@ -37,6 +37,12 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <para>
 /// <b>Reference:</b> Graf et al., "FlowState: Sampling-Rate-Equivariant Time-Series Forecasting", 2025.
 /// </para>
+/// <para>
+/// <b>Quantiles:</b> the model predicts the nine levels 0.1 to 0.9 for every future step and trains them together with the
+/// quantile loss (Appendix D.1). <c>Forecast(input, levels)</c> returns [batch, horizon, levels] for any of those levels,
+/// sorted so a higher level is never below a lower one, as in the official code; the point forecast is the median. Pass a
+/// loss function to train the point forecast with it instead.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -91,13 +97,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     private int _ssmRank;
     private bool _useDiscretization;
 
-    // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
-    // FlowState normalizes each input series before the SSM; without restoring
-    // the level the forecast ignores the input's magnitude.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
+    private double[] _levels = Array.Empty<double>();
 
     #endregion
 
@@ -135,7 +135,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         FlowStateOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -152,7 +152,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
     }
@@ -165,7 +165,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         FlowStateOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new FlowStateOptions<T>();
         _options = options;
@@ -177,7 +177,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -186,6 +186,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     private void CopyOptionsToFields(FlowStateOptions<T> options)
     {
         _contextLength = options.ContextLength;
+        _levels = ForecastHead<T>.TrainedLevels(options.QuantileLevels, nameof(options.QuantileLevels));
         _forecastHorizon = options.ForecastHorizon;
         _stateDimension = options.StateDimension;
         _hiddenDimension = options.HiddenDimension;
@@ -210,7 +211,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultFlowStateLayers(
-                _contextLength, _forecastHorizon,
+                _contextLength, _forecastHorizon * _levels.Length,
                 _stateDimension, _hiddenDimension, _numLayers, _dropout,
                 _ssmRank, _useDiscretization));
             ExtractLayerReferences();
@@ -233,6 +234,50 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 
         if (idx < Layers.Count)
             _outputProjection = Layers[idx++];
+    }
+
+    #endregion
+
+    #region Training
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The quantile loss of Appendix D.1: the pinball loss averaged over the future steps and the levels. Equation 55 prints
+    /// its two cases the wrong way round (minimizing it would make the output for level q estimate the 1 - q quantile), so
+    /// the standard pinball loss is used. The target is normalized with the statistics of the context, which is what the
+    /// official normalization's "transform" mode is for.
+    /// </remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || LossFunction is not PublishedForecastLoss<T>) return null;
+
+        EnsureLayerRandomSeedsWired();
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        var actual = ForecastHead<T>.Targets(target, normalized.Shape[0], _forecastHorizon);
+        var normalizedTarget = Engine.TensorDivide(
+            Engine.TensorSubtract(actual, ForecastHead<T>.Column(mean)), ForecastHead<T>.Column(std));
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(
+                new[] { normalized.Contiguous(), normalizedTarget.Contiguous() },
+                data => QuantileLoss(PredictLevels(data[0]), data[1], _levels)),
+        };
+    }
+
+    /// <summary>The mean pinball loss of predictions [batch, horizon, levels] against targets [batch, horizon].</summary>
+    internal static Tensor<T> QuantileLoss(Tensor<T> predictions, Tensor<T> target, double[] levels)
+    {
+        var engine = AiDotNetEngine.Current;
+        var loss = ForecastQuantiles<T>.PinballLoss(predictions, target, levels);
+        return engine.TensorMultiplyScalar(engine.ReduceSum(loss, null, keepDims: false),
+            MathHelper.GetNumericOperations<T>().FromDouble(1.0 / loss.Length));
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_useNativeMode) ForecastHead<T>.RequireWidth(Layers, _forecastHorizon, _levels.Length, "FlowState");
     }
 
     #endregion
@@ -283,8 +328,12 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-            throw new NotSupportedException("FlowState does not support quantile forecasting. Pass null for point forecasts.");
+        if (quantiles is { Length: > 0 })
+        {
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+            if (!_useNativeMode) throw ForecastHead<T>.NoOnnxQuantiles("FlowState");
+            return ForecastQuantiles<T>.SelectTrained(SortedLevels(historicalData), _levels, quantiles);
+        }
 
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
@@ -322,30 +371,7 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the
-    /// forecast so it is expressed on the input's original scale. The multiply/add go
-    /// through the Engine so the forecast stays on the autodiff tape.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
-            return forecast;
-
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
+        => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -365,38 +391,44 @@ public partial class FlowState<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward
 
-    private Tensor<T> ForwardNative(Tensor<T> input)
+    /// <summary>The point forecast, the median: [batch, horizon], or [horizon] for a rank-1 input.</summary>
+    private Tensor<T> ForwardNative(Tensor<T> input) => Median(SortedLevels(input), input);
+
+    /// <inheritdoc/>
+    /// <remarks>The output trained as the median, before sorting: a sort passes no gradient.</remarks>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => Median(ForecastLevels(input), input);
+
+    private Tensor<T> Median(Tensor<T> levels, Tensor<T> input)
     {
-        var current = ApplyInstanceNormalization(SqueezeUnivariateFeatureAxis(input));
-        bool addedBatchDim = false;
-        if (current.Rank == 1) { current = current.Reshape(new[] { 1, current.Length }); addedBatchDim = true; }
-
-        if (_inputProjection is not null)
-            current = _inputProjection.Forward(current);
-
-        foreach (var layer in _ssmLayers)
-            current = layer.Forward(current);
-
-        if (_outputProjection is not null)
-            current = _outputProjection.Forward(current);
-
-        // RevIN reverse: restore the input's per-instance level/scale so distinct
-        // input levels yield distinct forecasts (the SSM sees only the normalized series).
-        current = DenormalizeForecast(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-        return current;
+        var median = ForecastHead<T>.Select(levels, ForecastHead<T>.MedianIndex(_levels));
+        return input.Rank == 1 ? Engine.Reshape(median, new[] { _forecastHorizon }) : median;
     }
 
-    /// <summary>
-    /// Training-mode forward. Routes through <see cref="ForwardNative"/> so training
-    /// uses the same RevIN normalize/denormalize as inference and keeps training mode
-    /// (dropout) active, instead of the base default that flips to inference.
-    /// </summary>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    /// <summary>Every trained level in ascending order, as the official forward returns them.</summary>
+    private Tensor<T> SortedLevels(Tensor<T> input)
     {
-        return ForwardNative(input);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.TensorSort(ForecastLevels(input).Contiguous(), 2, false).Values;
+    }
+
+    /// <summary>Every trained level on the series' own scale, [batch, horizon, levels].</summary>
+    private Tensor<T> ForecastLevels(Tensor<T> input)
+    {
+        var normalized = NormalizeInstanceReversibly(ForecastHead<T>.Rows(input), out var mean, out var std);
+        return DenormalizeInstance(PredictLevels(normalized), mean, std);
+    }
+
+    /// <summary>The network on normalized series [batch, context]: every trained level, [batch, horizon, levels].</summary>
+    private Tensor<T> PredictLevels(Tensor<T> normalized)
+    {
+        var current = normalized;
+        if (_inputProjection is not null)
+            current = _inputProjection.Forward(current);
+        foreach (var layer in _ssmLayers)
+            current = layer.Forward(current);
+        if (_outputProjection is not null)
+            current = _outputProjection.Forward(current);
+        return ForecastHead<T>.Read(current, normalized.Shape[0], _forecastHorizon, _levels.Length, "FlowState");
     }
 
     /// <inheritdoc/>

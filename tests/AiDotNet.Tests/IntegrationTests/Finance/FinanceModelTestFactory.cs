@@ -278,8 +278,8 @@ internal static class FinanceModelTestFactory
                 if (includeQuantileForecast)
                 {
                     // Foundation forecasters whose original papers prescribe a
-                    // point output head (e.g. GPT4TS, Kronos, FlowState, TimeGrad,
-                    // VisionTS, TimeMAE, TOTEM, TOTO, TFC, TEST, YingLong, CCDM,
+                    // point output head (e.g. GPT4TS, Kronos, TimeGrad,
+                    // VisionTS, TimeMAE, TOTEM, TFC, TEST, CCDM,
                     // CSDI's reverse-diffusion sampler, etc.) throw a documented
                     // NotSupportedException for quantile requests rather than
                     // silently fabricating quantiles. Treat that as an explicit

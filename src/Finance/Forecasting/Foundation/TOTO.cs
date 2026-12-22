@@ -35,7 +35,22 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// and need to forecast capacity or detect anomalies before they cause outages, TOTO is
 /// purpose-built for that domain.</para>
 /// <para>
-/// <b>Reference:</b> Datadog, "Introducing Toto: A state-of-the-art time series foundation model", 2025.
+/// <b>Reference:</b> Cohen et al., "This Time is Different: An Observability Perspective on Time Series Foundation Models"
+/// (Toto 1.0), 2025. https://arxiv.org/abs/2505.14766
+/// </para>
+/// <para>
+/// <b>Quantiles:</b> for every step of the next patch the model predicts a mixture of Student-t distributions. It trains on
+/// that mixture at every patch of the window, with the paper's sum of the negative log-likelihood and a robust loss of the
+/// mixture mean. A forecast draws sample paths: it samples a patch, appends it to the series, predicts the next patch, and
+/// repeats. <c>Forecast(input, levels)</c> returns the quantiles of the paths for any level between 0 and 1, as [batch,
+/// horizon, levels], or [batch, horizon, features, levels] with more than one feature. The point forecast is their median.
+/// The draws follow the options' <c>Seed</c>, so repeated calls agree. Pass a loss function to train the mixture mean of the
+/// horizon with it instead.
+/// </para>
+/// <para>
+/// <b>Custom layers:</b> layers given in the architecture receive patches [batch x features, patches, patchLength] and must
+/// return [batch x features, patches x patchLength, 4 x components]: raw degrees of freedom, locations, raw scales and weight
+/// logits of the patch after each input patch.
 /// </para>
 /// </remarks>
 /// <example>
@@ -62,8 +77,8 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelTask(ModelTask.AnomalyDetection)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("Toto: Time Series Optimized Transformer for Observability", "https://arxiv.org/abs/2407.07874", Year = 2024, Authors = "Ben Cohen, Emaad Khwaja, Kan Wang, Charles Masson, Elise Ramé, Youssef Doubli, Othmane Abou-Amal")]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("This Time is Different: An Observability Perspective on Time Series Foundation Models", "https://arxiv.org/abs/2505.14766", Year = 2025, Authors = "Ben Cohen, Emaad Khwaja, Youssef Doubli, Salahidine Lemaachi, Chris Lettieri, Charles Masson, Hugo Miccinilli, Elise Ramé, Qiqi Ren, Afshin Rostamizadeh, Jean Ogier du Terrail, Anna-Monica Toon, Kan Wang, Stephan Xie, Zongzhe Xu, Viktoriya Zhukova, David Asker, Ameet Talwalkar, Othmane Abou-Amal")]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 {
     #region Fields
@@ -84,13 +99,26 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     private double _dropout;
     private FoundationModelSize _modelSize;
 
-    // Per-feature RevIN statistics (Kim et al. 2022) captured during
-    // ApplyInstanceNormalization, used to denormalize the forecast back to the
-    // input's scale so level-shifted inputs yield distinct forecasts.
-    [Scratch]
-    private Tensor<T>? _revinMean;
-    [Scratch]
-    private Tensor<T>? _revinStd;
+    private int _numFeatures;
+    private int _mixtureComponents;
+    private int _spacewiseCadence;
+    private int _numSamples;
+    private double _nllLossWeight;
+    private double _robustLossDelta;
+
+    // The official CausalPatchStdMeanScaler: a variance floor of 0.1, and scales within 10^10 of the whole window's scale.
+    private const double MinimumVariance = 0.1;
+    private const double GlobalScaleRange = 1e10;
+
+    // The published optimizer settings that are not options: the last learning rate and AdamW's epsilon.
+    private const double FinalLearningRate = 1e-5;
+    private const double OptimizerEpsilon = 1e-7;
+
+    private static readonly double LargestValue =
+        MathHelper.GetNumericOperations<T>().ToDouble(MathHelper.GetNumericOperations<T>().MaxValue);
+
+    private int ValuesPerStep => 4 * _mixtureComponents;
+    private int PatchesPerForecast => (_forecastHorizon + _patchLength - 1) / _patchLength;
 
     #endregion
 
@@ -101,13 +129,13 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
     /// <inheritdoc/>
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
     /// <inheritdoc/>
     public override int PatchSize => _patchLength;
     /// <inheritdoc/>
     public override int Stride => _patchLength;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => true;
+    public override bool IsChannelIndependent => _numFeatures == 1 || _spacewiseCadence < 1 || _spacewiseCadence > _numLayers;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <summary>The published size this model is configured as.</summary>
@@ -130,7 +158,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         TOTOOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -147,7 +175,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 
         CopyOptionsToFields(options);
         _optimizer = optimizer ?? CreatePaperOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         SetBaseTrainOptimizer(_optimizer);
     }
 
@@ -159,7 +187,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         TOTOOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new TOTOOptions<T>();
         _options = options;
@@ -171,13 +199,13 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 
         CopyOptionsToFields(options);
         _optimizer = optimizer ?? CreatePaperOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         SetBaseTrainOptimizer(_optimizer);
-        // Size the context window to the architecture's actual input so the patch
-        // layers match the input the model is given (the options default assumes
-        // paper scale, which need not match the configured architecture).
-        if (architecture.InputSize > 0)
-            _contextLength = architecture.InputSize;
+        // The architecture's input size may state the values of the window, its time steps or its features. A size that is
+        // none of these is left for the agreement check of the first call to refuse.
+        int stated = architecture.InputSize;
+        if (stated > 0 && stated != _contextLength && stated != _numFeatures && stated % _numFeatures == 0)
+            _contextLength = stated / _numFeatures;
         InitializeLayers();
     }
 
@@ -189,6 +217,17 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
         Guard.Positive(options.NumLayers, nameof(options.NumLayers));
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
+        Guard.Positive(options.IntermediateSize, nameof(options.IntermediateSize));
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
+        Guard.Positive(options.NumMixtureComponents, nameof(options.NumMixtureComponents));
+        Guard.Positive(options.NumSamples, nameof(options.NumSamples));
+        if (options.SpacewiseLayerCadence != -1 && options.SpacewiseLayerCadence < 1)
+            throw new ArgumentOutOfRangeException(nameof(options.SpacewiseLayerCadence), options.SpacewiseLayerCadence,
+                "The cadence must be positive, or -1 for no attention across the series.");
+        if (!(options.NllLossWeight >= 0.0 && options.NllLossWeight <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(options.NllLossWeight), options.NllLossWeight, "The weight must be in [0, 1].");
+        if (!(options.RobustLossDelta > 0.0) || double.IsInfinity(options.RobustLossDelta))
+            throw new ArgumentOutOfRangeException(nameof(options.RobustLossDelta), options.RobustLossDelta, "Delta must be finite and positive.");
         if (double.IsNaN(options.LearningRate) || double.IsInfinity(options.LearningRate) || options.LearningRate <= 0.0)
             throw new ArgumentOutOfRangeException(nameof(options.LearningRate), "Learning rate must be finite and positive.");
         if (double.IsNaN(options.Beta1) || double.IsInfinity(options.Beta1) || options.Beta1 < 0.0 || options.Beta1 >= 1.0)
@@ -199,8 +238,11 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
             throw new ArgumentOutOfRangeException(nameof(options.WeightDecay), "Weight decay must be finite and non-negative.");
         Guard.NonNegative(options.WarmupSteps, nameof(options.WarmupSteps));
         Guard.Positive(options.TotalTrainingSteps, nameof(options.TotalTrainingSteps));
-        if (options.TotalTrainingSteps < options.WarmupSteps)
-            throw new ArgumentException("Total training steps must be at least the warmup steps.", nameof(options));
+        Guard.NonNegative(options.StableSteps, nameof(options.StableSteps));
+        if (options.TotalTrainingSteps < (long)options.WarmupSteps + options.StableSteps)
+            throw new ArgumentException(
+                $"The {options.TotalTrainingSteps} total training steps must cover the {options.WarmupSteps} warmup steps and the {options.StableSteps} stable steps.",
+                nameof(options));
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -211,10 +253,26 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
         _modelSize = options.ModelSize;
+        _numFeatures = options.NumFeatures;
+        _mixtureComponents = options.NumMixtureComponents;
+        _spacewiseCadence = options.SpacewiseLayerCadence;
+        _numSamples = options.NumSamples;
+        _nllLossWeight = options.NllLossWeight;
+        _robustLossDelta = options.RobustLossDelta;
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer(TOTOOptions<T> options)
     {
+        // Table 6: warmup, a stable phase, then a decay by one minus the square root of the progress.
+        var schedule = new WarmupStableDecayScheduler(
+            options.LearningRate,
+            options.WarmupSteps,
+            options.WarmupSteps + options.StableSteps,
+            options.TotalTrainingSteps - options.WarmupSteps - options.StableSteps,
+            WarmupStableDecayScheduler.DecayShape.OneMinusSqrt,
+            Math.Min(FinalLearningRate, options.LearningRate));
+        // The official schedule gives the first update the rate of step 1; step 0 of the warmup has a rate of zero.
+        schedule.Step();
         return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -223,19 +281,12 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
                 Beta1 = options.Beta1,
                 Beta2 = options.Beta2,
                 WeightDecay = options.WeightDecay,
+                Epsilon = OptimizerEpsilon,
                 UseAdaptiveLearningRate = false,
                 UseAdaptiveBetas = false,
                 UseAMSGrad = false,
                 EnableGradientClipping = false,
-                LearningRateScheduler = new LinearWarmupScheduler(
-                    baseLearningRate: options.LearningRate,
-                    warmupSteps: options.WarmupSteps,
-                    totalSteps: options.TotalTrainingSteps,
-                    warmupInitLr: options.WarmupSteps > 0
-                        ? options.LearningRate / options.WarmupSteps
-                        : options.LearningRate,
-                    decayMode: LinearWarmupScheduler.DecayMode.Cosine,
-                    endLr: 0.0),
+                LearningRateScheduler = schedule,
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch
             });
     }
@@ -253,10 +304,158 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTOTOLayers(
-                _contextLength, _forecastHorizon, _patchLength,
-                _hiddenDimension, _numLayers, _numHeads, _intermediateSize, _dropout));
+            Layers.AddRange(LayerHelper<T>.CreateTotoLayers(
+                _patchLength, _hiddenDimension, _numLayers, _numHeads, _intermediateSize, _dropout,
+                _numFeatures, _spacewiseCadence, _mixtureComponents));
         }
+    }
+
+    #endregion
+
+    #region Training
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The published loss (paper Section 4) on every patch of the window and the horizon, each predicted from the patches
+    /// before it. A loss function from the caller is applied to the mixture mean of the horizon instead.
+    /// </remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode) return null;
+
+        EnsureLayerRandomSeedsWired();
+        var history = ReadSeries(input, _contextLength);
+        int rows = history.Rows, horizon = _forecastHorizon;
+        if (target.Length != rows * horizon)
+            throw new ArgumentException(
+                $"The target [{string.Join(", ", target.Shape.ToArray())}] must hold {horizon} future steps of {_numFeatures} features for each of the {rows / _numFeatures} samples.",
+                nameof(target));
+
+        // [padding, history, horizon, zeros up to a whole patch]; every patch but the last is an input.
+        var future = ReadSeries(Engine.Reshape(target.Contiguous(), new[] { rows / _numFeatures, horizon, _numFeatures }), horizon, pad: false);
+        int steps = history.Steps + PatchesPerForecast * _patchLength;
+        int inputSteps = steps - _patchLength;
+        var values = new double[rows * steps];
+        for (int row = 0; row < rows; row++)
+        {
+            Array.Copy(history.Values, row * history.Steps, values, row * steps, history.Steps);
+            Array.Copy(future.Values, row * horizon, values, row * steps + history.Steps, horizon);
+        }
+
+        var (location, scale) = PatchStatistics(values, rows, steps, inputSteps, _patchLength, history.Padding, inputSteps);
+        var windows = ScaledPatches(values, rows, steps, 0, inputSteps, location, scale);
+
+        if (LossFunction is not PublishedForecastLoss<T>)
+        {
+            int first = history.Steps - _patchLength;
+            var locations = new double[rows * horizon];
+            var scales = new double[rows * horizon];
+            for (int i = 0; i < locations.Length; i++)
+            {
+                int patch = i / horizon * (inputSteps / _patchLength) + (first + i % horizon) / _patchLength;
+                locations[i] = location[patch];
+                scales[i] = scale[patch];
+            }
+
+            var shape = _numFeatures == 1
+                ? new[] { rows, horizon }
+                : new[] { rows / _numFeatures, horizon, _numFeatures };
+            return new[]
+            {
+                new AiDotNet.Training.TrainingObjective<T>(
+                    new[]
+                    {
+                        windows, ToTensor(locations, rows, horizon), ToTensor(scales, rows, horizon),
+                        Engine.Reshape(target.Contiguous(), shape).Contiguous(),
+                    },
+                    data => LossFunction.ComputeTapeLoss(
+                        ByTime(Engine.TensorAdd(Engine.TensorMultiply(
+                            Engine.Reshape(Engine.TensorNarrow(MixtureMean(PredictMixture(data[0])), 1, first, horizon), new[] { rows, horizon }),
+                            data[2]), data[1])),
+                        data[3])),
+            };
+        }
+
+        // Targets on the scale of the patch that predicts them. Padding does not count.
+        var targets = new double[rows * inputSteps];
+        var weights = new double[rows * inputSteps];
+        int count = rows * (inputSteps - Math.Max(0, history.Padding - _patchLength) - (PatchesPerForecast * _patchLength - horizon));
+        for (int i = 0; i < targets.Length; i++)
+        {
+            int row = i / inputSteps, t = i % inputSteps + _patchLength;
+            if (t < history.Padding || t >= history.Steps + horizon) continue;
+            int patch = row * (inputSteps / _patchLength) + i % inputSteps / _patchLength;
+            targets[i] = (values[row * steps + t] - location[patch]) / scale[patch];
+            weights[i] = 1.0 / count;
+        }
+
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(
+                new[] { windows, ToTensor(targets, rows, inputSteps), ToTensor(weights, rows, inputSteps) },
+                data => CombinedLoss(PredictMixture(data[0]), data[1], data[2], _nllLossWeight, _robustLossDelta)),
+        };
+    }
+
+    /// <summary>
+    /// The official <c>CombinedLoss</c>: lambda times the negative log-likelihood plus (1 - lambda) times
+    /// log(1 + ((mixture mean - target) / delta)^2 / 2), summed with the given weights.
+    /// </summary>
+    /// <param name="mixture">The network's output [rows, steps, 4 K]: K raw degrees of freedom, then K locations, K raw
+    /// scales and K weight logits.</param>
+    /// <param name="target">Scaled targets [rows, steps].</param>
+    /// <param name="weights">The weight of each target, [rows, steps].</param>
+    /// <param name="nllWeight">Lambda.</param>
+    /// <param name="delta">Delta.</param>
+    internal static Tensor<T> CombinedLoss(Tensor<T> mixture, Tensor<T> target, Tensor<T> weights, double nllWeight, double delta)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int rows = target.Shape[0], steps = target.Shape[1], components = mixture.Shape[2] / 4;
+
+        var value = engine.TensorBroadcastTo(
+            engine.Reshape(target, new[] { rows, steps, 1 }), new[] { rows, steps, components }).Contiguous();
+        var logDensity = ForecastQuantiles<T>.MixtureLogDensity(Part(mixture, 3), ForecastQuantiles<T>.StudentTLogDensity(
+            value, ForecastQuantiles<T>.DegreesOfFreedom(Part(mixture, 0)), Part(mixture, 1),
+            ForecastQuantiles<T>.PositiveScale(Part(mixture, 2))));
+        var error = engine.TensorSubtract(MixtureMean(mixture), target);
+        var robust = engine.TensorLog(engine.TensorAddScalar(
+            engine.TensorMultiplyScalar(engine.TensorSquare(error), numOps.FromDouble(0.5 / (delta * delta))), numOps.One));
+        var loss = engine.TensorAdd(
+            engine.TensorMultiplyScalar(logDensity, numOps.FromDouble(-nllWeight)),
+            engine.TensorMultiplyScalar(robust, numOps.FromDouble(1.0 - nllWeight)));
+        return engine.ReduceSum(engine.TensorMultiply(loss, weights), null, keepDims: false);
+    }
+
+    /// <summary>One of the four groups of K values, [rows, steps, K], recorded for training.</summary>
+    private static Tensor<T> Part(Tensor<T> mixture, int index)
+    {
+        var engine = AiDotNetEngine.Current;
+        int components = mixture.Shape[2] / 4;
+        // Reshape copies the slice out and records it; Tensor.Contiguous would cut it off the gradient tape.
+        return engine.Reshape(
+            engine.TensorNarrow(mixture, 2, index * components, components),
+            new[] { mixture.Shape[0], mixture.Shape[1], components });
+    }
+
+    /// <summary>The mean of each mixture, [rows, steps]: every component has more than two degrees of freedom, so its mean is
+    /// its location.</summary>
+    private static Tensor<T> MixtureMean(Tensor<T> mixture)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.ReduceSum(
+            engine.TensorMultiply(engine.Softmax(Part(mixture, 3), 2), Part(mixture, 1)), new[] { 2 }, keepDims: false);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (!_useNativeMode || Architecture.Layers is { Count: > 0 } || Layers.Count == 0
+            || Layers[Layers.Count - 1] is TotoMixtureLayer<T>) return;
+        throw new InvalidOperationException(
+            "This TOTO model was saved before TOTO followed the Toto 1.0 paper (arXiv 2505.14766). Its layers cannot give the "
+            + "published mixture forecast, so it cannot be loaded; create a new TOTO model and train it again.");
     }
 
     #endregion
@@ -269,10 +468,6 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // As in ForecastCore: the native core reads its input as one series, so a [B, L, F] batch goes row by row.
-        if (_useNativeMode && input.Rank == 3 && input.Shape[0] > 1)
-            return PredictEachRow(input, PredictCore);
-
         return _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
     }
 
@@ -292,6 +487,8 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
                 { "NumHeads", _numHeads },
+                { "NumFeatures", _numFeatures },
+                { "NumMixtureComponents", _mixtureComponents },
                 { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -313,13 +510,12 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
-        // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
-            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
-
-        if (quantiles is not null && quantiles.Length > 0)
-            throw new NotSupportedException("TOTO does not support quantile forecasting. Pass null for point forecasts.");
+        if (quantiles is { Length: > 0 })
+        {
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+            if (!_useNativeMode) throw ForecastHead<T>.NoOnnxQuantiles("TOTO");
+            return ForecastQuantiles<T>.OfSamples(SamplePaths(historicalData), quantiles);
+        }
 
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
@@ -361,31 +557,27 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The official <c>CausalPatchStdMeanScaler</c>: each patch of each series is normalized with the mean and the standard
+    /// deviation of the series up to the end of that patch, so no value depends on later patches or on other series.
+    /// </remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        // Each instance of a [batch, steps, features] input is normalized by its own statistics, over time only:
-        // pooling the reduction over the batch as well made a row's normalization depend on the other rows (#3027).
-        => NormalizePerInstanceFeatureOnTape(
-            input, input.Rank > 1 ? input.Shape[input.Rank - 1] : 1, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step (Kim et al. 2022): restores each feature's mean/std to
-    /// the forecast so it is on the input's original scale. Tape-connected.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
     {
-        if (_revinMean is null || _revinStd is null)
-            return forecast;
-        int rowWidth = _revinMean.Shape[0] * _revinMean.Shape[_revinMean.Rank - 1];
-        if (rowWidth <= 0 || forecast.Length % rowWidth != 0)
-            return forecast;
+        var series = ReadSeries(input, int.MaxValue);
+        var (location, scale) = PatchStatistics(
+            series.Values, series.Rows, series.Steps, series.Steps, _patchLength, series.Padding, series.Steps);
+        int steps = series.Steps - series.Padding, patches = series.Steps / _patchLength;
+        var normalized = new double[series.Rows * steps];
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            int row = i / steps, t = series.Padding + i % steps;
+            int patch = row * patches + t / _patchLength;
+            // Time comes before the features within a sample.
+            normalized[(row / _numFeatures * steps + i % steps) * _numFeatures + row % _numFeatures] =
+                (series.Values[row * series.Steps + t] - location[patch]) / scale[patch];
+        }
 
-        // Each instance's forecast gets that instance's own per-feature mean and std back.
-        return DenormalizePerInstanceFeature(forecast, _revinMean, _revinStd);
+        return new Tensor<double>(normalized, input.Shape.ToArray()).Cast<T>();
     }
 
     /// <inheritdoc/>
@@ -407,41 +599,308 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
+    /// <summary>
+    /// The point forecast, the median of the sample paths: [batch, horizon], or [batch, horizon, features]. A single series
+    /// or sample without a batch axis gives a forecast without one.
+    /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var current = ApplyInstanceNormalization(input);
-
-        // Flatten the whole series to a single batch row [1, length] so the patch
-        // ReshapeLayer reshapes the entire sequence rather than mis-reading the
-        // leading dimension as a batch axis.
-        bool flattened = !(current.Rank == 2 && current.Shape[0] == 1);
-        if (flattened)
-            current = current.Reshape(new[] { 1, current.Length });
-
-        // Helper emits a flat, sequentially-composable Layers list
-        // (Reshape → Dense(patch) → N × TransformerEncoderLayer
-        // (+ optional Dropout) → Flatten → Dense(head)).
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
-
-        // RevIN reverse: put the forecast back on the input's per-feature scale.
-        current = DenormalizeForecast(current);
-
-        if (flattened && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
+        var median = ForecastQuantiles<T>.OfSamples(SamplePaths(input), new[] { 0.5 });
+        int batch = median.Length / (_forecastHorizon * _numFeatures);
+        var shape = _numFeatures == 1
+            ? input.Rank == 1 ? new[] { _forecastHorizon } : new[] { batch, _forecastHorizon }
+            : input.Rank < 3 ? new[] { _forecastHorizon, _numFeatures } : new[] { batch, _forecastHorizon, _numFeatures };
+        return Engine.Reshape(median.Contiguous(), shape);
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// TOTO's native forward normalizes the series and presents the patch
-    /// reshape as one batch row. The base activation walker feeds the raw
-    /// rank-1 series directly to <see cref="ReshapeLayer{T}"/>, which treats
-    /// every scalar as a separate sample and cannot form a context patch.
-    /// Mirror the real forward preparation so introspection observes the same
-    /// paper path that prediction and training use.
+    /// The mixture mean, extended patch by patch with itself (the official <c>generate_mean</c>). Gradients reach the weights
+    /// through each patch's own prediction, not through the earlier predicted patches it is conditioned on. Training uses
+    /// <see cref="DefineTrainingObjectives"/> instead.
     /// </remarks>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    {
+        var series = ReadSeries(input, _contextLength);
+        int rows = series.Rows, steps = series.Steps;
+        var values = series.Values;
+        var patches = new Tensor<T>[PatchesPerForecast];
+        for (int p = 0; p < patches.Length; p++)
+        {
+            var (location, scale) = PatchStatistics(values, rows, steps, steps, _patchLength, series.Padding, series.Steps);
+            var mean = MixtureMean(PredictMixture(ScaledPatches(values, rows, steps, 0, steps, location, scale)));
+            var last = Engine.Reshape(Engine.TensorNarrow(mean, 1, steps - _patchLength, _patchLength), new[] { rows, _patchLength });
+            patches[p] = Engine.TensorAdd(
+                Engine.TensorMultiply(last, LastPatch(scale, rows)), LastPatch(location, rows));
+            if (p == patches.Length - 1) break;
+            values = Extend(values, rows, steps, patches[p].ToArray().Select(NumOps.ToDouble).Select(ReplaceExtreme).ToArray());
+            steps += _patchLength;
+        }
+
+        var forecast = patches.Length == 1 ? patches[0] : Engine.TensorConcatenate(patches, 1);
+        forecast = ByTime(Engine.Reshape(Engine.TensorNarrow(forecast, 1, 0, _forecastHorizon), new[] { rows, _forecastHorizon }));
+        return input.Rank == 1 && _numFeatures == 1 ? Engine.Reshape(forecast, new[] { _forecastHorizon }) : forecast;
+    }
+
+    /// <summary>Forecasts [batch x features, horizon] with the features last, or unchanged for one feature.</summary>
+    private Tensor<T> ByTime(Tensor<T> rows)
+    {
+        if (_numFeatures == 1) return rows;
+        int batch = rows.Shape[0] / _numFeatures;
+        var bySeries = Engine.Reshape(rows, new[] { batch, _numFeatures, _forecastHorizon });
+        return Engine.Reshape(
+            Engine.TensorPermute(bySeries, new[] { 0, 2, 1 }), new[] { batch, _forecastHorizon, _numFeatures });
+    }
+
+    /// <summary>The statistics of each row's last patch as the column [rows, 1].</summary>
+    private static Tensor<T> LastPatch(double[] statistics, int rows)
+    {
+        int patches = statistics.Length / rows;
+        return ToTensor(Enumerable.Range(1, rows).Select(row => statistics[row * patches - 1]).ToArray(), rows, 1);
+    }
+
+    /// <summary>The network on scaled patches [rows, patches, patchLength]: a mixture for every step of the patch after each
+    /// one, [rows, patches x patchLength, 4 K].</summary>
+    private Tensor<T> PredictMixture(Tensor<T> patches)
+    {
+        var current = patches;
+        foreach (var layer in Layers)
+            current = layer.Forward(current);
+        return Mixtures(current, patches);
+    }
+
+    private Tensor<T> Mixtures(Tensor<T> output, Tensor<T> patches)
+    {
+        int rows = patches.Shape[0], steps = patches.Shape[1] * _patchLength;
+        if (output.Length != (long)rows * steps * ValuesPerStep)
+            throw new InvalidOperationException(
+                $"The last layer of this TOTO returned [{string.Join(", ", output.Shape.ToArray())}], but {ValuesPerStep} values are needed for each of [{rows}, {steps}] steps.");
+        return Engine.Reshape(output, new[] { rows, steps, ValuesPerStep });
+    }
+
+    /// <summary>
+    /// The network on the patches that follow those in <paramref name="memories"/>, one memory per layer; null when a custom
+    /// layer cannot continue from a memory.
+    /// </summary>
+    private Tensor<T>? ContinueMixture(Tensor<T> patches, TotoAttentionMemory<T>[] memories)
+    {
+        for (int i = 1; i < Layers.Count - 1; i++)
+            if (Layers[i] is not TotoTransformerLayer<T>) return null;
+        if (Layers.Count < 2 || Layers[Layers.Count - 1] is not TotoMixtureLayer<T> || Layers[0] is not DenseLayer<T>) return null;
+
+        var current = Layers[0].Forward(patches);
+        for (int i = 1; i < Layers.Count - 1; i++)
+            if (Layers[i] is TotoTransformerLayer<T> layer) current = layer.Continue(current, memories[i]);
+        return Mixtures(Layers[Layers.Count - 1].Forward(current), patches);
+    }
+
+    /// <summary>
+    /// Sample paths on the series' own scale, [batch, horizon, samples] or [batch, horizon, features, samples] (the official
+    /// <c>generate_samples</c>). Every sample of the batch draws from its own stream with the same seed, so its paths do not
+    /// depend on the rest of the batch.
+    /// </summary>
+    private Tensor<T> SamplePaths(Tensor<T> input)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var history = ReadSeries(input, _contextLength);
+        int batch = history.Rows / _numFeatures;
+        int block = _forecastHorizon * _numFeatures * _numSamples;
+        var paths = new double[batch * block];
+        for (int b = 0; b < batch; b++)
+        {
+            var values = new double[_numFeatures * history.Steps];
+            Array.Copy(history.Values, b * values.Length, values, 0, values.Length);
+            SampleOne(values, history.Steps, history.Padding, paths, b * block);
+        }
+
+        return new Tensor<double>(paths, _numFeatures == 1
+            ? new[] { batch, _forecastHorizon, _numSamples }
+            : new[] { batch, _forecastHorizon, _numFeatures, _numSamples }).Cast<T>();
+    }
+
+    /// <summary>The paths of one sample whose history is [features, steps], written from <paramref name="offset"/>.</summary>
+    private void SampleOne(double[] values, int steps, int padding, double[] paths, int offset)
+    {
+        var random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 7);
+        var memories = Layers.Select(_ => new TotoAttentionMemory<T>()).ToArray();
+        int historySteps = steps, rows = _numFeatures, perPatch = _patchLength * ValuesPerStep;
+        for (int p = 0; p < PatchesPerForecast; p++)
+        {
+            var (location, scale) = PatchStatistics(values, rows, steps, steps, _patchLength, padding, historySteps);
+            // The first call reads the history, which all paths share; later calls need only the newest patch of every path.
+            int start = p == 0 ? 0 : steps - _patchLength;
+            var mixture = ContinueMixture(ScaledPatches(values, rows, steps, start, steps, location, scale), memories)
+                ?? PredictMixture(ScaledPatches(values, rows, steps, 0, steps, location, scale));
+            var parameters = Engine.TensorNarrow(mixture, 1, mixture.Shape[1] - _patchLength, _patchLength)
+                .Contiguous().ToArray().Select(NumOps.ToDouble).ToArray();
+
+            if (p == 0)
+                values = Enumerable.Range(0, _numSamples).SelectMany(_ => values).ToArray();
+            int allRows = _numSamples * _numFeatures, patches = steps / _patchLength;
+            var drawn = new double[allRows * _patchLength];
+            for (int i = 0; i < drawn.Length; i++)
+            {
+                int row = i / _patchLength, t = i % _patchLength;
+                int source = p == 0 ? row % _numFeatures : row;
+                int statistics = (source + 1) * patches - 1;
+                double draw = DrawMixture(parameters, source * perPatch + t * ValuesPerStep, _mixtureComponents, random);
+                drawn[i] = ReplaceExtreme(draw * scale[statistics] + location[statistics]);
+                int step = p * _patchLength + t;
+                if (step < _forecastHorizon)
+                    paths[offset + (step * _numFeatures + row % _numFeatures) * _numSamples + row / _numFeatures] = drawn[i];
+            }
+
+            rows = allRows;
+            values = Extend(values, rows, steps, drawn);
+            steps += _patchLength;
+        }
+    }
+
+    /// <summary>[rows, steps] with one more patch per row.</summary>
+    private static double[] Extend(double[] values, int rows, int steps, double[] patches)
+    {
+        int patch = patches.Length / rows;
+        var extended = new double[values.Length + patches.Length];
+        for (int row = 0; row < rows; row++)
+        {
+            Array.Copy(values, row * steps, extended, row * (steps + patch), steps);
+            Array.Copy(patches, row * patch, extended, row * (steps + patch) + steps, patch);
+        }
+
+        return extended;
+    }
+
+    /// <summary>Zero for a value beyond half of what the numeric type can hold (the official <c>replace_extreme_values</c>).</summary>
+    private static double ReplaceExtreme(double value)
+        => double.IsNaN(value) || Math.Abs(value) >= LargestValue / 2 ? 0.0 : value;
+
+    /// <summary>One draw from the mixture whose 4 K parameters begin at <paramref name="start"/>.</summary>
+    internal static double DrawMixture(double[] values, int start, int components, Random random)
+    {
+        var logits = new double[components];
+        Array.Copy(values, start + 3 * components, logits, 0, components);
+        // A scale of exactly zero has no distribution; the official head clamps it to the type's epsilon.
+        return ForecastQuantiles<T>.SampleMixture(logits, (k, source) => new Distributions.StudentTDistribution<double>(
+            values[start + components + k],
+            Math.Max(Softplus(values[start + 2 * components + k]), 1e-12),
+            2.0 + Softplus(values[start + k])).Sample(source), random);
+    }
+
+    private static double Softplus(double x) => Math.Max(x, 0.0) + Math.Log(1.0 + Math.Exp(-Math.Abs(x)));
+
+    /// <summary>Series as rows [batch x features, steps] of doubles, the features of a sample next to each other, with zeros
+    /// before the history so the steps fill whole patches.</summary>
+    private readonly struct SeriesRows
+    {
+        public SeriesRows(double[] values, int rows, int steps, int padding)
+            => (Values, Rows, Steps, Padding) = (values, rows, steps, padding);
+
+        public double[] Values { get; }
+        public int Rows { get; }
+        public int Steps { get; }
+        public int Padding { get; }
+    }
+
+    /// <summary>
+    /// Reads [batch, steps, features], [batch, steps] or [steps, 1] for one feature, [steps, features] for several, or
+    /// [steps x features]. Only the last <paramref name="limit"/> steps are kept.
+    /// </summary>
+    private SeriesRows ReadSeries(Tensor<T> input, int limit, bool pad = true)
+    {
+        var shape = input.Shape.ToArray();
+        int features = _numFeatures;
+        int batch = shape.Length switch
+        {
+            1 => 1,
+            2 => features == 1 && shape[1] != 1 ? shape[0] : 1,
+            _ => shape[0],
+        };
+        int steps = batch == 0 ? 0 : input.Length / batch / features;
+        if (steps == 0 || (long)batch * steps * features != input.Length || (shape.Length > 1 && shape[shape.Length - 1] != features && (features > 1 || (shape.Length > 2 && shape[1] != 1))))
+            throw new ArgumentException(
+                $"TOTO reads [batch, steps, {features}] values, not [{string.Join(", ", shape)}].", nameof(input));
+
+        int kept = Math.Min(steps, limit);
+        int padding = pad ? (_patchLength - kept % _patchLength) % _patchLength : 0;
+        int total = kept + padding;
+        var source = input.Contiguous().ToArray().Select(NumOps.ToDouble).ToArray();
+        var values = new double[batch * features * total];
+        for (int b = 0; b < batch; b++)
+            for (int f = 0; f < features; f++)
+                for (int t = 0; t < kept; t++)
+                    values[(b * features + f) * total + padding + t] = source[(b * steps + steps - kept + t) * features + f];
+        return new SeriesRows(values, batch * features, total, padding);
+    }
+
+    /// <summary>
+    /// The location and scale of each patch, [rows, patches]: the mean and the unbiased standard deviation of the series up to
+    /// the patch's last step, as the official <c>compute_causal_statistics</c> gives them.
+    /// </summary>
+    /// <param name="values">Series [rows, stride].</param>
+    /// <param name="rows">The number of series.</param>
+    /// <param name="stride">The steps each series holds.</param>
+    /// <param name="steps">The steps to read, whole patches.</param>
+    /// <param name="patchLength">Steps per patch.</param>
+    /// <param name="padding">Leading steps that do not count.</param>
+    /// <param name="prefix">The steps whose scale bounds the others: the given history while sampling.</param>
+    internal static (double[] Location, double[] Scale) PatchStatistics(
+        double[] values, int rows, int stride, int steps, int patchLength, int padding, int prefix)
+    {
+        int patches = steps / patchLength;
+        var location = new double[rows * patches];
+        var scale = new double[rows * patches];
+        for (int row = 0; row < rows; row++)
+        {
+            double mean = 0, squares = 0, globalVariance = 0;
+            for (int t = 0; t < steps; t++)
+            {
+                int seen = t - padding + 1;
+                if (seen > 0)
+                {
+                    // Welford's update, which stays accurate for a small spread around a large level.
+                    double x = values[row * stride + t];
+                    double before = x - mean;
+                    mean += before / seen;
+                    squares += before * (x - mean);
+                }
+
+                if (t < prefix) globalVariance = squares / Math.Max(1, seen);
+                if ((t + 1) % patchLength != 0) continue;
+                int patch = row * patches + t / patchLength;
+                location[patch] = mean;
+                scale[patch] = Math.Sqrt(squares / Math.Max(1, seen - 1) + MinimumVariance);
+            }
+
+            double global = Math.Sqrt(globalVariance + MinimumVariance);
+            for (int patch = row * patches; patch < (row + 1) * patches; patch++)
+                scale[patch] = Math.Min(
+                    Math.Max(scale[patch], Math.Max(MinimumVariance, global / GlobalScaleRange)), global * GlobalScaleRange);
+        }
+
+        return (location, scale);
+    }
+
+    /// <summary>The steps from <paramref name="from"/> to <paramref name="to"/> on their patches' scales,
+    /// [rows, patches, patchLength].</summary>
+    private Tensor<T> ScaledPatches(double[] values, int rows, int stride, int from, int to, double[] location, double[] scale)
+    {
+        int length = to - from, patchesPerRow = location.Length / rows;
+        var scaled = new double[rows * length];
+        for (int i = 0; i < scaled.Length; i++)
+        {
+            int row = i / length, t = from + i % length;
+            int patch = row * patchesPerRow + t / _patchLength;
+            scaled[i] = (values[row * stride + t] - location[patch]) / scale[patch];
+        }
+
+        return new Tensor<double>(scaled, new[] { rows, length / _patchLength, _patchLength }).Cast<T>();
+    }
+
+    private static Tensor<T> ToTensor(double[] values, int rows, int columns)
+        => new Tensor<double>(values, new[] { rows, columns }).Cast<T>();
+
+    /// <inheritdoc/>
+    /// <remarks>The first layer reads the scaled patches of the window, as in a forecast.</remarks>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         if (!_useNativeMode)
@@ -452,10 +911,10 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         try
         {
             var activations = new Dictionary<string, Tensor<T>>();
-            var current = ApplyInstanceNormalization(input);
-            if (!(current.Rank == 2 && current.Shape[0] == 1))
-                current = current.Reshape(new[] { 1, current.Length });
-
+            var series = ReadSeries(input, _contextLength);
+            var (location, scale) = PatchStatistics(
+                series.Values, series.Rows, series.Steps, series.Steps, _patchLength, series.Padding, series.Steps);
+            var current = ScaledPatches(series.Values, series.Rows, series.Steps, 0, series.Steps, location, scale);
             for (int i = 0; i < Layers.Count; i++)
             {
                 current = Layers[i].Forward(current);
@@ -511,17 +970,10 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
 
     private new int GetParameterCount()
     {
-        int numPatches = _contextLength / _patchLength;
-        long total = (long)_patchLength * _hiddenDimension + _hiddenDimension;
-
-        long perLayer = 4L * _hiddenDimension * _hiddenDimension + 4 * _hiddenDimension;
-        perLayer += 2L * _hiddenDimension * _intermediateSize + _hiddenDimension + _intermediateSize;
-        perLayer += 4L * _hiddenDimension;
-        total += perLayer * _numLayers;
-
-        total += 2L * _hiddenDimension;
-        total += (long)numPatches * _hiddenDimension * _forecastHorizon;
-
+        long d = _hiddenDimension, hidden = _intermediateSize;
+        long total = (_patchLength + 1) * d;
+        total += _numLayers * (2 * d + (d + 1) * 3 * d + (d + 1) * d + (d + 1) * 2 * hidden + (hidden + 1) * d);
+        total += (d + 1) * d * _patchLength + (d + 1) * ValuesPerStep;
         return (int)Math.Min(total, int.MaxValue);
     }
 

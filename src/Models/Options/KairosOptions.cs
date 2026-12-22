@@ -51,6 +51,8 @@ public class KairosOptions<T> : TimeSeriesFoundationModelOptions
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
+        QuantileLevels = (double[])other.QuantileLevels.Clone();
+        UseHorizonLossWeights = other.UseHorizonLossWeights;
         ForecastHorizon = other.ForecastHorizon;
         PatchSizes = (int[])other.PatchSizes.Clone();
         HiddenDimension = other.HiddenDimension;
@@ -61,6 +63,26 @@ public class KairosOptions<T> : TimeSeriesFoundationModelOptions
         LearningRate = other.LearningRate;
         WarmupSteps = other.WarmupSteps;
     }
+
+    /// <summary>
+    /// Gets or sets the quantile levels the model predicts for every future step, in increasing order.
+    /// </summary>
+    /// <value>Defaults to 0.1, 0.2, ..., 0.9, as in the official configuration.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A level of 0.9 is the value the future should stay below 90% of the time. The model learns
+    /// exactly these levels, and a forecast can ask only for them. The level nearest to 0.5 is the point forecast.</para>
+    /// </remarks>
+    public double[] QuantileLevels { get; set; } = { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 };
+
+    /// <summary>
+    /// Gets or sets whether the training loss counts early future steps more than late ones.
+    /// </summary>
+    /// <value>Defaults to true, the logarithmic weights of the paper (Equation 9).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The near future is easier to learn, so the paper lets it guide training more. Set this to
+    /// false to count every step equally.</para>
+    /// </remarks>
+    public bool UseHorizonLossWeights { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the context length.

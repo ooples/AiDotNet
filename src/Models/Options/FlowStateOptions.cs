@@ -53,6 +53,7 @@ public class FlowStateOptions<T> : TimeSeriesFoundationModelOptions
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
+        QuantileLevels = (double[])other.QuantileLevels.Clone();
         ForecastHorizon = other.ForecastHorizon;
         StateDimension = other.StateDimension;
         HiddenDimension = other.HiddenDimension;
@@ -60,6 +61,16 @@ public class FlowStateOptions<T> : TimeSeriesFoundationModelOptions
         SSMRank = other.SSMRank;
         UseDiscretization = other.UseDiscretization;
     }
+
+    /// <summary>
+    /// Gets or sets the quantile levels the model predicts for every future step, in increasing order.
+    /// </summary>
+    /// <value>Defaults to 0.1, 0.2, ..., 0.9, as in the paper.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A level of 0.9 is the value the future should stay below 90% of the time. The model learns
+    /// exactly these levels, and a forecast can ask only for them. The level nearest to 0.5 is the point forecast.</para>
+    /// </remarks>
+    public double[] QuantileLevels { get; set; } = { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 };
 
     /// <summary>
     /// Gets or sets the context length.

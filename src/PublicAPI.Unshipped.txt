@@ -30459,3 +30459,32 @@ override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Impute(AiDotNet.Tenso
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SupportedTasks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.TimeSeriesFoundationModelTask>!
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.Finance.Forecasting.Foundation.YingLong<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.YingLong<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.Kairos<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.Kairos<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.FlowState<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.FlowState<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.TOTO<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.TOTO<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.TOTO<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.TOTOOptions<T>.NumMixtureComponents.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.NumMixtureComponents.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.NumSamples.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.NumSamples.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.NllLossWeight.get -> double
+AiDotNet.Models.Options.TOTOOptions<T>.NllLossWeight.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.RobustLossDelta.get -> double
+AiDotNet.Models.Options.TOTOOptions<T>.RobustLossDelta.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.SpacewiseLayerCadence.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.SpacewiseLayerCadence.set -> void
+AiDotNet.Models.Options.TOTOOptions<T>.StableSteps.get -> int
+AiDotNet.Models.Options.TOTOOptions<T>.StableSteps.set -> void
+AiDotNet.Models.Options.KairosOptions<T>.QuantileLevels.get -> double[]!
+AiDotNet.Models.Options.KairosOptions<T>.QuantileLevels.set -> void
+AiDotNet.Models.Options.KairosOptions<T>.UseHorizonLossWeights.get -> bool
+AiDotNet.Models.Options.KairosOptions<T>.UseHorizonLossWeights.set -> void
+AiDotNet.Models.Options.FlowStateOptions<T>.QuantileLevels.get -> double[]!
+AiDotNet.Models.Options.FlowStateOptions<T>.QuantileLevels.set -> void

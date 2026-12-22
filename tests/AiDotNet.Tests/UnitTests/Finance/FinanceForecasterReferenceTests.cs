@@ -380,7 +380,7 @@ public class FinanceForecasterReferenceTests
     }
 
     [Fact]
-    public void Toto_revin_normalizes_each_instance_by_its_own_statistics()
+    public void Toto_normalizes_each_patch_with_the_series_up_to_its_end()
     {
         var model = new TOTO<double>(Arch(8, 2), new TOTOOptions<double>
         {
@@ -390,7 +390,13 @@ public class FinanceForecasterReferenceTests
         var row0 = Window(2, false).Where((_, i) => i % 2 == 0).ToArray();
         var row1 = Window(2, true).Where((_, i) => i % 2 == 0).ToArray();
         var normalized = model.ApplyInstanceNormalization(T(new[] { 2, 8, 1 }, row0.Concat(row1).ToArray())).ToArray();
-        var expected = RevInRow0.Where((_, i) => i % 2 == 0).Concat(RevInRow1.Where((_, i) => i % 2 == 0)).ToArray();
-        AssertClose(expected, normalized, 1e-9);
+        // Toto 1.0's scaler: mean and unbiased variance of the series so far, plus 0.1 under the root, per patch of 4.
+        double[] Expected(double[] row) => row.Select((x, i) =>
+        {
+            var seen = row.Take((i / 4 + 1) * 4).ToArray();
+            double mean = seen.Average();
+            return (x - mean) / Math.Sqrt(seen.Sum(v => (v - mean) * (v - mean)) / (seen.Length - 1) + 0.1);
+        }).ToArray();
+        AssertClose(Expected(row0).Concat(Expected(row1)).ToArray(), normalized, 1e-9);
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -14,7 +15,9 @@ namespace AiDotNet.Models.Options;
 /// the Datadog observability platform, it excels at SRE metrics and anomaly detection.
 /// </para>
 /// <para>
-/// <b>Reference:</b> Datadog, "Introducing Toto: A state-of-the-art time series foundation model", 2025.
+/// <b>Reference:</b> Cohen et al., "This Time is Different: An Observability Perspective on Time Series Foundation Models"
+/// (Toto 1.0), 2025. https://arxiv.org/abs/2505.14766. The defaults are the paper's Table 6 and the configuration of the
+/// released Toto-Open-Base-1.0 model.
 /// </para>
 /// </remarks>
 public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
@@ -45,43 +48,80 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
         Beta2 = other.Beta2;
         WeightDecay = other.WeightDecay;
         WarmupSteps = other.WarmupSteps;
+        StableSteps = other.StableSteps;
         TotalTrainingSteps = other.TotalTrainingSteps;
+        NumFeatures = other.NumFeatures;
+        SpacewiseLayerCadence = other.SpacewiseLayerCadence;
+        NumMixtureComponents = other.NumMixtureComponents;
+        NumSamples = other.NumSamples;
+        NllLossWeight = other.NllLossWeight;
+        RobustLossDelta = other.RobustLossDelta;
     }
 
-    /// <summary>Gets or sets the maximum historical context used for forecasting.</summary>
-    /// <value>Defaults to 2048 samples.</value>
+    /// <summary>Gets or sets the most recent time steps the model reads.</summary>
+    /// <value>Defaults to 4096, the longest context of the released model.</value>
     /// <remarks><para><b>For Beginners:</b> This is how much recent history Toto sees at once.</para></remarks>
-    public int ContextLength { get; set; } = 2048;
+    public int ContextLength { get; set; } = 4096;
 
-    /// <summary>Gets or sets the number of future samples produced by the native forecast head.</summary>
-    /// <value>Defaults to 96 samples.</value>
+    /// <summary>Gets or sets the number of future time steps of a forecast.</summary>
+    /// <value>Defaults to 96.</value>
     /// <remarks><para><b>For Beginners:</b> This is how far into the future one call predicts.</para></remarks>
     public int ForecastHorizon { get; set; } = 96;
 
-    /// <summary>Gets or sets the causal patch size.</summary>
-    /// <value>Defaults to 32, matching Appendix A, Table A.1 of the Toto paper.</value>
-    /// <remarks><para><b>For Beginners:</b> Each token summarizes this many adjacent time points.</para></remarks>
-    public int PatchLength { get; set; } = 32;
+    /// <summary>Gets or sets the number of series of one sample, which are forecast together.</summary>
+    /// <value>Defaults to 1.</value>
+    /// <remarks><para><b>For Beginners:</b> Set this to the number of columns when several related measurements are forecast at once; the model can then use one to predict another.</para></remarks>
+    public int NumFeatures { get; set; } = 1;
 
-    /// <summary>Gets or sets the transformer embedding dimension.</summary>
-    /// <value>Defaults to 512, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <summary>Gets or sets the time steps per patch.</summary>
+    /// <value>Defaults to 64, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> Each token summarizes this many adjacent time points, and the model predicts this many at a time.</para></remarks>
+    public int PatchLength { get; set; } = 64;
+
+    /// <summary>Gets or sets the transformer width.</summary>
+    /// <value>Defaults to 768, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> This is the width of every transformer token.</para></remarks>
-    public int HiddenDimension { get; set; } = 512;
+    public int HiddenDimension { get; set; } = 768;
 
     /// <summary>Gets or sets the number of transformer layers.</summary>
-    /// <value>Defaults to 24, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 12, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> More layers let the model learn deeper temporal patterns.</para></remarks>
-    public int NumLayers { get; set; } = 24;
+    public int NumLayers { get; set; } = 12;
 
-    /// <summary>Gets or sets the number of attention heads.</summary>
-    /// <value>Defaults to 8, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <summary>Gets or sets the number of attention heads. Each head must get an even width.</summary>
+    /// <value>Defaults to 12, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> Heads let attention examine several relationships in parallel.</para></remarks>
-    public int NumHeads { get; set; } = 8;
+    public int NumHeads { get; set; } = 12;
 
-    /// <summary>Gets or sets the transformer MLP dimension.</summary>
-    /// <value>Defaults to 2048, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <summary>Gets or sets the width inside the SwiGLU feed-forward block.</summary>
+    /// <value>Defaults to 3072, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> This is the width of each layer's feed-forward block.</para></remarks>
-    public int IntermediateSize { get; set; } = 2048;
+    public int IntermediateSize { get; set; } = 3072;
+
+    /// <summary>Gets or sets which layers attend across the series of a sample instead of along time: every n-th one, or none for -1.</summary>
+    /// <value>Defaults to 12, so the last of the 12 layers does, as in the released model.</value>
+    /// <remarks><para><b>For Beginners:</b> A smaller number lets the series influence each other more often. It matters only with more than one feature.</para></remarks>
+    public int SpacewiseLayerCadence { get; set; } = 12;
+
+    /// <summary>Gets or sets the number of Student-t distributions in the mixture predicted for each future step.</summary>
+    /// <value>Defaults to 24, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> More distributions let the forecast take more complex shapes, such as two likely values.</para></remarks>
+    public int NumMixtureComponents { get; set; } = 24;
+
+    /// <summary>Gets or sets the number of sample paths a forecast draws.</summary>
+    /// <value>Defaults to 256, as in the paper's evaluation.</value>
+    /// <remarks><para><b>For Beginners:</b> The forecast and its quantiles are read from this many simulated futures. More paths are slower and less noisy.</para></remarks>
+    public int NumSamples { get; set; } = 256;
+
+    /// <summary>Gets or sets the weight of the negative log-likelihood in the training loss; the robust loss gets the rest.</summary>
+    /// <value>Defaults to 0.5755, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> A higher value favors realistic ranges, a lower one favors an accurate middle.</para></remarks>
+    public double NllLossWeight { get; set; } = 0.5755;
+
+    /// <summary>Gets or sets the scale of the robust loss, log(1 + (error / delta)^2 / 2), on the normalized series.</summary>
+    /// <value>Defaults to 0.1010, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> Errors much larger than this count only a little more than errors of this size, so outliers do not dominate.</para></remarks>
+    public double RobustLossDelta { get; set; } = 0.1010;
 
     /// <summary>Gets or sets the public size label for this configuration.</summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
@@ -89,32 +129,38 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
     /// <summary>Gets or sets AdamW's peak learning rate.</summary>
-    /// <value>Defaults to 0.001, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.0005, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> This controls the largest optimizer update after warmup.</para></remarks>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 0.0005;
 
     /// <summary>Gets or sets AdamW's first moment coefficient.</summary>
-    /// <value>Defaults to 0.9, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.9579, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> Beta1 smooths the recent gradient direction.</para></remarks>
-    public double Beta1 { get; set; } = 0.9;
+    public double Beta1 { get; set; } = 0.9579;
 
     /// <summary>Gets or sets AdamW's second moment coefficient.</summary>
-    /// <value>Defaults to 0.95, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.9581, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> Beta2 smooths recent squared gradients for stable scaling.</para></remarks>
-    public double Beta2 { get; set; } = 0.95;
+    public double Beta2 { get; set; } = 0.9581;
 
     /// <summary>Gets or sets AdamW's decoupled weight decay.</summary>
-    /// <value>Defaults to 0.01, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 0.0014, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> Weight decay discourages unnecessarily large weights.</para></remarks>
-    public double WeightDecay { get; set; } = 0.01;
+    public double WeightDecay { get; set; } = 0.0014;
 
     /// <summary>Gets or sets the number of linear learning-rate warmup steps.</summary>
-    /// <value>Defaults to 5000, matching Appendix A, Table A.1 of the Toto paper.</value>
+    /// <value>Defaults to 6784, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> Warmup gradually raises the update size at the start of training.</para></remarks>
-    public int WarmupSteps { get; set; } = 5000;
+    public int WarmupSteps { get; set; } = 6784;
 
-    /// <summary>Gets or sets the total number of pretraining scheduler steps.</summary>
-    /// <value>Defaults to 193000, matching Appendix A, Table A.1 of the Toto paper.</value>
-    /// <remarks><para><b>For Beginners:</b> This tells cosine decay when the full paper training run ends.</para></remarks>
-    public int TotalTrainingSteps { get; set; } = 193000;
+    /// <summary>Gets or sets the number of steps at the peak learning rate, between the warmup and the decay.</summary>
+    /// <value>Defaults to 112255, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> This is the main part of training, at full speed.</para></remarks>
+    [OptionBehaviourExempt("It moves the start of the decay, which lies after the warmup of 6784 steps; the generated test trains for a few steps. TotoPaperTests covers the schedule.")]
+    public int StableSteps { get; set; } = 112255;
+
+    /// <summary>Gets or sets the training steps of the whole schedule. The learning rate decays after the warmup and the stable steps.</summary>
+    /// <value>Defaults to 135001, as in Table 6 of the paper.</value>
+    /// <remarks><para><b>For Beginners:</b> It must be at least <see cref="WarmupSteps"/> plus <see cref="StableSteps"/>; lower those too for a short run.</para></remarks>
+    public int TotalTrainingSteps { get; set; } = 135001;
 }
