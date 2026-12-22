@@ -7148,37 +7148,16 @@ public static partial class LayerHelper<T>
         int fullBandLayers = 2,
         int subBandLayers = 2,
         double dropoutRate = 0.0)
+        // FullSubNet+ has no dropout.
+        => CreateFullSubNetPlusLayers(numFreqBins, fullBandHiddenSize, fullBandLayers, new[] { 3, 5, 10 }, true, Math.Min(15, numFreqBins - 1),
+            subBandHiddenSize, subBandLayers, 2, 2);
+
+    /// <summary>FullSubNet+'s network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateFullSubNetPlusLayers(int frequencies, int bandHidden, int stacks, int[] attentionKernels, bool complex,
+        int neighbors, int hidden, int lstmLayers, int lookAhead, int bandGroups)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Full-band path: processes all frequency bins together
-        yield return new DenseLayer<T>(fullBandHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 0; i < fullBandLayers; i++)
-        {
-            yield return new DenseLayer<T>(fullBandHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Sub-band path: processes sub-band features
-        yield return new DenseLayer<T>(subBandHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 0; i < subBandLayers; i++)
-        {
-            yield return new DenseLayer<T>(subBandHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Fusion and mask estimation
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Output: complex mask (real + imaginary for each frequency bin)
-        yield return new DenseLayer<T>(numFreqBins * 2, sigmoidActivation);
+        yield return new AiDotNet.Audio.Enhancement.FullSubNetNetworkLayer<T>(frequencies, bandHidden, stacks, attentionKernels, complex, neighbors,
+            hidden, lstmLayers, lookAhead, bandGroups);
     }
 
     /// <summary>
@@ -7201,56 +7180,15 @@ public static partial class LayerHelper<T>
         int numConformerLayers = 4,
         int numAttentionHeads = 4,
         double dropoutRate = 0.05)
+        => CreateSpectrumEnhancerLayers(numFreqBins, conformerDim, numConformerLayers, numAttentionHeads, kernelSize: 31, units: 0, dropoutRate, phase: false);
+
+    /// <summary>
+    /// Creates the network of CMGAN, or of MP-SENet with <paramref name="phase"/>, from every option.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateSpectrumEnhancerLayers(
+        int bins, int channels, int blocks, int heads, int kernelSize, int units, double dropoutRate, bool phase)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int feedForwardDim = conformerDim * 4;
-
-        // U-Net encoder
-        yield return new DenseLayer<T>(conformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Conformer blocks in bottleneck
-        for (int i = 0; i < numConformerLayers; i++)
-        {
-            // Feed-forward module
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(conformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Self-attention module
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (conformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Second feed-forward module
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(conformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-        }
-
-        // U-Net decoder feeding the decoupled output heads.
-        yield return new DenseLayer<T>(numFreqBins * 3, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Decoupled output per Cao et al., INTERSPEECH 2022 (arXiv:2203.15149): the decoder
-        // splits into a MASK head (B x T x F x 1) and a COMPLEX head (B x T x F x 2) carrying
-        // real and imaginary components, which are then jointly incorporated to reconstruct the
-        // enhanced speech. That decoupling is the paper's central contribution.
-        //
-        // Emitted as one 3F-wide projection over this sequential stack: bins [0, F) are the
-        // magnitude mask and bins [F, 3F) are the interleaved real/imaginary pair, so a single
-        // layer expresses both heads. Consumers slice on that layout.
-        //
-        // Activation is IDENTITY, not sigmoid. The paper is explicit that "no activation
-        // function is applied for the complex output since it is unbounded" — real and imaginary
-        // components are signed, so the previous sigmoid head clamped them into (0, 1) and made
-        // half the complex plane unrepresentable. The prior head was also only 2F wide and
-        // labelled "magnitude mask + phase correction", i.e. it predicted phase directly rather
-        // than the paper's complex pair.
-        yield return new DenseLayer<T>(numFreqBins * 3, identityActivation);
+        yield return new AiDotNet.Audio.Enhancement.SpectrumEnhancerNetworkLayer<T>(bins, channels, blocks, heads, kernelSize, units, dropoutRate, phase);
     }
 
     /// <summary>
@@ -7270,38 +7208,15 @@ public static partial class LayerHelper<T>
         int numBlocks = 6,
         int numAttentionHeads = 4,
         double dropoutRate = 0.0)
+        // TF-GridNet has no dropout, so dropoutRate has no effect.
+        => CreateTFGridNetLayers(numFreqBins, 1, embeddingDim, numBlocks, hiddenDim, hiddenDim, numAttentionHeads, 512, 4, 1);
+
+    /// <summary>TF-GridNet's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateTFGridNetLayers(int bins, int sources, int channels, int blocks, int bandUnits, int frameUnits,
+        int heads, int attentionDim, int windowSize, int windowStride)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Input embedding: map complex STFT to embedding space
-        yield return new DenseLayer<T>(embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Grid blocks: alternating intra-frame (frequency) and inter-frame (time) processing
-        for (int b = 0; b < numBlocks; b++)
-        {
-            int dim = embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4;
-
-            // Intra-frame (frequency-axis) processing
-            yield return new DenseLayer<T>(hiddenDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(dim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Inter-frame (time-axis) processing
-            yield return new DenseLayer<T>(hiddenDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(dim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Output: reconstruct complex STFT (real + imaginary)
-        int outDim = embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4;
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
+        yield return new AiDotNet.Audio.Enhancement.TFGridNetNetworkLayer<T>(
+            bins, sources, channels, blocks, bandUnits, frameUnits, heads, attentionDim, windowSize, windowStride);
     }
 
     /// <summary>
@@ -7318,30 +7233,14 @@ public static partial class LayerHelper<T>
         int numFreqBins = 1025,
         double dropoutRate = 0.0)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Band-split embedding: map each band to embedding space
-        yield return new DenseLayer<T>(numBands * bandEmbeddingDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Project to transformer dim
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Transformer blocks with rotary embeddings
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (transformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(transformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Mask estimation for each stem
-        yield return new DenseLayer<T>(numFreqBins * numStems * 2, identityActivation);
+        // The published widths cover 1025 frequencies; an even split covers any other choice.
+        var widths = numFreqBins == 1025 && numBands == 62
+            ? new AiDotNet.Audio.SourceSeparation.BSRoFormerOptions().BandWidths
+            : Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        var starts = widths.Select((_, b) => widths.Take(b).Sum()).ToArray();
+        return CreateBandRoFormerLayers(audioChannels: 2, numStems, starts, widths, transformerDim, numTransformerLayers, numAttentionHeads,
+            Math.Max(2, transformerDim / numAttentionHeads / 2 * 2), feedForwardDim, rotary: true, dropoutRate, maskHidden: 4 * transformerDim,
+            maskHiddenLayers: 1, normalizeEachBlock: false);
     }
 
     /// <summary>
@@ -7358,30 +7257,13 @@ public static partial class LayerHelper<T>
         int numFreqBins = 1025,
         double dropoutRate = 0.0)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Mel-band embedding
-        yield return new DenseLayer<T>(numMelBands * bandEmbeddingDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Transformer encoder stack. The residual (skip) connections are ESSENTIAL: the previous
-        // plain MHA -> LN -> FFN -> LN block had NO residual add, so a 12-layer encoder had no gradient
-        // highway — the embedding barely trained and the model collapsed to a uniform, input-insensitive
-        // output after only a few optimizer steps (DifferentInputs_AfterTraining degenerate solution).
-        // TransformerEncoderBlock wraps both sublayers (MHA, FFN) in residual adds + LayerNorm, matching
-        // the transformer architecture (Vaswani et al. 2017) the Mel-Band RoFormer builds on — the same
-        // fix already applied to the BERT / ViT encoders in this helper.
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new TransformerEncoderBlock<T>(
-                transformerDim, numAttentionHeads, feedForwardDim, dropoutRate, reluActivation);
-        }
-
-        yield return new DenseLayer<T>(numFreqBins * numStems * 2, identityActivation);
+        // Bands that overlap by half, as the mel bands do.
+        var edges = Enumerable.Range(0, numMelBands + 2).Select(b => b * numFreqBins / (numMelBands + 1)).ToArray();
+        var starts = Enumerable.Range(0, numMelBands).Select(b => edges[b]).ToArray();
+        var widths = starts.Select((start, b) => edges[b + 2] - start).ToArray();
+        return CreateBandRoFormerLayers(audioChannels: 2, numStems, starts, widths, transformerDim, numTransformerLayers, numAttentionHeads,
+            Math.Max(2, transformerDim / numAttentionHeads / 2 * 2), feedForwardDim, rotary: true, dropoutRate, maskHidden: 4 * transformerDim,
+            maskHiddenLayers: 1, normalizeEachBlock: true);
     }
 
     /// <summary>
@@ -7394,28 +7276,16 @@ public static partial class LayerHelper<T>
         int numAttentionHeads = 8,
         int numStems = 4,
         double dropoutRate = 0.0)
+        // The number of frequencies is half the transform's length plus one.
+        => CreateHTDemucsLayers(2, numStems, 2 * (numFreqBins - 1), new[] { 48, 96, 192, 384 }, 8, 4, 8, 2, false, numTransformerLayers, transformerDim,
+            numAttentionHeads, dropoutRate);
+
+    /// <summary>Hybrid Transformer Demucs' network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateHTDemucsLayers(int audioChannels, int sources, int fft, int[] widths, int kernelSize, int stride,
+        int compression, int branches, bool decoderBranches, int transformerLayers, int transformerChannels, int heads, double dropoutRate)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int feedForwardDim = transformerDim * 4;
-
-        // Spectral encoder
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Cross-domain Transformer
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (transformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(transformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decoder: multi-stem mask prediction
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+        yield return new AiDotNet.Audio.SourceSeparation.HTDemucsNetworkLayer<T>(audioChannels, sources, fft, widths, kernelSize, stride, compression,
+            branches, decoderBranches, transformerLayers, transformerChannels, heads, dropoutRate);
     }
 
     /// <summary>
@@ -20747,38 +20617,14 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates default layers for MP-SENet (Lu et al., 2023).
-    /// Dual-path Transformer with magnitude and phase estimation paths.
+    /// One layer over [batch, 2, frequencies, frames]; <paramref name="feedForwardDim"/> is the GRU units in each direction and
+    /// <paramref name="maxSequenceLength"/> has no effect.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultMPSENetLayers(
         int hiddenDim = 256, int numLayers = 6, int numAttentionHeads = 8,
         int feedForwardDim = 1024, int numFreqBins = 257, double dropoutRate = 0.1,
         int maxSequenceLength = 500)
-    {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Input projection (complex spectrogram: 2x freq bins for real+imag)
-        yield return new DenseLayer<T>(hiddenDim, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Dual-path Transformer blocks
-        for (int i = 0; i < numLayers; i++)
-        {
-            // Magnitude path
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (hiddenDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, geluActivation);
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Cross-domain fusion
-            yield return new DenseLayer<T>(hiddenDim, geluActivation);
-        }
-
-        // Output heads: magnitude mask + phase correction
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
-    }
+        => CreateSpectrumEnhancerLayers(numFreqBins, hiddenDim, numLayers, numAttentionHeads, kernelSize: 1, units: feedForwardDim, dropoutRate, phase: true);
 
     /// <summary>
     /// Creates default layers for FRCRN (Zhao et al., 2022).
@@ -20788,38 +20634,8 @@ public static partial class LayerHelper<T>
         int encoderChannels = 64, int numStages = 5, int lstmHiddenSize = 256,
         int numFreqBins = 257, double dropoutRate = 0.05)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Encoder: progressive downsampling
-        int prevCh = numFreqBins;
-        int ch = encoderChannels;
-        for (int s = 0; s < numStages; s++)
-        {
-            yield return new DenseLayer<T>(ch, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            prevCh = ch;
-            ch = Math.Min(ch * 2, 512);
-        }
-
-        // Frequency recurrence (LSTM approximation via dense layers)
-        yield return new DenseLayer<T>(lstmHiddenSize, reluActivation);
-        yield return new DenseLayer<T>(lstmHiddenSize, reluActivation);
-        yield return new DenseLayer<T>(prevCh, identityActivation);
-
-        // Decoder: progressive upsampling (mirror of encoder)
-        for (int s = numStages - 1; s >= 0; s--)
-        {
-            int outCh = s > 0 ? encoderChannels * (int)Math.Pow(2, s - 1) : numFreqBins;
-            if (outCh > 512) outCh = 512;
-            yield return new DenseLayer<T>(outCh, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            prevCh = outCh;
-        }
-
-        // Complex mask output
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
+        // FRCRN has no dropout, so dropoutRate has no effect.
+        yield return new AiDotNet.Audio.Enhancement.FRCRNNetworkLayer<T>(numFreqBins, encoderChannels, numStages, lstmHiddenSize);
     }
 
     /// <summary>
@@ -20830,138 +20646,61 @@ public static partial class LayerHelper<T>
         int numBands = 24, int bandRnnHiddenSize = 128, int numRnnLayers = 6,
         int fusionDim = 256, int numFreqBins = 257, double dropoutRate = 0.1)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Band split: project freq bins into band features
-        int binsPerBand = (numFreqBins + numBands - 1) / numBands;
-        yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Band-wise RNN processing (approximated with dense layers)
-        for (int layer = 0; layer < numRnnLayers; layer++)
-        {
-            // Intra-band processing
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Inter-band fusion
-            yield return new DenseLayer<T>(fusionDim, reluActivation);
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Band merge: project back to freq bins
-        yield return new DenseLayer<T>(numFreqBins, identityActivation);
+        // An even split: the published bands need a sample rate.
+        var widths = Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        return CreateBandSplitRNNLayers(audioChannels: 1, new[] { widths }, channels: fusionDim, depth: numRnnLayers,
+            bandUnits: bandRnnHiddenSize, frameUnits: bandRnnHiddenSize, maskHidden: 384, residual: true);
     }
 
     /// <summary>
-    /// Creates default layers for the SCNet (Sparse Compression Network) source separation model.
+    /// Creates default layers for the SCNet source separation model (Tong et al. 2024).
     /// </summary>
-    /// <param name="numClusters">Cluster compression dim (block width). Default: 64.</param>
-    /// <param name="compressionDim">Initial compression projection dim before clustering. Default: 128.</param>
-    /// <param name="numEncoderBlocks">Number of transformer encoder blocks. Default: 6.</param>
-    /// <param name="numDecoderBlocks">Number of transformer decoder blocks. Default: 6.</param>
-    /// <param name="numAttentionHeads">Requested number of attention heads per MHA block. May be rounded
-    /// down if it does not evenly divide <paramref name="numClusters"/> — see remarks. Default: 8.</param>
-    /// <param name="feedForwardDim">Width of each block's feed-forward inner Dense layer. Default: 1024.</param>
-    /// <param name="numStems">Number of source stems the network separates. Default: 4.</param>
-    /// <param name="numFreqBins">Number of STFT frequency bins consumed at the head and produced at
-    /// the tail. Default: 1025.</param>
-    /// <param name="dropoutRate">Dropout probability inserted after each block's final LayerNorm. Pass
-    /// 0 to skip inserting Dropout layers. Default: 0.0.</param>
-    /// <returns>The ordered sequence of layers that implement the SCNet (Chen et al. 2024) architecture.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> SCNet is a source-separation network — given a mixed audio spectrogram with
-    /// several instruments playing together, it learns to output one spectrogram per instrument. Internally
-    /// it works like a Transformer: a stack of attention blocks reads the whole frequency context at once
-    /// and writes back per-source features. The "sparse compression" part of the name refers to the
-    /// cluster projection that squashes the wide frequency-bin axis down to a much narrower
-    /// <paramref name="numClusters"/> axis so the attention runs at a tractable cost.
-    /// </para>
-    /// <para>
-    /// All encoder/decoder blocks share a single <c>blockWidth = numClusters</c> because each block's
-    /// final <c>Dense(blockWidth, identity)</c> feeds straight into the next block's MHA — a width
-    /// mismatch there causes the MHA layer's lazy Q/K/V projections to size their weights independently
-    /// of the inbound tensor and the model crashes at first Forward. This factory therefore derives
-    /// <c>headDim</c> from <c>numClusters / effectiveHeads</c>.
-    /// </para>
-    /// <para>
-    /// <b>Head-count rounding:</b> if <paramref name="numAttentionHeads"/> does not evenly divide
-    /// <paramref name="numClusters"/>, the effective head count is rounded down until it does (down to a
-    /// floor of 1). For the common defaults (<c>numClusters=64</c>, <c>numAttentionHeads=8</c>) this leaves
-    /// the requested 8 heads in place. Callers that need a fixed head count should pick a
-    /// <paramref name="numClusters"/> that is an exact multiple of their desired head count.
-    /// </para>
-    /// </remarks>
+    /// <param name="numClusters">Not read: SCNet compresses the frequencies in three bands.</param>
+    /// <param name="compressionDim">Channels of the last encoder block; the ones before have a half and a quarter as many.</param>
+    /// <param name="numEncoderBlocks">Number of dual-path LSTM layers.</param>
+    /// <param name="numDecoderBlocks">Not read: the decoder mirrors the encoder.</param>
+    /// <param name="numAttentionHeads">Not read: SCNet has no attention.</param>
+    /// <param name="feedForwardDim">Not read: SCNet has no feed-forward layers.</param>
+    /// <param name="numStems">Number of sources to separate.</param>
+    /// <param name="numFreqBins">Not read: the network takes any number of frequencies.</param>
+    /// <param name="dropoutRate">Not read: SCNet applies no dropout.</param>
+    /// <returns>The layers of SCNet for stereo spectrograms <c>[batch, 4, frequency, time]</c>.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultSCNetLayers(
         int numClusters = 64, int compressionDim = 128,
         int numEncoderBlocks = 6, int numDecoderBlocks = 6,
         int numAttentionHeads = 8, int feedForwardDim = 1024,
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
+        => CreateSCNetLayers(audioChannels: 2, numStems, [Math.Max(1, compressionDim / 4), Math.Max(1, compressionDim / 2), compressionDim],
+            0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, numEncoderBlocks, expansion: 1);
+
+    /// <summary>
+    /// Creates one band-split RNN per source (Luo and Yu 2023), which each read the whole mixture.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateBandSplitRNNLayers(
+        int audioChannels, int[][] bandWidths, int channels, int depth, int bandUnits, int frameUnits, int maskHidden, bool residual)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
+        foreach (var widths in bandWidths)
+            yield return new AiDotNet.Audio.SourceSeparation.BandSplitRNNNetworkLayer<T>(2 * audioChannels, widths, channels, depth, bandUnits,
+                frameUnits, maskHidden, residual);
+    }
 
-        // The encoder/decoder blocks all carry the SAME width because the
-        // residual-style MHA -> norm -> FFN -> dense chain inside each block
-        // ends with `Dense(blockWidth, identity)` and feeds straight into the
-        // next block's MHA. The block width therefore must match the input
-        // each MHA receives — i.e. the cluster compression output dim
-        // (numClusters) — otherwise MHA's lazy Q/K/V projections size their
-        // weight matrices independently of the inbound tensor, producing the
-        // "Input embedding dimension (64) does not match weight dimension (256).
-        // Query shape: [1, 64, 64], Weights shape: [256, 256]" crash that took
-        // out all 23 SCNet tests. Derive a single shared `blockWidth` from
-        // `numClusters` and use it everywhere a block produces a feature width.
-        int blockWidth = numClusters;
-        // Round head count down so head_dim is integral; common defaults
-        // (numClusters=64, numHeads=8) leave this at the requested 8 heads.
-        int effectiveHeads = numAttentionHeads;
-        while (effectiveHeads > 1 && blockWidth % effectiveHeads != 0)
-        {
-            effectiveHeads--;
-        }
-        int headDim = blockWidth / effectiveHeads;
+    internal static IEnumerable<ILayer<T>> CreateBandRoFormerLayers(
+        int audioChannels, int sources, int[] bandStarts, int[] bandLengths, int channels, int depth, int heads, int headDim,
+        int feedForward, bool rotary, double dropoutRate, int maskHidden, int maskHiddenLayers, bool normalizeEachBlock)
+    {
+        yield return new AiDotNet.Audio.SourceSeparation.BandRoFormerNetworkLayer<T>(2 * audioChannels, sources, bandStarts, bandLengths,
+            channels, depth, heads, headDim, feedForward, rotary, dropoutRate, maskHidden, maskHiddenLayers, normalizeEachBlock);
+    }
 
-        // Input projection: freq bins -> compression dim
-        yield return new DenseLayer<T>(compressionDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Sparse compression: reduce to clusters
-        yield return new DenseLayer<T>(numClusters, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Encoder: attention blocks on compressed representation
-        for (int i = 0; i < numEncoderBlocks; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(effectiveHeads, headDim);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(blockWidth, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decoder: attention blocks for reconstruction
-        for (int i = 0; i < numDecoderBlocks; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(effectiveHeads, headDim);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(blockWidth, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decompress: clusters -> freq bins. The `compressionDim` intermediate
-        // is unrelated to the per-block width above; it expands `blockWidth`
-        // back toward the original frequency-bin count.
-        yield return new DenseLayer<T>(compressionDim, reluActivation);
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+    /// <summary>
+    /// Creates SCNet's layers from every option.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateSCNetLayers(
+        int audioChannels, int sources, int[] channels, double lowRatio, double midRatio, int[] bandStrides,
+        int[] bandKernels, int[] bandDepths, int compression, int kernelSize, int dualPathLayers, int expansion)
+    {
+        yield return new AiDotNet.Audio.SourceSeparation.SCNetNetworkLayer<T>(2 * audioChannels, sources, channels, lowRatio,
+            midRatio, bandStrides, bandKernels, bandDepths, compression, kernelSize, dualPathLayers, expansion);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -20983,33 +20722,10 @@ public static partial class LayerHelper<T>
         int sequenceRnnHiddenSize = 256, int numSequenceRnnLayers = 6, int fusionDim = 256,
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Band split: project freq bins into per-band embeddings
-        yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Band-level RNN layers: process each band independently
-        for (int i = 0; i < numBandRnnLayers; i++)
-        {
-            yield return new FullyConnectedLayer<T>(numBands * bandRnnHiddenSize, (IActivationFunction<T>?)null);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Cross-band fusion via sequence-level RNN layers
-        for (int i = 0; i < numSequenceRnnLayers; i++)
-        {
-            yield return new DenseLayer<T>(fusionDim, reluActivation);
-            yield return new DenseLayer<T>(sequenceRnnHiddenSize, reluActivation);
-            yield return new DenseLayer<T>(numBands * bandRnnHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Mask estimation: project to multi-stem frequency masks
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+        // An even split: the published bands need a sample rate and the sources' names.
+        var widths = Enumerable.Range(0, numBands).Select(b => ((b + 1) * numFreqBins / numBands) - (b * numFreqBins / numBands)).ToArray();
+        return CreateBandSplitRNNLayers(audioChannels: 2, Enumerable.Repeat(widths, numStems).ToArray(), channels: fusionDim,
+            depth: numBandRnnLayers, bandUnits: bandRnnHiddenSize, frameUnits: sequenceRnnHiddenSize, maskHidden: 4 * fusionDim, residual: false);
     }
 
     /// <summary>
@@ -22024,39 +21740,14 @@ public static partial class LayerHelper<T>
         int hiddenChannels = 48, int depth = 5,
         int lstmHiddenSize = 512, int numLSTMLayers = 2,
         int channelGrowth = 2, double dropoutRate = 0.0)
+        // The LSTM is as wide as the last encoder layer and Demucs has no dropout, so lstmHiddenSize and dropoutRate have no effect.
+        => CreateDemucsNoiseLayers(1, hiddenChannels, depth, 8, 4, channelGrowth, numLSTMLayers, 4);
+
+    /// <summary>The Demucs denoiser's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDemucsNoiseLayers(int audioChannels, int hidden, int depth, int kernelSize, int stride,
+        int growth, int lstmLayers, int resample)
     {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-
-        // Encoder: progressive downsampling with growing channels
-        int currentChannels = hiddenChannels;
-        for (int d = 0; d < depth; d++)
-        {
-            int outChannels = currentChannels * channelGrowth;
-            yield return new FullyConnectedLayer<T>(outChannels, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentChannels = outChannels;
-        }
-
-        // LSTM bottleneck
-        for (int i = 0; i < numLSTMLayers; i++)
-        {
-            yield return new FullyConnectedLayer<T>(lstmHiddenSize, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-        }
-
-        // Decoder: progressive upsampling with decreasing channels
-        for (int d = depth - 1; d >= 0; d--)
-        {
-            int outChannels = d > 0 ? hiddenChannels * (int)Math.Pow(channelGrowth, d) : hiddenChannels;
-            yield return new FullyConnectedLayer<T>(outChannels, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentChannels = outChannels;
-        }
-
-        // Output projection back to 1 channel (mono clean audio)
-        yield return new FullyConnectedLayer<T>(1, (IActivationFunction<T>?)null);
+        yield return new AiDotNet.Audio.Effects.DemucsNoiseNetworkLayer<T>(audioChannels, hidden, depth, kernelSize, stride, growth, lstmLayers, resample);
     }
 
     /// <summary>
@@ -22271,35 +21962,22 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultSpikingFullSubNetLayers(
         int numFreqBins = 257, int fullBandHiddenSize = 512, int subBandHiddenSize = 384,
         int fullBandLayers = 2, int subBandLayers = 2, double dropoutRate = 0.0)
+        // Spiking-FullSubNet has no dropout.
+        => CreateSpikingFullSubNetLayers(new AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions
+        {
+            FftSize = 2 * (numFreqBins - 1), FullBandHiddenSize = fullBandHiddenSize, SubBandHiddenSize = subBandHiddenSize,
+            NumFullBandLayers = fullBandLayers, NumSubBandLayers = subBandLayers,
+        });
+
+    /// <summary>Spiking-FullSubNet's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateSpikingFullSubNetLayers(AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions options)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        // Full-band encoder with self-attention for band interaction
-        yield return new DenseLayer<T>(fullBandHiddenSize, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 1; i < fullBandLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(4, (fullBandHiddenSize) / (4));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(fullBandHiddenSize * 2, geluActivation);
-            yield return new DenseLayer<T>(fullBandHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-        // Sub-band processing with feed-forward blocks
-        yield return new DenseLayer<T>(subBandHiddenSize, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 1; i < subBandLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(4, (subBandHiddenSize) / (4));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(subBandHiddenSize * 2, geluActivation);
-            yield return new DenseLayer<T>(subBandHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-        // Mask output
-        yield return new DenseLayer<T>(numFreqBins, (IActivationFunction<T>)new SigmoidActivation<T>());
+        if (options.BandEdges[^1] != options.NumFreqBins - 1)
+            throw new ArgumentException($"The bands end at frequency {options.BandEdges[^1]}, not at {options.NumFreqBins - 1}.", nameof(options));
+        yield return new AiDotNet.Audio.Enhancement.SpikingFullSubNetNetworkLayer<T>(options.FullBandInputSize, options.FullBandHiddenSize, options.NumFullBandLayers,
+            options.SubBandHiddenSize, options.NumSubBandLayers, options.BandEdges, options.BandGroupSizes,
+            Enumerable.Repeat(options.NumNeighborFrequencies, options.BandGroupSizes.Length).ToArray(), options.BandFilterFrames,
+            options.MagnitudeExponent, options.ShareGateWeights, options.SpikingThreshold);
     }
 
     /// <summary>Creates default layers for Danna-Sep dual-path music source separation.</summary>

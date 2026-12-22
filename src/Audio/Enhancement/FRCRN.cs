@@ -1,3 +1,4 @@
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
@@ -16,9 +17,10 @@ namespace AiDotNet.Audio.Enhancement;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// FRCRN (Alibaba DAMO Academy) uses frequency recurrence to model spectral correlations
-/// and complex spectral mapping. It won 1st place in the ICASSP 2022 DNS Challenge
-/// non-personalized track with superior noise suppression while preserving speech quality.
+/// FRCRN is a complex convolutional encoder-decoder with memory networks that run from low to high frequencies after every block and
+/// over time in the middle. It predicts a complex mask for the spectrogram. This is the network of the authors' released 16 kHz
+/// model, which stacks two of the paper's networks and has seven stages and 40 ms windows where the paper has six and 20 ms.
+/// Networks take and return the real and imaginary parts, <c>[batch, 2, frequencies, frames]</c>.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> FRCRN processes audio frequencies in sequence (low to high),
@@ -27,7 +29,7 @@ namespace AiDotNet.Audio.Enhancement;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 257, outputSize: 257);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 321, outputSize: 321);
 /// var model = new FRCRN&lt;float&gt;(arch, "frcrn_base.onnx");
 /// var clean = model.Enhance(noisyAudio);
 /// </code>
@@ -41,25 +43,27 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("FRCRN: Boosting Feature Representation Using Frequency Recurrence for Monaural Speech Enhancement", "https://arxiv.org/abs/2206.07293", Year = 2022, Authors = "Shengkui Zhao, Bin Ma, Karn N. Watcharasupat, Woon-Seng Gan")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3,
+                Schedule = LearningRateSchedulerType.Exponential, ScheduleStepMode = SchedulerStepMode.StepPerEpoch, DecayRate = 0.98,
+                Source = "Zhao et al. 2022, Sec. 3.1: Adam with an initial learning rate of 1e-3 with a decay of 0.98.")]
 public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// Measured on <c>PredictCore</c>, which folds <c>Layers</c> and returns the last activation -
-    /// note it does NOT call <c>PostprocessOutput</c> (the inverse STFT runs only inside
-    /// <c>Enhance</c>). The final layer of <c>CreateDefaultFRCRNLayers</c> is the complex-mask head
-    /// <c>DenseLayer&lt;T&gt;(numFreqBins * 2)</c>, real and imaginary per bin, fed from
-    /// <c>_options.NumFreqBins</c>. Hence 2x, not <c>NumFreqBins</c>.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * 2;
+    /// <remarks>The options set the number of frequencies.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    // The clipping of the authors' training configuration.
+    private const double PublishedGradientNorm = 10;
 
     #region Fields
 
     private readonly FRCRNOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrumEnhancement<T> _enhancement;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
@@ -70,7 +74,7 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     #region Constructors
 
     public FRCRN(NeuralNetworkArchitecture<T> architecture, string modelPath, FRCRNOptions? options = null)
-        : base(architecture)
+        : base(architecture, new FRCRNLoss<T>((options ?? new FRCRNOptions()).FFTSize, (options ?? new FRCRNOptions()).HopLength), PublishedGradientNorm)
     {
         _options = options ?? new FRCRNOptions();
         Options = _options;
@@ -78,29 +82,23 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FFTSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
         InitializeLayers();
     }
 
     public FRCRN(NeuralNetworkArchitecture<T> architecture, FRCRNOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new FRCRNLoss<T>((options ?? new FRCRNOptions()).FFTSize, (options ?? new FRCRNOptions()).HopLength), PublishedGradientNorm)
     {
         _options = options ?? new FRCRNOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FFTSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
         InitializeLayers();
     }
 
@@ -139,10 +137,15 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public Tensor<T> Enhance(Tensor<T> noisyAudio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(noisyAudio);
-        var enhanced = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        return PostprocessOutput(enhanced);
+        var result = _enhancement.Enhance(noisyAudio, Run, _noiseProfile);
+        return EnhancementStrength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(noisyAudio, NumOps.FromDouble(1.0 - EnhancementStrength)))
+            : result;
     }
+
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
 
     /// <inheritdoc />
     public Task<Tensor<T>> EnhanceAsync(Tensor<T> noisyAudio, CancellationToken cancellationToken = default)
@@ -161,8 +164,8 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = magnitude;
+        ThrowIfDisposed();
+        _noiseProfile = _enhancement.Profile(noiseOnlyAudio);
     }
 
     #endregion
@@ -174,9 +177,8 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
         else Layers.AddRange(LayerHelper<T>.CreateDefaultFRCRNLayers(
-            encoderChannels: _options.EncoderChannels, numStages: _options.NumStages,
-            lstmHiddenSize: _options.LstmHiddenSize, numFreqBins: _options.NumFreqBins,
-            dropoutRate: _options.DropoutRate));
+            encoderChannels: _options.EncoderChannels, numStages: _options.NumStages, lstmHiddenSize: _options.LstmHiddenSize,
+            numFreqBins: _options.NumFreqBins));
     }
 
     /// <inheritdoc />
@@ -184,7 +186,17 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        return base.PredictCore(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The noisy spectrogram follows the clean one: the published loss compares masks, which are ratios of the two.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var clean = base.ForwardForTraining(input);
+        return input.Rank == 4 && input.Shape[1] == 2 && clean.Shape.ToArray().SequenceEqual(input.Shape.ToArray())
+            ? Engine.TensorConcatenate(new[] { clean, input }, 1)
+            : clean;
     }
 
     /// <inheritdoc />
@@ -193,31 +205,10 @@ public partial class FRCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
-    {
-        _stft.MagnitudeAndPhase(rawAudio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
-    }
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _enhancement.Spectrogram(rawAudio);
 
     /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude)
-    {
-        if (_lastPhase is null)
-            return enhancedMagnitude;
-        return _stft.InverseFromMagnitudeAndPhase(enhancedMagnitude, _lastPhase);
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        v--;
-        v |= v >> 1;
-        v |= v >> 2;
-        v |= v >> 4;
-        v |= v >> 8;
-        v |= v >> 16;
-        return v + 1;
-    }
+    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude) => enhancedMagnitude;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

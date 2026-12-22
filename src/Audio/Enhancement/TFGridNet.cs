@@ -22,11 +22,11 @@ namespace AiDotNet.Audio.Enhancement;
 /// <para>
 /// <b>Architecture:</b>
 /// <list type="number">
-/// <item><b>Input embedding</b>: Maps complex STFT to per-bin embeddings</item>
-/// <item><b>Grid blocks</b>: Each block has intra-frame (frequency) and inter-frame (time) modules</item>
-/// <item><b>Intra-frame</b>: LSTM/attention across frequency bins for each time frame</item>
-/// <item><b>Inter-frame</b>: LSTM/attention across time frames for each frequency bin</item>
-/// <item><b>Output</b>: Reconstructs complex STFT for synthesis</item>
+/// <item><b>Input embedding</b>: a convolution turns the real and imaginary parts of the spectrogram into a vector per time-frequency unit</item>
+/// <item><b>Intra-frame</b>: a bidirectional LSTM over the frequencies of every frame</item>
+/// <item><b>Sub-band</b>: a bidirectional LSTM over the frames of every frequency</item>
+/// <item><b>Cross-frame</b>: self-attention between whole frames</item>
+/// <item><b>Output</b>: a transposed convolution writes the real and imaginary parts of every source</item>
 /// </list>
 /// </para>
 /// <para>
@@ -57,27 +57,28 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelTask(ModelTask.Denoising)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("TF-GridNet: Making Time-Frequency Domain Models Great Again for Monaural Speaker Separation", "https://arxiv.org/abs/2209.03952", Year = 2023, Authors = "Zhong-Qiu Wang, Samuele Cornell, Shukjae Choi, Younglo Lee, Byeong-Yeol Kim, Shinji Watanabe")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 0, MaxGradientNorm = 1,
+                Source = "Wang et al. 2023, Sec. 3: Adam starting at 1e-3, with the L2 norm of the gradients clipped to 1. Without weight decay AdamW is Adam.")]
 public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// Measured: <c>PredictCore</c> RMS-normalizes, folds <c>Layers</c>, then rescales by the same
-    /// scalar - <c>TensorMultiplyScalar</c> leaves the shape untouched - and <c>PostprocessOutput</c>
-    /// is the identity. The last layer of <c>CreateDefaultTFGridNetLayers</c> is
-    /// <c>DenseLayer&lt;T&gt;(numFreqBins * 2)</c>, the reconstructed complex STFT (real + imaginary
-    /// per bin), wired from <c>_options.NumFreqBins</c>. The helper's local <c>outDim</c> (the clamped
-    /// <c>embeddingDim * 4</c> grid width) is computed and then NOT used by that layer.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * 2;
+    /// <remarks>The options set the number of frequencies.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    private const double PublishedGradientNorm = 1;
 
     #region Fields
 
     private readonly TFGridNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrumEnhancement<T> _enhancement;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
@@ -92,7 +93,7 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// Creates a TF-GridNet model in ONNX inference mode.
     /// </summary>
     public TFGridNet(NeuralNetworkArchitecture<T> architecture, string modelPath, TFGridNetOptions? options = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new TFGridNetOptions()), PublishedGradientNorm)
     {
         _options = options ?? new TFGridNetOptions();
         Options = _options;
@@ -100,9 +101,7 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
         InitializeLayers();
     }
 
@@ -111,23 +110,21 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// </summary>
     public TFGridNet(NeuralNetworkArchitecture<T> architecture, TFGridNetOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new TFGridNetOptions()), PublishedGradientNorm)
     {
         _options = options ?? new TFGridNetOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
         InitializeLayers();
     }
+
+    private static SourceRatioLoss<T> CreateLoss(TFGridNetOptions options) => new(options.FftSize, options.HopLength, options.NumSources);
 
     /// <summary>
     /// Downloads and creates a TF-GridNet model asynchronously.
@@ -174,29 +171,19 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public Tensor<T> Enhance(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var stft = ComputeSTFT(audio);
+        var result = _enhancement.Enhance(audio, Run, _noiseProfile);
+        return EnhancementStrength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(audio, NumOps.FromDouble(1.0 - EnhancementStrength)))
+            : result;
+    }
 
-        // Apply spectral subtraction if noise profile is available (per-bin comparison)
-        if (_noiseProfile is not null)
-            stft = AudioEngineOps.SubtractNoiseClampPrefix(Engine, stft, _noiseProfile);
-
-        Tensor<T> output;
-        if (IsOnnxMode && OnnxEncoder is not null)
-            output = OnnxEncoder.Run(stft);
-        else
-            output = Predict(stft);
-
-        // Apply enhancement strength blending
-        var result = ComputeISTFT(output, audio.Length);
-        double strength = EnhancementStrength;
-        if (strength < 1.0)
-        {
-            T s = NumOps.FromDouble(strength);
-            T inv = NumOps.FromDouble(1.0 - strength);
-            result = AudioEngineOps.BlendPrefix(Engine, result, audio, s, inv);
-        }
-
-        return result;
+    private Tensor<T> Run(Tensor<T> spectrogram)
+    {
+        var sources = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
+        return sources.Rank == 4 && sources.Shape[1] > 2
+            ? Engine.TensorSlice(sources, new[] { 0, 0, 0, 0 }, new[] { sources.Shape[0], 2, sources.Shape[2], sources.Shape[3] })
+            : sources;
     }
 
     /// <inheritdoc />
@@ -225,8 +212,8 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = magnitude;
+        ThrowIfDisposed();
+        _noiseProfile = _enhancement.Profile(noiseOnlyAudio);
     }
 
     #endregion
@@ -239,13 +226,9 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
             Layers.AddRange(Architecture.Layers);
         else
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTFGridNetLayers(
-                numFreqBins: _options.NumFreqBins,
-                hiddenDim: _options.HiddenDim,
-                embeddingDim: _options.EmbeddingDim,
-                numBlocks: _options.NumBlocks,
-                numAttentionHeads: _options.NumAttentionHeads,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateTFGridNetLayers(
+                _options.NumFreqBins, _options.NumSources, _options.EmbeddingDim, _options.NumBlocks, _options.IntraFrameHiddenSize,
+                _options.InterFrameHiddenSize, _options.NumAttentionHeads, _options.AttentionDim, _options.WindowSize, _options.WindowStride));
     }
 
     /// <inheritdoc />
@@ -254,85 +237,45 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
 
-        // Utterance-level scale normalization (Wang et al. 2023, "TF-GridNet"). The grid stack is
-        // LayerNorm-heavy and therefore scale-INVARIANT: without re-applying the input's overall
-        // magnitude the model erases it and returns an identical result for a quiet signal and the
-        // same signal 10x louder (ScaledInput_ShouldChangeOutput). Normalize the input by its RMS so
-        // the stack sees a stable scale, run the layers, then multiply the output by that same scale —
-        // making the enhancement front-end scale-EQUIVARIANT (louder in -> louder out), which a
-        // separation/enhancement model must be. TensorMultiplyScalar is a tape op, so the scale
-        // in/out threads gradients through for training; the RMS itself is a detached constant
-        // derived from the (supervision-free) input, so it does not disturb the backward graph.
-        double rms = ComputeRms(input);
-
-        // Silent/zero input: skip scaling to avoid div-by-zero; the stack still runs deterministically.
-        if (rms <= 1e-12)
+        return Leveled(input, x =>
         {
-            var c0 = input;
-            foreach (var l in Layers) c0 = l.Forward(c0);
-            return c0;
-        }
-
-        T scale = NumOps.FromDouble(rms);
-        T invScale = NumOps.FromDouble(1.0 / rms);
-        var c = Engine.TensorMultiplyScalar(input, invScale);
-        foreach (var l in Layers) c = l.Forward(c);
-        return Engine.TensorMultiplyScalar(c, scale);
+            foreach (var layer in Layers) x = layer.Forward(x);
+            return x;
+        });
     }
 
-    /// <summary>
-    /// Mirrors <see cref="PredictCore"/>'s utterance-level RMS scale normalization on the TRAINING
-    /// forward path so training and inference see the same preprocessing. Without this, TrainWithTape
-    /// walks the (LayerNorm-heavy, scale-invariant) grid stack on the raw tensor while inference feeds
-    /// it an RMS-normalized tensor — a train/serve skew. Delegates the actual layer walk to
-    /// <c>base.ForwardForTraining</c> so the base's dropout seed-wiring is preserved; the RMS scale is
-    /// applied via tape ops (<see cref="Engine"/>.TensorMultiplyScalar), so it threads gradients, while
-    /// the RMS value itself is a detached constant derived from the (supervision-free) input.
-    /// </summary>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        if (input.Length == 0) return base.ForwardForTraining(input);
-        // The same RMS as ComputeRms, as a detached [1] tensor on the engine, so a compiled training step traces it. A
-        // silent input scales by 1, which is the inference path's unscaled walk.
-        int n = input.Length;
-        var flat = Engine.Reshape(input.Contiguous(), new[] { n });
-        // Divide by the peak before squaring. A sum of squares formed in T overflows a narrow element type (4096 Half
-        // values of 8 need 262144, above Half.MaxValue), and no wider accumulation inside the reduction can repair a
-        // result tensor of T. With |x| / peak <= 1 every square and their mean lie in [0, 1], so the only value formed
-        // at full scale is the final RMS = peak * sqrt(mean), which is no larger than the peak itself.
-        var peak = Engine.Reshape(Engine.ReduceMax(Engine.TensorAbs(flat), new[] { 0 }, false), new[] { 1 });
-        var nonzero = Engine.TensorGreaterThan(peak, NumOps.Zero);
-        // An all-zero input divides by 1; its RMS is then 0 and the scale below falls back to 1.
-        var divisor = Engine.TensorAdd(peak,
-            Engine.TensorAddScalar(Engine.TensorMultiplyScalar(nonzero, NumOps.FromDouble(-1.0)), NumOps.One));
-        var unit = Engine.TensorDivide(flat, Wide(divisor, flat));
-        var rms = Engine.TensorMultiply(divisor, Engine.TensorSqrt(
-            Engine.Reshape(Engine.ReduceMean(Engine.TensorSquare(unit), new[] { 0 }, false), new[] { 1 })));
-        var audible = Engine.TensorGreaterThan(rms, NumOps.FromDouble(1e-12));
-        var scale = Engine.StopGradient(Engine.TensorAdd(Engine.TensorMultiply(audible, rms),
-            Engine.TensorAddScalar(Engine.TensorMultiplyScalar(audible, NumOps.FromDouble(-1.0)), NumOps.One)));
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Leveled(input, base.ForwardForTraining);
 
-        var normalized = Engine.TensorDivide(input, Wide(scale, input));
-        var output = base.ForwardForTraining(normalized);
-        return Engine.TensorMultiply(output, Wide(scale, output));
+    /// <summary>
+    /// Runs the network on recordings of unit variance and gives the result the level of each recording again (Wang et al. 2023,
+    /// Sec. 2.1), so that louder in is louder out and silence stays silent. The level is a constant for the gradients.
+    /// </summary>
+    private Tensor<T> Leveled(Tensor<T> input, Func<Tensor<T>, Tensor<T>> run)
+    {
+        if (input.Length == 0) return run(input);
+        int rows = input.Rank > 3 ? input.Shape[0] : 1;
+        Tensor<T> Wide(Tensor<T> level, Tensor<T> like)
+            => Engine.TensorBroadcastTo(Engine.Reshape(level, Enumerable.Repeat(1, like.Rank - 1).Prepend(rows).ToArray()), like.Shape.ToArray());
+
+        // Samples of unit variance have real and imaginary parts of this deviation under the root of a Hann window.
+        var level = Engine.StopGradient(Engine.TensorMultiplyScalar(RootMeanSquares(input, rows), NumOps.FromDouble(2 / Math.Sqrt(_options.FftSize))));
+
+        var output = run(Engine.TensorDivide(input, Wide(OneIfZero(level), input)));
+        return Engine.TensorMultiply(output, Wide(level, output));
     }
 
-    private Tensor<T> Wide(Tensor<T> statistic, Tensor<T> like)
-        => Engine.TensorBroadcastTo(Engine.Reshape(statistic, Enumerable.Repeat(1, like.Rank).ToArray()), like._shape);
+    private Tensor<T> OneIfZero(Tensor<T> x)
+        => Engine.TensorAdd(x, Engine.TensorAddScalar(Engine.TensorNegate(Engine.TensorGreaterThan(x, NumOps.Zero)), NumOps.One));
 
-    /// <summary>
-    /// Root-mean-square magnitude of the input, used by both the inference (<see cref="PredictCore"/>)
-    /// and training (<see cref="ForwardForTraining"/>) paths for the shared utterance-level scale
-    /// normalization. Kept in one place so a future threshold/formula tweak can't drift between the two
-    /// paths and silently reintroduce train/serve skew.
-    /// </summary>
-    private double ComputeRms(Tensor<T> input)
+    /// <summary>The root mean square of every row.</summary>
+    private Tensor<T> RootMeanSquares(Tensor<T> input, int rows)
     {
-        int n = input.Length;
-        if (n == 0) return 0.0;
-        // Summed in double: a Half spectrogram's sum of squares passes 65504 long before its RMS does.
-        double sumSq = TensorReductionHelper.SumOfSquaresAsDouble(Engine, input);
-        return Math.Sqrt(sumSq / n);
+        // Divided by the peak first: a sum of squares can pass the largest value of a narrow type long before its root does.
+        var flat = Engine.Reshape(input.Contiguous(), new[] { rows, input.Length / rows });
+        var peak = Engine.ReduceMax(Engine.TensorAbs(flat), new[] { 1 }, true);
+        var unit = Engine.TensorDivide(flat, Engine.TensorBroadcastTo(OneIfZero(peak), flat.Shape.ToArray()));
+        return Engine.TensorMultiply(peak, Engine.TensorSqrt(Engine.ReduceMean(Engine.TensorSquare(unit), new[] { 1 }, keepDims: true)));
     }
 
     /// <inheritdoc />
@@ -341,7 +284,7 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => ComputeSTFT(rawAudio);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _enhancement.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
@@ -356,7 +299,6 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
             Complexity = _options.NumBlocks
         };
         m.AdditionalInfo["Architecture"] = "TF-GridNet";
-        m.AdditionalInfo["HiddenDim"] = _options.HiddenDim.ToString();
         m.AdditionalInfo["NumBlocks"] = _options.NumBlocks.ToString();
         m.AdditionalInfo["EmbeddingDim"] = _options.EmbeddingDim.ToString();
         return m;
@@ -365,35 +307,6 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 
 
 
-
-    #endregion
-
-    #region Private Helpers
-
-    private Tensor<T> ComputeSTFT(Tensor<T> audio)
-    {
-        _stft.MagnitudeAndPhase(audio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
-    }
-
-    private Tensor<T> ComputeISTFT(Tensor<T> magnitude, int originalLength)
-    {
-        if (_lastPhase is null)
-            throw new InvalidOperationException("Phase not available. Call ComputeSTFT first.");
-        return _stft.InverseFromMagnitudeAndPhase(magnitude, _lastPhase, originalLength);
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        v--;
-        v |= v >> 1;
-        v |= v >> 2;
-        v |= v >> 4;
-        v |= v >> 8;
-        v |= v >> 16;
-        return v + 1;
-    }
 
     #endregion
 

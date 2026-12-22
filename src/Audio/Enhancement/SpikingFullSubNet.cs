@@ -42,31 +42,33 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelTask(ModelTask.Denoising)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Spiking-FullSubNet: Spiking Neural Networks for Speech Enhancement", "https://arxiv.org/abs/2406.04662", Year = 2024, Authors = "Jiaying Lin, Rong Xie, Qi Liu")]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
+[ResearchPaper("Towards Ultra-Low-Power Neuromorphic Speech Enhancement with Spiking-FullSubNet", "https://arxiv.org/abs/2410.04785", Year = 2024, Authors = "Xiang Hao, Chenxiang Ma, Qu Yang, Jibin Wu, Kay Chen Tan")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-3, WeightDecay = 0.01,
+                Source = "Hao et al. 2024, and the authors' training code: AdamW with a learning rate of 1e-3.")]
 public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// Measured: <c>PredictCore</c> folds <c>Layers</c>, <c>PostprocessOutput</c> is the identity, and
-    /// <c>CreateDefaultSpikingFullSubNetLayers</c> ends at the mask head
-    /// <c>DenseLayer&lt;T&gt;(numFreqBins, sigmoid)</c>, fed from <c>_options.NumFreqBins</c>. This is
-    /// a REAL-valued per-bin mask - one value per bin - unlike sibling FullSubNet+ whose head is 2F
-    /// for a complex mask, so the two models do NOT share a width despite sharing a factory shape.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins;
+    /// <remarks>The options set the number of frequencies.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
+    // The clipping of the authors' training configuration.
+    private const double PublishedGradientNorm = 10;
 
     #region Fields
 
     private readonly SpikingFullSubNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrumEnhancement<T> _enhancement;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
     private bool _disposed;
-    private List<T>? _streamingBuffer;
 
     #endregion
 
@@ -74,7 +76,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
 
     /// <summary>Creates a Spiking-FullSubNet model in ONNX inference mode.</summary>
     public SpikingFullSubNet(NeuralNetworkArchitecture<T> architecture, string modelPath, SpikingFullSubNetOptions? options = null)
-        : base(architecture)
+        : base(architecture, LossFor(options ?? new SpikingFullSubNetOptions()), PublishedGradientNorm)
     {
         _options = options ?? new SpikingFullSubNetOptions();
         Options = _options;
@@ -82,32 +84,28 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true, silentEnds: true);
         InitializeLayers();
     }
 
     /// <summary>Creates a Spiking-FullSubNet model in native training mode.</summary>
     public SpikingFullSubNet(NeuralNetworkArchitecture<T> architecture, SpikingFullSubNetOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, LossFor(options ?? new SpikingFullSubNetOptions()), PublishedGradientNorm)
     {
         _options = options ?? new SpikingFullSubNetOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true, silentEnds: true);
         InitializeLayers();
     }
+
+    private static SpikingFullSubNetLoss<T> LossFor(SpikingFullSubNetOptions options) => new(options.FftSize, options.HopLength);
 
     internal static async Task<SpikingFullSubNet<T>> CreateAsync(SpikingFullSubNetOptions? options = null,
         IProgress<double>? progress = null, CancellationToken cancellationToken = default)
@@ -149,35 +147,15 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     public Tensor<T> Enhance(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var stft = ComputeSTFT(audio);
-        if (_noiseProfile is not null)
-            stft = AudioEngineOps.SubtractNoiseClampPrefix(Engine, stft, _noiseProfile);
-        Tensor<T> mask;
-        if (IsOnnxMode && OnnxEncoder is not null)
-            mask = OnnxEncoder.Run(stft);
-        else
-            mask = Predict(stft);
-        var enhanced = ApplyMask(stft, mask);
-        var result = ComputeISTFT(enhanced, audio.Length);
-        if (EnhancementStrength < 1.0)
-        {
-            // result = s · result + (1 − s) · audio  via vectorised Engine ops
-            // when shapes match; falls back to scalar min-length blending.
-            T s = NumOps.FromDouble(EnhancementStrength);
-            T inv = NumOps.FromDouble(1.0 - EnhancementStrength);
-            if (result.Length == audio.Length && result._shape.SequenceEqual(audio._shape))
-            {
-                var scaledResult = Engine.TensorMultiplyScalar(result, s);
-                var scaledNoisy = Engine.TensorMultiplyScalar(audio, inv);
-                result = Engine.TensorAdd(scaledResult, scaledNoisy);
-            }
-            else
-            {
-                result = AudioEngineOps.BlendPrefix(Engine, result, audio, s, inv);
-            }
-        }
-        return result;
+        var result = _enhancement.Enhance(audio, Run, _noiseProfile);
+        return EnhancementStrength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(audio, NumOps.FromDouble(1.0 - EnhancementStrength)))
+            : result;
     }
+
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
 
     /// <inheritdoc />
     public Tensor<T> EnhanceWithReference(Tensor<T> audio, Tensor<T> reference)
@@ -187,33 +165,16 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     }
 
     /// <inheritdoc />
-    public Tensor<T> ProcessChunk(Tensor<T> audioChunk)
-    {
-        ThrowIfDisposed();
-        _streamingBuffer ??= [];
-        _streamingBuffer.AddRange(audioChunk.ToArray());
-
-        int frameSize = _options.FftSize;
-        if (_streamingBuffer.Count < frameSize)
-            return new Tensor<T>([0]);
-
-        var frame = new Tensor<T>(_streamingBuffer.GetRange(0, frameSize).ToArray(), [frameSize]);
-        _streamingBuffer.RemoveRange(0, _options.HopLength);
-        return Enhance(frame);
-    }
+    public Tensor<T> ProcessChunk(Tensor<T> audioChunk) => Enhance(audioChunk);
 
     /// <inheritdoc />
-    public override void ResetState()
-    {
-        base.ResetState();
-        _streamingBuffer = null;
-    }
+    public override void ResetState() => base.ResetState();
 
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = magnitude;
+        ThrowIfDisposed();
+        _noiseProfile = _enhancement.Profile(noiseOnlyAudio);
     }
 
     #endregion
@@ -226,13 +187,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
             Layers.AddRange(Architecture.Layers);
         else
-            Layers.AddRange(LayerHelper<T>.CreateDefaultSpikingFullSubNetLayers(
-                numFreqBins: _options.NumFreqBins,
-                fullBandHiddenSize: _options.FullBandHiddenSize,
-                subBandHiddenSize: _options.SubBandHiddenSize,
-                fullBandLayers: _options.NumFullBandLayers,
-                subBandLayers: _options.NumSubBandLayers,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateSpikingFullSubNetLayers(_options));
     }
 
     /// <inheritdoc />
@@ -240,7 +195,19 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        return base.PredictCore(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>What the spikes cost, in operations: the authors train the network to fire little.</remarks>
+    protected override Tensor<T>? ConsumeAuxiliaryTapeLoss()
+    {
+        Tensor<T>? operations = null;
+        foreach (var layer in Layers)
+            if (layer is SpikingFullSubNetNetworkLayer<T> network) operations = network.TakeOperations();
+        return operations is null || _options.SynapticOperationWeight == 0
+            ? null
+            : Engine.TensorMultiplyScalar(operations, NumOps.FromDouble(_options.SynapticOperationWeight));
     }
 
     /// <inheritdoc />
@@ -249,7 +216,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => ComputeSTFT(rawAudio);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _enhancement.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
@@ -263,51 +230,14 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
             Complexity = _options.NumFullBandLayers + _options.NumSubBandLayers
         };
         m.AdditionalInfo["SpikingThreshold"] = _options.SpikingThreshold.ToString();
-        m.AdditionalInfo["TimeConstant"] = _options.TimeConstant.ToString();
+        m.AdditionalInfo["FullBandHidden"] = _options.FullBandHiddenSize.ToString();
+        m.AdditionalInfo["SubBandHidden"] = _options.SubBandHiddenSize.ToString();
         return m;
     }
 
 
 
 
-
-    #endregion
-
-    #region Private Helpers
-
-    private Tensor<T> ComputeSTFT(Tensor<T> audio)
-    {
-        _stft.MagnitudeAndPhase(audio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
-    }
-
-    private Tensor<T> ApplyMask(Tensor<T> stft, Tensor<T> mask)
-    {
-        // Engine.TensorMultiply for the shapes-match fast path; per-element
-        // loop with min-length truncation as the mismatched-shape fallback.
-        if (stft.Length == mask.Length && stft._shape.SequenceEqual(mask._shape))
-            return Engine.TensorMultiply(stft, mask);
-        return AudioEngineOps.MultiplyPrefix(Engine, stft, mask);
-    }
-
-    private Tensor<T> ComputeISTFT(Tensor<T> magnitude, int originalLength)
-    {
-        if (_lastPhase is null)
-            throw new InvalidOperationException("Phase not available. Call ComputeSTFT first.");
-        return _stft.InverseFromMagnitudeAndPhase(magnitude, _lastPhase, originalLength);
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        v--;
-        v |= v >> 1;
-        v |= v >> 2;
-        v |= v >> 4;
-        v |= v >> 8;
-        v |= v >> 16;
-        return v + 1;
-    }
 
     #endregion
 

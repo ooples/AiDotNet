@@ -1,5 +1,6 @@
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
+using AiDotNet.Audio.SourceSeparation;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -12,15 +13,15 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Audio.Enhancement;
 
 /// <summary>
-/// Band-Split RNN speech enhancement model (Luo and Yu, 2023).
+/// Band-Split RNN speech enhancement model (Yu et al., 2023).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Band-Split RNN splits the spectrogram into non-overlapping frequency bands, processes
-/// each band independently with a shared RNN, then fuses across bands. Originally designed
-/// for music source separation, it also excels at speech enhancement by treating noise
-/// as a source to separate.
+/// Band-split RNN splits the complex spectrogram of noisy speech into bands of frequencies and runs residual bidirectional LSTMs
+/// in turn over the frames of each band and over the bands of each frame. The clean speech is the spectrogram times a complex
+/// mask plus a second spectrogram the network writes, which repairs what a mask alone distorts. This is the paper's offline
+/// model without a target speaker, trained with its multi-resolution loss.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Imagine multiple specialized listeners, each focused on a different
@@ -44,26 +45,29 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelTask(ModelTask.Denoising)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
+[ResearchPaper("High Fidelity Speech Enhancement with Band-split RNN", "https://arxiv.org/abs/2212.00406", Year = 2023, Authors = "Jianwei Yu, Hangting Chen, Yi Luo, Rongzhi Gu, Chao Weng")]
 [ResearchPaper("Music Source Separation with Band-Split RNN", "https://arxiv.org/abs/2209.15174", Year = 2023, Authors = "Yi Luo, Jianwei Yu")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 2,
-                Source = "Luo and Yu 2023, Sec. 4: Adam with an initial learning rate of 1e-3 over 100 epochs, each epoch 10000 batches with a batch size of 2.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3,
+                Schedule = LearningRateSchedulerType.Step, ScheduleStepMode = SchedulerStepMode.StepPerBatch,
+                StepSize = 20000, DecayRate = 0.98,
+                Source = "Yu et al. 2023, Sec. 4.3: Adam with an initial learning rate of 1e-3, decayed by 0.98 every 20k updates.")]
 public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// DERIVED, not stored: measured [1,8] -> [1,257], which is FFTSize (512) / 2 + 1 - the number of
-    /// one-sided spectrum bins. This is the case that rules out reading a width reflectively by
-    /// property name: 257 appears nowhere in the options.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.FFTSize / 2 + 1;
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    /// <remarks>The last axis holds frames.</remarks>
+    protected override int OutputFeatureWidth => 0;
 
     #region Fields
 
     private readonly BandSplitRNNEnhancerOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrogramSeparation<T> _separation;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
@@ -74,39 +78,31 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     #region Constructors
 
     public BandSplitRNNEnhancer(NeuralNetworkArchitecture<T> architecture, string modelPath, BandSplitRNNEnhancerOptions? options = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BandSplitRNNEnhancerOptions()))
     {
-        _options = options ?? new BandSplitRNNEnhancerOptions();
+        _options = options is null ? new BandSplitRNNEnhancerOptions() : new BandSplitRNNEnhancerOptions(options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
     public BandSplitRNNEnhancer(NeuralNetworkArchitecture<T> architecture, BandSplitRNNEnhancerOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BandSplitRNNEnhancerOptions()))
     {
-        _options = options ?? new BandSplitRNNEnhancerOptions();
+        _options = options is null ? new BandSplitRNNEnhancerOptions() : new BandSplitRNNEnhancerOptions(options);
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
@@ -135,7 +131,7 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <inheritdoc />
-    public int LatencySamples => _options.FFTSize;
+    public int LatencySamples => (int)(_options.SegmentSeconds * _options.SampleRate);
 
     #endregion
 
@@ -145,33 +141,13 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     public Tensor<T> Enhance(Tensor<T> noisyAudio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(noisyAudio);
-        // Apply spectral subtraction if noise profile is available
-        if (_noiseProfile is not null)
-        {
-            features = AudioEngineOps.SubtractScaledNoiseFloorPrefix(Engine, features, _noiseProfile, 0.5);
-        }
-        var enhanced = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        var result = PostprocessOutput(enhanced);
+        var result = _separation.Separate(noisyAudio).GetSource(Speech);
         if (EnhancementStrength < 1.0)
         {
-            // result = s · result + (1 − s) · noisyAudio  via vectorised Engine ops.
-            // Falls back to the scalar min-length loop when shapes can't be
-            // matched directly (e.g., a flat noisy-audio buffer against a
-            // rank-2 result tensor).
-            T s = NumOps.FromDouble(EnhancementStrength);
-            T inv = NumOps.FromDouble(1.0 - EnhancementStrength);
-            if (result.Length == noisyAudio.Length && result._shape.SequenceEqual(noisyAudio._shape))
-            {
-                var scaledResult = Engine.TensorMultiplyScalar(result, s);
-                var scaledNoisy = Engine.TensorMultiplyScalar(noisyAudio, inv);
-                result = Engine.TensorAdd(scaledResult, scaledNoisy);
-            }
-            else
-            {
-                result = AudioEngineOps.BlendPrefix(Engine, result, noisyAudio, s, inv);
-            }
+            result = Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(noisyAudio, NumOps.FromDouble(1.0 - EnhancementStrength)));
         }
+
         return result;
     }
 
@@ -192,8 +168,8 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = magnitude;
+        ThrowIfDisposed();
+        _noiseProfile = Engine.ReduceMean(Magnitude(_separation.Spectrogram(noiseOnlyAudio)), new[] { 0, 1, 3 }, keepDims: false);
     }
 
     #endregion
@@ -204,10 +180,10 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultBandSplitRNNEnhancerLayers(
-            numBands: _options.NumBands, bandRnnHiddenSize: _options.BandRnnHiddenSize,
-            numRnnLayers: _options.NumRnnLayers, fusionDim: _options.FusionDim,
-            numFreqBins: _options.NumFreqBins, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateBandSplitRNNLayers(
+            audioChannels: 1, bandWidths: new[] { Bands() }, channels: _options.FusionDim, depth: _options.NumRnnLayers,
+            bandUnits: _options.BandRnnHiddenSize, frameUnits: _options.BandRnnHiddenSize, maskHidden: _options.MaskHiddenDim,
+            residual: true));
     }
 
     /// <inheritdoc />
@@ -227,19 +203,50 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
-    {
-        _stft.MagnitudeAndPhase(rawAudio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
-    }
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _separation.Spectrogram(rawAudio);
 
     /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude)
+    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude) => enhancedMagnitude;
+
+    private const string Speech = "speech";
+
+    private Tensor<T> Run(Tensor<T> spectrogram)
     {
-        if (_lastPhase is null)
-            return enhancedMagnitude;
-        return _stft.InverseFromMagnitudeAndPhase(enhancedMagnitude, _lastPhase);
+        if (_noiseProfile is not null) spectrogram = SubtractNoise(spectrogram, _noiseProfile);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
+    }
+
+    /// <summary>Takes half of the noise's mean magnitude from every frequency and keeps the phase.</summary>
+    private Tensor<T> SubtractNoise(Tensor<T> spectrogram, Tensor<T> noise)
+    {
+        var shape = spectrogram.Shape.ToArray();
+        var magnitude = Magnitude(spectrogram);
+        var floor = Engine.TensorBroadcastTo(Engine.TensorMultiplyScalar(Engine.Reshape(noise, new[] { 1, 1, shape[2], 1 }), NumOps.FromDouble(0.5)),
+            magnitude.Shape.ToArray());
+        var left = Engine.ReLU(Engine.TensorSubtract(magnitude, floor));
+        return Engine.TensorMultiply(spectrogram, Engine.TensorBroadcastTo(Engine.TensorDivide(left, magnitude), shape));
+    }
+
+    /// <summary>The magnitudes <c>[1, 1, F, T]</c> of a complex spectrogram <c>[1, 2, F, T]</c>, never zero.</summary>
+    private Tensor<T> Magnitude(Tensor<T> spectrogram)
+        => Engine.TensorSqrt(Engine.TensorAddScalar(Engine.ReduceSum(Engine.TensorSquare(spectrogram), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-16)));
+
+    private SpectrogramSeparation<T> CreateSeparation()
+    {
+        var stft = new ShortTimeFourierTransform<T>(nFft: NextPowerOfTwo(_options.FFTSize), hopLength: _options.HopLength, windowLength: _options.FFTSize);
+        return new SpectrogramSeparation<T>(stft, _options.HopLength, Run, new[] { Speech }, 1, 1, _options.SampleRate,
+            _options.SegmentSeconds, _options.SegmentOverlap, scale: 1, fade: false, evenFrames: false);
+    }
+
+    private static BandSplitRNNEnhancerLoss<T> CreateLoss(BandSplitRNNEnhancerOptions options)
+        => new(NextPowerOfTwo(options.FFTSize), options.HopLength, options.FFTSize, options.SampleRate);
+
+    private int[] Bands()
+    {
+        var widths = _options.ResolvedBandWidths;
+        if (widths.Sum() != _options.NumFreqBins)
+            throw new ArgumentException($"The bands hold {widths.Sum()} frequencies, but a spectrogram has {_options.NumFreqBins}. Set BandWidths to match FFTSize.");
+        return widths;
     }
 
     private static int NextPowerOfTwo(int v)
@@ -259,10 +266,10 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
         var m = new ModelMetadata<T>
         {
             Name = _useNativeMode ? "BandSplitRNN-Enhancer-Native" : "BandSplitRNN-Enhancer-ONNX",
-            Description = $"Band-Split RNN {_options.Variant} enhancement (Luo & Yu, 2023)",
+            Description = $"Band-Split RNN {_options.Variant} enhancement (Yu et al., 2023)",
         };
         m.AdditionalInfo["Variant"] = _options.Variant;
-        m.AdditionalInfo["NumBands"] = _options.NumBands.ToString();
+        m.AdditionalInfo["NumBands"] = _options.ResolvedBandWidths.Length.ToString();
         return m;
     }
 

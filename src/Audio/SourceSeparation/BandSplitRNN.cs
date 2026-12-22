@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
@@ -17,14 +17,13 @@ namespace AiDotNet.Audio.SourceSeparation;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// BandSplitRNN splits the spectrogram into non-overlapping frequency bands, processes each band
-/// independently with a shared band-level RNN, applies cross-band fusion via a sequence-level RNN,
-/// and estimates source-specific masks. This dual-RNN design achieves 10.0+ dB SDR on MUSDB18-HQ,
-/// establishing a strong RNN-based baseline for music source separation.
+/// BandSplitRNN splits the complex spectrogram of a mixture into bands of frequencies, runs residual bidirectional LSTMs in turn
+/// over the frames of each band and over the bands of each frame, and multiplies the spectrogram by a complex mask. As in the
+/// paper, every source has a network of its own, with bands chosen for that instrument.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> BandSplitRNN separates a mixed song into individual instruments (vocals,
-/// drums, bass, other) by dividing audio frequencies into bands—like splitting an equalizer into
+/// drums, bass, other) by dividing audio frequencies into bands, like splitting an equalizer into
 /// sections. Each section is cleaned up by one specialist RNN, then a second RNN checks that the
 /// sections work together consistently. The result is clean, separated audio for each instrument.
 ///
@@ -43,28 +42,31 @@ namespace AiDotNet.Audio.SourceSeparation;
 [ModelTask(ModelTask.SourceSeparation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes a spectrogram before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Height, TensorAxis.Width)]
 [ResearchPaper("Music Source Separation with Band-Split RNN", "https://doi.org/10.48550/arXiv.2209.15174", Year = 2023, Authors = "Yi Luo, Jianwei Yu")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 2,
-                Source = "Luo and Yu 2023, Sec. 4: Adam with an initial learning rate of 1e-3 over 100 epochs, each epoch 10000 batches with a batch size of 2.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 16, MaxGradientNorm = 5,
+                Schedule = LearningRateSchedulerType.Step, ScheduleStepMode = SchedulerStepMode.StepPerBatch,
+                StepSize = 20000, DecayRate = 0.98,
+                Source = "Luo and Yu 2023, Sec. IV-A: Adam at 1e-3, decayed by 0.98 every two epochs of 10000 batches; two samples on each of 8 GPUs; gradient norm clipped at 5.")]
 public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSeparator<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
     /// <inheritdoc />
-    /// <remarks>
-    /// DERIVED, not stored: PredictCore folds over Layers, and the last layer
-    /// CreateDefaultBandSplitRNNSeparationLayers emits is the mask-estimation head
-    /// <c>DenseLayer&lt;T&gt;(numFreqBins * numStems)</c> - one real-valued frequency mask per stem,
-    /// flattened onto the feature axis. 4100 (1025 x 4 at the defaults) appears nowhere in the
-    /// options; neither NumFreqBins nor NumStems alone is the width.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * _options.NumStems;
+    /// <remarks>Zero: the output's last axis is time, which follows the input.</remarks>
+    protected override int OutputFeatureWidth => 0;
+
+    // "gradient clipping by a maximum gradient norm of 5 is applied"
+    private const double PublishedGradientNorm = 5;
 
     #region Fields
 
     private readonly BandSplitRNNOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrogramSeparation<T> _separation;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -73,39 +75,32 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
     #region Constructors
 
     public BandSplitRNN(NeuralNetworkArchitecture<T> architecture, string modelPath, BandSplitRNNOptions? options = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BandSplitRNNOptions()), PublishedGradientNorm)
     {
-        _options = options ?? new BandSplitRNNOptions();
+        _options = options is null ? new BandSplitRNNOptions() : new BandSplitRNNOptions(options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
     public BandSplitRNN(NeuralNetworkArchitecture<T> architecture, BandSplitRNNOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, CreateLoss(options ?? new BandSplitRNNOptions()), PublishedGradientNorm)
     {
-        _options = options ?? new BandSplitRNNOptions();
+        _options = options is null ? new BandSplitRNNOptions() : new BandSplitRNNOptions(options);
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _separation = CreateSeparation();
         InitializeLayers();
     }
 
@@ -119,7 +114,7 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
             mp = await dl.DownloadAsync("bandsplit_rnn", "bandsplit_rnn.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins * options.NumStems);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumFreqBins, outputSize: options.NumFreqBins);
         return new BandSplitRNN<T>(arch, mp, options);
     }
 
@@ -140,11 +135,7 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
     public SourceSeparationResult<T> Separate(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var stft = ComputeSTFT(audio);
-        Tensor<T> masks;
-        if (IsOnnxMode && OnnxEncoder is not null) masks = OnnxEncoder.Run(stft);
-        else masks = Predict(stft);
-        return BuildSeparationResult(audio, stft, masks);
+        return _separation.Separate(audio);
     }
 
     /// <inheritdoc />
@@ -152,44 +143,26 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
         => Task.Run(() => Separate(audio), ct);
 
     /// <inheritdoc />
-    public Tensor<T> ExtractSource(Tensor<T> audio, string source)
-    {
-        var result = Separate(audio);
-        return result.GetSource(source);
-    }
+    public Tensor<T> ExtractSource(Tensor<T> audio, string source) => Separate(audio).GetSource(source);
 
     /// <inheritdoc />
     public Tensor<T> RemoveSource(Tensor<T> audio, string source)
     {
-        var result = Separate(audio);
-        var output = new Tensor<T>([audio.Length]);
-        foreach (var kvp in result.Sources)
-        {
-            if (!string.Equals(kvp.Key, source, StringComparison.OrdinalIgnoreCase))
-                output = AudioEngineOps.AddPrefix(Engine, output, kvp.Value);
-        }
-        return output;
+        ThrowIfDisposed();
+        return _separation.Remove(audio, source);
     }
 
     /// <inheritdoc />
+    /// <remarks>The network predicts spectrograms; the ratio of the source's magnitude to the mixture's is the mask it implies.</remarks>
     public Tensor<T> GetSourceMask(Tensor<T> audio, string source)
     {
-        var stft = ComputeSTFT(audio);
-        Tensor<T> masks;
-        if (IsOnnxMode && OnnxEncoder is not null) masks = OnnxEncoder.Run(stft);
-        else masks = Predict(stft);
-        int idx = Array.IndexOf(_options.Sources, source);
-        if (idx < 0) throw new ArgumentException($"Unknown source: {source}");
-        int frameCount = stft.Shape[0];
-        return AudioEngineOps.GatherFrameBins(Engine, masks, frameCount, _options.NumFreqBins,
-            _options.NumFreqBins * _options.NumStems, idx * _options.NumFreqBins, rowZeroBound: true);
+        ThrowIfDisposed();
+        return _separation.Mask(audio, source);
     }
 
     /// <inheritdoc />
     public Tensor<T> Remix(SourceSeparationResult<T> separationResult, IReadOnlyDictionary<string, double> sourceVolumes)
-    {
-        return AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
-    }
+        => AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
 
     #endregion
 
@@ -199,11 +172,13 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultBandSplitRNNSeparationLayers(
-            numBands: _options.NumBands, bandRnnHiddenSize: _options.BandRnnHiddenSize,
-            numBandRnnLayers: _options.NumBandRnnLayers, sequenceRnnHiddenSize: _options.SequenceRnnHiddenSize,
-            numSequenceRnnLayers: _options.NumSequenceRnnLayers, fusionDim: _options.FusionDim,
-            numStems: _options.NumStems, numFreqBins: _options.NumFreqBins, dropoutRate: _options.DropoutRate));
+        else
+        {
+            Layers.AddRange(LayerHelper<T>.CreateBandSplitRNNLayers(
+                audioChannels: _options.AudioChannels, bandWidths: Bands(), channels: _options.FusionDim, depth: _options.NumBandRnnLayers,
+                bandUnits: _options.BandRnnHiddenSize, frameUnits: _options.SequenceRnnHiddenSize, maskHidden: _options.MaskHiddenDim,
+                residual: false));
+        }
     }
 
     /// <inheritdoc />
@@ -211,7 +186,31 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+
+        return ForwardNative(input);
+    }
+
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        ThrowIfDisposed();
+        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
+
+        EnsureLayerRandomSeedsWired();
+        return ForwardNative(input);
+    }
+
+    private Tensor<T> ForwardNative(Tensor<T> input)
+    {
+        // The published networks each separate one source; layers the architecture brings run in sequence.
+        if (Layers.Count > 0 && Layers.All(l => l is BandSplitRNNNetworkLayer<T>))
+        {
+            var sources = Layers.Select(l => l.Forward(input)).ToArray();
+            return sources.Length == 1 ? sources[0] : Engine.TensorConcatenate(sources, 1);
+        }
+
+        var x = input;
+        foreach (var layer in Layers) x = layer.Forward(x);
+        return x;
     }
 
     /// <inheritdoc />
@@ -220,7 +219,7 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => ComputeSTFT(rawAudio);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _separation.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
@@ -230,49 +229,40 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
         var m = new ModelMetadata<T>
         {
             Name = _useNativeMode ? "BandSplitRNN-Native" : "BandSplitRNN-ONNX",
-            Description = "BandSplitRNN music source separation (Luo & Yu, 2023)",
-            Complexity = _options.NumBandRnnLayers + _options.NumSequenceRnnLayers
+            Description = "BandSplitRNN (Luo and Yu, 2023)",
+            Complexity = 2 * _options.NumBandRnnLayers
         };
-        m.AdditionalInfo["NumBands"] = _options.NumBands.ToString();
+        m.AdditionalInfo["FusionDim"] = _options.FusionDim.ToString();
         m.AdditionalInfo["NumStems"] = _options.NumStems.ToString();
         return m;
     }
-
-
-
-
 
     #endregion
 
     #region Helpers
 
-    private Tensor<T> ComputeSTFT(Tensor<T> audio)
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
+
+    private SpectrogramSeparation<T> CreateSeparation()
     {
-        _stft.MagnitudeAndPhase(audio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
+        var stft = new ShortTimeFourierTransform<T>(nFft: NextPowerOfTwo(_options.FftSize), hopLength: _options.HopLength);
+        return new SpectrogramSeparation<T>(stft, _options.HopLength, Run, _options.Sources, _options.NumStems, _options.AudioChannels,
+            _options.SampleRate, _options.SegmentSeconds, _options.SegmentOverlap, scale: 1, fade: false, evenFrames: false);
     }
 
-    private SourceSeparationResult<T> BuildSeparationResult(Tensor<T> audio, Tensor<T> magnitude, Tensor<T> masks)
+    private static BandRoFormerLoss<T> CreateLoss(BandSplitRNNOptions options)
+        => new(NextPowerOfTwo(options.FftSize), options.HopLength, Array.Empty<int>(), 1, parts: true);
+
+    /// <summary>Every source's bands.</summary>
+    private int[][] Bands()
     {
-        int nf = magnitude.Shape[0];
-        int numBins = magnitude.Shape[1];
-        var sources = new Dictionary<string, Tensor<T>>();
-        for (int si = 0; si < _options.NumStems && si < _options.Sources.Length; si++)
-        {
-            var maskedMag = AudioEngineOps.MaskedMagnitude(Engine, magnitude, masks, _options.NumStems, si, clamp: true);
-            if (_lastPhase is not null)
-                sources[_options.Sources[si]] = _stft.InverseFromMagnitudeAndPhase(maskedMag, _lastPhase, audio.Length);
-            else
-                sources[_options.Sources[si]] = new Tensor<T>([audio.Length]);
-        }
-        return new SourceSeparationResult<T>
-        {
-            Sources = sources,
-            OriginalMix = audio,
-            SampleRate = _options.SampleRate,
-            Duration = audio.Length / (double)_options.SampleRate
-        };
+        if (_options.NumStems <= 0) throw new ArgumentException("There must be a source to separate.");
+        var bands = Enumerable.Range(0, _options.NumStems)
+            .Select(s => _options.BandWidthsFor(s < _options.Sources.Length ? _options.Sources[s] : string.Empty)).ToArray();
+        if (bands[0].Sum() != _options.NumFreqBins)
+            throw new ArgumentException($"The bands hold {bands[0].Sum()} frequencies, but a spectrogram has {_options.NumFreqBins}. Set BandWidths to match FftSize.");
+        return bands;
     }
 
     private static int NextPowerOfTwo(int v)

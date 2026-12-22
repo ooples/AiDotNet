@@ -1626,7 +1626,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "Qwen3ASR",           // Alibaba LLM-integrated ASR — foundation-scale lazy weights OOM the 16 GB
         "Qwen3ASRSmall",      // 512-wide/12-layer sibling — generated training exceeds the CPU gate at <double>.
                               // <float> halves the footprint first; both use an architecture-equivalent CI fixture.
-        "SpikingFullSubNet",  // spiking speech enhancement — Clone / DifferentInputs timeout
         "Qwen3VL",            // instruction-tuned VLM — TrainingError / GradientFlow timeout
         "SimMTM",             // masked time-series foundation model — DifferentInputs / Predict timeout
         "SEEM",               // segment-everything transformer — GradientFlow timeout
@@ -1851,11 +1850,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // MoreData gate in the exact Generated U-Z shard. Keep it explicitly
         // FP32 even if the temporary shard-wide precision rule is later removed.
         "UNINEXT",
-        // MP-SENet (Lu et al., 2023): magnitude+phase speech-enhancement net — AudioNN family, so the
-        // same audio-branch smoke-cap + <float> treatment as PANNsModel. Its 50+200 MoreData probe
-        // overran the 120 s gate at <double>; float halves the footprint and the Fp32-gated audio
-        // branch trims the many-iteration convergence tests.
-        "MPSENet",
         // WavLMSER (WavLM speech-emotion recognition): WavLM transformer encoder + emotion head.
         // Its LossStrictlyDecreasesOnMemorizationTask (and the other multi-iteration training
         // invariants) overran the 180 s gate at <double> (Generated Layers T-Z). <float> halves the
@@ -2059,7 +2053,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // numerically or materially increased the shard's training-memory pressure in double precision.
         // Apply the required precision mitigation first. This changes generated tests only; every
         // production model retains its paper defaults and public customization points.
-        "Chronos", "DocFormer", "DistilBERTNER", "FinMA", "FullSubNetPlus",
+        "Chronos", "DocFormer", "DistilBERTNER", "FinMA",
         // Generated Q-S: RealESRGANVideo's real training probes timed out at fp64, SlowFast's
         // 100-step memorization path was unstable at fp64, and RevAI exhausted runner memory
         // during its 250-step convergence probe. SpeakerVerifier is also training-bound and
@@ -2455,7 +2449,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // override for the WHOLE grounding family (they share CreateDefaultGroundingDetectionLayers, a
         // paper-scale ViT encoder + fusion + detection decoder). Listing them here too would
         // double-define TrainingIterations / MemorizationTaskIterations.
-        // NOTE: PANNs / PANNsModel / MPSENet are NOT listed here — they are in Fp32TestClassNames, and
+        // NOTE: PANNs / PANNsModel are NOT listed here — they are in Fp32TestClassNames, and
         // the audio-family branch already emits the smoke-iteration overrides for every Fp32 member.
         // Listing them here as well would double-define TrainingIterations / MemorizationTaskIterations.
         // --- #1789 green-shard sweep (NN A-F, NN G-L, Gen J-M/N-P): plain-NeuralNetwork-family timeout
@@ -6615,18 +6609,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "HTDemucs" && model.TypeParameterCount == 1)
             {
-                // Exercise both hybrid waveform/spectrogram branches and their transformer at a
-                // bounded public configuration. The ICASSP paper defaults remain in HTDemucsOptions.
-                pinInitSeed = true;
+                // The published network with two narrow levels, whose second still sees more frequencies than its kernel.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.SourceSeparation.HTDemucsOptions { FftSize = 64, HopLength = 16, " +
-                    "NumFreqBins = 33, NumChannels = 1, EncoderChannels = new[] { 8, 16 }, " +
-                    "NumTransformerLayers = 1, TransformerDim = 16, NumAttentionHeads = 2, " +
-                    "NumStems = 1, Sources = new[] { \"source\" }, DropoutRate = 0.0 }, " +
-                    $"{conservativeSmokeAdamWOptimizer})";
+                    "inputHeight: 1, inputWidth: 256, outputSize: 256), " +
+                    "new AiDotNet.Audio.SourceSeparation.HTDemucsOptions { FftSize = 128, NumChannels = 1, EncoderChannels = new[] { 4, 8 }, " +
+                    "ResidualCompression = 2, NumTransformerLayers = 2, TransformerDim = 8, NumAttentionHeads = 2, " +
+                    "NumStems = 2, Sources = new[] { \"drums\", \"vocals\" } })";
             }
             else if (model.ClassName == "HTSAT" && model.TypeParameterCount == 1)
             {
@@ -8532,34 +8522,93 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.Audio.AudioGen.AudioGenOptions { ModelSize = AiDotNet.Audio.AudioGen.AudioGenModelSize.Medium, SampleRate = 8000, DurationSeconds = 0.1, MaxDurationSeconds = 0.1, TextHiddenDim = 32, LmHiddenDim = 32, NumLmLayers = 2, NumHeads = 2, NumCodebooks = 1, CodebookSize = 4, MaxTextLength = 8, EncodecDimension = 8, EncodecFilters = 4, EncodecLstmLayers = 1 }" + ", seed: 42)";
             }
             else if (model.ClassName == "BandSplitRNN" && model.TypeParameterCount == 1
-                     && typeName.StartsWith(
-                         "AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
             {
-                // Preserve the paper-scale defaults in production and exercise
-                // the same band-level RNN -> cross-band RNN -> fusion -> four
-                // source-mask head at a CPU/optimizer smoke scale.
+                // Band-split RNN (Luo and Yu 2023) reads stereo complex spectrograms. Fewer bins, units and layers keep a
+                // network per source, its bands, both LSTM directions and the masks.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    "new AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions { FftSize = 64, HopLength = 16, FusionDim = 8, " +
+                    "NumBandRnnLayers = 1, BandRnnHiddenSize = 8, SequenceRnnHiddenSize = 8, NumStems = 2, " +
+                    "Sources = new[] { \"drums\", \"vocals\" } })";
+            }
+            else if (model.ClassName == "CMGAN" && model.TypeParameterCount == 1)
+            {
+                // The published network at a size a test can train.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.CMGANOptions { FftSize = 64, HopLength = 16, ConformerDim = 8, NumConformerLayers = 1, ConformerKernelSize = 5, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "MPSENet" && model.TypeParameterCount == 1)
+            {
+                // Magnitude and phase of 33 bins.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.MPSENetOptions { FFTSize = 64, HopLength = 16, HiddenDim = 8, NumLayers = 1 })";
+            }
+            else if (model.ClassName == "DemucsNoise" && model.TypeParameterCount == 1)
+            {
+                // The published network with three narrow levels.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 1, inputWidth: 64, inputDepth: 1, outputSize: 256), " +
-                    "new AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions { NumFreqBins = 64, " +
-                    "NumBands = 4, BandRnnHiddenSize = 16, NumBandRnnLayers = 1, " +
-                    "SequenceRnnHiddenSize = 16, NumSequenceRnnLayers = 1, FusionDim = 16, " +
-                    "NumStems = 4, Sources = new[] { \"vocals\", \"drums\", \"bass\", \"other\" }, " +
-                    "DropoutRate = 0.0 })";
+                    "inputHeight: 1, inputWidth: 256, outputSize: 256), " +
+                    "new AiDotNet.Audio.Effects.DemucsNoiseOptions { HiddenChannels = 6, Depth = 3 })";
+            }
+            else if (model.ClassName == "SpikingFullSubNet" && model.TypeParameterCount == 1)
+            {
+                // The published network, narrow and over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 10, inputDepth: 2, outputSize: 10), " +
+                    "new AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions { FftSize = 64, HopLength = 16, FullBandHiddenSize = 16, " +
+                    "SubBandHiddenSize = 16, NumNeighborFrequencies = 3 })";
+            }
+            else if (model.ClassName == "FullSubNetPlus" && model.TypeParameterCount == 1)
+            {
+                // The published network, narrow and over 17 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 17, inputWidth: 10, inputDepth: 2, outputSize: 10), " +
+                    "new AiDotNet.Audio.Enhancement.FullSubNetPlusOptions { FftSize = 32, HopLength = 16, FullBandHiddenSize = 12, FullBandLayers = 1, " +
+                    "SubBandHiddenSize = 8, NumNeighborSubBands = 3 })";
+            }
+            else if (model.ClassName == "TFGridNet" && model.TypeParameterCount == 1)
+            {
+                // The published network with two blocks over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.TFGridNetOptions { FftSize = 64, HopLength = 32, EmbeddingDim = 8, NumBlocks = 2, " +
+                    "IntraFrameHiddenSize = 8, InterFrameHiddenSize = 8, NumAttentionHeads = 2, AttentionDim = 66 })";
+            }
+            else if (model.ClassName == "FRCRN" && model.TypeParameterCount == 1)
+            {
+                // The published network with three stages over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.FRCRNOptions { FFTSize = 64, HopLength = 32, EncoderChannels = 8, NumStages = 3, LstmHiddenSize = 8 })";
             }
             else if (model.ClassName == "BandSplitRNNEnhancer" && model.TypeParameterCount == 1)
             {
-                // Preserve the default 24-band, six-stage enhancer in production.
-                // Exercise the same band projection -> intra/inter-band recurrence -> merge
-                // topology at a bounded optimizer smoke scale in generated invariants.
+                // The enhancer (Yu et al. 2023) reads one channel and also writes a spectrogram to add.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 32), " +
-                    "new AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions { NumFreqBins = 32, " +
-                    "NumBands = 4, BandRnnHiddenSize = 16, NumRnnLayers = 1, FusionDim = 16, " +
-                    "DropoutRate = 0.0 })";
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions { FFTSize = 64, HopLength = 16, FusionDim = 8, " +
+                    "NumRnnLayers = 1, BandRnnHiddenSize = 8, MaskHiddenDim = 16 })";
             }
             else if (model.ClassName == "Chameleon" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -13934,6 +13983,31 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumPropagationBranches = 4, BlocksPerBranch = 1, ScaleFactor = 2, " +
                     "ReconstructionChannels = 8, Seed = 1234 })";
             }
+            else if (model.ClassName == "SCNet" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+            {
+                // SCNet (Tong et al. 2024) reads stereo complex spectrograms. Fewer bins, channels and dual-path layers keep
+                // its bands, convolution modules, skip connections and transform over the frames as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    "new AiDotNet.Audio.SourceSeparation.SCNetOptions { FftSize = 64, HopLength = 16, CompressionDim = 16, " +
+                    "NumDualPathLayers = 2, NumStems = 2, Sources = new[] { \"drums\", \"vocals\" } })";
+            }
+            else if (model.ClassName is "BSRoFormer" or "MelBandRoFormer" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
+            {
+                // The band-split RoFormers (Lu et al. 2023, Wang et al. 2023) read stereo complex spectrograms. Fewer bins,
+                // bands, channels and transformers keep their band projections, rotary attention over both axes and masks.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 4, outputSize: 8), " +
+                    $"new {typeName}Options {{ FftSize = 64, HopLength = 16, TransformerDim = 16, NumTransformerLayers = 2, " +
+                    "NumAttentionHeads = 2, NumStems = 2, Sources = new[] { \"drums\", \"vocals\" }, LossWindowSizes = new[] { 128, 64, 32 }, " +
+                    (model.ClassName == "BSRoFormer" ? "LossHopLength = 7 })" : "LossHopLength = 7, NumMelBands = 8 })");
+            }
             else if (model.ClassName == "ConvTasNet" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.Enhancement.", System.StringComparison.Ordinal))
             {
@@ -17466,32 +17540,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CMGAN")
             {
-                // CMGAN's decoder is DECOUPLED per Cao et al., INTERSPEECH 2022
-                // (arXiv:2203.15149): a magnitude-mask head (F) plus a complex head carrying
-                // real and imaginary components (2F), jointly incorporated to reconstruct the
-                // enhanced speech. So the per-frame width is 3F = 3*201 = 603.
-                // This previously read 2*201 = 402, which encoded the pre-paper
-                // "magnitude + phase" head — phase predicted directly instead of the paper's
-                // complex pair, and one head short.
-                // The generic audio scaffold supplies 64 frames, so [1,64,32] -> [1,64,603].
-                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 64, 603 };");
-                sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
-                // Repetition caps belong here, not in HeavyTrainingTimeoutClassNames: that set
-                // also emits MoreDataTolerance, which this block already owns, so membership
-                // double-emits (CS0102, confirmed by build).
-                //
-                // CMGAN is 54 s of training probes on the local 16 GB/4 CPU A-C run because the
-                // shapes above are the only thing bounded — the iteration counts still ran the
-                // generic 50+200 MoreData and 100-step memorization budgets. Predicting a
-                // 402-wide complex ratio mask for all 64 frames makes every step costly, so the
-                // repeat counts dominate. This block already relaxes MoreDataTolerance to 0.5,
-                // which covers the first-few-step Adam overshoot, so the aggressive 1-vs-2 that
-                // pushed ABINet red is safe here; memorization keeps the standard bounded 15.
-                sb.AppendLine("    protected override int TrainingIterations => 2;");
-                sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
-                sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
-                sb.AppendLine("    protected override int MemorizationTaskIterations => 15;");
+                // Two parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
+            }
+            else if (model.ClassName == "MPSENet")
+            {
+                // Magnitude, then phase, of 33 bins over 8 frames.
+                sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> Loudness(AiDotNet.Tensors.LinearAlgebra.Tensor<double> output)");
+                sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSlice(output, new[] { 0, 0, 0, 0 }, new[] { 1, 1, 33, 8 });");
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
             }
             else if (model.ClassName == "ConformerFP")
             {
@@ -17695,6 +17754,53 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 512 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1 };");
             }
+            else if (model.ClassName is "SCNet" or "BSRoFormer" or "MelBandRoFormer" or "BandSplitRNN")
+            {
+                // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 33, 8 };");
+            }
+            else if (model.ClassName == "HTDemucs")
+            {
+                // A recording to those of two sources.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1, 256 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 256 };");
+            }
+            else if (model.ClassName == "DemucsNoise")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1, 256 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 256 };");
+            }
+            else if (model.ClassName == "SpikingFullSubNet")
+            {
+                // The real and imaginary parts of 33 bins over 10 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 10 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 10 };");
+            }
+            else if (model.ClassName == "FullSubNetPlus")
+            {
+                // The real and imaginary parts of 17 bins over 10 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 17, 10 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 17, 10 };");
+            }
+            else if (model.ClassName == "TFGridNet")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
+            }
+            else if (model.ClassName == "FRCRN")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
+            }
+            else if (model.ClassName == "BandSplitRNNEnhancer")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
+            }
             else if (model.ClassName == "AVHuBERT")
             {
                 // AV-HuBERT's audio stream: 0.2 s at 16 kHz is 21 filterbank frames, 5 stacked 25 Hz frames.
@@ -17750,7 +17856,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // The generic audio fixture is [1, 64, 32], but a model whose constructor was
                 // pinned per-model carries its own bounded geometry - MedicalASR at 64x16 with
-                // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32, BandSplitRNN at 1x64. Emitting
+                // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32. Emitting
                 // the generic block for those declares one shape in the architecture and feeds
                 // another, which ResolveLazyLayerShapes resolves against the DECLARED one.
                 //
@@ -17887,9 +17993,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // before it descends (the same behaviour the HeavyTrainingTimeoutClassNames branch
                     // handles for deep seg decoders with a 15-step budget). Give it that same budget so the
                     // test clears the hump and sees the genuine net decrease; 15 float steps stay well under
-                    // the 180 s timeout. SpikingFullSubNet (surrogate-gradient spiking sub-band enhancer)
-                    // shows the same first-step hump (memorization loss 0.1251 -> 0.1268 at step 2 then
-                    // descends), so it gets the same 15-step budget. ContextNet likewise passes its
+                    // the 180 s timeout. ContextNet likewise passes its
                     // longer reduction invariant but rises across the first AdamW update; LastLoss is
                     // sampled before each update, so its two-step probe observes only that warm-up hump.
                     // RoomImpulseResponse has the same first-step hump: its memorization probe was
@@ -17904,7 +18008,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // DemucsNoise likewise, once its waveform output stopped passing through ReLU: at its paper Adam
                     // 3e-4 the first update is a sign step of every one of its 3.4M weights (|dtheta| = 3e-4 sqrt(n)), so
                     // the loss goes 1.68 -> 3.10 -> 0.69 -> 0.24 -> 0.16 -> 0.12 -> 0.04 and a 2-step probe sees only the hump.
-                    sb.AppendLine(model.ClassName is "HuBERTSER" or "SpikingFullSubNet" or "ContextNet" or "Paraformer" or "RoomImpulseResponse" or "ParaformerLarge" or "MatchaTTS" or "DemucsNoise"
+                    sb.AppendLine(model.ClassName is "HuBERTSER" or "ContextNet" or "Paraformer" or "RoomImpulseResponse" or "ParaformerLarge" or "MatchaTTS" or "DemucsNoise"
                         ? "    protected override int MemorizationTaskIterations => 15;"
                         : "    protected override int MemorizationTaskIterations => 2;");
                     sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
@@ -19479,49 +19583,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
         }
 
-
-        // Gain-normalized enhancement-mask models intentionally remove a uniform input rescale:
-        // MelBandRoFormer applies per-band LayerNorm, while FullSubNet+ applies LayerNorm after its
-        // full-band, sub-band, and fusion projections. Their physical output is a separation/enhancement
-        // mask, which should not change merely because the same spectrum is louder. The base
-        // ScaledInput_ShouldChangeOutput magnitude probe is therefore not a valid invariant for either
-        // paper architecture. Assert the stronger relevant invariant instead: two genuinely different
-        // spectral PATTERNS must produce different masks. This executes the real forward path and does
-        // not skip or weaken input-sensitivity coverage.
-        if (model.ClassName is "BSRoFormer" or "MelBandRoFormer" or "FullSubNetPlus")
-        {
-            if (model.ClassName == "MelBandRoFormer")
-            {
-                // Paper-scale default (12 transformer layers, 384-dim) — the 50+200-iteration
-                // MoreData_ShouldNotDegrade probe overruns the 120 s gate (~0.8 s/train-step × 250 = ~200 s).
-                // Smoke-cap the many-iteration convergence probe while leaving the encoder paper-scale.
-                sb.AppendLine("    protected override int MoreDataShortIterations => 3;");
-                sb.AppendLine("    protected override int MoreDataLongIterations => 10;");
-            }
-            sb.AppendLine();
-            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
-            sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
-            sb.AppendLine("    {");
-            sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
-            sb.AppendLine("        using var _arena = AiDotNet.Tensors.Helpers.TensorArena.Create();");
-            sb.AppendLine("        using var network = CreateNetwork();");
-            sb.AppendLine("        var rng1 = AiDotNet.Tests.ModelFamilyTests.Base.ModelTestHelpers.CreateSeededRandom();");
-            sb.AppendLine("        var rng2 = AiDotNet.Tests.ModelFamilyTests.Base.ModelTestHelpers.CreateSeededRandom(seed: 1729);");
-            sb.AppendLine("        var input1 = CreateRandomTensor(InputShape, rng1);");
-            sb.AppendLine("        var input2 = CreateRandomTensor(InputShape, rng2);");
-            sb.AppendLine("        var output1 = network.Predict(input1);");
-            sb.AppendLine("        var output2 = network.Predict(input2);");
-            sb.AppendLine("        bool anyDifferent = false;");
-            sb.AppendLine("        int minLen = System.Math.Min(output1.Length, output2.Length);");
-            sb.AppendLine("        for (int i = 0; i < minLen; i++)");
-            sb.AppendLine("        {");
-            sb.AppendLine("            if (System.Math.Abs(output1[i] - output2[i]) > 1e-12) { anyDifferent = true; break; }");
-            sb.AppendLine("        }");
-            sb.AppendLine("        Xunit.Assert.True(anyDifferent,");
-            sb.AppendLine("            \"Gain-normalized enhancement model produced identical outputs for two distinct random inputs - forward may ignore the spectral pattern. \" +");
-            sb.AppendLine("            \"Uniform input gain is intentionally normalized away; this assertion verifies input-PATTERN sensitivity.\");");
-            sb.AppendLine("    }");
-        }
 
         if (model.ConstrainedOptionsTypeName is not null)
         {

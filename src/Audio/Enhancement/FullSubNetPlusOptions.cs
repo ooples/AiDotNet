@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
@@ -26,12 +27,19 @@ namespace AiDotNet.Audio.Enhancement;
 /// <b>References:</b>
 /// <list type="bullet">
 /// <item>Paper: "FullSubNet+: Channel Attention FullSubNet with Complex Spectrograms" (Chen et al., ICASSP 2022)</item>
-/// <item>Repository: https://github.com/hit-thusz-RookieCJ/FullSubNet-plus</item>
+/// <item>Repository: https://github.com/RookieJunChen/FullSubNet-plus</item>
 /// </list>
 /// </para>
 /// </remarks>
-public class FullSubNetPlusOptions : ModelOptions
+public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        // Follows FftSize until it is set.
+        if (source is FullSubNetPlusOptions other) _numFreqBins = other._numFreqBins;
+    }
+
     #region Audio Preprocessing
 
     /// <summary>
@@ -45,64 +53,82 @@ public class FullSubNetPlusOptions : ModelOptions
     public int FftSize { get; set; } = 512;
 
     /// <summary>
-    /// Gets or sets the hop length between frames.
+    /// Gets or sets the number of samples between frames.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it. FullSubNetPlusPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public int HopLength { get; set; } = 256;
 
     /// <summary>
-    /// Gets or sets the number of frequency bins (FftSize / 2 + 1).
+    /// Gets or sets the number of frequencies. It follows <see cref="FftSize"/> until it is set.
     /// </summary>
-    public int NumFreqBins { get; set; } = 257;
+    public int NumFreqBins
+    {
+        get => _numFreqBins ?? ((FftSize / 2) + 1);
+        set => _numFreqBins = value;
+    }
+
+    private int? _numFreqBins;
 
     #endregion
 
     #region Full-Band Model
 
     /// <summary>
-    /// Gets or sets the number of full-band LSTM layers.
+    /// Gets or sets the number of stacks in each full-band extractor. A stack is four temporal convolution blocks that reach 1, 2, 5 and 9 frames far.
     /// </summary>
-    /// <remarks>
-    /// <para>The full-band model uses LSTM layers with channel attention to capture
-    /// spectral patterns across all frequencies.</para>
-    /// </remarks>
     public int FullBandLayers { get; set; } = 2;
 
     /// <summary>
-    /// Gets or sets the hidden size for full-band LSTM.
+    /// Gets or sets the number of channels inside those blocks.
     /// </summary>
     public int FullBandHiddenSize { get; set; } = 512;
 
     /// <summary>
-    /// Gets or sets whether to use channel attention in the full-band model.
+    /// Gets or sets whether the network weighs every frequency before the full-band extractors.
     /// </summary>
-    /// <remarks>
-    /// <para>Channel attention helps the model focus on the most informative frequency channels.</para>
-    /// </remarks>
     public bool UseChannelAttention { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets how many frames each convolution of the channel attention reads.
+    /// </summary>
+    public int[] AttentionKernelSizes { get; set; } = [3, 5, 10];
 
     #endregion
 
     #region Sub-Band Model
 
     /// <summary>
-    /// Gets or sets the number of sub-band LSTM layers.
+    /// Gets or sets the number of LSTMs that go over every frequency.
     /// </summary>
     public int SubBandLayers { get; set; } = 2;
 
     /// <summary>
-    /// Gets or sets the hidden size for sub-band LSTM.
+    /// Gets or sets the number of units in those LSTMs.
     /// </summary>
     public int SubBandHiddenSize { get; set; } = 384;
 
     /// <summary>
-    /// Gets or sets the sub-band bandwidth (number of frequency bins per sub-band).
+    /// Gets or sets a width that the published network does not have.
     /// </summary>
+    [Obsolete("A sub-band is one frequency with its neighbors, which NumNeighborSubBands sets. This value is ignored.")]
     public int SubBandWidth { get; set; } = 3;
 
     /// <summary>
-    /// Gets or sets the number of neighboring sub-bands for context.
+    /// Gets or sets how many neighbors on each side the LSTMs see of a frequency.
     /// </summary>
     public int NumNeighborSubBands { get; set; } = 15;
+
+    /// <summary>
+    /// Gets or sets how many later frames the mask of a frame may depend on.
+    /// </summary>
+    public int LookAheadFrames { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets how many times fewer frequencies of each recording the LSTMs train on, once a batch has more recordings than this.
+    /// </summary>
+    /// <remarks>The recordings of a batch take turns, so that every frequency is trained. 1 trains on all of them.</remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only training on larger batches reads it. FullSubNetPlusPaperTests.TrainingBandGroups_ChangeLargeBatches checks it.")]
+    public int TrainingBandGroups { get; set; } = 2;
 
     #endregion
 
@@ -111,20 +137,18 @@ public class FullSubNetPlusOptions : ModelOptions
     /// <summary>
     /// Gets or sets the enhancement strength (0.0 = no enhancement, 1.0 = maximum).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it. FullSubNetPlusPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
+    /// Gets or sets a dropout rate that is not used.
     /// </summary>
+    [Obsolete("FullSubNet+ has no dropout. This value is ignored.")]
     public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
-    /// Gets or sets whether to use complex spectrograms (magnitude + phase).
+    /// Gets or sets whether the full-band extractors read the real and imaginary parts too, not only the magnitude.
     /// </summary>
-    /// <remarks>
-    /// <para>Using complex spectrograms allows the model to enhance both magnitude and phase,
-    /// leading to better perceptual quality.</para>
-    /// </remarks>
     public bool UseComplexSpectrogram { get; set; } = true;
 
     #endregion

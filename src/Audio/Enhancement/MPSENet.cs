@@ -12,23 +12,27 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Audio.Enhancement;
 
 /// <summary>
-/// MP-SENet (Multi-Path Speech Enhancement Network) model (Lu et al., 2023).
+/// MP-SENet, speech enhancement with parallel denoising of magnitude and phase spectra (Lu et al., 2023).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MP-SENet predicts both magnitude and phase of the complex spectrogram using parallel
-/// estimation paths with cross-domain fusion. It achieves PESQ 3.60 on VoiceBank+DEMAND,
-/// surpassing prior single-channel speech enhancement methods.
+/// MP-SENet reads the compressed magnitude and the phase of noisy speech. A dilated dense encoder halves the frequencies,
+/// transformers with GRUs in their feed-forward networks run along frequency and along time in turn, and two decoders write a mask
+/// for the magnitude and the clean phase. This is the network of the authors' extended paper and released weights; the first paper
+/// had conformers in the place of the transformers. Networks take and return <c>[batch, 2, frequencies, frames]</c>.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> Sound has two components: loudness (magnitude) and timing (phase).
-/// Most enhancers only fix loudness, leaving timing artifacts. MP-SENet fixes both at once
-/// using two parallel paths that communicate, producing cleaner, more natural audio.
+/// The metric discriminator, which scores the result by its estimated PESQ and contributes a twentieth of the paper's loss, is not
+/// implemented. Training uses the other losses, so a model trained here can score lower on PESQ than the paper reports.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Sound has two components: loudness (magnitude) and timing (phase). Most enhancers only fix loudness and
+/// keep the noisy timing. MP-SENet predicts both at once, which sounds cleaner.
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 257, outputSize: 257);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 201, outputSize: 201);
 /// var model = new MPSENet&lt;float&gt;(arch, "mpsenet.onnx");
 /// var clean = model.Enhance(noisyAudio);
 /// </code>
@@ -42,30 +46,25 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("MP-SENet: A Speech Enhancement Model with Parallel Denoising of Magnitude and Phase Spectra", "https://doi.org/10.48550/arXiv.2305.13686", Year = 2023, Authors = "Ye-Xin Lu, Yang Ai, Zhen-Hua Ling")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0005, DecayRate = 0.5,
-                StepSize = 30, Schedule = LearningRateSchedulerType.Step,
-                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Lu et al. 2023, Sec. 4: all models trained with the AdamW optimizer for 100 "
-                        + "epochs, with the learning rate set initially to 0.0005 and halved every 30 "
-                        + "epochs.")]
+[ResearchPaper("Explicit Estimation of Magnitude and Phase Spectra in Parallel for High-Quality Speech Enhancement", "https://arxiv.org/abs/2308.08926", Year = 2023, Authors = "Ye-Xin Lu, Yang Ai, Zhen-Hua Ling")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0005, Beta1 = 0.8, Beta2 = 0.99, WeightDecay = 0.01,
+                Schedule = LearningRateSchedulerType.Exponential, ScheduleStepMode = SchedulerStepMode.StepPerEpoch, DecayRate = 0.99,
+                Source = "Lu et al. 2023 (arXiv 2308.08926), Sec. IV-A: AdamW with betas 0.8 and 0.99 and weight decay 0.01; the learning rate starts at 0.0005 and decays by 0.99 every epoch.")]
 public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// Measured on <c>PredictCore</c>, a plain fold over <c>Layers</c> that does NOT call
-    /// <c>PostprocessOutput</c> (the inverse STFT runs only inside <c>Enhance</c>). The last layer of
-    /// <c>CreateDefaultMPSENetLayers</c> is the joint head <c>DenseLayer&lt;T&gt;(numFreqBins * 2)</c>
-    /// - magnitude mask plus phase correction - supplied from <c>_options.NumFreqBins</c>.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * 2;
+    /// <remarks>The options set the number of frequencies.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
 
     #region Fields
 
     private readonly MPSENetOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly SpectrumEnhancement<T> _enhancement;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
@@ -76,7 +75,7 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     #region Constructors
 
     public MPSENet(NeuralNetworkArchitecture<T> architecture, string modelPath, MPSENetOptions? options = null)
-        : base(architecture)
+        : base(architecture, new MPSENetLoss<T>((options ?? new MPSENetOptions()).FFTSize, (options ?? new MPSENetOptions()).HopLength, (options ?? new MPSENetOptions()).PowerLawCompressionExponent))
     {
         _options = options ?? new MPSENetOptions();
         Options = _options;
@@ -84,31 +83,26 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FFTSize, _options.HopLength, (int)(_options.SegmentSeconds * _options.SampleRate),
+            _options.PowerLawCompressionExponent, phase: true);
         InitializeLayers();
     }
 
     public MPSENet(NeuralNetworkArchitecture<T> architecture, MPSENetOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new MPSENetLoss<T>((options ?? new MPSENetOptions()).FFTSize, (options ?? new MPSENetOptions()).HopLength, (options ?? new MPSENetOptions()).PowerLawCompressionExponent))
     {
         _options = options ?? new MPSENetOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FFTSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FFTSize <= nFft ? _options.FFTSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FFTSize, _options.HopLength, (int)(_options.SegmentSeconds * _options.SampleRate),
+            _options.PowerLawCompressionExponent, phase: true);
         InitializeLayers();
     }
 
@@ -147,15 +141,15 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public Tensor<T> Enhance(Tensor<T> noisyAudio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(noisyAudio);
-        // Apply spectral subtraction if noise profile is available
-        if (_noiseProfile is not null)
-        {
-            features = AudioEngineOps.SubtractScaledNoiseFloorPrefix(Engine, features, _noiseProfile, 0.5);
-        }
-        var enhanced = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        return PostprocessOutput(enhanced);
+        var result = _enhancement.Enhance(noisyAudio, Run, _noiseProfile);
+        return EnhancementStrength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(noisyAudio, NumOps.FromDouble(1.0 - EnhancementStrength)))
+            : result;
     }
+
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
 
     /// <inheritdoc />
     public Task<Tensor<T>> EnhanceAsync(Tensor<T> noisyAudio, CancellationToken cancellationToken = default)
@@ -174,8 +168,8 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = magnitude;
+        ThrowIfDisposed();
+        _noiseProfile = _enhancement.Profile(noiseOnlyAudio);
     }
 
     #endregion
@@ -186,10 +180,9 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultMPSENetLayers(
-            hiddenDim: _options.HiddenDim, numLayers: _options.NumLayers,
-            numAttentionHeads: _options.NumAttentionHeads, feedForwardDim: _options.FeedForwardDim,
-            numFreqBins: _options.NumFreqBins, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateSpectrumEnhancerLayers(
+            bins: _options.NumFreqBins, channels: _options.HiddenDim, blocks: _options.NumLayers, heads: _options.NumAttentionHeads,
+            kernelSize: 1, units: _options.FeedForwardDim, dropoutRate: _options.DropoutRate, phase: true));
     }
 
     /// <inheritdoc />
@@ -197,7 +190,7 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        return base.PredictCore(input);
     }
 
     /// <inheritdoc />
@@ -206,31 +199,10 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
-    {
-        _stft.MagnitudeAndPhase(rawAudio, out var magnitude, out var phase);
-        _lastPhase = phase;
-        return magnitude;
-    }
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _enhancement.Spectrogram(rawAudio);
 
     /// <inheritdoc />
-    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude)
-    {
-        if (_lastPhase is null)
-            return enhancedMagnitude;
-        return _stft.InverseFromMagnitudeAndPhase(enhancedMagnitude, _lastPhase);
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        v--;
-        v |= v >> 1;
-        v |= v >> 2;
-        v |= v >> 4;
-        v |= v >> 8;
-        v |= v >> 16;
-        return v + 1;
-    }
+    protected override Tensor<T> PostprocessOutput(Tensor<T> enhancedMagnitude) => enhancedMagnitude;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

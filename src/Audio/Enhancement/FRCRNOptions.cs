@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
@@ -20,18 +21,26 @@ namespace AiDotNet.Audio.Enhancement;
 /// (they appear together), while noise frequencies are more random.
 /// </para>
 /// </remarks>
-public class FRCRNOptions : ModelOptions
+public class FRCRNOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        // Follows FFTSize until it is set.
+        if (source is FRCRNOptions other) _numFreqBins = other._numFreqBins;
+    }
+
     #region Audio
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size.</summary>
-    public int FFTSize { get; set; } = 512;
+    public int FFTSize { get; set; } = 640;
 
     /// <summary>Gets or sets the hop length.</summary>
-    public int HopLength { get; set; } = 128;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. FRCRNPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    public int HopLength { get; set; } = 320;
 
     #endregion
 
@@ -40,17 +49,23 @@ public class FRCRNOptions : ModelOptions
     /// <summary>Gets or sets the model variant ("base" or "large").</summary>
     public string Variant { get; set; } = "base";
 
-    /// <summary>Gets or sets the encoder channel dimension.</summary>
-    public int EncoderChannels { get; set; } = 64;
+    /// <summary>Gets or sets the complex channels of every hidden layer.</summary>
+    public int EncoderChannels { get; set; } = 128;
 
-    /// <summary>Gets or sets the number of encoder-decoder stages.</summary>
-    public int NumStages { get; set; } = 5;
+    /// <summary>Gets or sets the blocks in each encoder and decoder. Each halves the frequencies.</summary>
+    public int NumStages { get; set; } = 7;
 
-    /// <summary>Gets or sets the LSTM hidden size for frequency recurrence.</summary>
-    public int LstmHiddenSize { get; set; } = 256;
+    /// <summary>Gets or sets the hidden units of the memory networks, which FRCRN has in place of LSTMs.</summary>
+    public int LstmHiddenSize { get; set; } = 128;
 
-    /// <summary>Gets or sets the number of frequency bins.</summary>
-    public int NumFreqBins { get; set; } = 257;
+    /// <summary>Gets or sets the number of frequency bins. It follows <see cref="FFTSize"/> until it is set.</summary>
+    public int NumFreqBins
+    {
+        get => _numFreqBins ?? ((FFTSize / 2) + 1);
+        set => _numFreqBins = value;
+    }
+
+    private int? _numFreqBins;
 
     #endregion
 
@@ -70,6 +85,7 @@ public class FRCRNOptions : ModelOptions
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets the dropout rate.</summary>
+    [Obsolete("FRCRN has no dropout. This value is ignored.")]
     public double DropoutRate { get; set; } = 0.05;
 
     #endregion

@@ -27,7 +27,9 @@ public class DemucsNoiseOptions : ModelOptions
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
     public int SampleRate { get; set; } = 16000;
 
-    /// <summary>Gets or sets the number of audio channels.</summary>
+    /// <summary>
+    /// Gets or sets the audio channels of a recording. With more than one, recordings are [channels, samples].
+    /// </summary>
     public int NumChannels { get; set; } = 1;
 
     #endregion
@@ -37,7 +39,9 @@ public class DemucsNoiseOptions : ModelOptions
     /// <summary>Gets or sets the model variant ("small", "base", "large").</summary>
     public string Variant { get; set; } = "base";
 
-    /// <summary>Gets or sets the initial hidden channels.</summary>
+    /// <summary>
+    /// Gets or sets the channels of the first encoder layer. The authors publish models with 48 and 64.
+    /// </summary>
     public int HiddenChannels { get; set; } = 48;
 
     /// <summary>Gets or sets the encoder/decoder depth (number of layers).</summary>
@@ -46,17 +50,31 @@ public class DemucsNoiseOptions : ModelOptions
     /// <summary>Gets or sets the kernel size for the encoder convolutions.</summary>
     public int KernelSize { get; set; } = 8;
 
-    /// <summary>Gets or sets the stride for the encoder convolutions.</summary>
+    /// <summary>
+    /// Gets or sets the stride of the encoder and decoder convolutions.
+    /// </summary>
     public int Stride { get; set; } = 4;
 
-    /// <summary>Gets or sets the LSTM hidden size for the bottleneck.</summary>
+    /// <summary>
+    /// Gets or sets nothing: the LSTM is as wide as the last encoder layer.
+    /// </summary>
+    [Obsolete("The LSTM is as wide as the last encoder layer. This value is ignored.")]
     public int LSTMHiddenSize { get; set; } = 512;
 
-    /// <summary>Gets or sets the number of LSTM layers in the bottleneck.</summary>
+    /// <summary>
+    /// Gets or sets the number of LSTM layers between the encoder and the decoder.
+    /// </summary>
     public int NumLSTMLayers { get; set; } = 2;
 
-    /// <summary>Gets or sets the channel growth factor per depth level.</summary>
+    /// <summary>
+    /// Gets or sets how much wider every encoder layer is than the one before it.
+    /// </summary>
     public int ChannelGrowth { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets how much higher than the recording the sample rate inside the network is: 1, 2 or 4.
+    /// </summary>
+    public int Resample { get; set; } = 4;
 
     #endregion
 
@@ -75,7 +93,10 @@ public class DemucsNoiseOptions : ModelOptions
     /// <summary>Gets or sets the learning rate.</summary>
     public double LearningRate { get; set; } = 3e-4;
 
-    /// <summary>Gets or sets the dropout rate.</summary>
+    /// <summary>
+    /// Gets or sets nothing: Demucs has no dropout.
+    /// </summary>
+    [Obsolete("Demucs has no dropout. This value is ignored.")]
     public double DropoutRate { get; set; } = 0.0;
 
     #endregion

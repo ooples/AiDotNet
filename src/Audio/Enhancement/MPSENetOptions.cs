@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
@@ -19,18 +20,49 @@ namespace AiDotNet.Audio.Enhancement;
 /// leading to cleaner and more natural-sounding audio.
 /// </para>
 /// </remarks>
-public class MPSENetOptions : ModelOptions
+public class MPSENetOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        // Sizes that follow another option until they are set.
+        if (source is MPSENetOptions other)
+        {
+            _numFreqBins = other._numFreqBins;
+            _feedForwardDim = other._feedForwardDim;
+        }
+    }
+
     #region Audio
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size for STFT computation.</summary>
-    public int FFTSize { get; set; } = 512;
+    public int FFTSize { get; set; } = 400;
 
     /// <summary>Gets or sets the hop length for STFT computation.</summary>
-    public int HopLength { get; set; } = 128;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    public int HopLength { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets the power magnitudes are raised to before the network, 0.3 in the paper.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A power below 1 brings loud and quiet sounds closer together, so the network does not neglect the quiet ones.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    public double PowerLawCompressionExponent { get; set; } = 0.3;
+
+    /// <summary>
+    /// Gets or sets the most seconds the network sees at once. Longer recordings are cleaned in pieces of this length.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Memory grows with the square of this length, because every moment is compared with every other.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. MPSENetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    public double SegmentSeconds { get; set; } = 16;
 
     #endregion
 
@@ -39,20 +71,40 @@ public class MPSENetOptions : ModelOptions
     /// <summary>Gets or sets the model variant ("small" or "large").</summary>
     public string Variant { get; set; } = "large";
 
-    /// <summary>Gets or sets the encoder hidden dimension.</summary>
-    public int HiddenDim { get; set; } = 256;
+    /// <summary>
+    /// Gets or sets the channels of every hidden layer.
+    /// </summary>
+    public int HiddenDim { get; set; } = 64;
 
-    /// <summary>Gets or sets the number of encoder layers.</summary>
-    public int NumLayers { get; set; } = 6;
+    /// <summary>
+    /// Gets or sets the number of two-stage transformer blocks, each along time and along frequency.
+    /// </summary>
+    public int NumLayers { get; set; } = 4;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
-    public int NumAttentionHeads { get; set; } = 8;
+    public int NumAttentionHeads { get; set; } = 4;
 
-    /// <summary>Gets or sets the feed-forward dimension.</summary>
-    public int FeedForwardDim { get; set; } = 1024;
+    /// <summary>
+    /// Gets or sets the GRU units in each direction of a feed-forward network. It follows <see cref="HiddenDim"/> at twice its size until it is set.
+    /// </summary>
+    public int FeedForwardDim
+    {
+        get => _feedForwardDim ?? 2 * HiddenDim;
+        set => _feedForwardDim = value;
+    }
 
-    /// <summary>Gets or sets the number of frequency bins (FFTSize / 2 + 1).</summary>
-    public int NumFreqBins { get; set; } = 257;
+    private int? _feedForwardDim;
+
+    /// <summary>
+    /// Gets or sets the number of frequency bins. It follows <see cref="FFTSize"/> until it is set.
+    /// </summary>
+    public int NumFreqBins
+    {
+        get => _numFreqBins ?? ((FFTSize / 2) + 1);
+        set => _numFreqBins = value;
+    }
+
+    private int? _numFreqBins;
 
     #endregion
 
@@ -72,7 +124,7 @@ public class MPSENetOptions : ModelOptions
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.1;
+    public double DropoutRate { get; set; }
 
     #endregion
 }
