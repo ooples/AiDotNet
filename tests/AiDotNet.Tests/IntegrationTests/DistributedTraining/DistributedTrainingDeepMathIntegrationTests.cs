@@ -1527,36 +1527,6 @@ public class DistributedTrainingDeepMathIntegrationTests
         }
     }
 
-    // Exposes the protected restart helper the hybrid optimizer applies before re-applying synchronized gradients.
-    private sealed class RestartProbe : HybridShardedOptimizer<double, Vector<double>, Vector<double>>
-    {
-        private RestartProbe(IOptimizer<double, Vector<double>, Vector<double>> wrapped, IShardingConfiguration<double> config)
-            : base(wrapped, config) { }
-
-        internal static Vector<double> Restart(Vector<double> saved, IFullModel<double, Vector<double>, Vector<double>> stepped)
-            => CarryForwardNonTrainableState(saved, stepped);
-    }
-
-    /// <summary>
-    /// INVARIANT: the hybrid optimizer's restart point is the pre-step snapshot for trainable weights (so the local
-    /// update is discarded) but the stepped model's value for buffers its training forward advanced.
-    /// </summary>
-    [Fact]
-    public void HybridRestart_KeepsSteppedBuffers_AndSnapshotWeights()
-    {
-        var model = new BufferAdvancingModel(ZeroN);
-        var saved = model.GetParameters();
-        _ = model.ComputeGradients(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
-        var stepped = model.GetParameters();
-        for (int i = 0; i < ZeroN - 1; i++) stepped[i] += 1.0; // a local weight update to be discarded
-        model.SetParameters(stepped);
-
-        var restart = RestartProbe.Restart(saved, model);
-
-        for (int i = 0; i < ZeroN - 1; i++) Assert.Equal(saved[i], restart[i]);
-        Assert.Equal(saved[ZeroN - 1] + BufferAdvancingModel.Advance, restart[ZeroN - 1], 12);
-    }
-
     /// <summary>
     /// AUDIT INVARIANT (pipeline parallel, honest scope): the pipeline optimizer performs ONLY the
     /// per-stage parameter update; the micro-batch schedule (GPipe/1F1B/ZB) lives in PipelineParallelModel.

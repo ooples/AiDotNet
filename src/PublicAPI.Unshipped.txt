@@ -27927,7 +27927,6 @@ AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrust
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.QATTrustClipFactor.set -> void
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantizer.get -> AiDotNet.Configuration.YamlTypeSection?
 *REMOVED*AiDotNet.Configuration.YamlModelConfig.Quantizer.set -> void
-static AiDotNet.DistributedTraining.ShardedOptimizerBase<T, TInput, TOutput>.CarryForwardNonTrainableState(AiDotNet.Tensors.LinearAlgebra.Vector<T>! savedParameters, AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! stepped) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuration.YamlTypeSection?
 override AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.get -> double
@@ -30030,6 +30029,7 @@ override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterCo
 *REMOVED*override AiDotNet.Optimizers.MomentumOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Optimizers.NesterovAcceleratedGradientOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ApplyMixedPrecisionScaling(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.get -> int
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AggregatorLayers.set -> void
 AiDotNet.ComputerVision.Segmentation.OpenVocabulary.CATSegOptions.AttentionHeads.get -> int
