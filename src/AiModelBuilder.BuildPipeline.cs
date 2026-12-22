@@ -6650,6 +6650,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var trainPredVec = ConversionsHelper.ConvertToVector<T, TOutput>(trainPredOutput);
                 var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(directY);
 
+                // A time-series model cannot predict its first rows while the level it starts from is unknown; they do not count.
+                int startUpRows = 0;
+                if (model is TimeSeries.TimeSeriesModelBase<T> timeSeries)
+                {
+                    startUpRows = Math.Min(timeSeries.StartUpRows, trainActual.Length);
+                }
+
+                int scoredRows = trainActual.Length - startUpRows;
+                if (startUpRows > 0 && scoredRows > 0)
+                {
+                    trainPredVec = trainPredVec.GetSubVector(startUpRows, scoredRows);
+                    trainActual = trainActual.GetSubVector(startUpRows, scoredRows);
+                }
+
+                bool trainScored = startUpRows == 0 || scoredRows > 0;
+                if (!trainScored)
+                {
+                    System.Diagnostics.Trace.TraceWarning(
+                        $"[AiDotNet] Warning: {model.GetType().Name} has no training score. Its {startUpRows} training rows are all " +
+                        "in the start-up period, in which the level of the series is not known yet.");
+                }
+
                 var trainErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
                 {
                     Actual = trainActual,
@@ -6668,7 +6690,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // uniformly with the optimizer path. No-op when no monitor/callback is configured
                 // (bridge is null → default path untouched), and skipped when the model already
                 // reported its own epochs above, which would otherwise append a bogus extra epoch 0.
-                if (epochBridge is { EpochsObserved: 0 })
+                if (trainScored && epochBridge is { EpochsObserved: 0 })
                 {
                     epochBridge.OnEpoch(0, trainErrorStats.MSE);
                 }
@@ -6683,6 +6705,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ErrorStats = trainErrorStats,
                     PredictionStats = trainPredStats
                 };
+                if (!trainScored) directTrainingResult.MarkUnscored();
 
                 // Populate TestResult on the direct-training path too: without it, configured test metrics
                 // (ConfigureRegressionMetric/ConfigureClassificationMetric) have nothing to evaluate and the

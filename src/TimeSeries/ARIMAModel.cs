@@ -156,6 +156,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
     }
 
+    // Differencing gives up the first values: their level is unknown.
+    internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
+
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {

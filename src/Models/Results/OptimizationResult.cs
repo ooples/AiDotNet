@@ -825,6 +825,16 @@ public class OptimizationResult<T, TInput, TOutput>
         }
 
         /// <summary>
+        /// Records that no row could be scored: the statistics are null, so that nobody reads the zeros of an empty
+        /// statistic as a perfect score.
+        /// </summary>
+        internal void MarkUnscored()
+        {
+            System.Threading.Volatile.Write(ref _errorStats, null);
+            System.Threading.Volatile.Write(ref _predictionStats, null);
+        }
+
+        /// <summary>
         /// Initializes a new instance of the DatasetResult class with empty data structures.
         /// </summary>
         /// <remarks>

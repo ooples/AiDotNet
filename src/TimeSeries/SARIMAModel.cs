@@ -153,6 +153,9 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
         return _fitConstant ? first : 0.0;
     }
 
+    // Differencing gives up the first values: their level is unknown.
+    internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
+
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {

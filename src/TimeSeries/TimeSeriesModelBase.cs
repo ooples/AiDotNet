@@ -1681,6 +1681,15 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     }
 
     /// <summary>
+    /// The number of first training rows the fitted model cannot predict from what came before them, because the level they
+    /// start from is unknown. The builder leaves them out of the training score.
+    /// </summary>
+    internal virtual int StartUpRows => 0;
+
+    /// <summary>What the user should know about the last fit, for the build report; null when there is nothing.</summary>
+    internal virtual string? TrainingNotice => null;
+
+    /// <summary>
     /// Evaluates the performance of the trained model on test data.
     /// </summary>
     /// <param name="xTest">The input features matrix for testing.</param>
