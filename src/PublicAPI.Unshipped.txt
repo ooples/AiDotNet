@@ -30288,3 +30288,43 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.Restore
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Custom = 5 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Error = 4 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Flat = 3 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.GeneralizedPareto = 2 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.Normal = 0 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.ForecastTailKind.StudentT = 1 -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Enums.QuantileInterpolation
+AiDotNet.Enums.QuantileInterpolation.Linear = 1 -> AiDotNet.Enums.QuantileInterpolation
+AiDotNet.Enums.QuantileInterpolation.NormalScale = 0 -> AiDotNet.Enums.QuantileInterpolation
+AiDotNet.Interfaces.IForecastTail
+AiDotNet.Interfaces.IForecastTail.Quantile(double level, System.Collections.Generic.IReadOnlyList<double>! levels, System.Collections.Generic.IReadOnlyList<double>! values) -> double
+AiDotNet.Models.Options.ForecastSamplingOptions
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions() -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.ForecastSamplingOptions(AiDotNet.Models.Options.ForecastSamplingOptions! other) -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.get -> AiDotNet.Enums.QuantileInterpolation?
+AiDotNet.Models.Options.ForecastSamplingOptions.Interpolation.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.LowerTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.get -> int
+AiDotNet.Models.Options.ForecastSamplingOptions.MaxPathsPerBatch.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.get -> int
+AiDotNet.Models.Options.ForecastSamplingOptions.Samples.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Seed.get -> int?
+AiDotNet.Models.Options.ForecastSamplingOptions.Seed.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.get -> AiDotNet.Models.Options.ForecastTailOptions?
+AiDotNet.Models.Options.ForecastSamplingOptions.UpperTail.set -> void
+AiDotNet.Models.Options.ForecastSamplingOptions.Validate() -> void
+AiDotNet.Models.Options.ForecastTailOptions
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.get -> AiDotNet.Interfaces.IForecastTail?
+AiDotNet.Models.Options.ForecastTailOptions.CustomTail.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.DegreesOfFreedom.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions() -> void
+AiDotNet.Models.Options.ForecastTailOptions.ForecastTailOptions(AiDotNet.Models.Options.ForecastTailOptions! other) -> void
+AiDotNet.Models.Options.ForecastTailOptions.Kind.get -> AiDotNet.Enums.ForecastTailKind
+AiDotNet.Models.Options.ForecastTailOptions.Kind.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Shape.get -> double?
+AiDotNet.Models.Options.ForecastTailOptions.Shape.set -> void
+AiDotNet.Models.Options.ForecastTailOptions.Validate() -> void
