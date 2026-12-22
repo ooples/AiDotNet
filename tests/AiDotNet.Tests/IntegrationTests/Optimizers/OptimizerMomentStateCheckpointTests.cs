@@ -170,7 +170,7 @@ public class OptimizerMomentStateCheckpointTests
             var checkpoint = new Checkpoint<float, Matrix<float>, Vector<float>>(
                 new object(), Optimizer<float>(), epoch: 0, step: 0, new Dictionary<string, float>())
             {
-                OptimizerData = ToLegacyFormat(current),
+                OptimizerData = ToLegacyFormat(current, V1Marker),
             };
             checkpoint.OutOfBandOptimizerBlocks = null;
 
