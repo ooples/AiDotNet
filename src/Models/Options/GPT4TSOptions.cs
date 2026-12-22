@@ -138,15 +138,17 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     public TimeSeriesFoundationModelTask Task { get; set; } = TimeSeriesFoundationModelTask.Forecasting;
 
     /// <summary>
-    /// Gets or sets whether to freeze the GPT-2 backbone weights.
+    /// Gets or sets whether training leaves the attention and feed-forward weights of the backbone unchanged.
     /// </summary>
-    /// <value>Defaults to true (frozen backbone, only train task heads).</value>
+    /// <value>Defaults to false: every weight trains.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> When true, only the lightweight task head is trained,
-    /// preserving the pretrained GPT-2 knowledge. Set to false for full fine-tuning
-    /// (requires more data and compute).</para>
+    /// <para>The paper freezes these weights of a pretrained GPT-2 and trains the layer norms, the input embedding and
+    /// the head. A model built here starts from random weights, for which freezing would keep the attention random, so
+    /// it is off unless asked for.</para>
+    /// <para><b>For Beginners:</b> Set this to true after loading pretrained weights, to keep what they learned and
+    /// adapt only the small remaining part to your data. Leave it false when training from scratch.</para>
     /// </remarks>
-    public bool FreezeBackbone { get; set; } = true;
+    public bool FreezeBackbone { get; set; }
 
     /// <summary>
     /// Gets or sets the number of variables in the series.

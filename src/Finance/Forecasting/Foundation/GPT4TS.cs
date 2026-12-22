@@ -259,6 +259,29 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
+    /// <summary>
+    /// With <see cref="GPT4TSOptions{T}.FreezeBackbone"/>, leaves the attention and feed-forward weights of the
+    /// transformer blocks out of training, as the paper's code does (<c>requires_grad</c> stays on only for the GPT-2
+    /// parameters named <c>ln</c> or <c>wpe</c>). The blocks' layer norms, the patch embedding and the head still train.
+    /// </summary>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (!_freezeBackbone) return parameters;
+
+        var comparer = Helpers.TensorReferenceComparer<Tensor<T>>.Instance;
+        var frozen = new HashSet<Tensor<T>>(comparer);
+        foreach (var block in Layers.OfType<TransformerEncoderLayer<T>>())
+        {
+            Training.TapeTrainingStep<T>.CollectLayerParameters(
+                block, new List<Tensor<T>>(), frozen, materializedOnly: true);
+        }
+
+        foreach (var block in Layers.OfType<TransformerEncoderLayer<T>>())
+            frozen.ExceptWith(block.GetLayerNormalizationTrainableParameters());
+
+        return parameters.Where(parameter => !frozen.Contains(parameter)).ToArray();
+    }
+
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
