@@ -97,10 +97,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                RegisterInternalState(_declaredState);
             }
             return _declaredState;
         }
     }
+
+    /// <summary>State the library's own bases declare beside the model's: a checkpoint's own-layer record.</summary>
+    /// <param name="state">The registry to declare into.</param>
+    private protected virtual void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+    }
+
+    /// <summary>
+    /// The option whose function, given by the caller, built the layer at this position, or null for every other layer.
+    /// A load restores weights into such a layer and never creates it from the type name in the file.
+    /// </summary>
+    private protected virtual string? CallerBuiltLayerOption(int layerIndex) => null;
     /// <summary>
     /// Disposes a rejected copy-on-write candidate without crossing an ownership boundary back
     /// into this model. Some legacy <c>CreateNewInstance</c> implementations reuse the source's
@@ -23856,6 +23869,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();
         var previousLayers = _layers.ToArray();
+        var callerOptions = Enumerable.Range(0, previousLayers.Length).Select(CallerBuiltLayerOption).ToArray();
+        if (layerCount != previousLayers.Length && callerOptions.FirstOrDefault(option => option is not null) is { } anyCallerOption)
+            throw new InvalidDataException(
+                $"The saved network has {layerCount} layers but this one has {previousLayers.Length}, so the layers from " +
+                $"{anyCallerOption} cannot be matched. Load it with the options it was saved with.");
         ClearLayers();
 
         // Read and recreate each layer
@@ -23926,7 +23944,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // The saved vector is applied below, so a layer that opts in skips its random draw while it is built and
             // resolved (LayerBase.RestoreOverwritesAllInitializedValues); SetParameters rejects a vector of the wrong length.
             ILayer<T> layer;
-            using (DeserializationHelper.ParametersRestoredAfterBuild(parametersVector is not null))
+            if (i < callerOptions.Length && callerOptions[i] is { } callerOption)
+            {
+                // The caller's own code built this layer, so the file only supplies its weights.
+                layer = previousLayers[i];
+                RequireSavedLayerType(layer, layerType, callerOption);
+            }
+            else using (DeserializationHelper.ParametersRestoredAfterBuild(parametersVector is not null))
             {
                 layer = DeserializationHelper.CreateLayerFromType<T>(
                     layerType, inputShape, outputShape, additionalParams);
@@ -24003,6 +24027,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // place simply retains the newly reconstructed layer and follows the normal generated
             // alias-rebinding path below.
             if (i < previousLayers.Length
+                && !ReferenceEquals(previousLayers[i], layer)
                 && previousLayers[i] is LayerBase<T> previousLayer
                 && layer is LayerBase<T> restoredLayer
                 && previousLayer.GetType() == restoredLayer.GetType()
@@ -24042,6 +24067,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // observed while the destination graph was materialized. Derived CPU weight packs and
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+    }
+
+    // The file's type name is only compared, never used to create the layer.
+    private static void RequireSavedLayerType(ILayer<T> layer, string savedType, string option)
+    {
+        var type = layer.GetType();
+        string own = AiDotNet.Helpers.DeserializationHelper.GetLayerTypeIdentity(
+            type.IsGenericType ? type.GetGenericTypeDefinition() : type);
+        if (!string.Equals(own, savedType, StringComparison.Ordinal))
+            throw new InvalidDataException(
+                $"The saved model has a '{savedType}' where {option} gives a '{own}'. It must build the same layers.");
     }
 
     /// <summary>

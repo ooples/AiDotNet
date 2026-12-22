@@ -804,6 +804,28 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Declares text a payload must agree with: it is written, and on load <paramref name="check"/> receives the saved text
+    /// (empty when the payload lacks it) and throws to refuse the payload before anything of it is installed.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="current">The text this model writes.</param>
+    /// <param name="check">Compares the saved text with this model.</param>
+    internal void DeclareChecked(string name, Func<string> current, Action<string> check)
+    {
+        if (current is null) throw new ArgumentNullException(nameof(current));
+        if (check is null) throw new ArgumentNullException(nameof(check));
+
+        Add(name,
+            w => w.Write(current()),
+            r =>
+            {
+                check(r.ReadString());
+                return NoOp;
+            });
+        ResetWhenAbsent(name, () => check(string.Empty));
+    }
+
+    /// <summary>
     /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
     /// before any state was declared is migrated like one whose block lacks the entry.
     /// </summary>

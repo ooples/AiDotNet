@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Models.Options;
 
@@ -94,6 +96,11 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
         NumHeads = other.NumHeads;
         TimeEmbeddingDim = other.TimeEmbeddingDim;
         FeatureEmbeddingDim = other.FeatureEmbeddingDim;
+        InputProjectionFactory = other.InputProjectionFactory;
+        DiffusionStepEmbeddingFactory = other.DiffusionStepEmbeddingFactory;
+        TimeLayerFactory = other.TimeLayerFactory;
+        FeatureLayerFactory = other.FeatureLayerFactory;
+        OutputHeadFactory = other.OutputHeadFactory;
     }
 
     /// <summary>
@@ -247,4 +254,84 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// reads.</para>
     /// </remarks>
     public int FeatureEmbeddingDim { get; set; } = 16;
+
+    /// <summary>
+    /// Gets or sets a function that builds the network's first layers, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>They read [rows, features x window, 2], the observed and the noisy value of each position, and must return
+    /// [rows, features x window, <see cref="HiddenDimension"/>]. The window is the history followed by the forecast steps.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> The first layers turn each value into a list of numbers the rest of the network works with.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? InputProjectionFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds the layers that read the diffusion step, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>They read the step's sine and cosine waves, [rows, <see cref="TimeEmbeddingDim"/>], and must return the same shape.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> These layers tell the network how much noise is left at the current step.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? DiffusionStepEmbeddingFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds the attention over time in each residual block, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>Called once per residual block. The layers read [rows x features, window, <see cref="HiddenDimension"/>] and must return
+    /// the same shape. They replace the whole block part: attention, feed-forward, residuals, normalization and dropout.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this to relate the time steps in another way, for example with a recurrent or convolutional layer.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? TimeLayerFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds the attention over the features in each residual block, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>Called once per residual block, and only allowed when <see cref="NumFeatures"/> is above 1. The layers read
+    /// [rows x window, features, <see cref="HiddenDimension"/>] and must return the same shape. They replace the whole block
+    /// part: attention, feed-forward, residuals, normalization and dropout.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this to relate the series to each other in another way.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? FeatureLayerFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds the network's last layers, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>They read [rows, features x window, <see cref="HiddenDimension"/>] and must return [rows, features x window, 1], the noise
+    /// in each position. The published last layer starts at zero.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> The last layers turn the network's internal numbers back into one value per position.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? OutputHeadFactory { get; set; }
 }

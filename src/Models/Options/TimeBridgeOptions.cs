@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using AiDotNet.Interfaces;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -47,6 +49,11 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
         NumFeatures = other.NumFeatures;
         UseStationarityGating = other.UseStationarityGating;
         LearningRate = other.LearningRate;
+        PatchEmbeddingFactory = other.PatchEmbeddingFactory;
+        IntegratedAttentionFactory = other.IntegratedAttentionFactory;
+        PatchSamplingFactory = other.PatchSamplingFactory;
+        CointegratedAttentionFactory = other.CointegratedAttentionFactory;
+        ForecastHeadFactory = other.ForecastHeadFactory;
     }
 
     /// <summary>Number of past time steps the model reads as context.</summary>
@@ -148,4 +155,88 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     /// the loss rises instead of falling.</para>
     /// </remarks>
     public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>
+    /// Gets or sets a function that builds the layers that read the patches, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>They read [batch x features, patches, <see cref="PatchLength"/>] and must return
+    /// [batch x features, patches, <see cref="HiddenDimension"/>]. The model's dropout still follows them.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> The first layers turn each short piece of the series into a list of numbers the rest of the network works with.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? PatchEmbeddingFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds each Integrated Attention layer, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>Called <see cref="IntegratedAttentionLayers"/> times, which must be at least 1. The layers read
+    /// [batch x features, patches, <see cref="HiddenDimension"/>] and must return the same shape. They replace the whole layer:
+    /// attention, feed-forward, residuals, normalization, dropout and <see cref="UseStationarityGating"/>.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this to relate the pieces of one series to each other in another way.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? IntegratedAttentionFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds each patch sampling layer, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>Called <see cref="PatchSamplingLayers"/> times, which must be at least 1. The layers read
+    /// [batch x features, patches, <see cref="HiddenDimension"/>] and must return
+    /// [batch x features, <see cref="BridgeDimension"/>, <see cref="HiddenDimension"/>].</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this to condense the past into fewer pieces in another way.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? PatchSamplingFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds each Cointegrated Attention layer, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>Called <see cref="CointegratedAttentionLayers"/> times, which must be at least 1. The layers read
+    /// [batch x patches, features, <see cref="HiddenDimension"/>] and must return the same shape. They replace the whole layer:
+    /// attention, feed-forward, residuals, normalization and dropout.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this to relate the variables to each other in another way.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? CointegratedAttentionFactory { get; set; }
+
+    /// <summary>
+    /// Gets or sets a function that builds the layers that give the forecast, or null for the published layers.
+    /// </summary>
+    /// <value>Null by default. The layers run in order, each on the output of the one before.</value>
+    /// <remarks>
+    /// <para>They read [batch x features, patches x <see cref="HiddenDimension"/>] and must return
+    /// [batch x features, <see cref="ForecastHorizon"/>], on the normalized scale. The patches are those left after the patch
+    /// sampling.</para>
+    /// <para>
+    /// The function is called for every model built from these options, clones included, and must create new layers on
+    /// every call. A saved model records that this option was set but not the function, so set the same one on the model
+    /// that loads it. It cannot be combined with layers in the architecture.
+    /// </para>
+    /// <para><b>For Beginners:</b> The last layers turn what the network learned about the past into the forecast values.</para>
+    /// </remarks>
+    public Func<IEnumerable<ILayer<T>>>? ForecastHeadFactory { get; set; }
 }

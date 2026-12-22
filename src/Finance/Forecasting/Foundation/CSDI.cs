@@ -109,7 +109,6 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     private int _numHeads;
     private int _timeEmbeddingDim;
     private int _featureEmbeddingDim;
-    private double _dropout;
     private double _betaStart;
     private double _betaEnd;
     private BetaSchedule _betaSchedule;
@@ -210,7 +209,6 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _numHeads = options.NumHeads;
         _timeEmbeddingDim = options.TimeEmbeddingDim;
         _featureEmbeddingDim = options.FeatureEmbeddingDim;
-        _dropout = options.DropoutRate;
         _betaStart = options.BetaStart;
         _betaEnd = options.BetaEnd;
         _betaSchedule = options.BetaSchedule;
@@ -249,39 +247,20 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        var network = new CSDINetwork<T>(
-            _numFeatures, _hiddenDimension, _numResidualLayers, _numHeads, _timeEmbeddingDim, _featureEmbeddingDim, _dropout);
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
-        {
-            network.BindTo(Architecture.Layers);
-            Layers.AddRange(Architecture.Layers);
-        }
-        else
-        {
-            Layers.AddRange(network.Layers);
-        }
-
-        _network = network;
+        _network = new CSDINetwork<T>(this, _options);
+        PublishLayerParts(_network.Parts);
     }
 
-    // A deserialize or clone replaces the layers, so the network takes the current ones before every use.
+    // A deserialize or clone replaces layers, so the parts take the current ones before every use.
     private CSDINetwork<T> BoundNetwork()
     {
         var network = _network ?? throw new InvalidOperationException("CSDI has no native network in ONNX mode.");
-        network.BindTo(Layers);
+        network.Parts.BindTo(Layers);
         return network;
     }
 
     /// <inheritdoc/>
-    /// <remarks>The layers read channels, step embeddings and side information, which no walk over a chain can tell.</remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (!_useNativeMode || _network is null || LayerShapesResolved || Layers.Count == 0) return;
-        var widths = _network.InputWidths;
-        for (int i = 0; i < Layers.Count && i < widths.Count; i++)
-            (Layers[i] as LayerBase<T>)?.ResolveShapesOnly(new[] { widths[i] });
-        MarkLayerShapesResolved();
-    }
+    protected override void ResolveLazyLayerShapes() => ResolveLayerPartShapes();
 
     /// <inheritdoc/>
     /// <remarks>CSDI's layers form residual blocks, run once for every diffusion step.</remarks>

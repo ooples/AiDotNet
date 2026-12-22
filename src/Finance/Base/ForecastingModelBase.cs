@@ -873,6 +873,54 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         return activations;
     }
 
+    // The parts of a network whose options let the caller build some of them; null for every other model.
+    [Scratch]
+    private ForecastingLayerParts<T>? _layerParts;
+
+    /// <summary>
+    /// Fills the model's layer list with these parts, or with the architecture's own layers in their place. Call it at the
+    /// end of <c>InitializeLayers</c>. The base then sizes the layers, records in a saved model which options the caller
+    /// set, and restores weights into the caller's layers.
+    /// </summary>
+    private protected void PublishLayerParts(ForecastingLayerParts<T> parts)
+    {
+        parts.Publish(Layers, Architecture.Layers);
+        _layerParts = parts;
+    }
+
+    /// <summary>The published parts, over the model's current layers.</summary>
+    private protected ForecastingLayerParts<T> LayerParts
+    {
+        get
+        {
+            var parts = _layerParts ?? throw new InvalidOperationException($"{GetType().Name} has no native network in ONNX mode.");
+            parts.BindTo(Layers);
+            return parts;
+        }
+    }
+
+    /// <summary>Sizes the published parts' lazy layers once; for <c>ResolveLazyLayerShapes</c>.</summary>
+    private protected void ResolveLayerPartShapes()
+    {
+        if (_layerParts is null || LayerShapesResolved || Layers.Count == 0) return;
+        var parts = LayerParts;
+        // The caller's layers run here and draw their weights, which must follow the model's seed.
+        if (parts.AnyCustom) EnsureLayerRandomSeedsWired();
+        parts.ResolveShapes(IsTrainingMode);
+        MarkLayerShapesResolved();
+    }
+
+    /// <inheritdoc/>
+    private protected override string? CallerBuiltLayerOption(int layerIndex) => _layerParts?.CallerOption(layerIndex);
+
+    /// <inheritdoc/>
+    private protected override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterInternalState(state);
+        if (_layerParts is { } parts)
+            state.DeclareChecked("ForecastingLayerParts", () => parts.SavedOptions, parts.RequireSavedOptions);
+    }
+
     /// <summary>
     /// Throws when quantiles are requested from a model whose published version gives point forecasts only.
     /// </summary>

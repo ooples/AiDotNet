@@ -253,24 +253,63 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (!_useNativeMode) return;
+
+        // The published layers in their order, handed out part by part.
+        var published = LayerHelper<T>.CreateTimeBridgeLayers(
+            _forecastHorizon, _hiddenDimension, _integratedLayers, _patchSamplingLayers, _cointegratedLayers,
+            _intermediateSize, _sampledPatches, _dropout, _attentionDropout).ToArray();
+        var widths = LayerInputWidths();
+        int next = 0;
+        (int, ILayer<T>)[] Take(int count)
         {
-            int expected = LayerInputWidths().Count;
-            if (Architecture.Layers.Count != expected)
-                throw new ArgumentException(
-                    $"TimeBridge with these options needs {expected} layers but got {Architecture.Layers.Count}. "
-                    + "LayerHelper.CreateDefaultTimeBridgeLayers shows their order for one variable.");
-            Layers.AddRange(Architecture.Layers);
+            int first = next;
+            next += count;
+            return Enumerable.Range(first, count).Select(i => (widths[i], published[i])).ToArray();
         }
-        else if (_useNativeMode)
-        {
-            Layers.AddRange(LayerHelper<T>.CreateTimeBridgeLayers(
-                _forecastHorizon, _hiddenDimension, _integratedLayers, _patchSamplingLayers, _cointegratedLayers,
-                _intermediateSize, _sampledPatches, _dropout, _attentionDropout));
-        }
+
+        var options = _options;
+        var allPatches = new[] { _numFeatures, NumPatches, _hiddenDimension };
+        var sampledPatches = new[] { _numFeatures, _sampledPatches, _hiddenDimension };
+        var acrossVariables = new[] { FinalPatches, _numFeatures, _hiddenDimension };
+        var parts = new ForecastingLayerParts<T>(this, "TimeBridgeOptions");
+
+        parts.Add(nameof(options.PatchEmbeddingFactory), options.PatchEmbeddingFactory,
+            new[] { _numFeatures, NumPatches, _patchLength }, allPatches, Take(1));
+        if (_dropout > 0) parts.Add(DropoutPart, Take(1));
+        if (_attentionDropout > 0) parts.Add(AttentionDropoutPart, Take(1));
+
+        if (_integratedLayers == 0)
+            parts.RefuseUnused(nameof(options.IntegratedAttentionFactory), options.IntegratedAttentionFactory,
+                $"{nameof(options.IntegratedAttentionLayers)} is 0");
+        for (int i = 0; i < _integratedLayers; i++)
+            parts.Add(nameof(options.IntegratedAttentionFactory), options.IntegratedAttentionFactory,
+                allPatches, allPatches, Take(8));
+
+        if (_patchSamplingLayers == 0)
+            parts.RefuseUnused(nameof(options.PatchSamplingFactory), options.PatchSamplingFactory,
+                $"{nameof(options.PatchSamplingLayers)} is 0");
+        for (int i = 0; i < _patchSamplingLayers; i++)
+            parts.Add(nameof(options.PatchSamplingFactory), options.PatchSamplingFactory,
+                i == 0 ? allPatches : sampledPatches, sampledPatches, Take(10));
+
+        if (_cointegratedLayers == 0)
+            parts.RefuseUnused(nameof(options.CointegratedAttentionFactory), options.CointegratedAttentionFactory,
+                $"{nameof(options.CointegratedAttentionLayers)} is 0");
+        for (int i = 0; i < _cointegratedLayers; i++)
+            parts.Add(nameof(options.CointegratedAttentionFactory), options.CointegratedAttentionFactory,
+                acrossVariables, acrossVariables, Take(12));
+
+        parts.Add(nameof(options.ForecastHeadFactory), options.ForecastHeadFactory,
+            new[] { _numFeatures, FinalPatches * _hiddenDimension }, new[] { _numFeatures, _forecastHorizon }, Take(1));
+        PublishLayerParts(parts);
     }
 
-    /// <summary>The width each layer reads, in the order of <see cref="NeuralNetworkBase{T}.Layers"/>.</summary>
+    // The parts no option replaces. The others are named after their option.
+    private const string DropoutPart = "Dropout";
+    private const string AttentionDropoutPart = "AttentionDropout";
+
+    /// <summary>The width each published layer reads, in their order.</summary>
     private List<int> LayerInputWidths()
     {
         int h = _hiddenDimension;
@@ -289,15 +328,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>The layers read patches, patch positions and flattened patches, which no walk over a chain can tell.</remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (!_useNativeMode || LayerShapesResolved || Layers.Count == 0) return;
-        var widths = LayerInputWidths();
-        for (int i = 0; i < Layers.Count && i < widths.Count; i++)
-            (Layers[i] as LayerBase<T>)?.ResolveShapesOnly(new[] { widths[i] });
-        MarkLayerShapesResolved();
-    }
+    protected override void ResolveLazyLayerShapes() => ResolveLayerPartShapes();
 
     /// <inheritdoc/>
     /// <remarks>TimeBridge's layers form attention blocks with residuals, over the patches and over the variables.</remarks>
@@ -421,59 +452,100 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         int batch = series.Shape[0];
         var normalized = NormalizePerInstanceFeatureOnTape(series, _numFeatures, DefaultRevInEpsilon, out var mean, out var std);
 
-        int next = 0;
-        var embed = Layers[next++];
-        var dropout = _dropout > 0 ? Layers[next++] : null;
-        var attentionDropout = _attentionDropout > 0 ? Layers[next++] : null;
-        ILayer<T>[] Take(int count)
-        {
-            var taken = Layers.GetRange(next, count).ToArray();
-            next += count;
-            return taken;
-        }
+        var parts = LayerParts;
+        int variables = batch * _numFeatures;
+        var dropout = _dropout > 0 ? parts.Layers(DropoutPart)[0] : null;
+        var attentionDropout = _attentionDropout > 0 ? parts.Layers(AttentionDropoutPart)[0] : null;
 
         Tensor<T> Drop(Tensor<T> x) => dropout is null ? x : dropout.Forward(x);
         Tensor<T> DropScores(Tensor<T> x) => attentionDropout is null ? x : attentionDropout.Forward(x);
 
         // Every variable is cut into patches of its own: [batch * features, patches, hidden].
-        var hidden = Drop(embed.Forward(Engine.Reshape(
-            SeriesToRows(normalized), new[] { batch * _numFeatures, NumPatches, _patchLength })));
+        var hidden = Drop(parts.Run(nameof(TimeBridgeOptions<T>.PatchEmbeddingFactory), 0,
+            Engine.Reshape(SeriesToRows(normalized), new[] { variables, NumPatches, _patchLength }),
+            new[] { variables, NumPatches, _hiddenDimension }));
 
         // Integrated Attention, over the patches of each variable (Sec. 3.3).
         var smoothing = _useStationarityGating ? SmoothingMatrix() : null;
         for (int i = 0; i < _integratedLayers; i++)
         {
+            const string option = nameof(TimeBridgeOptions<T>.IntegratedAttentionFactory);
+            if (parts.IsCustom(option))
+            {
+                hidden = parts.Run(option, i, hidden, hidden.Shape.ToArray()).Contiguous();
+                continue;
+            }
+
+            var layers = parts.Layers(option, i);
             var queries = smoothing is null ? hidden : WithoutTrend(hidden, smoothing);
-            var attended = Attend(Take(4), queries, queries, hidden, DropScores);
-            hidden = FeedForward(Take(4), Engine.TensorAdd(hidden, Drop(attended)), Drop);
+            var attended = Attend(Four(layers, 0), queries, queries, hidden, DropScores);
+            hidden = FeedForward(Four(layers, 4), Engine.TensorAdd(hidden, Drop(attended)), Drop);
         }
 
         // Patch sampling: fewer patches, each attending to all of those before.
         for (int i = 0; i < _patchSamplingLayers; i++)
         {
-            var sampling = Take(2);
+            const string option = nameof(TimeBridgeOptions<T>.PatchSamplingFactory);
+            if (parts.IsCustom(option))
+            {
+                hidden = parts.Run(option, i, hidden, new[] { variables, _sampledPatches, _hiddenDimension }).Contiguous();
+                continue;
+            }
+
+            var layers = parts.Layers(option, i);
             var positionsLast = Engine.TensorPermute(hidden, new[] { 0, 2, 1 }).Contiguous();
-            var sampled = sampling[0].Forward(positionsLast);
+            var sampled = layers[0].Forward(positionsLast);
             var withMean = Engine.TensorConcatenate(
                 new[] { sampled, Engine.ReduceMean(positionsLast, new[] { 2 }, keepDims: true) }, 2);
             sampled = Engine.TensorPermute(
-                Engine.TensorAdd(sampling[1].Forward(withMean), sampled), new[] { 0, 2, 1 }).Contiguous();
-            var condensed = Attend(Take(4), sampled, hidden, hidden, DropScores);
-            hidden = FeedForward(Take(4), Engine.TensorAdd(condensed, Drop(sampled)), Drop);
+                Engine.TensorAdd(layers[1].Forward(withMean), sampled), new[] { 0, 2, 1 }).Contiguous();
+            var condensed = Attend(Four(layers, 2), sampled, hidden, hidden, DropScores);
+            hidden = FeedForward(Four(layers, 6), Engine.TensorAdd(condensed, Drop(sampled)), Drop);
         }
 
         // Cointegrated Attention, over the variables at each patch (Sec. 3.4).
         for (int i = 0; i < _cointegratedLayers; i++)
         {
-            var attended = AttendAcrossVariables(Take(4), Take(4), hidden, batch, DropScores);
-            hidden = FeedForward(Take(4), Engine.TensorAdd(hidden, Drop(attended)), Drop);
+            const string option = nameof(TimeBridgeOptions<T>.CointegratedAttentionFactory);
+            if (parts.IsCustom(option))
+            {
+                var byPatch = VariablesOfEachPatch(hidden, batch);
+                hidden = PatchesOfEachVariable(parts.Run(option, i, byPatch, byPatch.Shape.ToArray()).Contiguous(), batch);
+                continue;
+            }
+
+            var layers = parts.Layers(option, i);
+            var attended = AttendAcrossVariables(Four(layers, 0), Four(layers, 4), hidden, batch, DropScores);
+            hidden = FeedForward(Four(layers, 8), Engine.TensorAdd(hidden, Drop(attended)), Drop);
         }
 
-        var rows = Layers[next].Forward(Engine.Reshape(
-            hidden, new[] { batch * _numFeatures, FinalPatches * _hiddenDimension }));
-        var forecast = DenormalizePerInstanceFeature(RowsToSeries(rows, _numFeatures), mean, std);
+        var rows = parts.Run(nameof(TimeBridgeOptions<T>.ForecastHeadFactory), 0,
+            Engine.Reshape(hidden, new[] { variables, FinalPatches * _hiddenDimension }),
+            new[] { variables, _forecastHorizon });
+        var forecast = DenormalizePerInstanceFeature(RowsToSeries(rows.Contiguous(), _numFeatures), mean, std);
         if (_numFeatures > 1) return forecast;
         return Engine.Reshape(forecast, input.Rank == 1 ? new[] { _forecastHorizon } : new[] { batch, _forecastHorizon });
+    }
+
+    private static ILayer<T>[] Four(ILayer<T>[] layers, int first) => layers.Skip(first).Take(4).ToArray();
+
+    // [batch * features, patches, hidden] to one row of variables per patch: [batch * patches, features, hidden].
+    private Tensor<T> VariablesOfEachPatch(Tensor<T> hidden, int batch)
+    {
+        int patches = hidden.Shape[1];
+        return Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(hidden, new[] { batch, _numFeatures, patches, _hiddenDimension }), new[] { 0, 2, 1, 3 }).Contiguous(),
+            new[] { batch * patches, _numFeatures, _hiddenDimension });
+    }
+
+    private Tensor<T> PatchesOfEachVariable(Tensor<T> byPatch, int batch)
+    {
+        int patches = byPatch.Shape[0] / batch;
+        return Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(byPatch, new[] { batch, patches, _numFeatures, _hiddenDimension }), new[] { 0, 2, 1, 3 }).Contiguous(),
+            new[] { batch * _numFeatures, patches, _hiddenDimension });
     }
 
     private Tensor<T> Attend(
@@ -498,11 +570,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         int patches = hidden.Shape[1], width = _hiddenDimension, cells = batch * patches;
         int side = (int)Math.Ceiling(Math.Sqrt(_numFeatures));
 
-        // [batch, features, patches, hidden] to one row of variables per patch.
-        var variables = Engine.Reshape(
-            Engine.TensorPermute(
-                Engine.Reshape(hidden, new[] { batch, _numFeatures, patches, width }), new[] { 0, 2, 1, 3 }).Contiguous(),
-            new[] { cells, _numFeatures, width });
+        var variables = VariablesOfEachPatch(hidden, batch);
         int padding = side * side - _numFeatures;
         if (padding > 0)
             variables = Engine.TensorConcatenate(new[] { variables, new Tensor<T>(new[] { cells, padding, width }) }, 1);
@@ -517,10 +585,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
 
         var filled = Engine.TensorNarrow(
             Engine.Reshape(SwapGridAxes(grid), new[] { cells, side * side, width }), 1, 0, _numFeatures).Contiguous();
-        return Engine.Reshape(
-            Engine.TensorPermute(
-                Engine.Reshape(filled, new[] { batch, patches, _numFeatures, width }), new[] { 0, 2, 1, 3 }).Contiguous(),
-            new[] { batch * _numFeatures, patches, width });
+        return PatchesOfEachVariable(filled, batch);
     }
 
     /// <summary>

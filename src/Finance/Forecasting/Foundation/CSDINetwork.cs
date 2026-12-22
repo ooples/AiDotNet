@@ -1,6 +1,8 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Finance.Base;
 using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Validation;
 
@@ -22,121 +24,112 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// The authors' 1x1 convolutions are dense layers here, because the channels are the last axis. With one feature the
 /// attention over features is left out: the authors skip it too, so its weights would never train.
 /// </para>
-/// <para>
-/// The layers are published in a fixed order. A deserialize or clone replaces the owning model's layer instances, so the
-/// model calls <see cref="BindTo"/> before each forward.
-/// </para>
 /// </remarks>
 internal sealed class CSDINetwork<T>
 {
     /// <summary>The feed-forward width of the authors' transformer layers, which does not follow the channels.</summary>
     private const int FeedForwardWidth = 64;
 
+    // The parts no option replaces. The others are named after their option.
+    private const string FeatureTable = "FeatureTable";
+    private const string Dropout = "Dropout";
+    private const string StepProjection = "StepProjection";
+    private const string Gate = "Gate";
+
     private readonly int _features;
     private readonly int _channels;
     private readonly int _heads;
     private readonly int _embeddingWidth;
+    private readonly int _blocks;
     private readonly INumericOperations<T> _numOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly List<int> _inputWidths = new();
-    private ILayer<T>[] _layers;
-    private readonly int _dropoutIndex = -1;
-    private readonly int _firstBlock;
-    private readonly int _blockSize;
-    private readonly int _blocks;
-
-    /// <summary>Builds the network. A dropout of 0 leaves the dropout layer out.</summary>
-    public CSDINetwork(
-        int features, int channels, int blocks, int heads, int embeddingWidth, int featureEmbeddingWidth, double dropout)
+    /// <summary>Builds the network of <paramref name="model"/>. A dropout of 0 leaves the dropout layer out.</summary>
+    public CSDINetwork(object model, CSDIOptions<T> options)
     {
-        Guard.Positive(features, nameof(features));
-        Guard.Positive(channels, nameof(channels));
-        Guard.Positive(blocks, nameof(blocks));
-        Guard.Positive(heads, nameof(heads));
-        Guard.Positive(embeddingWidth, nameof(embeddingWidth));
-        Guard.Positive(featureEmbeddingWidth, nameof(featureEmbeddingWidth));
-        if (channels % heads != 0)
-            throw new ArgumentException($"CSDI's hidden dimension ({channels}) must be divisible by its number of heads ({heads}).");
-        if (!(dropout >= 0 && dropout < 1))
-            throw new ArgumentOutOfRangeException(nameof(dropout), dropout, "The dropout rate must be at least 0 and below 1.");
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
+        Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
+        Guard.Positive(options.NumResidualLayers, nameof(options.NumResidualLayers));
+        Guard.Positive(options.NumHeads, nameof(options.NumHeads));
+        Guard.Positive(options.TimeEmbeddingDim, nameof(options.TimeEmbeddingDim));
+        Guard.Positive(options.FeatureEmbeddingDim, nameof(options.FeatureEmbeddingDim));
+        if (options.HiddenDimension % options.NumHeads != 0)
+            throw new ArgumentException(
+                $"CSDI's hidden dimension ({options.HiddenDimension}) must be divisible by its number of heads ({options.NumHeads}).");
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
+            throw new ArgumentOutOfRangeException(
+                nameof(options), options.DropoutRate, "The dropout rate must be at least 0 and below 1.");
 
-        _features = features;
-        _channels = channels;
-        _blocks = blocks;
-        _heads = heads;
-        _embeddingWidth = embeddingWidth;
+        _features = options.NumFeatures;
+        _channels = options.HiddenDimension;
+        _blocks = options.NumResidualLayers;
+        _heads = options.NumHeads;
+        _embeddingWidth = options.TimeEmbeddingDim;
 
-        var layers = new List<ILayer<T>>();
-        void Add(int inputWidth, ILayer<T> layer)
-        {
-            _inputWidths.Add(inputWidth);
-            layers.Add(layer);
-        }
+        int channels = _channels, featureWidth = options.FeatureEmbeddingDim, window = 2 * options.SequenceLength;
+        var hiddenCells = new[] { 1, _features * window, channels };
+        var parts = new ForecastingLayerParts<T>(model, "CSDIOptions");
 
-        DenseLayer<T> Linear(int width) => new(width, (IActivationFunction<T>?)null);
-        // The authors' 1x1 convolutions start from Kaiming's normal distribution.
-        DenseLayer<T> Pointwise(int width) =>
-            new(width, (IActivationFunction<T>?)null, new HeInitializationStrategy<T>(useNormal: true));
-        void AddTransformerLayer()
-        {
-            for (int i = 0; i < 4; i++) Add(channels, Linear(channels));
-            Add(channels, new LayerNormalizationLayer<T>(channels, 1e-5));
-            Add(channels, new DenseLayer<T>(FeedForwardWidth, (IActivationFunction<T>)new GELUActivation<T>()));
-            Add(FeedForwardWidth, Linear(channels));
-            Add(channels, new LayerNormalizationLayer<T>(channels, 1e-5));
-        }
-
-        Add(2, Pointwise(channels));
+        parts.Add(nameof(options.InputProjectionFactory), options.InputProjectionFactory,
+            new[] { 1, _features * window, 2 }, hiddenCells,
+            new[] { (2, Pointwise(channels, new ReLUActivation<T>())) });
         // Applied to the identity matrix this is a table with one learned row per feature.
-        Add(features, new DenseLayer<T>(
-            featureEmbeddingWidth, (IActivationFunction<T>?)null,
-            new NormalInitializationStrategy<T>(0.0, 1.0), BiasMode.Never));
-        Add(embeddingWidth, new DenseLayer<T>(embeddingWidth, (IActivationFunction<T>)new SiLUActivation<T>()));
-        Add(embeddingWidth, new DenseLayer<T>(embeddingWidth, (IActivationFunction<T>)new SiLUActivation<T>()));
-        if (dropout > 0)
+        parts.Add(FeatureTable, new[]
         {
-            _dropoutIndex = layers.Count;
-            Add(channels, new DropoutLayer<T>(dropout));
+            (_features, (ILayer<T>)new DenseLayer<T>(
+                featureWidth, (IActivationFunction<T>?)null, new NormalInitializationStrategy<T>(0.0, 1.0), BiasMode.Never)),
+        });
+        parts.Add(nameof(options.DiffusionStepEmbeddingFactory), options.DiffusionStepEmbeddingFactory,
+            new[] { 1, _embeddingWidth }, new[] { 1, _embeddingWidth },
+            Enumerable.Range(0, 2).Select(_ => (_embeddingWidth, Linear(_embeddingWidth, new SiLUActivation<T>()))));
+        if (options.DropoutRate > 0)
+            parts.Add(Dropout, new[] { (channels, (ILayer<T>)new DropoutLayer<T>(options.DropoutRate)) });
+
+        if (_features == 1)
+            parts.RefuseUnused(
+                nameof(options.FeatureLayerFactory), options.FeatureLayerFactory, "one feature needs no attention over features");
+        var overTime = new[] { _features, window, channels };
+        var overFeatures = new[] { window, _features, channels };
+        for (int block = 0; block < _blocks; block++)
+        {
+            parts.Add(StepProjection, new[] { (_embeddingWidth, Linear(channels)) });
+            parts.Add(nameof(options.TimeLayerFactory), options.TimeLayerFactory, overTime, overTime, TransformerLayers());
+            if (_features > 1)
+                parts.Add(nameof(options.FeatureLayerFactory), options.FeatureLayerFactory,
+                    overFeatures, overFeatures, TransformerLayers());
+            parts.Add(Gate, new[]
+            {
+                (channels, Pointwise(2 * channels)),
+                (_embeddingWidth + featureWidth + 1, Pointwise(2 * channels)),
+                (channels, Pointwise(2 * channels)),
+            });
         }
 
-        _firstBlock = layers.Count;
-        for (int block = 0; block < blocks; block++)
-        {
-            Add(embeddingWidth, Linear(channels));
-            AddTransformerLayer();
-            if (features > 1) AddTransformerLayer();
-            Add(channels, Pointwise(2 * channels));
-            Add(embeddingWidth + featureEmbeddingWidth + 1, Pointwise(2 * channels));
-            Add(channels, Pointwise(2 * channels));
-        }
-
-        _blockSize = (layers.Count - _firstBlock) / blocks;
-        Add(channels, Pointwise(channels));
-        // Zero-initialized, as in the authors' code: the untrained network predicts no noise.
-        Add(channels, new DenseLayer<T>(1, (IActivationFunction<T>?)null, new ZeroInitializationStrategy<T>()));
-        _layers = layers.ToArray();
+        // The last layer starts at zero, as in the authors' code: the untrained network predicts no noise.
+        parts.Add(nameof(options.OutputHeadFactory), options.OutputHeadFactory,
+            hiddenCells, new[] { 1, _features * window, 1 }, new[]
+            {
+                (channels, Pointwise(channels, new ReLUActivation<T>())),
+                (channels, (ILayer<T>)new DenseLayer<T>(1, (IActivationFunction<T>?)null, new ZeroInitializationStrategy<T>())),
+            });
+        Parts = parts;
     }
 
-    /// <summary>The layers in their fixed order, for the owning model to publish.</summary>
-    public IReadOnlyList<ILayer<T>> Layers => _layers;
+    /// <summary>The network's layers, for the owning model to publish and to bind before every use.</summary>
+    public ForecastingLayerParts<T> Parts { get; }
 
-    /// <summary>The width each layer reads, in the order of <see cref="Layers"/>.</summary>
-    public IReadOnlyList<int> InputWidths => _inputWidths;
+    private static ILayer<T> Linear(int width, IActivationFunction<T>? activation = null) => new DenseLayer<T>(width, activation);
 
-    /// <summary>Takes the owning model's layers, refusing a list of other types than this layout has.</summary>
-    public void BindTo(IReadOnlyList<ILayer<T>> layers)
+    // The authors' 1x1 convolutions start from Kaiming's normal distribution.
+    private static ILayer<T> Pointwise(int width, IActivationFunction<T>? activation = null)
+        => new DenseLayer<T>(width, activation, new HeInitializationStrategy<T>(useNormal: true));
+
+    private IEnumerable<(int, ILayer<T>)> TransformerLayers()
     {
-        if (layers is null) throw new ArgumentNullException(nameof(layers));
-        if (layers.Count != _layers.Length)
-            throw new InvalidOperationException($"CSDI with these options has {_layers.Length} layers but got {layers.Count}.");
-        for (int i = 0; i < _layers.Length; i++)
-        {
-            if (layers[i].GetType() != _layers[i].GetType())
-                throw new InvalidOperationException(
-                    $"CSDI's layer {i} is a {_layers[i].GetType().Name} but the given one is a {layers[i].GetType().Name}.");
-        }
-
-        _layers = layers.ToArray();
+        for (int i = 0; i < 4; i++) yield return (_channels, Linear(_channels));
+        yield return (_channels, new LayerNormalizationLayer<T>(_channels, 1e-5));
+        yield return (_channels, Linear(FeedForwardWidth, new GELUActivation<T>()));
+        yield return (FeedForwardWidth, Linear(_channels));
+        yield return (_channels, new LayerNormalizationLayer<T>(_channels, 1e-5));
     }
 
     /// <summary>The diffusion-step embedding: sin and cos of step x 10^(4i / (half - 1)), [steps, width].</summary>
@@ -170,47 +163,51 @@ internal sealed class CSDINetwork<T>
     {
         int rows = noisy.Shape[0], window = noisy.Shape[2], cells = _features * window;
         var hiddenShape = new[] { rows, cells, _channels };
+        var dropout = Parts.Has(Dropout) ? Parts.Layers(Dropout)[0] : null;
 
         Tensor<T> Expand(Tensor<T> value, int[] shape)
             => value.Shape.ToArray().SequenceEqual(shape) ? value : engine.TensorBroadcastTo(value, shape).Contiguous();
-        Tensor<T> Drop(Tensor<T> value) => _dropoutIndex < 0 ? value : _layers[_dropoutIndex].Forward(value);
+        Tensor<T> Drop(Tensor<T> value) => dropout is null ? value : dropout.Forward(value);
+        Tensor<T> Attention(string part, int block, Tensor<T> value) => Parts.IsCustom(part)
+            ? Parts.Run(part, block, value, value.Shape.ToArray()).Contiguous()
+            : TransformerLayer(engine, Parts.Layers(part, block), value, Drop);
 
         var observedChannel = Expand(
             engine.Reshape(known, new[] { known.Shape[0], cells, 1 }), new[] { rows, cells, 1 });
-        var x = engine.ReLU(_layers[0].Forward(engine.TensorConcatenate(
-            new[] { observedChannel, engine.Reshape(noisy, new[] { rows, cells, 1 }) }, 2)));
-        var step = _layers[3].Forward(_layers[2].Forward(stepEmbedding));
+        var x = Parts.Run(nameof(CSDIOptions<T>.InputProjectionFactory), 0, engine.TensorConcatenate(
+            new[] { observedChannel, engine.Reshape(noisy, new[] { rows, cells, 1 }) }, 2), hiddenShape);
+        var step = Parts.Run(
+            nameof(CSDIOptions<T>.DiffusionStepEmbeddingFactory), 0, stepEmbedding, stepEmbedding.Shape.ToArray());
         var side = SideInformation(engine, mask, window, Expand);
 
         T residualScale = _numOps.FromDouble(1.0 / Math.Sqrt(2.0));
         Tensor<T>? skips = null;
         for (int block = 0; block < _blocks; block++)
         {
-            int next = _firstBlock + block * _blockSize;
-            var stepBias = _layers[next++].Forward(step);
+            var stepBias = Parts.Layers(StepProjection, block)[0].Forward(step);
             var y = engine.TensorAdd(
                 x, Expand(engine.Reshape(stepBias, new[] { stepBias.Shape[0], 1, _channels }), hiddenShape));
 
             // Over the steps of each feature.
-            y = TransformerLayer(engine, next, engine.Reshape(y, new[] { rows * _features, window, _channels }), Drop);
-            next += TransformerLayerSize;
+            y = Attention(nameof(CSDIOptions<T>.TimeLayerFactory), block,
+                engine.Reshape(y, new[] { rows * _features, window, _channels }));
 
             // Over the features of each step.
             if (_features > 1)
             {
                 var byStep = engine.TensorPermute(
                     engine.Reshape(y, new[] { rows, _features, window, _channels }), new[] { 0, 2, 1, 3 }).Contiguous();
-                byStep = TransformerLayer(
-                    engine, next, engine.Reshape(byStep, new[] { rows * window, _features, _channels }), Drop);
+                byStep = Attention(nameof(CSDIOptions<T>.FeatureLayerFactory), block,
+                    engine.Reshape(byStep, new[] { rows * window, _features, _channels }));
                 y = engine.TensorPermute(
                     engine.Reshape(byStep, new[] { rows, window, _features, _channels }), new[] { 0, 2, 1, 3 }).Contiguous();
-                next += TransformerLayerSize;
             }
 
+            var gate = Parts.Layers(Gate, block);
             var gated = engine.TensorAdd(
-                _layers[next].Forward(engine.Reshape(y, hiddenShape)),
-                Expand(_layers[next + 1].Forward(side), new[] { rows, cells, 2 * _channels }));
-            y = _layers[next + 2].Forward(engine.TensorMultiply(
+                gate[0].Forward(engine.Reshape(y, hiddenShape)),
+                Expand(gate[1].Forward(side), new[] { rows, cells, 2 * _channels }));
+            y = gate[2].Forward(engine.TensorMultiply(
                 engine.TensorSigmoid(engine.TensorNarrow(gated, 2, 0, _channels).Contiguous()),
                 engine.TensorTanh(engine.TensorNarrow(gated, 2, _channels, _channels).Contiguous())));
 
@@ -223,9 +220,8 @@ internal sealed class CSDINetwork<T>
         var summed = engine.TensorMultiplyScalar(
             skips ?? throw new InvalidOperationException("CSDI's network has no residual blocks."),
             _numOps.FromDouble(1.0 / Math.Sqrt(_blocks)));
-        int last = _layers.Length - 1;
-        var noise = _layers[last].Forward(engine.ReLU(_layers[last - 1].Forward(summed)));
-        return engine.Reshape(noise, new[] { rows, _features, window });
+        var noise = Parts.Run(nameof(CSDIOptions<T>.OutputHeadFactory), 0, summed, new[] { rows, cells, 1 });
+        return engine.Reshape(noise.Contiguous(), new[] { rows, _features, window });
     }
 
     private Tensor<T> SideInformation(
@@ -234,7 +230,7 @@ internal sealed class CSDINetwork<T>
         int rows = mask.Shape[0], cells = _features * window;
         var identity = new Vector<T>(Enumerable.Range(0, _features * _features)
             .Select(i => i % (_features + 1) == 0 ? _numOps.One : _numOps.Zero).ToArray());
-        var table = _layers[1].Forward(new Tensor<T>(new[] { _features, _features }, identity));
+        var table = Parts.Layers(FeatureTable)[0].Forward(new Tensor<T>(new[] { _features, _features }, identity));
         int width = table.Shape[1];
 
         var time = expand(
@@ -250,15 +246,12 @@ internal sealed class CSDINetwork<T>
         }, 2);
     }
 
-    private const int TransformerLayerSize = 8;
-
     // torch's TransformerEncoderLayer with its defaults: attention, then feed-forward, each normalized after its residual.
-    private Tensor<T> TransformerLayer(IEngine engine, int first, Tensor<T> x, Func<Tensor<T>, Tensor<T>> drop)
+    private Tensor<T> TransformerLayer(IEngine engine, ILayer<T>[] layers, Tensor<T> x, Func<Tensor<T>, Tensor<T>> drop)
     {
-        var projections = new ArraySegment<ILayer<T>>(_layers, first, 4).ToArray();
-        var attended = ProjectedAttention<T>.Attend(projections, x, x, x, _heads, drop);
-        var hidden = _layers[first + 4].Forward(engine.TensorAdd(x, drop(attended)));
-        var output = drop(_layers[first + 6].Forward(drop(_layers[first + 5].Forward(hidden))));
-        return _layers[first + 7].Forward(engine.TensorAdd(hidden, output));
+        var attended = ProjectedAttention<T>.Attend(layers, x, x, x, _heads, drop);
+        var hidden = layers[4].Forward(engine.TensorAdd(x, drop(attended)));
+        var output = drop(layers[6].Forward(drop(layers[5].Forward(hidden))));
+        return layers[7].Forward(engine.TensorAdd(hidden, output));
     }
 }

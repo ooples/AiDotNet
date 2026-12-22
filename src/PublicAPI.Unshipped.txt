@@ -30512,3 +30512,23 @@ AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 100, int numFeatures = 1, int hiddenDimension = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(int sequenceLength = 100, int numFeatures = 1, int hiddenDim = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, int featureEmbeddingDim = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultCSDILayers(int sequenceLength = 100, int numFeatures = 1, int hiddenDimension = 64, int numResidualLayers = 4, int numHeads = 8, int timeEmbeddingDim = 128, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.CSDIOptions<T>.InputProjectionFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.CSDIOptions<T>.InputProjectionFactory.set -> void
+AiDotNet.Models.Options.CSDIOptions<T>.DiffusionStepEmbeddingFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.CSDIOptions<T>.DiffusionStepEmbeddingFactory.set -> void
+AiDotNet.Models.Options.CSDIOptions<T>.TimeLayerFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.CSDIOptions<T>.TimeLayerFactory.set -> void
+AiDotNet.Models.Options.CSDIOptions<T>.FeatureLayerFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.CSDIOptions<T>.FeatureLayerFactory.set -> void
+AiDotNet.Models.Options.CSDIOptions<T>.OutputHeadFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.CSDIOptions<T>.OutputHeadFactory.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.PatchEmbeddingFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.TimeBridgeOptions<T>.PatchEmbeddingFactory.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.IntegratedAttentionFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.TimeBridgeOptions<T>.IntegratedAttentionFactory.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.PatchSamplingFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.TimeBridgeOptions<T>.PatchSamplingFactory.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.CointegratedAttentionFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.TimeBridgeOptions<T>.CointegratedAttentionFactory.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.ForecastHeadFactory.get -> System.Func<System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!>?
+AiDotNet.Models.Options.TimeBridgeOptions<T>.ForecastHeadFactory.set -> void
