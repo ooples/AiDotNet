@@ -50,6 +50,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
         NormalizeLayers = other.NormalizeLayers;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
+        DecayInnerAggregatorWeights = other.DecayInnerAggregatorWeights;
         GradientClipValue = other.GradientClipValue;
         NeighborSampleSizes = other.NeighborSampleSizes is null ? [] : [.. other.NeighborSampleSizes];
     }
@@ -115,10 +116,20 @@ public class GraphSAGEOptions : GraphEncoderOptions
     public double LearningRate { get; set; } = 0.01;
 
     /// <summary>
-    /// Gets or sets the L2 penalty on all weights in the default optimizer. Default: 0.
+    /// Gets or sets the L2 penalty in the default optimizer. Default: 0.
     /// </summary>
+    /// <remarks>
+    /// As in the authors' program it covers the node and neighbour weights, their bias and the class head, but not the
+    /// dense layer of the pooling aggregators or the LSTM; see <see cref="DecayInnerAggregatorWeights"/>.
+    /// </remarks>
     [PaperDefault(0.0, Source = "williamleif/GraphSAGE supervised_train.py, --weight_decay")]
     public double WeightDecay { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="WeightDecay"/> also covers the dense layer of the pooling aggregators and the
+    /// LSTM. Default: false, as in the authors' program.
+    /// </summary>
+    public bool DecayInnerAggregatorWeights { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the bound each gradient value is clamped to in the default optimizer; 0 turns it off. Default: 5.

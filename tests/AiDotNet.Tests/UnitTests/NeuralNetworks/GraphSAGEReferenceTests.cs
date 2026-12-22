@@ -92,7 +92,7 @@ public class GraphSAGEReferenceTests
     private static bool Differs(Tensor<double> a, Tensor<double> b)
         => a.Length != b.Length || a.ToVector().ToArray().Zip(b.ToVector().ToArray(), (x, y) => Math.Abs(x - y)).Max() > 1e-9;
 
-    public static TheoryData<int> NetworkCases() => [.. Enumerable.Range(0, 6)];
+    public static TheoryData<int> NetworkCases() => [.. Enumerable.Range(0, 7)];
 
     [Theory]
     [MemberData(nameof(NetworkCases))]
@@ -261,6 +261,32 @@ public class GraphSAGEReferenceTests
         plain.TrainOnGraph(Features(), Graph(), Labels(), epochs: 3);
         other.TrainOnGraph(Features(), Graph(), Labels(), epochs: 3);
         Assert.True(Differs(plain.Predict(Features()), other.Predict(Features())), $"{option} has no effect on training");
+    }
+
+    [Theory]
+    [InlineData(SAGEAggregatorType.MaxPool)]
+    [InlineData(SAGEAggregatorType.Lstm)]
+    public void DecayInnerAggregatorWeights_ExtendsWeightDecayToTheInnerLayers(SAGEAggregatorType aggregator)
+    {
+        GraphSAGENetwork<double> Trained(bool inner, GraphSAGENetwork<double>? start)
+        {
+            var options = SmallOptions();
+            options.AggregatorType = aggregator;
+            options.WeightDecay = 0.1;
+            options.DecayInnerAggregatorWeights = inner;
+            var network = Create(new GraphSAGEOptions(options));
+            network.SetAdjacencyMatrix(Graph());
+            network.Predict(Features());
+            if (start is not null) network.SetParameters(start.GetParameters());
+            return network;
+        }
+
+        var plain = Trained(false, null);
+        var extended = Trained(true, plain);
+        Assert.False(Differs(plain.Predict(Features()), extended.Predict(Features())));
+        plain.TrainOnGraph(Features(), Graph(), Labels(), epochs: 3);
+        extended.TrainOnGraph(Features(), Graph(), Labels(), epochs: 3);
+        Assert.True(Differs(plain.Predict(Features()), extended.Predict(Features())));
     }
 
     [Fact]

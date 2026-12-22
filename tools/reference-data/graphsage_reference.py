@@ -79,10 +79,12 @@ def official_case(source, aggregator, concat, weight_decay):
                                 concat=concat, aggregator_type=aggregator, model_size="small", sigmoid_loss=False,
                                 identity_dim=0)
     order = []
+    inner = set()  # the pooling layers' own weights, which the authors' penalty leaves out
     for layer in model.aggregators:
         names = ["weights"] if aggregator == "gcn" else ["self_weights", "neigh_weights"]
         order += [layer.vars[name] for name in names]
         for mlp in getattr(layer, "mlp_layers", []):
+            inner |= {len(order), len(order) + 1}
             order += [mlp.vars["weights"], mlp.vars["bias"]]
     order += [model.node_pred.vars["weights"], model.node_pred.vars["bias"]]
     assert len(order) == len(tf.trainable_variables())
@@ -96,8 +98,11 @@ def official_case(source, aggregator, concat, weight_decay):
         losses = []
         for _ in range(STEPS):
             # Adam divides by the gradient's size, so float noise on a vanishing gradient would decide the step's sign.
-            step = np.concatenate([np.abs(g).reshape(-1) for g in session.run(gradients, feed)])
-            assert step[step > 0].min() > 1e-5, step[step > 0].min()
+            # Where the data reach nothing (a dead pooling unit) the gradient is weight decay alone, which has no noise.
+            for index, (g, value) in enumerate(zip(*session.run([gradients, order], feed))):
+                decay = np.float32(weight_decay) * value if index not in inner else np.zeros_like(value)
+                reached = np.abs(g[np.abs(g - decay) > 1e-12])
+                assert reached.size == 0 or reached.min() > 1e-5, (index, reached.min())
             loss, _ = session.run([model.loss, model.opt_op], feed)
             losses.append(float(loss))
         after = [flat(v) for v in session.run(order)]
@@ -161,6 +166,7 @@ def main():
         official_case(source, "mean", True, 0.05),
         official_case(source, "maxpool", True, 0.0),
         official_case(source, "meanpool", True, 0.0),
+        official_case(source, "meanpool", True, 0.05),
         official_case(source, "gcn", False, 0.0),
     ]
     os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
