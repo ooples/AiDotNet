@@ -1098,7 +1098,7 @@ public class PanopticVideoFewShotSegmentationReferenceTests
 
         // The shared ODISE network's trainable heads are model layers.
         var network = model.Network ?? throw new InvalidOperationException("ODISE built no native network.");
-        var head = network.Embed1;
+        var head = network.Heads.Embed1;
         Assert.Contains(head, model.Layers);
 
         // SetParameters reaches the heads: shifting every model parameter shifts theirs.
