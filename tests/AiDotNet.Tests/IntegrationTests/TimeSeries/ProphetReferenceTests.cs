@@ -1,0 +1,483 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
+using Xunit;
+
+namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
+
+/// <summary>
+/// Prophet against the Python package prophet 1.6.0, at the maximum of prophet's own posterior density. The values are written
+/// by <c>scripts/reference-fixtures/prophet_forecasts.py</c>.
+/// </summary>
+/// <remarks>
+/// prophet's optimiser stops short of the maximum, by up to 3.5 in the log density on these cases. The references are the same
+/// model at the maximum, certified there by Stan's own density and gradient.
+/// </remarks>
+public class ProphetReferenceTests
+{
+    // In units of the noise's standard deviation.
+    private const double Tolerance = 1e-4;
+
+    private static readonly Lazy<JsonElement> Reference = new(() =>
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "ModelFamilyTests", "TimeSeries", "ReferenceData", "prophet_reference.json");
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.Clone();
+    });
+
+    private static readonly Lazy<Dictionary<string, JsonElement>> Cases = new(() =>
+        Reference.Value.GetProperty("cases").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString() ?? string.Empty));
+
+    public static IEnumerable<object[]> Names() => Cases.Value.Keys.Select(name => new object[] { name });
+
+    // A float holds a date to about five minutes, too coarse for a daily pattern in hourly data.
+    public static IEnumerable<object[]> FloatNames() => Cases.Value.Keys.Where(name => name != "hourly").Select(name => new object[] { name });
+
+    public static IEnumerable<object[]> IntervalNames()
+        => Cases.Value.Where(c => c.Value.TryGetProperty("lower", out _)).Select(c => new object[] { c.Key });
+
+    private static double[] Values(JsonElement array)
+        => array.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.Null ? double.NaN : value.GetDouble()).ToArray();
+
+    private static ProphetComponentMode? Mode(JsonElement owner, string name)
+        => !owner.TryGetProperty(name, out JsonElement value) ? null
+            : value.GetString() == "multiplicative" ? ProphetComponentMode.Multiplicative : ProphetComponentMode.Additive;
+
+    private static double? Number(JsonElement owner, string name) => owner.TryGetProperty(name, out JsonElement value) ? value.GetDouble() : null;
+
+    private static bool? Flag(JsonElement owner, string name) => owner.TryGetProperty(name, out JsonElement value) ? value.GetBoolean() : null;
+
+    private static string? Text(JsonElement owner, string name) => owner.TryGetProperty(name, out JsonElement value) ? value.GetString() : null;
+
+    private static List<(string Name, double[] Values)> InputColumns(JsonElement c)
+        => new[] { ("ds", Values(c.GetProperty("ds"))) }
+            .Concat(c.GetProperty("columns").EnumerateObject().Select(column => (column.Name, Values(column.Value)))).ToList();
+
+    private static ProphetOptions<T, Matrix<T>, Vector<T>> OptionsFor<T>(JsonElement c)
+    {
+        JsonElement config = c.GetProperty("config");
+        List<string> columns = InputColumns(c).ConvertAll(column => column.Name);
+        int? Column(string? name) => columns.IndexOf(name ?? string.Empty) is var index && index > 0 ? index : null;
+
+        var options = new ProphetOptions<T, Matrix<T>, Vector<T>>
+        {
+            YearlySeasonality = Flag(config, "yearly"),
+            WeeklySeasonality = Flag(config, "weekly"),
+            DailySeasonality = Flag(config, "daily"),
+            CountryHolidays = Text(config, "country"),
+            HolidaysMode = Mode(config, "holidays_mode"),
+        };
+        // Only what the case sets: everything else has to be right by default.
+        if (Mode(config, "seasonality_mode") is { } mode) options.SeasonalityMode = mode;
+        if (Text(config, "scaling") == "minmax") options.Scaling = ProphetScaling.MinMax;
+        if (Number(config, "n_changepoints") is { } count) options.ChangepointCount = (int)count;
+        if (Number(config, "changepoint_range") is { } range) options.ChangepointRange = range;
+        if (Number(config, "changepoint_prior_scale") is { } changes) options.ChangePointPriorScale = changes;
+        if (Number(config, "seasonality_prior_scale") is { } seasons) options.SeasonalityPriorScale = seasons;
+        if (Number(config, "interval_width") is { } width) options.PredictionIntervalWidth = width;
+        if (Text(config, "growth") == "flat") options.Growth = ProphetGrowth.Flat;
+        if (Text(config, "growth") == "logistic")
+        {
+            options.Growth = ProphetGrowth.Logistic;
+            options.Capacity = Number(config, "cap");
+            if (options.Capacity is null) options.CapacityColumn = Column("cap");
+            if (Number(config, "floor") is not null) options.FloorColumn = Column("floor");
+        }
+
+        if (config.TryGetProperty("changepoints", out JsonElement changepoints))
+        {
+            var convert = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            options.Changepoints = Values(changepoints).Select(convert.FromDouble).ToList();
+        }
+
+        if (config.TryGetProperty("seasonalities", out JsonElement seasonalities))
+        {
+            options.Seasonalities = seasonalities.EnumerateArray().Select(s => new ProphetSeasonality
+            {
+                Name = Text(s, "name") ?? string.Empty,
+                Period = s.GetProperty("period").GetDouble(),
+                FourierOrder = s.GetProperty("fourier_order").GetInt32(),
+                PriorScale = Number(s, "prior_scale"),
+                Mode = Mode(s, "mode"),
+                ConditionColumn = Column(Text(s, "condition_name")),
+            }).ToList();
+        }
+
+        if (config.TryGetProperty("holidays", out JsonElement holidays))
+        {
+            options.Holidays = holidays.EnumerateArray().Select(h => new ProphetHoliday
+            {
+                Name = Text(h, "holiday") ?? string.Empty,
+                Date = DateTime.FromOADate(h.GetProperty("ds").GetDouble()),
+                LowerWindow = h.GetProperty("lower_window").GetInt32(),
+                UpperWindow = h.GetProperty("upper_window").GetInt32(),
+                PriorScale = Number(h, "prior_scale"),
+            }).ToList();
+        }
+
+        if (config.TryGetProperty("regressors", out JsonElement regressors))
+        {
+            options.Regressors = regressors.EnumerateObject().Select(r => new ProphetRegressor
+            {
+                PriorScale = Number(r.Value, "prior_scale"),
+                Standardize = Flag(r.Value, "standardize"),
+                Mode = Mode(r.Value, "mode"),
+            }).ToList();
+        }
+
+        return options;
+    }
+
+    private static Matrix<T> Rows<T>(JsonElement c, int first, int count)
+    {
+        var convert = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        List<(string Name, double[] Values)> columns = InputColumns(c);
+        var rows = new Matrix<T>(count, columns.Count);
+        for (int i = 0; i < count; i++)
+        {
+            for (int k = 0; k < columns.Count; k++) rows[i, k] = convert.FromDouble(columns[k].Values[first + i]);
+        }
+
+        return rows;
+    }
+
+    private static Vector<T> Series<T>(JsonElement c)
+    {
+        var convert = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        return new Vector<T>(Values(c.GetProperty("y")).Select(convert.FromDouble).ToArray());
+    }
+
+    private static ProphetModel<T, Matrix<T>, Vector<T>> Trained<T>(JsonElement c)
+    {
+        var model = new ProphetModel<T, Matrix<T>, Vector<T>>(OptionsFor<T>(c));
+        model.Train(Rows<T>(c, 0, c.GetProperty("history").GetInt32()), Series<T>(c));
+        return model;
+    }
+
+    private static int RowCount(JsonElement c) => c.GetProperty("ds").GetArrayLength();
+
+    private static double Noise(JsonElement c) => c.GetProperty("sigma").GetDouble();
+
+    private static void AssertClose(double[] expected, double[] actual, double tolerance, string what)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance, $"{what}[{i}]: expected {expected[i]}, got {actual[i]}.");
+        }
+    }
+
+    private static Matrix<double> Days(int count, double first = 43831.0, double step = 1.0)
+    {
+        var days = new Matrix<double>(count, 1);
+        for (int i = 0; i < count; i++) days[i, 0] = first + step * i;
+        return days;
+    }
+
+    private static double Normal(Random random)
+        => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+
+    // A line with a weekly pattern and noise of standard deviation 1.
+    private static Vector<double> WeeklySeries(int count, int seed)
+    {
+        var random = new Random(seed);
+        var y = new Vector<double>(count);
+        for (int i = 0; i < count; i++) y[i] = 50.0 + 0.1 * i + 4.0 * Math.Sin(2.0 * Math.PI * i / 7.0) + Normal(random);
+        return y;
+    }
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public void Fitted_values_forecasts_and_noise_are_prophets(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        ProphetModel<double, Matrix<double>, Vector<double>> model = Trained<double>(c);
+
+        AssertClose(Values(c.GetProperty("yhat")), model.Predict(Rows<double>(c, 0, RowCount(c))).ToArray(), Tolerance * Noise(c), "yhat");
+        double noise = Assert.IsType<double>(model.GetModelMetadata().AdditionalInfo["NoiseStandardDeviation"]);
+        Assert.InRange(noise / Noise(c), 1.0 - 1e-6, 1.0 + 1e-6);
+    }
+
+    [Theory]
+    [MemberData(nameof(FloatNames))]
+    public void Float_forecasts_are_prophets(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        double[] actual = Trained<float>(c).Predict(Rows<float>(c, 0, RowCount(c))).ToArray().Select(value => (double)value).ToArray();
+        AssertClose(Values(c.GetProperty("yhat")), actual, 1e-3 * Noise(c), "yhat");
+    }
+
+    [Theory]
+    [MemberData(nameof(IntervalNames))]
+    public void Intervals_are_prophets(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        int history = c.GetProperty("history").GetInt32();
+        ProphetOptions<double, Matrix<double>, Vector<double>> options = OptionsFor<double>(c);
+        options.UncertaintySamples = 20000;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(Rows<double>(c, 0, history), Series<double>(c));
+
+        var (_, lower, upper) = model.PredictWithIntervals(Rows<double>(c, history, RowCount(c) - history));
+
+        // Both are simulations with 20000 draws, whose percentiles differ by up to about 2% of the width.
+        double[] low = Values(c.GetProperty("lower")), high = Values(c.GetProperty("upper"));
+        for (int i = 0; i < low.Length; i++)
+        {
+            Assert.InRange(lower[i], low[i] - 0.04 * (high[i] - low[i]), low[i] + 0.04 * (high[i] - low[i]));
+            Assert.InRange(upper[i], high[i] - 0.04 * (high[i] - low[i]), high[i] + 0.04 * (high[i] - low[i]));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public void Saved_and_cloned_models_predict_exactly_the_same(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        ProphetModel<double, Matrix<double>, Vector<double>> model = Trained<double>(c);
+        Matrix<double> rows = Rows<double>(c, 0, RowCount(c));
+        var expected = model.PredictWithIntervals(rows);
+
+        // The receiving model starts from default options: the file has to carry every setting.
+        var loaded = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(model.Serialize());
+        var copies = new[] { loaded, Assert.IsType<ProphetModel<double, Matrix<double>, Vector<double>>>(model.Clone()) };
+        foreach (var copy in copies)
+        {
+            var actual = copy.PredictWithIntervals(rows);
+            Assert.Equal(expected.Predictions.ToArray(), actual.Predictions.ToArray());
+            Assert.Equal(expected.LowerBound.ToArray(), actual.LowerBound.ToArray());
+            Assert.Equal(expected.UpperBound.ToArray(), actual.UpperBound.ToArray());
+
+            // Trained again, a copy uses the same settings.
+            copy.Train(Rows<double>(c, 0, c.GetProperty("history").GetInt32()), Series<double>(c));
+            Assert.Equal(expected.Predictions.ToArray(), copy.Predict(rows).ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData("default, daily")]
+    [InlineData("country holidays")]
+    public async Task The_builder_gives_the_same_forecast_after_saving_and_loading(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        int history = c.GetProperty("history").GetInt32();
+        Matrix<double> future = Rows<double>(c, history, RowCount(c) - history);
+
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new ProphetModel<double, Matrix<double>, Vector<double>>(OptionsFor<double>(c)))
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(Rows<double>(c, 0, history), Series<double>(c)))
+            .BuildAsync();
+
+        // The builder may hold out the end of the series, so it is compared with itself: finite, and the same once reloaded.
+        double[] forecast = result.Predict(future).ToArray();
+        Assert.All(forecast, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.True(forecast.Distinct().Count() > 1);
+        var restored = new AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>>();
+        restored.Deserialize(result.Serialize());
+        Assert.Equal(forecast, restored.Predict(future).ToArray());
+    }
+
+    [Fact]
+    public void Sampled_means_and_spreads_are_prophets()
+    {
+        JsonElement c = Reference.Value.GetProperty("sampled");
+        int history = c.GetProperty("history").GetInt32();
+        double[] times = Values(c.GetProperty("ds")), mean = Values(c.GetProperty("yhat")), spread = Values(c.GetProperty("spread"));
+        var rows = new Matrix<double>(times.Length, 1);
+        for (int i = 0; i < times.Length; i++) rows[i, 0] = times[i];
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { McmcSamples = 4000, UncertaintySamples = 20000 });
+        model.Train(rows.GetSubMatrix(0, 0, history, 1), Series<double>(c));
+
+        var (predictions, lower, upper) = model.PredictWithIntervals(rows);
+
+        double noise = c.GetProperty("sigma").GetDouble();
+        for (int i = 0; i < times.Length; i++)
+        {
+            // Two samplers with thousands of independent draws each differ by a few hundredths of the spread.
+            Assert.InRange(predictions[i], mean[i] - 0.15 * spread[i], mean[i] + 0.15 * spread[i]);
+            if (i >= history) continue;
+            // Inside the data the values are nearly normal, with the spread of the curve on top of the noise.
+            double half = 1.2816 * Math.Sqrt(noise * noise + spread[i] * spread[i]);
+            Assert.InRange((upper[i] - lower[i]) / (2.0 * half), 0.95, 1.05);
+        }
+
+        var loaded = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(predictions.ToArray(), loaded.Predict(rows).ToArray());
+        Assert.Equal(upper.ToArray(), loaded.PredictWithIntervals(rows).UpperBound.ToArray());
+    }
+
+    [Fact]
+    public void Country_holidays_are_those_of_the_holidays_package()
+    {
+        foreach (JsonProperty country in Reference.Value.GetProperty("country_holidays_2024").EnumerateObject())
+        {
+            double first = new DateTime(2024, 1, 1).ToOADate(), after = new DateTime(2025, 1, 1).ToOADate();
+            string[] Lines(IEnumerable<KeyValuePair<string, double[]>> table) => table
+                .Select(holiday => $"{holiday.Key}: {string.Join(" ", holiday.Value.Where(day => day >= first && day < after))}")
+                .Where(line => !line.EndsWith(": ", StringComparison.Ordinal)).OrderBy(line => line, StringComparer.Ordinal).ToArray();
+
+            string[] expected = Lines(country.Value.EnumerateObject().Select(h => new KeyValuePair<string, double[]>(h.Name, Values(h.Value))));
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, Lines(CountryHolidayCalendar.For(country.Name)));
+        }
+    }
+
+    [Fact]
+    public void Changed_coefficients_change_every_kind_of_prediction_together()
+    {
+        const int n = 60;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { WeeklySeasonality = false, McmcSamples = 20 });
+        model.Train(Days(n), WeeklySeries(n, 1));
+
+        // Twice every coefficient is twice every prediction, as the curve is linear in them; the draws no longer count.
+        double[] mean = model.GetParameters().ToArray();
+        model.SetParameters(new Vector<double>(mean.Select(value => 2.0 * value).ToArray()));
+        double[] doubled = model.Predict(Days(5, 43831.0 + n)).ToArray();
+        model.SetParameters(new Vector<double>(mean));
+        double[] original = model.Predict(Days(5, 43831.0 + n)).ToArray();
+        AssertClose(original.Select(value => 2.0 * value).ToArray(), doubled, 1e-8, "prediction");
+
+        model.SetParameters(new Vector<double>(mean.Select(value => 2.0 * value).ToArray()));
+        AssertClose(doubled, model.Forecast(new Vector<double>(n), 5).ToArray(), 1e-8, "history forecast");
+        AssertClose(doubled, model.Predict(new Vector<double>(n), 5).ToArray(), 1e-8, "lookback prediction");
+        Assert.Equal(doubled[2], model.PredictSingle(new Vector<double>(new[] { 43831.0 + n + 2 })), 8);
+        var loaded = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(doubled, loaded.Predict(Days(5, 43831.0 + n)).ToArray());
+    }
+
+    [Fact]
+    public void Rows_may_come_in_any_order()
+    {
+        const int n = 100;
+        Vector<double> y = WeeklySeries(n, 2);
+        Matrix<double> x = Days(n), shuffledX = new(n, 1);
+        var shuffledY = new Vector<double>(n);
+        for (int i = 0; i < n; i++) (shuffledX[i, 0], shuffledY[i]) = (x[(i * 37) % n, 0], y[(i * 37) % n]);
+        var ordered = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        var shuffled = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        ordered.Train(x, y);
+        shuffled.Train(shuffledX, shuffledY);
+
+        Assert.Equal(ordered.Predict(Days(10, 43931.0)).ToArray(), shuffled.Predict(Days(10, 43931.0)).ToArray());
+    }
+
+    [Fact]
+    public void Intervals_hold_the_share_of_future_values_they_promise()
+    {
+        const int n = 120, steps = 5, runs = 200;
+        int inside = 0;
+        for (int run = 0; run < runs; run++)
+        {
+            Vector<double> all = WeeklySeries(n + steps, 100 + run);
+            var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+            model.Train(Days(n), all.GetSubVector(0, n));
+            var (_, lower, upper) = model.PredictWithIntervals(Days(steps, 43831.0 + n));
+            for (int h = 0; h < steps; h++) if (all[n + h] >= lower[h] && all[n + h] <= upper[h]) inside++;
+        }
+
+        // prophet's intervals leave out the uncertainty of the fitted curve, so they hold a little less than the 80% they promise.
+        Assert.InRange(inside / (double)(runs * steps), 0.72, 0.85);
+    }
+
+    [Fact]
+    public void An_outlier_is_found_and_a_missing_value_is_not_one()
+    {
+        const int n = 150;
+        Vector<double> y = WeeklySeries(n, 3);
+        y[60] = double.NaN;
+        y[100] += 15.0;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { EnableAnomalyDetection = true });
+        model.Train(Days(n), y);
+
+        bool[] anomalies = model.DetectAnomalies(Days(n), y);
+
+        Assert.True(anomalies[100]);
+        Assert.False(anomalies[60]);
+        Assert.Contains(model.DetectAnomaliesDetailed(Days(n), y), anomaly => anomaly.Index == 100);
+        model.SetAnomalyThreshold(100.0);
+        Assert.DoesNotContain(true, model.DetectAnomalies(Days(n), y));
+    }
+
+    [Fact]
+    public void A_constant_series_is_continued()
+    {
+        var y = new Vector<double>(Enumerable.Repeat(7.0, 40).ToArray());
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
+        model.Train(Days(40), y);
+
+        Assert.All(model.Predict(Days(5, 43871.0)).ToArray(), value => Assert.Equal(7.0, value, 9));
+    }
+
+    [Fact]
+    public void A_model_that_needs_more_than_the_time_says_so()
+    {
+        const int n = 60;
+        var x = new Matrix<double>(n, 2);
+        for (int i = 0; i < n; i++) (x[i, 0], x[i, 1]) = (43831.0 + i, i % 5);
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Regressors = new List<ProphetRegressor> { new() } });
+        model.Train(x, WeeklySeries(n, 4));
+
+        Assert.Contains("Predict", Assert.Throws<InvalidOperationException>(() => model.Forecast(WeeklySeries(n, 4), 3)).Message);
+        Assert.Throws<ArgumentException>(() => model.Predict(Days(3)));
+        x[7, 1] = double.NaN;
+        Assert.Contains("row 7", Assert.Throws<ArgumentException>(() => model.Predict(x)).Message);
+    }
+
+    [Fact]
+    public void Settings_that_cannot_work_are_refused()
+    {
+        const int n = 60;
+        foreach (var options in new[]
+        {
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Growth = ProphetGrowth.Logistic },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Growth = ProphetGrowth.Logistic, Capacity = -1.0 },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Capacity = 100.0 },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { ChangePointPriorScale = 0.0 },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { ChangepointRange = 1.5 },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { McmcSamples = -1 },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "Atlantis" },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Changepoints = new List<double> { 1.0 } },
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { Regressors = new List<ProphetRegressor> { new() } },
+            new ProphetOptions<double, Matrix<double>, Vector<double>>
+            {
+                Seasonalities = new List<ProphetSeasonality> { new() { Name = "monthly", FourierOrder = 3 } },
+            },
+            new ProphetOptions<double, Matrix<double>, Vector<double>>
+            {
+                Holidays = new List<ProphetHoliday>
+                {
+                    new() { Name = "fair", Date = new DateTime(2020, 1, 5), PriorScale = 1.0 },
+                    new() { Name = "fair", Date = new DateTime(2020, 2, 5), PriorScale = 2.0 },
+                },
+            },
+        })
+        {
+            Assert.Throws<ArgumentException>(
+                () => new ProphetModel<double, Matrix<double>, Vector<double>>(options).Train(Days(n), WeeklySeries(n, 5)));
+        }
+
+        var noIntervals = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { UncertaintySamples = 0 });
+        noIntervals.Train(Days(n), WeeklySeries(n, 5));
+        Assert.Throws<InvalidOperationException>(() => noIntervals.PredictWithIntervals(Days(3)));
+        Assert.Throws<InvalidOperationException>(() => noIntervals.DetectAnomalies(Days(n), WeeklySeries(n, 5)));
+        Assert.Throws<InvalidOperationException>(() => new ProphetModel<double, Matrix<double>, Vector<double>>().Predict(Days(3)));
+        var years = new ProphetModel<double, Matrix<double>, Vector<double>>(
+            new ProphetOptions<double, Matrix<double>, Vector<double>> { CountryHolidays = "US" });
+        Assert.Contains("1970", Assert.Throws<ArgumentException>(() => years.Train(Days(n, 0.0), WeeklySeries(n, 5))).Message);
+    }
+}

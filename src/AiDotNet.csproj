@@ -200,6 +200,10 @@
 	<!-- The pretrained catalog ships in the assembly so ModelHub search works offline. -->
 	<ItemGroup>
 	  <EmbeddedResource Include="../catalog/v1/index.json" LogicalName="AiDotNet.catalog.v1.index.json" />
+	  <EmbeddedResource Include="TimeSeries/Data/country-holidays.txt.gz" LogicalName="AiDotNet.TimeSeries.Data.country-holidays.txt.gz" />
+	  <!-- The notice the holiday data has to travel with: inside the assembly and in the package. -->
+	  <EmbeddedResource Include="TimeSeries/Data/country-holidays-LICENSE.txt" LogicalName="AiDotNet.TimeSeries.Data.country-holidays-LICENSE.txt" />
+	  <None Include="TimeSeries/Data/country-holidays-LICENSE.txt" Pack="true" PackagePath="licenses/" />
 	</ItemGroup>
 
 	<!-- Exclude the AiDotNet.Serving project files from this project -->

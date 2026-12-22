@@ -172,5 +172,17 @@ Kokoro-82M (Apache-2.0, hexgrad)
   f3ff3571791e39611d31c381e3a41a3af07b4987 are retained as
   tests/AiDotNet.Tests/TextToSpeech/ReferenceData/kokoro_author_config.json.
 
+holidays (MIT, Copyright (c) Vacanza Team and individual contributors,
+dr-prodigy, ryanss)
+  https://github.com/vacanza/holidays
+  src/TimeSeries/Data/country-holidays.txt.gz holds the national holidays its
+  version 0.111 computes; the full notice is country-holidays-LICENSE.txt next
+  to it, which also ships in the assembly and the package.
+
+prophet (MIT, Copyright (c) Facebook, Inc. and its affiliates)
+  https://github.com/facebook/prophet
+  ProphetModel follows the data preparation, priors and simulation of
+  version 1.6.0.
+
 For a complete list of dependencies and their licenses, see the project
 documentation or run dependency analysis tools on the source code.
