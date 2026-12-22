@@ -140,7 +140,8 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             engine.TensorAddScalar(spread, PreprocessingTensorOps.Tolerance<TC>(1e-10)),
             PreprocessingTensorOps.Filled(new[] { 1, p }, ops.One));
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), range), ops.FromDouble(bins));
-        // Not below 0: an engine that rounds the column minimum (GPU, single precision) can put it above the smallest value.
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
         var bin = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero);
         var number = engine.TensorEquals(scaled, scaled);
         var isNumber = number.Cast<int>();
