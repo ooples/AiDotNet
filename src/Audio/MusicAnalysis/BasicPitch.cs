@@ -197,12 +197,15 @@ public partial class BasicPitch<T> : AudioNeuralNetworkBase<T>, IMusicTranscribe
         var decoded = BasicPitchNoteDecoder.Decode(
             frameActivations.Cast<double>().ToArray(), onsetActivations.Cast<double>().ToArray(), notes, frameThreshold, onsetThreshold,
             minimumFrames, Index(_options.MinFrequencyHz), Index(_options.MaxFrequencyHz));
-        return decoded.OrderBy(n => n.Start).ThenBy(n => n.Index).Select(n => new TranscribedNote<T>
+        var ordered = decoded.OrderBy(n => n.Start).ThenBy(n => n.Index).ToArray();
+        if (ordered.Length == 0) return new List<TranscribedNote<T>>();
+        var confidences = new Tensor<double>(ordered.Select(n => (double)n.Amplitude).ToArray(), new[] { ordered.Length }).Cast<T>().ToArray();
+        return ordered.Zip(confidences, (n, confidence) => new TranscribedNote<T>
         {
             StartTime = FrameTime(n.Start),
             EndTime = FrameTime(n.End),
             MidiNote = n.Index + _options.MidiOffset,
-            Confidence = NumOps.FromDouble(n.Amplitude)
+            Confidence = confidence
         }).ToList();
     }
 

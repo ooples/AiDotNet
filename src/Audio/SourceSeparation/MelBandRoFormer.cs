@@ -160,8 +160,8 @@ public partial class MelBandRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourc
     }
 
     /// <inheritdoc />
-    public Tensor<T> Remix(SourceSeparationResult<T> separationResult, IReadOnlyDictionary<string, double> sourceVolumes)
-        => AudioEngineOps.Remix(Engine, separationResult, sourceVolumes);
+    public Tensor<T> Remix(SourceSeparationResult<T> sep, IReadOnlyDictionary<string, double> vols)
+        => AudioEngineOps.Remix(Engine, sep, vols);
 
     #endregion
 

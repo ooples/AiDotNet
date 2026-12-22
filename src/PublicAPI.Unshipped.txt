@@ -30178,3 +30178,5 @@ override AiDotNet.Audio.Enhancement.CMGAN<T>.SizesLayersFromOptions.get -> bool
 override AiDotNet.Audio.Enhancement.MPSENet<T>.SizesLayersFromOptions.get -> bool
 override AiDotNet.Audio.Enhancement.FRCRN<T>.SizesLayersFromOptions.get -> bool
 override AiDotNet.Audio.Enhancement.FRCRN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.OnOptimizerStepEnded(bool succeeded) -> void

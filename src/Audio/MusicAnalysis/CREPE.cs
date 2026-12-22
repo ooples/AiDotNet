@@ -143,7 +143,8 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     {
         ThrowIfDisposed();
         var activation = Activations(Engine.Reshape(audioFrame, new[] { 1, audioFrame.Length }));
-        return Decode(activation, 0, PeakBin(activation, 0));
+        var saliences = activation.Cast<double>().ToArray();
+        return Decode(saliences, PeakBin(saliences));
     }
 
     /// <inheritdoc />
@@ -173,23 +174,23 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
             frames[f] = Engine.Reshape(Engine.TensorSlice(padded, new[] { f * hop }, new[] { size }), new[] { 1, size });
 
         var bins = new int[count];
-        var saliences = new Tensor<T>[count];
+        var saliences = new double[count][];
         const int BatchSize = 32;
         for (int start = 0; start < count; start += BatchSize)
         {
             int rows = Math.Min(BatchSize, count - start);
-            var activation = Activations(Engine.TensorConcatenate(frames.Skip(start).Take(rows).ToArray(), 0));
+            var activation = Activations(Engine.TensorConcatenate(frames.Skip(start).Take(rows).ToArray(), 0)).Cast<double>().ToArray();
             for (int r = 0; r < rows; r++)
             {
-                saliences[start + r] = Engine.TensorSlice(activation, new[] { r, 0 }, new[] { 1, _options.NumBins });
-                bins[start + r] = PeakBin(saliences[start + r], 0);
+                saliences[start + r] = activation.AsSpan(r * _options.NumBins, _options.NumBins).ToArray();
+                bins[start + r] = PeakBin(saliences[start + r]);
             }
         }
 
         if (_options.UseViterbiDecoding) bins = ViterbiPath(bins, _options.NumBins);
         for (int f = 0; f < count; f++)
         {
-            var detection = Decode(saliences[f], 0, bins[f]);
+            var detection = Decode(saliences[f], bins[f]);
             results.Add(new PitchFrame<T>
             {
                 Time = f * hop / (double)_options.SampleRate,
@@ -308,11 +309,11 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
         return Engine.Reshape(output, new[] { frames.Shape[0], _options.NumBins });
     }
 
-    private int PeakBin(Tensor<T> activation, int row)
+    private static int PeakBin(double[] saliences)
     {
         int best = 0;
-        for (int b = 1; b < _options.NumBins; b++)
-            if (NumOps.GreaterThan(activation[row, b], activation[row, best])) best = b;
+        for (int b = 1; b < saliences.Length; b++)
+            if (saliences[b] > saliences[best]) best = b;
         return best;
     }
 
@@ -320,23 +321,22 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     /// The pitch at the salience-weighted average of the nine bins around <paramref name="bin"/> (Kim et al. 2018, eq. 1),
     /// with the frame's highest salience as its confidence, or null for an unvoiced or out-of-range frame.
     /// </summary>
-    private (T Pitch, T Confidence)? Decode(Tensor<T> activation, int row, int bin)
+    private (T Pitch, T Confidence)? Decode(double[] saliences, int bin)
     {
-        T confidence = activation[row, PeakBin(activation, row)];
-        if (NumOps.ToDouble(confidence) < _options.VoicingThreshold) return null;
+        double confidence = saliences[PeakBin(saliences)];
+        if (confidence < _options.VoicingThreshold) return null;
 
         double weighted = 0, total = 0;
-        for (int b = Math.Max(0, bin - 4); b <= Math.Min(_options.NumBins - 1, bin + 4); b++)
+        for (int b = Math.Max(0, bin - 4); b <= Math.Min(saliences.Length - 1, bin + 4); b++)
         {
-            double salience = NumOps.ToDouble(activation[row, b]);
-            weighted += salience * b;
-            total += salience;
+            weighted += saliences[b] * b;
+            total += saliences[b];
         }
 
         double center = total > 0 ? weighted / total : bin;
         double pitch = _options.MinFrequency * Math.Pow(2.0, center * _options.CentsPerBin / 1200.0);
         if (pitch < MinPitch || pitch > MaxPitch) return null;
-        return (NumOps.FromDouble(pitch), confidence);
+        return (NumOps.FromDouble(pitch), NumOps.FromDouble(confidence));
     }
 
     /// <summary>

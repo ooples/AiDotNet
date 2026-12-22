@@ -180,6 +180,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         ThrowIfDisposed();
         var segments = new List<(int, int)>();
+        if (audio.Length < FrameSize) return segments;
         int minSpeechFrames = Math.Max(1, MinSpeechDurationMs * SampleRate / (1000 * FrameSize));
         int minSilenceFrames = Math.Max(1, MinSilenceDurationMs * SampleRate / (1000 * FrameSize));
 
@@ -187,10 +188,10 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         int speechCount = 0, silenceCount = 0;
         bool inSpeech = false;
 
-        var probabilities = GetFrameProbabilities(audio);
+        var probabilities = Tensor<T>.FromVector(new Vector<T>(GetFrameProbabilities(audio))).Cast<double>().ToArray();
         for (int i = 0; i + FrameSize <= audio.Length; i += FrameSize)
         {
-            bool isSpeech = NumOps.ToDouble(probabilities[i / FrameSize]) >= Threshold;
+            bool isSpeech = probabilities[i / FrameSize] >= Threshold;
 
             if (isSpeech)
             {

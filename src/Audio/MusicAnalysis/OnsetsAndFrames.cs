@@ -192,7 +192,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         var onsets = onsetActivations.Cast<double>().ToArray();
         int count = frames.Length / notes;
         double secondsPerFrame = (double)_options.HopLength / _options.SampleRate;
-        var found = new List<TranscribedNote<T>>();
+        var found = new List<(double Start, double End, int Note, double Confidence)>();
 
         for (int n = 0; n < notes; n++)
         {
@@ -211,13 +211,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
                     if (end - begin >= _options.MinNoteDurationSec)
                     {
                         // Confidence: the mean of the onset's probability and the note's average frame probability.
-                        found.Add(new TranscribedNote<T>
-                        {
-                            StartTime = begin,
-                            EndTime = end,
-                            MidiNote = n + _options.MidiOffset,
-                            Confidence = NumOps.FromDouble((onsets[(start * notes) + n] + (sum / (t - start))) / 2),
-                        });
+                        found.Add((begin, end, n + _options.MidiOffset, (onsets[(start * notes) + n] + (sum / (t - start))) / 2));
                     }
 
                     start = -1;
@@ -234,7 +228,16 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
             }
         }
 
-        return found.OrderBy(note => note.StartTime).ThenBy(note => note.MidiNote).ToList();
+        var ordered = found.OrderBy(note => note.Start).ThenBy(note => note.Note).ToArray();
+        if (ordered.Length == 0) return new List<TranscribedNote<T>>();
+        var confidences = new Tensor<double>(ordered.Select(note => note.Confidence).ToArray(), new[] { ordered.Length }).Cast<T>().ToArray();
+        return ordered.Zip(confidences, (note, confidence) => new TranscribedNote<T>
+        {
+            StartTime = note.Start,
+            EndTime = note.End,
+            MidiNote = note.Note,
+            Confidence = confidence,
+        }).ToList();
     }
 
     #endregion
