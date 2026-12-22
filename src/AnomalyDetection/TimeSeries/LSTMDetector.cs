@@ -62,7 +62,8 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
 
     // The normalized training series and the normalization parameters, kept so Predict can
     // produce in-sample one-step-ahead forecasts and score new data against the learned model.
-    [Buffer]
+    // Conditional: a file without the training rows has no series, and the detector still scores.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     [TrainingRows]
     private Matrix<T>? _normalizedSeries;
     [Buffer]

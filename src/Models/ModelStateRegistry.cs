@@ -444,6 +444,28 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Whether the current write leaves out the training rows of a slot in the parameter vector.
+    /// </summary>
+    /// <param name="stableId">The slot's identity: the declaring type's full name, "::" and the member.</param>
+    internal bool LeavesOutParameterSlot(string stableId)
+    {
+        int separator = stableId.IndexOf("::", StringComparison.Ordinal);
+        if (separator < 0) return false;
+
+        // Entries are named "Type.member", without the namespace and type arguments and without a slot's inner path.
+        string type = stableId.Substring(0, separator);
+        int arguments = type.IndexOf('<');
+        if (arguments >= 0) type = type.Substring(0, arguments);
+        string member = stableId.Substring(separator + 2);
+        int inner = member.IndexOf('/');
+        if (inner >= 0) member = member.Substring(0, inner);
+        string name = type.Substring(type.LastIndexOf('.') + 1) + "." + member;
+
+        return _entries.Exists(entry => entry.HoldsTrainingRows && entry.IsLeftOut
+            && string.Equals(entry.Name, name, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Writes an already-declared entry only when the training data is asked for, because training rows can be read
     /// from it. Payloads that carry it keep restoring it. Emitted by the state generator for members marked
     /// <see cref="AiDotNet.Attributes.TrainingRowsAttribute"/>.
