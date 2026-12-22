@@ -351,38 +351,21 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
             throw new ArgumentException("The instance-id and class maps must both be [H, W].", nameof(classMap));
         var engine = AiDotNetEngine.Current;
         int h = instanceIds.Shape[0], w = instanceIds.Shape[1], hw = h * w;
-        var ids = engine.TensorClampMin(engine.Reshape(instanceIds, new[] { hw }).Cast<int>(), 0);
-        int[] idCounts = engine.TensorBinCount(ids, null).ToArray();
-        var present = new List<int>();
-        var row = new int[idCounts.Length];
-        for (int id = 0; id < idCounts.Length; id++)
-        {
-            row[id] = -1;
-            if (id > 0 && idCounts[id] > 0)
-            {
-                row[id] = present.Count;
-                present.Add(id);
-            }
-        }
-
-        int m = present.Count;
+        var (rowOfPixel, m) = InstanceRows(engine.Reshape(instanceIds, new[] { hw }).Cast<int>().ToArray());
         if (m == 0) return (new List<double[]>(), new List<int>(), new Tensor<T>(new[] { 0, 1, h, w }));
         var classes = engine.Reshape(classMap, new[] { hw }).Cast<int>();
-        int[] range = engine.TensorBinCount(engine.TensorClampMin(classes, 0), null).ToArray();
-        if (range.Length > numClasses || engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, 0))) != hw)
+        if (engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, 0))) != hw
+            || engine.TensorSum(engine.TensorGreaterEqual(classes, Tensor<int>.CreateDefault(new[] { hw }, numClasses))) != 0)
             throw new ArgumentException($"Instance classes must lie in [0, {numClasses}).", nameof(classMap));
 
-        // Majority class per instance: one histogram over (instance row, class) pairs; background pixels go to row m.
-        var rows = engine.TensorIndexSelect(new Tensor<int>(row, new[] { row.Length }), ids, 0);
-        var covered = engine.TensorGreaterEqual(rows, Tensor<int>.CreateDefault(new[] { hw }, 0));
-        var rowOrSpare = engine.TensorAdd(engine.TensorMultiply(rows, covered), engine.TensorMultiplyScalar(engine.ScalarMinusTensor(1, covered), m));
-        var joint = engine.TensorAdd(engine.TensorMultiplyScalar(rowOrSpare, numClasses), classes);
+        // Majority class per instance: one histogram over (instance row, class) pairs; background pixels are in row m.
+        var rows = new Tensor<int>(rowOfPixel, new[] { hw });
+        var joint = engine.TensorAdd(engine.TensorMultiplyScalar(rows, numClasses), classes);
         var histogram = engine.Reshape(engine.TensorBinCount(joint, (m + 1) * numClasses), new[] { m + 1, numClasses });
         int[] goldClasses = engine.TensorArgMax(engine.TensorSlice(histogram, new[] { 0, 0 }, new[] { m, numClasses }), 1).ToArray();
 
-        var masks = engine.TensorIndexSelect(
-            engine.TensorTranspose(engine.TensorOneHot<T>(ids, idCounts.Length)),
-            new Tensor<int>(present.ToArray(), new[] { m }), 0);                                       // [M, HW]
+        var masks = engine.TensorSlice(
+            engine.TensorTranspose(engine.TensorOneHot<T>(rows, m + 1)), new[] { 0, 0 }, new[] { m, hw });  // [M, HW]
         var grid = engine.Reshape(masks, new[] { m, h, w });
         var occupiedRows = engine.ReduceMax(grid, new[] { 2 }, false);                                 // [M, H]
         var occupiedColumns = engine.ReduceMax(grid, new[] { 1 }, false);                              // [M, W]
@@ -393,5 +376,22 @@ internal sealed class CascadeMaskRCNNHead<T> : CvParameterModule<T>
         var boxes = new List<double[]>(m);
         for (int i = 0; i < m; i++) boxes.Add(new double[] { left[i], top[i], w - rightGap[i], h - bottomGap[i] });
         return (boxes, goldClasses.ToList(), engine.Reshape(masks, new[] { m, 1, h, w }));
+    }
+
+    /// <summary>
+    /// The instance row of every pixel, <c>0 .. M - 1</c> in increasing id order and <c>M</c> for no instance (an id of
+    /// 0 or below), with <c>M</c>: ids may be arbitrarily large, so nothing is sized by them.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Host renumbering of sparse instance ids through a dictionary.")]
+    private static (int[] RowOfPixel, int Count) InstanceRows(int[] ids)
+    {
+        var present = new SortedSet<int>();
+        foreach (int id in ids)
+            if (id > 0) present.Add(id);
+        var rowOfId = new Dictionary<int, int>(present.Count);
+        foreach (int id in present) rowOfId[id] = rowOfId.Count;
+        var rows = new int[ids.Length];
+        for (int i = 0; i < ids.Length; i++) rows[i] = ids[i] > 0 ? rowOfId[ids[i]] : present.Count;
+        return (rows, present.Count);
     }
 }
