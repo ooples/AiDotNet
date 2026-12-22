@@ -376,7 +376,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
 
     steps:
       - name: Checkout code
@@ -600,6 +600,7 @@ jobs:
           SELECTED_SKIPPED: ${{ needs.select-shards.outputs.skipped }}
           REQUIRES_SHARDS: ${{ needs.select-shards.outputs.requires_shards }}
           DELTA_MODE: ${{ needs.validation-source.outputs.delta_mode }}
+          FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}
           COLLECT_COVERAGE_EVERYWHERE: ${{ inputs.collect_coverage_everywhere }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # A stacked pull request selected for what it adds to master; narrowing against its base would drop that.
@@ -658,7 +659,7 @@ jobs:
     permissions:
       contents: read
     needs: [validation-source, select-shards]
-    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
 
     steps:
       - name: Checkout code
@@ -782,7 +783,7 @@ jobs:
     permissions:
       contents: read
     needs: [validation-source, select-shards, build]
-    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
 
     steps:
       - name: Checkout code
@@ -972,7 +973,7 @@ jobs:
     # A free self-hosted runner when validation-source, the job this needs, found one seconds ago; else hosted.
     runs-on: ${{ fromJSON(needs.validation-source.outputs.control_runs_on || '"ubuntu-latest"') }}
     needs: validation-source
-    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
     # (gh run list, gh run download). Without a cap it inherits the 360-minute default, so one
     # stalled artifact download parks all 116 shards for six hours.
@@ -1971,7 +1972,7 @@ jobs:
     # requires_shards is the build-only gate: a change that can break the compile but cannot reach
     # any test (.editorconfig) keeps requires_validation true so the build still runs, and turns
     # this off. Every other path leaves it true, and an escalation forces it true.
-    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.collect_coverage_everywhere && 12 || fromJSON(needs.select-shards.outputs.test_parallel || '20') }}
@@ -3233,7 +3234,7 @@ jobs:
     name: Test regression analysis
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
 
@@ -3713,7 +3714,7 @@ jobs:
     #
     # The required check remains a lightweight successful job for non-runtime changes. Runtime
     # analysis still requires the build; every expensive step below consumes the same typed flag.
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.validation-source.outputs.reuse == 'true' || inputs.sonar_only) && !cancelled() && fromJSON(needs.validation-source.outputs.execute_quality) && (!fromJSON((needs.validation-source.outputs.reuse == 'true' && needs.validation-source.outputs.reused_requires_validation) || needs.select-shards.outputs.requires_validation || 'true') || needs.validation-source.outputs.reuse == 'true' || needs.build.result == 'success' || inputs.sonar_only) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.validation-source.outputs.reuse == 'true' || inputs.sonar_only) && !cancelled() && fromJSON(needs.validation-source.outputs.execute_quality) && (!fromJSON((needs.validation-source.outputs.reuse == 'true' && needs.validation-source.outputs.reused_requires_validation) || needs.select-shards.outputs.requires_validation || 'true') || needs.validation-source.outputs.reuse == 'true' || needs.build.result == 'success' || inputs.sonar_only) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
 
@@ -4046,7 +4047,7 @@ jobs:
 
   # Artifact size analysis
   size-check:
-    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     name: Artifact Size Check
     runs-on: ubuntu-latest
     needs: [build, build-compat, validation-source, select-shards]
@@ -4129,7 +4130,7 @@ jobs:
     runs-on: ubuntu-latest
     # Includes failed primary TRX and the separate 20-slice paper diagnostic inventory.
     timeout-minutes: 30
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
       - build
@@ -4498,7 +4499,7 @@ jobs:
       actions: read
       contents: read
     # Untrusted fork code must never execute on the persistent GPU runner.
-    if: "${{ !cancelled() && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ !cancelled() && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
     steps:
@@ -4675,7 +4676,7 @@ jobs:
       actions: read
       contents: read
     # Untrusted fork code must never execute on the persistent GPU runner.
-    if: "${{ !cancelled() && needs.two-gpu-distributed-scope.outputs.run == 'true' && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ !cancelled() && needs.two-gpu-distributed-scope.outputs.run == 'true' && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
       CUDA_DEVICE_ORDER: PCI_BUS_ID
@@ -4819,7 +4820,7 @@ jobs:
     # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ always() && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
 
@@ -4988,7 +4989,7 @@ jobs:
     # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
+    if: "${{ always() && !cancelled() && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - validation-source
       - validation-gate
@@ -5021,6 +5022,7 @@ jobs:
             -RequiresValidation '${{ (needs.validation-source.outputs.reuse == 'true' && needs.validation-source.outputs.reused_requires_validation) || needs.select-shards.outputs.requires_validation || 'true' }}' `
             -RequiresGpu '${{ needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' }}' `
             -GpuResult '${{ needs.required-gpu-contracts.result }}' `
+            -RequiresTests '${{ needs.select-shards.outputs.requires_shards == 'false' && 'false' || needs.select-shards.outputs.requires_tests || 'true' }}' `
             -ValidationGateResult '${{ needs.validation-gate.result }}' `
             -PromotionResult '${{ needs.promote-ci-test-analysis.result }}' `
             -SonarResult '${{ needs.sonarcloud.result }}' `

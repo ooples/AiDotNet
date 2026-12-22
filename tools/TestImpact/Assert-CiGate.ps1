@@ -254,7 +254,7 @@ if ($gateStage -eq [CiGateStage]::Complete) {
 }
 [void] $summary.Add('')
 [void] $summary.Add($(if ($failed.Count -eq 0) { '**Gate PASSED**' } else { '**Gate FAILED**' }))
-if ($failed.Count -eq 0 -and $gateStage -eq [CiGateStage]::Complete -and -not $requiresRuntimeValidation) {
+if ($failed.Count -eq 0 -and $gateStage -eq [CiGateStage]::Complete -and -not ($requiresRuntimeValidation -and $requiresTestsNow)) {
     # A green check on such a run says nothing about the code, so it says that itself.
     $notTested = 'No tests ran: this change reaches none.' + $(if ($LastTestedSha) { " Last tested commit: $($LastTestedSha.Substring(0, 10)), $LastTestedRunUrl" })
     [void] $summary.Add('')

@@ -394,13 +394,18 @@ function Get-MasterTestState {
 }
 
 function Test-RanEveryShard {
-    <# Every shard of the commit's own manifest ran to a result, at least once in any attempt of the run. #>
+    <#
+        Every shard of the commit's own manifest ran its tests to a result, at least once in any attempt of the run.
+        The job's conclusion alone does not show that: a job also fails when its setup fails or its runner is lost.
+    #>
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Jobs,
         [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $Shards)
     $ran = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($job in $Jobs) {
+        if (@($job.steps | Where-Object { $_ -and $_.name -ceq 'Run tests (sharded) with coverage' -and
+                    $_.conclusion -cin @('success', 'failure') }).Count -eq 0) { continue }
         # A shard whose runner was lost runs again as an alternate attempt, under the same shard name.
-        if ($job.name -cmatch '^Alternate attempt \([^)]*\) - (.+)$' -and $job.conclusion -cin @('success', 'failure')) {
+        if ($job.name -cmatch '^Alternate attempt \([^)]*\) - (.+)$') {
             [void] $ran.Add($Matches[1])
             continue
         }
@@ -733,12 +738,17 @@ if ($SelfTest) {
     Assert-True ($s.Untested.Count -eq 0 -and $s.LastTested -ceq 'docs') 'a full run did not settle the commits before it'
     $s = & $state @('docs') @{} @{ docs = 9 } @('docs')
     Assert-True (-not $s.Settled) 'a history without any full run was accepted as tested'
+    $testStep = { param($Conclusion) & $step 'Run tests (sharded) with coverage' $Conclusion }
     $ranJobs = @(
-        [pscustomobject]@{ name = 'Tests (net10.0) - A'; conclusion = 'failure'; steps = @() },
-        [pscustomobject]@{ name = 'Tests (net10.0) - B'; conclusion = 'cancelled'; steps = @() })
+        (& $job 'Tests (net10.0) - A' 'failure' @(& $testStep 'failure')),
+        (& $job 'Tests (net10.0) - B' 'cancelled' @(& $testStep 'cancelled')))
+    foreach ($unrun in @((& $testStep 'skipped'), (& $testStep $null), (& $step 'Restore dependencies' 'failure'))) {
+        Assert-True (-not (Test-RanEveryShard @(& $job 'Tests (net10.0) - A' 'failure' @($unrun)) @('A'))) `
+            'a shard that failed before its tests ran was counted as run'
+    }
     Assert-True (Test-RanEveryShard $ranJobs @('A')) 'a failed shard was not counted as run'
     Assert-True (-not (Test-RanEveryShard $ranJobs @('A', 'B'))) 'a cancelled shard was counted as run'
-    $alternate = [pscustomobject]@{ name = 'Alternate attempt (net10.0) - B'; conclusion = 'success'; steps = @() }
+    $alternate = & $job 'Alternate attempt (net10.0) - B' 'success' @(& $testStep 'success')
     Assert-True (Test-RanEveryShard (@($ranJobs) + $alternate) @('A', 'B')) 'the alternate attempt of a lost shard was not counted'
     Assert-True (-not (Test-RanEveryShard $ranJobs @())) 'an unreadable manifest was accepted as a full run'
 
@@ -877,7 +887,11 @@ function Get-CommitEvidence([string] $Commit) {
     foreach ($run in $runs) {
         if ($run.conclusion -ceq 'success' -and $run.event -ceq 'push') { $passed = [long] $run.id }
         $pages = @(Invoke-GhJson @('api', '--paginate', '--slurp', "repos/$Repository/actions/runs/$($run.id)/jobs?filter=all&per_page=100"))
-        if (Test-RanEveryShard @($pages | ForEach-Object { $_.jobs }) $shards) { $full = [long] $run.id; break }
+        $jobs = @($pages | ForEach-Object { $_.jobs })
+        # Inside each shard a push runs only the test classes its own change reaches, unless it had to run them all.
+        if ($run.event -ceq 'push' -and @($jobs | Where-Object { $_.name -ceq 'Resolve certified PR validation' } |
+                    ForEach-Object { $_.steps } | Where-Object { $_.name -ceq 'Run every test' -and $_.conclusion -ceq 'success' }).Count -eq 0) { continue }
+        if (Test-RanEveryShard $jobs $shards) { $full = [long] $run.id; break }
     }
     return [pscustomobject]@{ FullRun = $full; PassedRun = $passed }
 }
