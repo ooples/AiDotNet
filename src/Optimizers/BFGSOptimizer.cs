@@ -165,17 +165,20 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
         var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        _inverseHessian = Matrix<T>.CreateIdentity(parameters.Length);
-        _previousGradient = null;
-        _previousParameters = null;
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            _inverseHessian = Matrix<T>.CreateIdentity(parameters.Length);
+            _previousGradient = null;
+            _previousParameters = null;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             _iteration++;
@@ -211,6 +214,7 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

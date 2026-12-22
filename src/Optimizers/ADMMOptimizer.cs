@@ -144,17 +144,20 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
         var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _z = new Vector<T>(parameters.Length);
-        _u = new Vector<T>(parameters.Length);
 
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            _z = new Vector<T>(parameters.Length);
+            _u = new Vector<T>(parameters.Length);
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             _iteration++;
@@ -183,6 +186,7 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

@@ -165,14 +165,17 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         // Initialize with random solution
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        // Initialize parameters
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            // Initialize parameters
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, Options.MaxIterations); epoch++)
         {
             // Notify sampler of new epoch (for curriculum/self-paced learning)
             NotifyEpochStart(epoch);
@@ -216,6 +219,7 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
             }
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

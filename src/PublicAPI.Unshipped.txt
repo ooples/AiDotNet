@@ -30398,6 +30398,8 @@ AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossVal
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.CrossValidator.set -> void
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.get -> AiDotNet.Enums.MetricType?
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Metric.set -> void
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.RestartPromotedTrials.get -> bool
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.RestartPromotedTrials.set -> void
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.get -> System.Func<TOutput, TOutput, double>?
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.Scorer.set -> void
 AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ScorerGreaterIsBetter.get -> bool

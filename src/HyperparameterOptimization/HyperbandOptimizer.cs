@@ -24,10 +24,10 @@ namespace AiDotNet.HyperparameterOptimization;
 /// Hyperband runs multiple brackets with different exploration/exploitation trade-offs,
 /// combining the best properties of random search with aggressive early stopping.
 ///
-/// Through AiModelBuilder, a trial's resource is its share of the configured epochs. A neural network that trains with
-/// its own optimizer goes on from where it stopped when it survives a round. Everything else is trained again from the
-/// start with the larger budget: other models, a network with an optimizer from ConfigureOptimizer, and any search with a
-/// cross-validator or row data.
+/// Through AiModelBuilder, a trial's resource is its share of the configured epochs. A trial that survives a
+/// round goes on from where it stopped, with its weights and its optimizer's state. RestartPromotedTrials in the search
+/// options trains it again from the start instead. A search with a cross-validator or row data always does, and so does
+/// an optimizer written outside this library.
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>

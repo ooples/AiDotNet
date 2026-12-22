@@ -149,21 +149,24 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        // Reset the NN tape-side state. It uses
-        // parameter-tensor-keyed dictionaries plus a separate _tapeStep counter that PERSIST across Optimize
-        // calls on the same optimizer instance. Without this clear, a second Optimize call would carry the
-        // prior run's moments AND -- critically for RAdam -- a pre-advanced step counter, which drives the
-        // rectification term. A carried-over counter would silently skip the un-rectified warmup phase that
-        // is the entire point of this optimizer.
-        _tapeM.Clear();
-        _tapeV.Clear();
-        _tapeStep = 0;
-        InitializeAdaptiveParameters();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
+        if (run is null)
+        {
+            // Reset the NN tape-side state. It uses
+            // parameter-tensor-keyed dictionaries plus a separate _tapeStep counter that PERSIST across Optimize
+            // calls on the same optimizer instance. Without this clear, a second Optimize call would carry the
+            // prior run's moments AND -- critically for RAdam -- a pre-advanced step counter, which drives the
+            // rectification term. A carried-over counter would silently skip the un-rectified warmup phase that
+            // is the entire point of this optimizer.
+            _tapeM.Clear();
+            _tapeV.Clear();
+            _tapeStep = 0;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -194,6 +197,7 @@ public partial class RAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

@@ -189,17 +189,20 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        // Reset the tape-side state, which persists across Optimize calls on the same instance. Carrying over
-        // grown or collapsed step sizes from a previous run would start the next one mid-adaptation.
-        _tapePrevGradient.Clear();
-        _tapeStepSize.Clear();
-        _tapeStep = 0;
-        InitializeAdaptiveParameters();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
+        if (run is null)
+        {
+            // Reset the tape-side state, which persists across Optimize calls on the same instance. Carrying over
+            // grown or collapsed step sizes from a previous run would start the next one mid-adaptation.
+            _tapePrevGradient.Clear();
+            _tapeStepSize.Clear();
+            _tapeStep = 0;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
 
@@ -228,6 +231,7 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

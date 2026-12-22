@@ -58,6 +58,23 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     public bool ThrowOnTrialFailure { get; set; }
 
     /// <summary>
+    /// Whether ASHA and Hyperband train a promoted trial again from the start, instead of going on where it stopped.
+    /// </summary>
+    /// <value>Default <c>false</c>, as in the papers: a promoted trial keeps its weights and its optimizer's state, such
+    /// as the momentum and the learning rate schedule. It ends with the weights that one uninterrupted run would have.
+    /// Setting this for any other search is an error.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> ASHA and Hyperband first train every trial for a few epochs and give more epochs to the
+    /// promising ones. Going on saves the epochs already spent.</para>
+    /// <para>Starting again makes sense when the learning rate schedule depends on the total length of the training and
+    /// your model or optimizer sets it up for the epochs of one stage: a short stage then runs through its whole schedule
+    /// instead of only the first part of a long one.</para>
+    /// <para>Trials that are cross-validated, use row data, or train with an optimizer written outside this library always
+    /// start again.</para>
+    /// </remarks>
+    public bool RestartPromotedTrials { get; set; }
+
+    /// <summary>
     /// Builds each trial's model from that trial's values, or <c>null</c> to search the options of the configured model.
     /// </summary>
     /// <value>Default <c>null</c>.</value>

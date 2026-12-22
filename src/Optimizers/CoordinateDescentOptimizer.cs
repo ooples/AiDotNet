@@ -188,13 +188,16 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        InitializeAdaptiveParameters(currentSolution);
+        if (run is null)
+        {
+            InitializeAdaptiveParameters(currentSolution);
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
 
@@ -224,6 +227,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

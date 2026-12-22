@@ -184,16 +184,19 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        // Clear the tape-side accumulator so a reused optimizer instance starts a
-        // new run with fresh Adagrad state instead of bleeding the previous run's.
-        _tapeAccSqGrad.Clear();
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            // Clear the tape-side accumulator so a reused optimizer instance starts a
+            // new run with fresh Adagrad state instead of bleeding the previous run's.
+            _tapeAccSqGrad.Clear();
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -230,6 +233,7 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

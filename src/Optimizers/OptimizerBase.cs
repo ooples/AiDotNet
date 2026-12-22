@@ -1854,13 +1854,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         {
             _restartBestSolution = false;
             RestartRefusedNonFiniteCandidate = false;
-            bestStepData.Solution = currentStepData.Solution;
-            bestStepData.FitnessScore = currentStepData.FitnessScore;
-            bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;
-            bestStepData.EvaluationData = currentStepData.EvaluationData;
-            bestStepData.CopySelectedFeaturesFrom(currentStepData);
-            bestStepData.SelectedFeatureIndices = currentStepData.SelectedFeatureIndices;
-            CopyDataSubsets(currentStepData, bestStepData);
+            CopyStep(currentStepData, bestStepData);
             bestStepData.IsUninitializedPlaceholder = false;
             return;
         }
@@ -1910,6 +1904,19 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return !double.IsNaN(value) && !double.IsInfinity(value);
     }
 
+    private static void CopyStep(OptimizationStepData<T, TInput, TOutput> source,
+        OptimizationStepData<T, TInput, TOutput> destination)
+    {
+        destination.Solution = source.Solution;
+        destination.FitnessScore = source.FitnessScore;
+        destination.FitDetectionResult = source.FitDetectionResult;
+        destination.EvaluationData = source.EvaluationData;
+        destination.CopySelectedFeaturesFrom(source);
+        destination.SelectedFeatureIndices = source.SelectedFeatureIndices;
+        CopyDataSubsets(source, destination);
+        destination.IsUninitializedPlaceholder = source.IsUninitializedPlaceholder;
+    }
+
     // The best step's data subsets go with it into the optimization result (its TrainingResult / ValidationResult /
     // TestResult X): without this they stayed the placeholder's empty inputs, so the result reported no data.
     private static void CopyDataSubsets(OptimizationStepData<T, TInput, TOutput> source,
@@ -1955,6 +1962,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </summary>
     public virtual void Reset()
     {
+        _pausedRun = null;
         ModelCache.ClearCache();
         ResetAdaptiveParameters();
         ResetSolverState();
@@ -2932,6 +2940,109 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             solution[i] = randomValue;
         }
         return solution;
+    }
+
+    /// <summary>
+    /// The number of epochs after which <c>Optimize</c> pauses, counted from the start of the run, or null to run to the
+    /// end. The next <c>Optimize</c> call goes on from there, so training in stages equals training in one go. Unlike a
+    /// smaller <c>MaxIterations</c>, a pause does not shorten the run.
+    /// </summary>
+    internal int? PauseAfterEpochs { get; set; }
+
+    /// <summary>Whether the last run was paused, rather than finished or stopped early.</summary>
+    internal bool IsPaused => _pausedRun is not null;
+
+    /// <summary>
+    /// Whether this optimizer's <c>Optimize</c> can pause a run and go on with it. The epoch loops of this library can; a
+    /// loop that a caller's own optimizer brings cannot.
+    /// </summary>
+    internal bool CanContinueRuns => GetType()
+        .GetMethod(nameof(Optimize), new[] { typeof(OptimizationInputData<T, TInput, TOutput>) })?.DeclaringType?.Assembly
+        == typeof(OptimizerBase<T, TInput, TOutput>).Assembly;
+
+    private PausedRun? _pausedRun;
+    private int? _pausedAtEpoch;
+
+    /// <summary>
+    /// What <c>Optimize</c> holds in local variables. Everything else a run needs, such as moments, step counts, the
+    /// learning rate, its schedule and the early-stopping history, stays in the optimizer's fields.
+    /// </summary>
+    private protected sealed class PausedRun
+    {
+        internal PausedRun(
+            IFullModel<T, TInput, TOutput> model, IFullModel<T, TInput, TOutput> solution, bool inModel,
+            int nextEpoch, OptimizationStepData<T, TInput, TOutput> best,
+            OptimizationStepData<T, TInput, TOutput> previous, Vector<T>? previousGradient)
+        {
+            Model = model;
+            Solution = solution;
+            InModel = inModel;
+            NextEpoch = nextEpoch;
+            Best = best;
+            Previous = previous;
+            PreviousGradient = previousGradient;
+        }
+
+        internal IFullModel<T, TInput, TOutput> Model { get; }
+
+        internal IFullModel<T, TInput, TOutput> Solution { get; }
+
+        /// <summary>Whether <see cref="Solution"/> is a copy of weights that belong in <see cref="Model"/> itself.</summary>
+        internal bool InModel { get; }
+
+        internal int NextEpoch { get; }
+
+        internal OptimizationStepData<T, TInput, TOutput> Best { get; }
+
+        internal OptimizationStepData<T, TInput, TOutput> Previous { get; }
+
+        internal Vector<T>? PreviousGradient { get; }
+    }
+
+    /// <summary>
+    /// Starts a run, or goes on with the paused one. <paramref name="continued"/> is null for a new run; only then may
+    /// the caller clear its state.
+    /// </summary>
+    private protected IFullModel<T, TInput, TOutput> BeginRun(TInput trainingData, out PausedRun? continued)
+    {
+        _pausedAtEpoch = null;
+        var model = RequireModel();
+        continued = _pausedRun is { } paused && ReferenceEquals(paused.Model, model) ? paused : null;
+        _pausedRun = null;
+        if (continued is null) return InitializeWorkingSolution(trainingData);
+
+        // The pause left the model with the best weights so far, as every finished run does.
+        if (!continued.InModel) return continued.Solution;
+        AiDotNet.Models.Parameters.ParameterTransfer.Copy(
+            InterfaceGuard.Parameterizable(continued.Solution), InterfaceGuard.Parameterizable(model));
+        return model;
+    }
+
+    /// <summary>Whether the run has an epoch <paramref name="epoch"/>, and is not to be paused before it.</summary>
+    private protected bool RunsEpoch(int epoch, int maxIterations)
+    {
+        if (epoch >= maxIterations) return false;
+        if (PauseAfterEpochs is not { } epochs || epoch < epochs) return true;
+        _pausedAtEpoch = epoch;
+        return false;
+    }
+
+    /// <summary>
+    /// Keeps a run that <see cref="RunsEpoch"/> paused. Call it after the epoch loop, before anything changes the best
+    /// solution or the model.
+    /// </summary>
+    private protected void KeepRun(
+        IFullModel<T, TInput, TOutput> currentSolution, OptimizationStepData<T, TInput, TOutput> bestStepData,
+        OptimizationStepData<T, TInput, TOutput> previousStepData, Vector<T>? previousGradient = null)
+    {
+        if (_pausedAtEpoch is not { } nextEpoch) return;
+        var model = RequireModel();
+        bool inModel = ReferenceEquals(currentSolution, model);
+        var best = new OptimizationStepData<T, TInput, TOutput>();
+        CopyStep(bestStepData, best);
+        _pausedRun = new PausedRun(
+            model, inModel ? model.DeepCopy() : currentSolution, inModel, nextEpoch, best, previousStepData,
+            previousGradient);
     }
 
     /// <summary>

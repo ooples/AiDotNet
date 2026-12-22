@@ -186,23 +186,26 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        // Reset the NN tape-side accumulators + bias-correction step count.
-        // They use parameter-tensor-keyed dictionaries (_tapeM/_tapeU) and a
-        // separate _tapeStep counter that PERSIST across Optimize calls
-        // on the same optimizer instance. Without this clear, a second
-        // Optimize call on the same optimizer would carry the prior run's
-        // first/inf moments AND a pre-advanced bias-correction counter,
-        // biasing every per-parameter step from iteration 1.
-        _tapeM.Clear();
-        _tapeU.Clear();
-        _tapeStep = 0;
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            // Reset the NN tape-side accumulators + bias-correction step count.
+            // They use parameter-tensor-keyed dictionaries (_tapeM/_tapeU) and a
+            // separate _tapeStep counter that PERSIST across Optimize calls
+            // on the same optimizer instance. Without this clear, a second
+            // Optimize call on the same optimizer would carry the prior run's
+            // first/inf moments AND a pre-advanced bias-correction counter,
+            // biasing every per-parameter step from iteration 1.
+            _tapeM.Clear();
+            _tapeU.Clear();
+            _tapeStep = 0;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -239,6 +242,7 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

@@ -78,11 +78,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private sealed class TrialCheckpoint
     {
         public TrialCheckpoint(
-            IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, int resource, int epochs,
-            int configuredEpochs, bool stopped)
+            IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer,
+            OptimizationResult<T, TInput, TOutput> result, int resource, int epochs, int configuredEpochs, bool stopped)
         {
             Model = model;
             Optimizer = optimizer;
+            Result = result;
             Resource = resource;
             Epochs = epochs;
             ConfiguredEpochs = configuredEpochs;
@@ -93,6 +94,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         /// <summary>The optimizer with its state: moments, step count and learning rate schedule.</summary>
         public IOptimizer<T, TInput, TOutput> Optimizer { get; }
+
+        public OptimizationResult<T, TInput, TOutput> Result { get; }
 
         public int Resource { get; }
 
@@ -116,32 +119,38 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Trains a trial for its share of the epochs and scores it. A network that the build's own epoch loop trains goes on
-    /// from where the same settings stopped at a smaller budget. An optimizer's own loop starts afresh each time, so what
-    /// it trains, and every fold of a cross-validation, is trained again from the start.
+    /// Trains a trial for its share of the epochs and scores it. A model goes on from where the same settings stopped at
+    /// a smaller budget, with its weights and the optimizer's state, unless the options ask for a fresh start. Some
+    /// training cannot be continued and always starts again: every fold of a cross-validation, training with row data,
+    /// and an optimizer written outside this library.
     /// </summary>
     private double ScoreBudgetedTrial(
         TrialBudget budget, IReadOnlyDictionary<string, object> values,
         Func<IReadOnlyDictionary<string, object>, (IFullModel<T, TInput, TOutput>, IOptimizer<T, TInput, TOutput>)> install,
-        ICrossValidator<T, TInput, TOutput>? validator, SearchData data, TrialScoring scoring)
+        ICrossValidator<T, TInput, TOutput>? validator, bool restart, SearchData data, TrialScoring scoring)
     {
-        var checkpoint = validator is null ? budget.Take(values) : null;
+        var checkpoint = validator is null && !restart ? budget.Take(values) : null;
         var (model, optimizer) = checkpoint is null ? install(values) : Reinstall(checkpoint);
         RequireEpochs(model, optimizer, data);
         var optimizerOptions = optimizer.GetOptions();
         int configured = checkpoint?.ConfiguredEpochs ?? optimizerOptions.MaxIterations;
         int epochs = budget.EpochsOf(values, configured);
-        optimizerOptions.MaxIterations = epochs;
 
-        if (validator is not null || data.RowData is not null || !ShouldUseDirectSupervisedNeuralTraining(model)
-            || model is not NeuralNetworkBase<T> network
-            || data.Split.XTrain is not Tensor<T> x || data.Split.YTrain is not Tensor<T> y)
+        // The build's own epoch loop, or the optimizer's. MaxIterations stays the length of the whole run.
+        var ownLoop = ShouldUseDirectSupervisedNeuralTraining(model) && data.Split.XTrain is Tensor<T> x
+            && data.Split.YTrain is Tensor<T> y && model is NeuralNetworkBase<T> network
+                ? (Network: network, X: x, Y: y)
+                : ((NeuralNetworkBase<T> Network, Tensor<T> X, Tensor<T> Y)?)null;
+        var pausable = optimizer is OptimizerBase<T, TInput, TOutput> { CanContinueRuns: true } own ? own : null;
+        if (restart || validator is not null || data.RowData is not null || (ownLoop is null && pausable is null))
         {
+            optimizerOptions.MaxIterations = epochs;
             return ScoreTrial((model, optimizer), validator, data, scoring);
         }
 
         bool stopped = checkpoint?.Stopped ?? false;
         int trainedEpochs = checkpoint?.Epochs ?? 0;
+        var trained = checkpoint?.Result ?? Untested(model);
         if (!stopped && epochs > trainedEpochs)
         {
             if (checkpoint is null && model is IHyperparameterAware<T, TInput, TOutput> aware)
@@ -149,20 +158,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 aware.ApplyOptimizerHyperparameters(optimizerOptions);
             }
 
-            var trained = TrainTensorNeuralNetworkRows(
-                model, network, x, y, epochs, epochBridge: null, optimizer, data.Split, startEpoch: trainedEpochs);
-            int rows = x.Shape[0];
-            int batchSize = Math.Min(Math.Max(1, ResolveConfiguredDirectBatchSize(defaultBatchSize: 32)), Math.Max(1, rows));
-            int batchesPerEpoch = (rows + batchSize - 1) / batchSize;
-            stopped = trained.Iterations < (epochs - trainedEpochs) * batchesPerEpoch;
+            if (ownLoop is { } loop)
+            {
+                int iterations = TrainTensorNeuralNetworkRows(
+                    model, loop.Network, loop.X, loop.Y, epochs, epochBridge: null, optimizer, data.Split,
+                    startEpoch: trainedEpochs).Iterations;
+                int rows = loop.X.Shape[0];
+                int batchSize = Math.Min(
+                    Math.Max(1, ResolveConfiguredDirectBatchSize(defaultBatchSize: 32)), Math.Max(1, rows));
+                stopped = iterations < (epochs - trainedEpochs) * ((rows + batchSize - 1) / batchSize);
+            }
+            else if (pausable is not null)
+            {
+                // Without the arena that other trials train in: its buffers are reused by the next training, and the
+                // optimizer's state has to outlive this one.
+                pausable.PauseAfterEpochs = epochs < configured ? epochs : null;
+                trained = optimizer.Optimize(data.Split);
+                stopped = !pausable.IsPaused;
+            }
+
             trainedEpochs = epochs;
         }
 
-        double score = ScoreOnValidationRows(model, Untested(model), data, scoring);
+        double score = ScoreOnValidationRows(model, trained, data, scoring);
         if (!budget.IsFull(values))
         {
             budget.Keep(values, new TrialCheckpoint(
-                model, optimizer, TrialBudget.Resource(values), trainedEpochs, configured, stopped));
+                model, optimizer, trained, TrialBudget.Resource(values), trainedEpochs, configured, stopped));
         }
 
         return score;

@@ -85,6 +85,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var ops = MathHelper.GetNumericOperations<T>();
         var budget = TrialBudget.For(search, searchSpace);
         if (budget is not null) RequireEpochs(model, optimizer, data);
+        else if (options.RestartPromotedTrials)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(options.RestartPromotedTrials)} is for searches that promote trials to more epochs (ASHA and " +
+                $"Hyperband), and {search.GetType().Name} trains every trial once.");
+        }
+
         ExceptionDispatchInfo? firstFailure = null;
         bool stopped = false;
 
@@ -97,7 +104,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trialStarted(values);
                 double score = budget is null
                     ? ScoreTrial(install(values), options.CrossValidator, data, scoring)
-                    : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, data, scoring);
+                    : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
+                        scoring);
                 if (double.IsNaN(score) || double.IsInfinity(score))
                 {
                     throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.");

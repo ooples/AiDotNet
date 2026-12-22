@@ -168,15 +168,40 @@ public class TrialBudgetTests
         Assert.Equal(grid.BestObjectiveValue, asha.BestObjectiveValue, 10);
     }
 
-    /// <summary>A configured optimizer runs its own loop, which starts afresh at every rung.</summary>
+    /// <summary>A configured optimizer runs its own loop, which goes on as well.</summary>
     [Fact(Timeout = 120000)]
-    public async Task WithAConfiguredOptimizer_EveryRungIsScored()
+    public async Task WithAConfiguredOptimizer_APromotedTrialEndsWhereOneRunEnds()
     {
+        var network = Network();
+        var copy = network.DeepCopy();
         var asha = SearchOf(await Run(
-            Network(), new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
+            network, new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2,
             configureOptimizer: true));
         Assert.Equal(new[] { 1, 1, 3, 9 }, asha.AllTrials.Select(t => ResourceOf(t.Parameters)));
         Assert.Equal(4, asha.CompletedTrials);
+
+        var grid = SearchOf(await Run(
+            copy, new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(), trials: 1, configureOptimizer: true));
+        Assert.Equal(grid.BestObjectiveValue, asha.BestObjectiveValue, 10);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task RestartPromotedTrials_TrainsEveryStageFromTheStart()
+    {
+        var options = new SearchOptions { RestartPromotedTrials = true };
+        var asha = SearchOf(await Run(
+            Network(), new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maxResource: 9, seed: 1), trials: 2, options));
+        Assert.Equal(4, asha.CompletedTrials);
+        Assert.Equal(2 + 2 + 6 + 18 + Epochs, CountingNetwork.Steps);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task RestartPromotedTrials_IsRefusedByASearchThatPromotesNothing()
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(
+            Network(), new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(), trials: 1,
+            new SearchOptions { RestartPromotedTrials = true }));
+        Assert.Contains("RestartPromotedTrials", error.Message);
     }
 
     [Fact(Timeout = 120000)]

@@ -207,17 +207,20 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         // Initialize with random solution
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        DisposeCachedGpuGradBuffers();
+        if (run is null)
+        {
+            DisposeCachedGpuGradBuffers();
 
-        // Initialize parameters
-        InitializeAdaptiveParameters();
+            // Initialize parameters
+            InitializeAdaptiveParameters();
+        }
 
-        var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
+        var previousStepData = run?.Previous ?? PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             // Notify sampler of new epoch (for curriculum/self-paced learning)
             NotifyEpochStart(epoch);
@@ -263,6 +266,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 
