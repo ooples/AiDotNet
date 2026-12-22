@@ -215,6 +215,89 @@ public class FoldPreparationTests
         Assert.NotNull(plain.CrossValidationResult);
     }
 
+    /// <summary>Statistics a user keeps in a class of their own. They add up over every row they are given.</summary>
+    private sealed class RunningMean
+    {
+        public double Sum { get; set; }
+
+        public int Count { get; set; }
+    }
+
+    /// <summary>A user's transformer that holds its own object, given to the constructor.</summary>
+    private sealed class RunningCentering : IDataTransformer<double, Matrix<double>, Matrix<double>>
+    {
+        private readonly RunningMean[] _means;
+
+        public RunningCentering(RunningMean[] means) => _means = means;
+
+        public bool IsFitted => _means[0].Count > 0;
+
+        public int[]? ColumnIndices => null;
+
+        public bool SupportsInverseTransform => false;
+
+        public void Fit(Matrix<double> data)
+        {
+            for (int column = 0; column < _means.Length; column++)
+            {
+                _means[column].Sum += data.GetColumn(column).Sum();
+                _means[column].Count += data.Rows;
+            }
+        }
+
+        public Matrix<double> Transform(Matrix<double> data)
+        {
+            var result = new Matrix<double>(data.Rows, data.Columns);
+            for (int row = 0; row < data.Rows; row++)
+            {
+                for (int column = 0; column < data.Columns; column++)
+                {
+                    result[row, column] = data[row, column] - (_means[column].Sum / _means[column].Count);
+                }
+            }
+
+            return result;
+        }
+
+        public Matrix<double> FitTransform(Matrix<double> data)
+        {
+            Fit(data);
+            return Transform(data);
+        }
+
+        public Matrix<double> InverseTransform(Matrix<double> data) => throw new NotSupportedException();
+
+        public string[] GetFeatureNamesOut(string[]? inputFeatureNames = null) => inputFeatureNames ?? Array.Empty<string>();
+    }
+
+    /// <summary>An object the folds shared would carry the rows of one fold into the next.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task AUsersTransformerWithItsOwnObject_StartsAfreshInEachFold()
+    {
+        var (x, y) = Data();
+        var means = new[] { new RunningMean(), new RunningMean() };
+        var validator = new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+            new CrossValidationOptions { NumberOfFolds = 4, ShuffleData = false });
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigurePreprocessing(new RunningCentering(means))
+            .ConfigureCrossValidation(validator)
+            .BuildAsync(x, y);
+
+        var folds = result.CrossValidationResult?.FoldResults ?? throw new InvalidOperationException("No folds.");
+        Assert.Equal(4, folds.Count);
+        foreach (var fold in folds)
+        {
+            var training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
+            double mean = training.Average(row => x[row, 0]);
+            var prepared = (fold.Preparation ?? throw new InvalidOperationException("Not prepared.")).Features(x);
+            for (int row = 0; row < Rows; row++) Assert.Equal(x[row, 0] - mean, prepared[row, 0], 10);
+        }
+
+        // The build fitted the configured transformer once, on its own training rows.
+        Assert.InRange(means[0].Count, 1, Rows - 1);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ALoaderTransform_IsFittedOnEachFold()
     {

@@ -28,7 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Lower preference: Fewer clusters (fewer people volunteer)
 /// </para>
 /// </remarks>
-public class AffinityPropagationOptions<T> : ClusteringOptions<T>
+public class AffinityPropagationOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes AffinityPropagationOptions with appropriate defaults.

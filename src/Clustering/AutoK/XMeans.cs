@@ -99,6 +99,7 @@ public partial class XMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -113,7 +114,7 @@ public partial class XMeans<T> : ClusteringBase<T>
         {
             NumClusters = Math.Max(1, Math.Min(_options.MinClusters, n)),
             NumInitializations = 1,
-            MaxIterations = Options.MaxIterations,
+            MaxIterations = _options.MaxIterations,
             Seed = rand.Next()
         });
         start.Train(x);
@@ -142,7 +143,7 @@ public partial class XMeans<T> : ClusteringBase<T>
                 {
                     NumClusters = 2,
                     NumInitializations = 1,
-                    MaxIterations = Options.MaxIterations,
+                    MaxIterations = _options.MaxIterations,
                     Seed = rand.Next()
                 });
                 split.Train(local);
@@ -185,8 +186,8 @@ public partial class XMeans<T> : ClusteringBase<T>
     {
         int n = x.Rows, k = centers.Rows;
         var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, centers));
-        double tolerance = Options.Tolerance;
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        double tolerance = _options.Tolerance;
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             var means = ClusteringTensorOps.ClusterMeans(Tensor<T>.FromMatrix(x), labels, k, out var counts);
             var updated = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
@@ -240,6 +241,7 @@ public partial class XMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Return stored labels for in-sample prediction

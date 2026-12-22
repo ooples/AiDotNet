@@ -1,6 +1,7 @@
 using AiDotNet.Augmentation;
 using AiDotNet.CrossValidators;
 using AiDotNet.Data.Transforms;
+using AiDotNet.Preprocessing;
 
 namespace AiDotNet;
 
@@ -9,6 +10,26 @@ namespace AiDotNet;
 // training rows alone.
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
+    // The configured pipelines as they were before the build fitted them. Every fold starts from these, so a transformer
+    // that adds up over several fits starts empty in each fold.
+    private (object Configured, PreprocessingPipeline<T, TInput, TInput> Unfitted)? _unfittedPreprocessing;
+    private (object Configured, PreprocessingPipeline<T, TOutput, TOutput> Unfitted)? _unfittedTargets;
+
+    private void KeepUnfittedPipelines()
+    {
+        _unfittedPreprocessing = Unfitted(_preprocessingPipeline, _unfittedPreprocessing);
+        _unfittedTargets = Unfitted(_targetPipeline, _unfittedTargets);
+    }
+
+    // A second build finds the pipeline fitted by the first one and goes on with the copy taken then.
+    private static (object, PreprocessingPipeline<T, TFrom, TFrom>)? Unfitted<TFrom>(
+        PreprocessingPipeline<T, TFrom, TFrom>? configured, (object Configured, PreprocessingPipeline<T, TFrom, TFrom> Unfitted)? kept)
+    {
+        if (configured is null) return null;
+        if (configured.IsFitted && kept is { } earlier && ReferenceEquals(earlier.Configured, configured)) return kept;
+        return (configured, configured.DeepCopy());
+    }
+
     private Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? FoldPreparation()
     {
         int privileged = _knowledgeDistillationOptions?.PrivilegedFeatureCount ?? 0;
@@ -31,8 +52,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     private (TOutput Training, TOutput Validation) ScaleSearchTargets(TInput x, TOutput training, TOutput validation)
     {
-        if (_targetPipeline is null) return (training, validation);
-        var scaling = _targetPipeline.CopyToFit();
+        if (_unfittedTargets?.Unfitted.DeepCopy() is not { } scaling) return (training, validation);
         var scaledTraining = scaling.FitTransform(training);
         var scaledValidation = scaling.Transform(validation);
         if (_autoMLModel is AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput> search)
@@ -64,9 +84,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         (x, y) = ResampleTrainingRows(BeforeThePipeline(x), y);
-        var targets = _targetPipeline?.CopyToFit();
+        var targets = _unfittedTargets?.Unfitted.DeepCopy();
         if (targets is not null) y = targets.FitTransform(y);
-        var pipeline = _preprocessingPipeline?.CopyToFit();
+        var pipeline = _unfittedPreprocessing?.Unfitted.DeepCopy();
         if (pipeline is not null) x = pipeline.FitTransform(x);
 
         return new PreparedFold<T, TInput, TOutput>(

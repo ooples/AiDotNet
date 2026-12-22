@@ -39,6 +39,7 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - You can examine this customer directly
 /// - With K-Means, the center might not represent any real customer
 /// </para>
+/// <para><b>Privacy:</b> the cluster centers are rows of the training data, and a saved file contains them.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -93,6 +94,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
@@ -232,7 +234,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
         var currentMedoids = (int[])medoids.Clone();
         T currentCost = ComputeTotalCost(distMatrix, currentMedoids, n);
 
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             bool improved = false;
 
@@ -260,7 +262,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
     }
 
     /// <summary>The cost a swap must beat: current cost minus the tolerance.</summary>
-    private T ImprovementThreshold(T currentCost) => NumOps.Subtract(currentCost, NumOps.FromDouble(Options.Tolerance));
+    private T ImprovementThreshold(T currentCost) => NumOps.Subtract(currentCost, NumOps.FromDouble(_options.Tolerance));
 
     /// <summary>
     /// Total cost of replacing medoid m by each point i: sum over j of min(nearest other medoid of j, d(j, i)).
@@ -283,7 +285,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
     {
         var currentMedoids = (int[])medoids.Clone();
 
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             // Nearest and second-nearest medoid of every point
             UpdateNearestMedoids(distMatrix, currentMedoids, n, k, out var nearest, out var nearestDist, out var secondDist);
@@ -327,14 +329,14 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
     /// <summary>True when the swap delta is below minus the tolerance.</summary>
     private bool IsImprovingSwap(T bestDelta)
-        => NumOps.LessThan(bestDelta, NumOps.Zero) && NumOps.LessThan(bestDelta, NumOps.Negate(NumOps.FromDouble(Options.Tolerance)));
+        => NumOps.LessThan(bestDelta, NumOps.Zero) && NumOps.LessThan(bestDelta, NumOps.Negate(NumOps.FromDouble(_options.Tolerance)));
 
     private int[] RunAlternate(Tensor<T> distMatrix, int[] medoids, int n, int k)
     {
         var currentMedoids = (int[])medoids.Clone();
         var labels = new int[n];
 
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             // Assign step
             var nearest = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, currentMedoids).ToMatrix());
@@ -386,6 +388,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

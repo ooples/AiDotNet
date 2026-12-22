@@ -65,6 +65,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     [AiDotNet.Attributes.FittedParameter]
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T> _membershipMatrix = new Matrix<T>(0, 0);
 
     /// <summary>
@@ -82,7 +83,9 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// </summary>
     /// <remarks>
     /// Each row sums to 1. membershipMatrix[i, k] is the degree to which
-    /// point i belongs to cluster k.
+    /// point i belongs to cluster k. It is empty after loading from a file unless
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set, because rows can be worked out from their memberships and
+    /// the centers; <see cref="PredictMembership"/> computes it again from the rows.
     /// </remarks>
     public Matrix<T> MembershipMatrix => _membershipMatrix.Clone();
 
@@ -97,8 +100,17 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare(
+            "FuzzyCMeans._membershipMatrix", () => WritesTrainingRows ? _membershipMatrix : null, value => _membershipMatrix = value ?? new Matrix<T>(0, 0));
+    }
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
@@ -123,13 +135,13 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         Matrix<T>? bestMemberships = null;
         var centers = new Matrix<T>(k, d);
         double bestObjective = double.PositiveInfinity;
-        int starts = Math.Max(1, Options.NumInitializations);
+        int starts = Math.Max(1, _options.NumInitializations ?? 10);
         for (int start = 0; start < starts; start++)
         {
             _membershipMatrix = new Matrix<T>(n, k);
             InitializeMembership(n, k, rand);
             var startCenters = new Matrix<T>(k, d);
-            for (int iter = 0; iter < Options.MaxIterations; iter++)
+            for (int iter = 0; iter < _options.MaxIterations; iter++)
             {
                 startCenters = UpdateCenters(x, m);
                 T maxChange = UpdateMemberships(x, startCenters, m, metric);
@@ -169,7 +181,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     }
 
     /// <summary>True when the largest membership change is below the tolerance.</summary>
-    private bool IsBelowTolerance(T maxChange) => NumOps.LessThan(maxChange, NumOps.FromDouble(Options.Tolerance));
+    private bool IsBelowTolerance(T maxChange) => NumOps.LessThan(maxChange, NumOps.FromDouble(_options.Tolerance));
 
     private void InitializeMembership(int n, int k, Random rand)
     {
@@ -256,6 +268,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)
@@ -277,6 +290,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <returns>Membership matrix (n_samples x n_clusters).</returns>
     public Matrix<T> PredictMembership(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         int n = x.Rows;

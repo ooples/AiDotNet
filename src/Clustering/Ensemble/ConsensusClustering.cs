@@ -43,6 +43,9 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Less sensitive to initialization
 /// - Can combine different algorithms
 /// </para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -101,6 +104,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -497,6 +501,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

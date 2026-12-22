@@ -28,7 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - MinDensity: Minimum density for a peak to be a cluster center
 /// </para>
 /// </remarks>
-public class DenclueOptions<T> : ClusteringOptions<T>
+public class DenclueOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes DenclueOptions with appropriate defaults.

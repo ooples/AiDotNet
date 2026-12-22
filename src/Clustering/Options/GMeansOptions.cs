@@ -27,7 +27,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Lower: Less likely to split (fewer clusters)
 /// </para>
 /// </remarks>
-public class GMeansOptions<T> : ClusteringOptions<T>
+public class GMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes GMeansOptions with appropriate defaults.

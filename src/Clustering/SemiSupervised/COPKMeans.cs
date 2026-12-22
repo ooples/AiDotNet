@@ -107,9 +107,10 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        if (Options.MaxIterations <= 0)
+        x = TrainingColumns(x);
+        if (_options.MaxIterations <= 0)
         {
-            throw new ArgumentOutOfRangeException("MaxIterations", Options.MaxIterations,
+            throw new ArgumentOutOfRangeException("MaxIterations", _options.MaxIterations,
                 "COPKMeansOptions.MaxIterations must be greater than zero: a run needs at least one assignment pass.");
         }
 
@@ -127,7 +128,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
         // Compute transitive closures of constraints
         ComputeConstraintClosures(n);
 
-        int restarts = Math.Max(1, Options.NumInitializations);
+        int restarts = Math.Max(1, _options.NumInitializations ?? 10);
         Matrix<T>? bestCenters = null;
         int[] bestLabels = new int[n];
         int bestViolations = int.MaxValue;
@@ -180,7 +181,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
 
         var allowed = new List<int>(k);
         var everyCluster = Enumerable.Range(0, k).ToList();
-        for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
+        for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
         {
             // Centers are fixed during the assignment pass
             var distances = metric.ComputePairwise(x, centers);
@@ -406,6 +407,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

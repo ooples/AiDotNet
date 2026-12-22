@@ -757,7 +757,7 @@ public static partial class CloneEngine
         public int GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
-    private static bool TryCopyFittedValue(object? value, out object? copy)
+    internal static bool TryCopyFittedValue(object? value, out object? copy)
     {
         copy = value;
         if (value is null || value is string) return true;
@@ -771,6 +771,13 @@ public static partial class CloneEngine
 
         var type = value.GetType();
         if (type.IsValueType) return true;
+
+        // With its fitted state: a pipeline's own Clone() returns an unfitted one, and other transformers have none.
+        if (AiDotNet.Preprocessing.TransformerCopy.IsTransformer(type))
+        {
+            copy = AiDotNet.Preprocessing.TransformerCopy.Of(value);
+            return true;
+        }
 
         object? component = DuplicateSubModel(value);
         if (!ReferenceEquals(component, value))
@@ -806,7 +813,7 @@ public static partial class CloneEngine
         return false;
     }
 
-    private static object? DuplicateSubModel(object? value)
+    internal static object? DuplicateSubModel(object? value)
     {
         if (value is null) return null;
 

@@ -65,7 +65,32 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         RegisterGeneratedStateCore(state);
+        state.Declare(
+            $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
+            () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
+            rows => TrainingDataRef = rows);
+        state.Declare(
+            "ClusteringBase.ImportanceSample",
+            () => new[] { _importance.Seed, WritesTrainingRows ? _importance.Seen : 0 },
+            values => (_importance.Seed, _importance.Seen) = values is { Length: 2 } ? (values[0], values[1]) : (0, 0));
+        state.Declare(
+            "ClusteringBase.ImportanceRows",
+            () => WritesTrainingRows ? _importance.Rows : null,
+            rows => _importance.Rows = rows ?? Array.Empty<double>());
     }
+
+    // Set while a model is copied in memory, which passes nothing on, so the copy gets everything.
+    [ThreadStatic]
+    private static bool s_copying;
+
+    /// <summary>
+    /// Whether state from which training rows can be read is written now: for a copy in memory, or because
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it.
+    /// </summary>
+    private protected bool WritesTrainingRows => s_copying || Options.SaveTrainingRows;
+
+    /// <summary>Whether the rule for new rows compares them with training rows, so that a saved model needs those.</summary>
+    private protected virtual bool PredictsFromTrainingRows => false;
 
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
@@ -97,6 +122,11 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <see cref="PredictKeepingTrainingLabels"/> store a private copy here instead (see
     /// <see cref="RetainLabelledTrainingRows"/>), because that method compares query rows with these rows' values.
     /// </summary>
+    /// <remarks>
+    /// Saved files leave it out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set or the model's rule for
+    /// new rows needs it. <c>Scratch</c> only takes it from the generated state; it is declared by hand.
+    /// </remarks>
+    [AiDotNet.Attributes.Scratch]
     protected Matrix<T>? TrainingDataRef { get; set; }
 
     /// <summary>
@@ -224,6 +254,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <inheritdoc/>
     public virtual Matrix<T> Transform(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         if (ClusterCenters is null)
         {
             throw new InvalidOperationException("Transform requires cluster centers.");
@@ -292,7 +323,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     {
         return new ModelMetadata<T>
         {
-            FeatureCount = NumFeatures,
+            FeatureCount = InputWidth,
             AdditionalInfo = new Dictionary<string, object>
             {
                 ["NumClusters"] = NumClusters,
@@ -418,7 +449,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <inheritdoc/>
     public virtual int[] GetInputShape()
     {
-        return new[] { NumFeatures };
+        return new[] { InputWidth };
     }
 
     /// <inheritdoc/>
@@ -692,47 +723,183 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <inheritdoc/>
     public virtual IEnumerable<int> GetActiveFeatureIndices()
-    {
-        for (int i = 0; i < NumFeatures; i++)
-        {
-            yield return i;
-        }
-    }
+        => _activeFeatures is { } active ? (int[])active.Clone() : Enumerable.Range(0, InputWidth);
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Restricts the model to some columns of the data: training, prediction and every other method then ignore the rest.
+    /// </summary>
+    /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
+    /// <remarks>
+    /// <para>
+    /// The fitted values are as wide as the selection, not as the data: column c of <see cref="ClusterCenters"/> is the
+    /// c-th selected feature in the order given here, and <see cref="NumFeatures"/> is the number of selected features.
+    /// Settings with one value per feature, such as starting centers, may have either width; an inverse covariance matrix
+    /// must have the selection's. Methods accept data with all columns, or with just the selected ones in this order.
+    /// </para>
+    /// <para>
+    /// A different selection discards the fit, so train again after changing it. Naming all columns changes nothing.
+    /// The selection is saved and cloned with the model. It cannot be used with precomputed similarities, whose columns
+    /// are points.
+    /// </para>
+    /// </remarks>
     public virtual void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
-        // Default: no-op
+        if (featureIndices is null) throw new ArgumentNullException(nameof(featureIndices));
+        var selection = featureIndices.ToArray();
+        if (selection.Length == 0) throw new ArgumentException("Select at least one feature.", nameof(featureIndices));
+        if (selection.Distinct().Count() != selection.Length)
+        {
+            throw new ArgumentException("A feature is selected twice.", nameof(featureIndices));
+        }
+
+        foreach (int feature in selection)
+        {
+            if (feature < 0 || (_inputFeatures > 0 && feature >= _inputFeatures))
+            {
+                throw new ArgumentOutOfRangeException(nameof(featureIndices), feature, _inputFeatures > 0
+                    ? $"The data has features 0 to {_inputFeatures - 1}."
+                    : "A feature index must not be negative.");
+            }
+        }
+
+        if (selection.SequenceEqual(GetActiveFeatureIndices())) return;
+        _activeFeatures = selection;
+        IsTrained = false;
+        ClusterCenters = null;
+        Labels = null;
+        _importance.Clear();
     }
 
     /// <inheritdoc/>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        if (featureIndex < 0 || featureIndex >= NumFeatures)
-        {
-            throw new ArgumentOutOfRangeException(nameof(featureIndex));
-        }
-        return true;
+        if (featureIndex < 0 || featureIndex >= InputWidth) throw new ArgumentOutOfRangeException(nameof(featureIndex));
+        return _activeFeatures is null || Array.IndexOf(_activeFeatures, featureIndex) >= 0;
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// How much the cluster assignments depend on each feature: the average change when that feature's values are shuffled
+    /// between rows, for every column of the data.
+    /// </summary>
+    /// <returns>
+    /// One value per column: 0 when shuffling changes no assignment, about 1 when the assignments afterwards agree with
+    /// those before no better than chance. Features left out by <see cref="SetActiveFeatureIndices"/> have 0.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// The change is 1 minus the adjusted Rand index of the two sets of assignments. That index compares which rows are
+    /// together, so the numbers the clusters have do not matter.
+    /// </para>
+    /// <para>
+    /// It is measured when this method is called, on a sample of the training rows
+    /// (<see cref="ClusteringOptions{T}.FeatureImportanceSampleSize"/>) and with
+    /// <see cref="ClusteringOptions{T}.FeatureImportanceShuffles"/> shuffles per feature: 1 + shuffles * features predictions
+    /// of those rows. The shuffles are seeded, so a call repeats exactly. The sample stays in memory and in clones; saved
+    /// files have it only with <see cref="ClusteringOptions{T}.SaveTrainingRows"/>. For a model loaded without it, use
+    /// <see cref="GetFeatureImportances(Matrix{T})"/>. Two features with the same information can both get a low value,
+    /// since either can stand in for the other.
+    /// </para>
+    /// <para><b>For Beginners:</b> Mix up one column and see how many points change their group. If many do, the model
+    /// relies on that column.</para>
+    /// </remarks>
     public virtual Vector<T> GetFeatureImportances()
     {
-        T value = NumOps.Divide(NumOps.One, NumOps.FromDouble(NumFeatures));
-        return Engine.Fill(NumFeatures, value);
+        RequireMeasurable();
+        int columns = NumFeatures;
+        int rows = columns == 0 ? 0 : _importance.Rows.Length / columns;
+        if (rows == 0)
+        {
+            throw new InvalidOperationException(
+                "The model has no training rows to measure on: saved files leave them out by default. Call " +
+                "GetFeatureImportances(x) with rows of your own, or set SaveTrainingRows in the options before saving.");
+        }
+
+        return MeasureImportances(_importance.Rows, rows);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// <see cref="GetFeatureImportances()"/>, measured on the given rows instead of the sample of the training rows.
+    /// </summary>
+    /// <param name="x">The rows to measure on, all of them; more rows give a steadier value and take longer.</param>
+    /// <returns>One value per column of the data, as <see cref="GetFeatureImportances()"/> returns.</returns>
+    /// <remarks>
+    /// The rows should resemble the training data. This works for a model loaded from a file without training rows.
+    /// </remarks>
+    public virtual Vector<T> GetFeatureImportances(Matrix<T> x)
+    {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        RequireMeasurable();
+        if (x.Rows == 0) throw new ArgumentException("There are no rows to measure on.", nameof(x));
+        x = SelectedColumns(x);
+        if (x.Columns != NumFeatures)
+        {
+            throw new ArgumentException($"The data has {x.Columns} columns; the model was trained with {NumFeatures}.", nameof(x));
+        }
+
+        return MeasureImportances(HostDoubles.Of(x), x.Rows);
+    }
+
+    private void RequireMeasurable()
+    {
+        ValidateIsTrained();
+        if (!ColumnsAreFeatures)
+        {
+            throw new NotSupportedException("With precomputed similarities the columns are points, so no feature can be measured.");
+        }
+    }
+
+    private Vector<T> MeasureImportances(double[] sample, int rows)
+    {
+        int shuffles = Options.FeatureImportanceShuffles;
+        if (shuffles < 1) throw new ArgumentException($"FeatureImportanceShuffles must be at least 1, got {shuffles}.");
+        int columns = NumFeatures;
+        var importances = new double[InputWidth];
+        var random = RandomHelper.CreateSeededRandom(_importance.Seed);
+        var agreement = new AiDotNet.Clustering.Evaluation.AdjustedRandIndex<T>();
+
+        bool outer = s_assignByRule;
+        s_assignByRule = true;
+        try
+        {
+            var before = Predict(HostDoubles.ToMatrix<T>(sample, rows, columns));
+            var order = Enumerable.Range(0, rows).ToArray();
+            for (int j = 0; j < columns; j++)
+            {
+                double change = 0.0;
+                for (int shuffle = 0; shuffle < shuffles; shuffle++)
+                {
+                    for (int i = rows - 1; i > 0; i--)
+                    {
+                        int other = random.Next(i + 1);
+                        (order[i], order[other]) = (order[other], order[i]);
+                    }
+
+                    var shuffled = (double[])sample.Clone();
+                    for (int i = 0; i < rows; i++) shuffled[i * columns + j] = sample[order[i] * columns + j];
+                    change += 1.0 - agreement.Compute(before, Predict(HostDoubles.ToMatrix<T>(shuffled, rows, columns)));
+                }
+
+                importances[_activeFeatures?[j] ?? j] = change / shuffles;
+            }
+        }
+        finally
+        {
+            s_assignByRule = outer;
+        }
+
+        return HostDoubles.ToVector<T>(importances);
+    }
+
+    /// <summary>The values of <see cref="GetFeatureImportances()"/> by feature name.</summary>
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
+        var importances = GetFeatureImportances().ToArray();
         var result = new Dictionary<string, T>();
-        for (int i = 0; i < NumFeatures; i++)
+        for (int i = 0; i < importances.Length; i++)
         {
-            string name = FeatureNames is not null && i < FeatureNames.Length
-                ? FeatureNames[i]
-                : $"Feature_{i}";
-            result[name] = NumOps.One;
+            result[FeatureNames is not null && i < FeatureNames.Length ? FeatureNames[i] : $"Feature_{i}"] = importances[i];
         }
+
         return result;
     }
 
@@ -750,7 +917,16 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateNewInstance()
-        => (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+    {
+        var copy = (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
+        if (copy is ClusteringBase<T> clustering)
+        {
+            clustering._activeFeatures = (int[]?)_activeFeatures?.Clone();
+            clustering._inputFeatures = _inputFeatures;
+        }
+
+        return copy;
+    }
 
     /// <inheritdoc/>
     public virtual IFullModel<T, Matrix<T>, Vector<T>> DeepCopy()
@@ -759,7 +935,18 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         // so the persistence guard does not treat this as a billable op.
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] data = Serialize();
+            bool outer = s_copying;
+            s_copying = true;
+            byte[] data;
+            try
+            {
+                data = Serialize();
+            }
+            finally
+            {
+                s_copying = outer;
+            }
+
             var copy = CreateNewInstance();
             copy.Deserialize(data);
             return copy;
@@ -802,6 +989,140 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     }
     #endregion
 
+    // --- selected features and their importance ---
+
+    // Set while importance is measured: every row is then assigned by the rule for new rows. Otherwise the unshuffled
+    // training rows would keep their fitted labels, and a feature the rule ignores would seem to matter.
+    [ThreadStatic]
+    private static bool s_assignByRule;
+
+    // The columns in use, in the order the centers have them, or null for all; and the number of columns in the training
+    // data, or 0 when it is not known.
+    private int[]? _activeFeatures;
+    private int _inputFeatures;
+
+    // Readonly, so that the generated state leaves it out: RegisterGeneratedState decides whether it is written.
+    private readonly ImportanceSample _importance = new();
+
+    /// <summary>A uniform sample of the training rows (selected columns only, row-major).</summary>
+    private sealed class ImportanceSample
+    {
+        public double[] Rows = Array.Empty<double>();
+        public int Seen;
+        public int Seed;
+
+        public void Clear()
+        {
+            Rows = Array.Empty<double>();
+            Seen = 0;
+        }
+    }
+
+    /// <summary>Whether the columns of the data are features; false for precomputed similarities.</summary>
+    private protected virtual bool ColumnsAreFeatures => true;
+
+    /// <summary>The number of columns the data has, before any selection.</summary>
+    private int InputWidth => _inputFeatures > 0 ? _inputFeatures
+        : _activeFeatures is null ? NumFeatures : Math.Max(NumFeatures, _activeFeatures.Max() + 1);
+
+    /// <summary>
+    /// The columns of <paramref name="x"/> this model uses. Data with exactly the selected columns is returned as it is:
+    /// the optimizers select the columns themselves, and one public method may call another.
+    /// </summary>
+    /// <param name="x">Rows to predict or score.</param>
+    /// <returns>The rows with the columns chosen by <see cref="SetActiveFeatureIndices"/>, or all without a choice.</returns>
+    /// <remarks>
+    /// In a clusterer of your own, begin every method that takes rows with <c>x = SelectedColumns(x)</c>, and the ones that
+    /// learn from them with <c>x = TrainingColumns(x)</c>. Feature selection and measured importance then work.
+    /// </remarks>
+    protected Matrix<T> SelectedColumns(Matrix<T> x) => SelectColumns(x, _inputFeatures);
+
+    /// <summary>The values of <paramref name="point"/> this model uses.</summary>
+    private protected Vector<T> SelectedColumns(Vector<T> point)
+    {
+        if (_activeFeatures is null || point.Length == _activeFeatures.Length) return point;
+        return SelectedColumns(ClusteringTensorOps.TileRow(point, 1).ToMatrix()).GetRow(0);
+    }
+
+    /// <summary>
+    /// <see cref="SelectedColumns(Matrix{T})"/> for rows the model learns from. Every training method calls it first.
+    /// </summary>
+    /// <param name="x">The training rows.</param>
+    /// <param name="continues">Whether they are added to an earlier fit instead of replacing it.</param>
+    /// <returns>The rows with the selected columns.</returns>
+    protected Matrix<T> TrainingColumns(Matrix<T> x, bool continues = false)
+    {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (_activeFeatures is not null && !ColumnsAreFeatures)
+        {
+            throw new InvalidOperationException(
+                "Features cannot be selected with precomputed similarities, whose columns are points.");
+        }
+
+        var selected = SelectColumns(x, continues ? _inputFeatures : 0);
+        if (!continues)
+        {
+            NumFeatures = selected.Columns;
+            _inputFeatures = _activeFeatures is null || x.Columns > _activeFeatures.Length || _activeFeatures.Max() < x.Columns
+                ? x.Columns
+                : 0;
+            _importance.Clear();
+        }
+
+        if (ColumnsAreFeatures) KeepSample(selected);
+        return selected;
+    }
+
+    private Matrix<T> SelectColumns(Matrix<T> x, int expectedColumns)
+    {
+        if (_activeFeatures is not { } active || x.Columns == active.Length) return x;
+        if (x.Columns <= active.Max() || (expectedColumns > 0 && x.Columns != expectedColumns))
+        {
+            throw new ArgumentException(
+                $"The data has {x.Columns} columns. The model uses {active.Length} selected features: give it those, or all " +
+                $"{(expectedColumns > 0 ? expectedColumns.ToString() : "(more than " + active.Max() + ")")} columns.", nameof(x));
+        }
+
+        return x.Rows == 0
+            ? new Matrix<T>(0, active.Length)
+            : ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), active).ToMatrix();
+    }
+
+    /// <summary>Adds rows to the sample, in which every row seen so far has the same chance to be.</summary>
+    private void KeepSample(Matrix<T> x)
+    {
+        int columns = x.Columns, size = Options.FeatureImportanceSampleSize;
+        if (size < 1) throw new ArgumentException($"FeatureImportanceSampleSize must be at least 1, got {size}.");
+        if (x.Rows == 0 || columns == 0) return;
+        var sample = _importance;
+        if (sample.Seen == 0) sample.Seed = FitSeed.Choose(Options.Seed);
+        int offset = sample.Rows.Length;
+        int free = Math.Min(x.Rows, Math.Max(0, size - offset / columns));
+        if (free > 0) Array.Resize(ref sample.Rows, offset + free * columns);
+        int kept = sample.Rows.Length / columns;
+        var rowOfSlot = new SortedDictionary<int, int>();
+        for (int i = 0; i < free; i++) rowOfSlot[offset / columns + i] = i;
+        var random = RandomHelper.CreateSeededRandom(unchecked(sample.Seed + sample.Seen));
+        for (int i = free; i < x.Rows; i++)
+        {
+            int slot = random.Next((int)Math.Min(int.MaxValue, (long)sample.Seen + i + 1));
+            if (slot < kept) rowOfSlot[slot] = i;
+        }
+
+        sample.Seen = (int)Math.Min(int.MaxValue, (long)sample.Seen + x.Rows);
+        var values = HostDoubles.Of(ClusteringTensorOps.SelectRows(x, rowOfSlot.Values.ToArray()));
+        int next = 0;
+        foreach (int slot in rowOfSlot.Keys)
+        {
+            Array.Copy(values, next * columns, sample.Rows, slot * columns, columns);
+            next++;
+        }
+    }
+
+    /// <summary>The columns of the data behind the given columns of the fitted values.</summary>
+    private protected int[] OriginalFeatures(int[] columns)
+        => _activeFeatures is { } active ? Array.ConvertAll(columns, column => active[column]) : columns;
+
     /// <summary>
     /// Assigns each row of <paramref name="x"/> to a cluster: a row equal to a training row gets that row's fitted
     /// label, any other row the nearest of <paramref name="centers"/>.
@@ -827,28 +1148,23 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </remarks>
     private protected Vector<T> PredictKeepingTrainingLabels(Matrix<T> x, Func<Matrix<T>, int[]> assignNew)
     {
-        var byRule = assignNew(x);
         var training = TrainingDataRef;
         if (Labels is null || training is null || training.Rows != Labels.Length || training.Columns != x.Columns
-            || training.Rows == 0 || x.Rows == 0)
+            || training.Rows == 0 || x.Rows == 0 || s_assignByRule)
         {
-            return ClusteringTensorOps.FromIntArray<T>(byRule);
+            return ClusteringTensorOps.FromIntArray<T>(assignNew(x));
         }
 
-        // Closest training row of each query row (block by block, never the whole query-by-training distance matrix),
-        // and whether the two rows are equal. Every query is compared with the snapshot, including the caller's own
-        // training matrix: its rows may have been edited since the fit.
-        var closest = ClusteringTensorOps.NearestRowIndices(x, training);
-        var difference = Engine.TensorAbs(Engine.TensorSubtract(
-            ClusteringTensorOps.ToTensor(x), ClusteringTensorOps.ToTensor(ClusteringTensorOps.SelectRows(training, closest))));
-        var largestDifference = Engine.ReduceMax(difference, new[] { 1 }, false).ToVector();
-        var sameRow = ClusteringTensorOps.LessThanFlags(largestDifference, NumericTolerance.Of<T>(1e-12));
-
+        // Compared by value with the snapshot, also for the caller's own training matrix: its rows may have been edited
+        // since the fit. The rule then runs only for the rows that are new.
+        var known = RowLookup.Of(training).Find(x);
+        var unknown = Enumerable.Range(0, x.Rows).Where(i => known[i] < 0).ToArray();
         var fitted = ClusteringTensorOps.ToIntArray(Labels);
-        var assigned = new int[x.Rows];
-        for (int i = 0; i < assigned.Length; i++)
+        var assigned = Array.ConvertAll(known, row => row < 0 ? -1 : fitted[row]);
+        if (unknown.Length > 0)
         {
-            assigned[i] = sameRow[i] ? fitted[closest[i]] : byRule[i];
+            var byRule = assignNew(unknown.Length == x.Rows ? x : ClusteringTensorOps.SelectRows(x, unknown));
+            for (int i = 0; i < unknown.Length; i++) assigned[unknown[i]] = byRule[i];
         }
 
         return ClusteringTensorOps.FromIntArray<T>(assigned);

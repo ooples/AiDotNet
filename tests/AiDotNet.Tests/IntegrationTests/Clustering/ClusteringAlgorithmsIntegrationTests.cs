@@ -125,7 +125,8 @@ public class PartitioningClusteringIntegrationTests
         {
             NumClusters = 2,
             MaxIterations = 20,
-            NumInitializations = 1
+            NumInitializations = 1,
+            Seed = 42
         };
 
         var euclidean = new KMeans<double>(new KMeansOptions<double>
@@ -133,7 +134,8 @@ public class PartitioningClusteringIntegrationTests
             NumClusters = options.NumClusters,
             MaxIterations = options.MaxIterations,
             NumInitializations = options.NumInitializations,
-            DistanceMetric = new EuclideanDistance<double>()
+            DistanceMetric = new EuclideanDistance<double>(),
+            Seed = 42
         });
 
         var manhattan = new KMeans<double>(new KMeansOptions<double>
@@ -141,7 +143,8 @@ public class PartitioningClusteringIntegrationTests
             NumClusters = options.NumClusters,
             MaxIterations = options.MaxIterations,
             NumInitializations = options.NumInitializations,
-            DistanceMetric = new ManhattanDistance<double>()
+            DistanceMetric = new ManhattanDistance<double>(),
+            Seed = 42
         });
 
         var euclidLabels = euclidean.FitPredict(dataset.Data);
@@ -810,8 +813,7 @@ public class HierarchicalClusteringIntegrationTests
         {
             NumClusters = 2,
             NumRepresentatives = 2,
-            Seed = 42,
-            MaxIterations = 10
+            Seed = 42
         };
 
         var cure = new CURE<double>(options);
@@ -1043,7 +1045,8 @@ public class ClusteringEdgeCaseIntegrationTests
         {
             NumClusters = 1,
             MaxIterations = 10,
-            NumInitializations = 1
+            NumInitializations = 1,
+            Seed = 42
         };
 
         var kmeans = new KMeans<double>(options);
@@ -1145,7 +1148,8 @@ public class ClusteringEdgeCaseIntegrationTests
         {
             NumClusters = 1,
             MaxIterations = 5,
-            NumInitializations = 1
+            NumInitializations = 1,
+            Seed = 42
         };
 
         var kmeans = new KMeans<double>(options);

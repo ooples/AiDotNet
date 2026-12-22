@@ -28,7 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - m > 2: Very soft, overlapping clusters
 /// </para>
 /// </remarks>
-public class FuzzyCMeansOptions<T> : ClusteringOptions<T>
+public class FuzzyCMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes FuzzyCMeansOptions with appropriate defaults.

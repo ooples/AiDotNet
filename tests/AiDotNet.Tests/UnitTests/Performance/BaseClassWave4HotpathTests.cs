@@ -351,12 +351,6 @@ public class BaseClassWave4HotpathTests
         var bigB = new Tensor<double>(new double[] { 3e200, 4e200 }, new[] { 1, 2 });
         Assert.Equal(5e200, ClusteringTensorOps.RowEuclidean(bigA, bigB)[0], 1e186);
 
-        // NearestRowIndices (ties -> first, NaN skipped)
-        var pts = new Matrix<double>(new double[,] { { 0, 0 }, { 10, 10 }, { 5, 5 } });
-        var centers = new Matrix<double>(new double[,] { { double.NaN, 0 }, { 0, 0 }, { 10, 10 }, { 0, 0 } });
-        Assert.Equal(new[] { 1, 2, 1 }, ClusteringTensorOps.NearestRowIndices(pts, centers));
-        Assert.Empty(ClusteringTensorOps.NearestRowIndices(new Matrix<double>(0, 2), centers));
-
         // ArgMinRows, ArgMin, ArgMax (NaN never chosen for ArgMin)
         var amMat = new Matrix<double>(new double[,]
         {

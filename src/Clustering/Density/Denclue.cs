@@ -42,6 +42,8 @@ namespace AiDotNet.Clustering.Density;
 ///
 /// Best for: Smooth, well-defined clusters where density varies.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -113,6 +115,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -222,7 +225,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         var next = KernelPass(current, data, out densities);
         var active = Engine.Fill(start.Rows, NumOps.One).AsTensor();
 
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             var step = Engine.TensorWhere(
                 Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { start.Rows, 1 }), new[] { start.Rows, start.Columns }),
@@ -291,6 +294,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// <returns>The estimated density.</returns>
     public T GetDensity(Vector<T> point)
     {
+        point = SelectedColumns(point);
         ValidateIsTrained();
 
         if (ClusterCenters is null || _attractors is null || _attractorDensities is null)
@@ -332,6 +336,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (x.Rows == 0)

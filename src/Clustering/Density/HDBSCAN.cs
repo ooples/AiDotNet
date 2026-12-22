@@ -43,6 +43,8 @@ namespace AiDotNet.Clustering.Density;
 /// - Robust noise detection
 /// - Provides cluster hierarchy
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -118,8 +120,12 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override bool PredictsFromTrainingRows => true;
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -726,6 +732,7 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Training rows keep their fitted labels (noise included); any other row is labelled as hdbscan's

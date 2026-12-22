@@ -5575,6 +5575,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Reset per-run stopping state so a second BuildAsync() on the same builder does not evaluate a
         // configured stopping criterion against loss history left over from the previous run.
         _stoppingLossHistory.Clear();
+        KeepUnfittedPipelines();
 
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();

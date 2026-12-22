@@ -30,7 +30,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Data has clear connectivity patterns
 /// </para>
 /// </remarks>
-public class SpectralOptions<T> : ClusteringOptions<T>
+public class SpectralOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes a new instance of SpectralOptions.

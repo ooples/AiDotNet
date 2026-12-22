@@ -9,10 +9,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Clustering;
 public class MiniBatchKMeansTests : ClusteringModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new MiniBatchKMeans<double>(new AiDotNet.Clustering.Options.MiniBatchKMeansOptions<double> { NumClusters = NumClusters });
+        => new MiniBatchKMeans<double>(new AiDotNet.Clustering.Options.MiniBatchKMeansOptions<double> { NumClusters = NumClusters, Seed = 42 });
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
-        => new MiniBatchKMeans<double>(new AiDotNet.Clustering.Options.MiniBatchKMeansOptions<double> { NumClusters = 1 });
+        => new MiniBatchKMeans<double>(new AiDotNet.Clustering.Options.MiniBatchKMeansOptions<double> { NumClusters = 1, Seed = 42 });
 
     protected override string Reference => "sklearn.cluster.MiniBatchKMeans(n_clusters=3, batch_size=1024, n_init=3)";
 

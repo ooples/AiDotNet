@@ -13,10 +13,10 @@ namespace AiDotNet.Tests.ModelFamilyTests.Clustering;
 public class KMeansTests : ClusteringModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new KMeans<double>(new KMeansOptions<double> { NumClusters = NumClusters });
+        => new KMeans<double>(new KMeansOptions<double> { NumClusters = NumClusters, NumInitializations = 10, Seed = 42 });
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
-        => new KMeans<double>(new KMeansOptions<double> { NumClusters = 1 });
+        => new KMeans<double>(new KMeansOptions<double> { NumClusters = 1, NumInitializations = 10, Seed = 42 });
 
     /// <summary>
     /// Plain Euclidean distance trains on a dedicated dense kernel; any other metric, including a subclass of
@@ -152,7 +152,7 @@ public class KMeansTests : ClusteringModelTestBase
     [Fact]
     public void Train_RejectsFewerThanOneLocalTrial()
     {
-        var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, KMeansPlusPlusLocalTrials = 0 });
+        var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, KMeansPlusPlusLocalTrials = 0, NumInitializations = 10, Seed = 42 });
         var x = new Matrix<double>(4, 1);
         for (int i = 0; i < 4; i++) x[i, 0] = i;
 

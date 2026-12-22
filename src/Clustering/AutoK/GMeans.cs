@@ -89,6 +89,7 @@ public partial class GMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -99,8 +100,9 @@ public partial class GMeans<T> : ClusteringBase<T>
         var kmeans = new KMeans<T>(new KMeansOptions<T>
         {
             NumClusters = currentK,
-            MaxIterations = Options.MaxIterations,
-            Seed = Options.Seed
+            MaxIterations = _options.MaxIterations,
+            NumInitializations = 10,
+            Seed = Options.Seed ?? 42
         });
 
         kmeans.Train(x);
@@ -149,8 +151,9 @@ public partial class GMeans<T> : ClusteringBase<T>
                     var subKMeans = new KMeans<T>(new KMeansOptions<T>
                     {
                         NumClusters = 2,
-                        MaxIterations = Options.MaxIterations,
-                        Seed = Options.Seed
+                        MaxIterations = _options.MaxIterations,
+                        NumInitializations = 10,
+                        Seed = Options.Seed ?? 42
                     });
 
                     subKMeans.Train(subMatrix);
@@ -317,6 +320,7 @@ public partial class GMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is not null && x.Columns != ClusterCenters.Columns)

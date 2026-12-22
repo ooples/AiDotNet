@@ -47,7 +47,9 @@ public class CosineDistance<T> : DistanceMetricBase<T>
         }
 
         // Distance = 1 - similarity
-        double similarity = VectorHelper.CosineSimilarity(a, b);
+        // No lower limit on the norms: cosine distance does not depend on the scale of the rows, so short rows are
+        // measured like long ones. Only a zero row has no direction (similarity 0, as in scikit-learn).
+        double similarity = VectorHelper.CosineSimilarity(a, b, epsilon: 0.0);
         return NumOps.FromDouble(1.0 - similarity);
     }
 

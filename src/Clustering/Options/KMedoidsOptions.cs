@@ -32,7 +32,7 @@ namespace AiDotNet.Clustering.Options;
 /// 5. Repeat until no improvement
 /// </para>
 /// </remarks>
-public class KMedoidsOptions<T> : ClusteringOptions<T>
+public class KMedoidsOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes KMedoidsOptions with appropriate defaults.

@@ -72,7 +72,7 @@ public class RequestedClusterCountTests
 
     private static ClusteringBase<double> Create(string name) => name switch
     {
-        "KMeans" => new KMeans<double>(new KMeansOptions<double> { NumClusters = K, Seed = 42 }),
+        "KMeans" => new KMeans<double>(new KMeansOptions<double> { NumClusters = K, Seed = 42, NumInitializations = 10 }),
         "MiniBatchKMeans" => new MiniBatchKMeans<double>(new MiniBatchKMeansOptions<double> { NumClusters = K, Seed = 42 }),
         "BisectingKMeans" => new BisectingKMeans<double>(new BisectingKMeansOptions<double> { NumClusters = K, Seed = 42 }),
         "KMedoids" => new KMedoids<double>(new KMedoidsOptions<double> { NumClusters = K, Seed = 42 }),

@@ -30,7 +30,7 @@ public class KMeansAssignmentRegressionTests
             }
         }
 
-        var kmeans = new KMeans<float>(new KMeansOptions<float> { NumClusters = k, Seed = 7 });
+        var kmeans = new KMeans<float>(new KMeansOptions<float> { NumClusters = k, Seed = 7, NumInitializations = 10 });
         var labels = kmeans.FitPredict(x);
 
         var labelOfCluster = new int[k];

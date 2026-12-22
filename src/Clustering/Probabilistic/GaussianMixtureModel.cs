@@ -121,6 +121,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumComponents;
@@ -139,7 +140,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         Matrix<T>? bestResponsibilities = null;
 
         // Run multiple initializations
-        for (int init = 0; init < _options.NumInitializations; init++)
+        for (int init = 0; init < (_options.NumInitializations ?? 1); init++)
         {
             // Initialize parameters
             InitializeParameters(x, n, d, k);
@@ -241,7 +242,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         {
             NumClusters = k,
             MaxIterations = 10,
-            Seed = _options.Seed
+            NumInitializations = 10,
+            Seed = _options.Seed ?? 42
         });
         kmeans.Train(data);
 
@@ -598,6 +600,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Assign to component with highest probability (first on ties)
@@ -612,6 +615,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <returns>Matrix of probabilities [samples x components].</returns>
     public Matrix<T> PredictProba(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         return Normalize(LogProbabilities(x, NumClusters), out _).ToMatrix();
@@ -624,6 +628,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <returns>Log-likelihood score.</returns>
     public T Score(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Sum over samples of log sum_c w_c N(x_i | mu_c, Sigma_c)

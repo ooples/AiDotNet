@@ -34,14 +34,6 @@ namespace AiDotNet.Clustering.Options;
 public class BIRCHOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
-    /// Initializes BIRCHOptions with appropriate defaults.
-    /// </summary>
-    public BIRCHOptions()
-    {
-        MaxIterations = 1; // Usually single pass
-    }
-
-    /// <summary>
     /// Gets or sets the threshold for cluster radius.
     /// </summary>
     /// <value>Threshold for merging. Default is 0.5.</value>

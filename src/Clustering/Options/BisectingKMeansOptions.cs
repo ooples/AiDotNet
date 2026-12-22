@@ -21,7 +21,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Builds a cluster hierarchy as a side effect
 /// </para>
 /// </remarks>
-public class BisectingKMeansOptions<T> : ClusteringOptions<T>
+public class BisectingKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of clusters to find.

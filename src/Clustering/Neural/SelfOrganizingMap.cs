@@ -109,6 +109,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -137,9 +138,9 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
 
         // SOM_PAK's schedules on the shared map.
         var map = new NeuralNetworks.SelfOrganizingMapCore<T>(new NeuralNetworks.SelfOrganizingMapConfiguration(
-            width, height, d, Options.MaxIterations, _options.InitialLearningRate, _options.InitialNeighborhoodRadius,
+            width, height, d, _options.MaxIterations, _options.InitialLearningRate, _options.InitialNeighborhoodRadius,
             _options.Topology, _options.NeighborhoodType), initialCodebook);
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             // A random training sample each step (SOM_PAK's -rand order).
             int sampleIdx = rand.Next(n);
@@ -251,6 +252,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <returns>Grid position (row, column).</returns>
     public (int row, int col) GetGridPosition(Vector<T> point)
     {
+        point = SelectedColumns(point);
         ValidateIsTrained();
 
         int d = NumFeatures;
@@ -321,6 +323,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Return stored labels for in-sample prediction (preserves merge results)
