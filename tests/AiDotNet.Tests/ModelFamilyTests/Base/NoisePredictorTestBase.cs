@@ -97,6 +97,7 @@ public abstract class NoisePredictorTestBase
         var first = predictor.PredictNoise(sample, 10, condition);
         var second = predictor.PredictNoise(sample, 10, condition);
 
+        Assert.Contains(first.ToArray(), value => value != 0);
         Assert.Equal(0.0, MaxDifference(first, second));
     }
 
