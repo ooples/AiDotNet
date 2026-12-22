@@ -46,6 +46,10 @@ namespace AiDotNet.Optimizers;
 ///     });
 /// </code>
 /// </example>
+/// <para><b>Distributed training:</b> under ZeRO-1, ZeRO-2 and FSDP each parameter is stepped whole by the one rank
+/// that owns it, and only that rank keeps its state, so the optimizer state stays sharded. The update needs the whole
+/// gradient of the parameter, so under ZeRO-2 and FSDP every rank gathers the full reduced gradient: with this
+/// optimizer those strategies do not save gradient memory, as they do with element-wise optimizers such as Adam.</para>
 /// </remarks>
 [ComponentType(ComponentType.Optimizer)]
 [PipelineStage(PipelineStage.Training)]
@@ -58,13 +62,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeAdamFirstMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeAdamSecondMoment = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private int _tapeStep;
-
-    // Flat-vector / matrix standalone API state
-    private Vector<T> _flatM1 = Vector<T>.Empty();
-    private Vector<T> _flatM2 = Vector<T>.Empty();
-    private Vector<T>? _lastFlatAppliedDelta;
-    private int _flatStep;
-    private Tensor<T>? _matrixMomentum;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MuonOptimizer{T, TInput, TOutput}"/> class.
@@ -176,14 +173,16 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameterized = InterfaceGuard.Parameterizable(currentSolution);
-        var updated = UpdateParameters(parameterized.GetParameters(), gradient);
-        return parameterized.WithParameters(updated);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <inheritdoc />
     /// <remarks>No 8-bit streaming optimizer implements the orthogonalized update, so streaming always runs this one.</remarks>
     internal override bool RequiresNativeStreamingStep => true;
+
+    /// <inheritdoc />
+    /// <remarks>The orthogonalization takes the whole matrix.</remarks>
+    internal override bool StepsWholeParameters => true;
 
     /// <summary>
     /// Whether a parameter of this shape takes the orthogonalized step: rank 2 or higher (higher ranks, such as
@@ -405,45 +404,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         return x;
     }
 
-    private void ApplyMuonMatrixUpdateInPlace(
-        Tensor<T> param,
-        Tensor<T> grad,
-        Tensor<T> momentumState,
-        double lr,
-        double wd,
-        bool hasWd,
-        bool liveParameter = true)
-    {
-        var engine = Engine;
-        int m = param.Shape[0];
-        int n = param.Length / m;
-
-        T mu = NumOps.FromDouble(_options.Momentum);
-
-        // M_t = mu * M_{t-1} + G_t
-        var updatedMomentum = engine.TensorAdd(engine.TensorMultiplyScalar(momentumState, mu), grad);
-        engine.TensorCopy(updatedMomentum, momentumState);
-
-        // Optional Nesterov lookahead: U_t = G_t + mu * M_t
-        Tensor<T> u = _options.UseNesterov
-            ? engine.TensorAdd(grad, engine.TensorMultiplyScalar(momentumState, mu))
-            : momentumState;
-
-        var u2D = u.Rank == 2 ? u : engine.Reshape(u, [m, n]);
-        var ortho = OrthogonalizeNewtonSchulz(
-            engine, u2D, _options.NewtonSchulzSteps,
-            _options.NewtonSchulzA, _options.NewtonSchulzB, _options.NewtonSchulzC, _options.Epsilon);
-        if (param.Rank != 2)
-        {
-            ortho = engine.Reshape(ortho, param._shape);
-        }
-
-        // Moonlight RMS-consistent scale: 0.2 * sqrt(max(m, n))
-        double rmsScale = _options.RmsScaleFactor * Math.Sqrt(Math.Max(m, n));
-        // W := (1 - lr * wd) W - lr * scale * O, on the device when the orthogonalized update is there.
-        ApplyScaledParameterUpdateInPlace(param, ortho, hasWd ? 1.0 - lr * wd : 1.0, -lr * rmsScale, liveParameter);
-    }
-
     /// <summary>
     /// Approximates the orthogonal polar factor <c>U V^T</c> of a matrix <c>G = U S V^T</c> with quintic Newton-Schulz
     /// iterations <c>X &lt;- a X + b (X X^T) X + c (X X^T)^2 X</c> from <c>X_0 = G / (||G||_F + eps)</c>, working on the
@@ -489,8 +449,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         int step,
         double lr,
         double wd,
-        bool hasWd,
-        bool liveParameter = true)
+        bool hasWd)
     {
         var engine = Engine;
         double beta1 = _options.AuxiliaryBeta1;
@@ -513,95 +472,7 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         var denom = engine.TensorAddScalar(engine.TensorSqrt(m2Hat), NumOps.FromDouble(_options.Epsilon));
         var adamStep = engine.TensorDivide(m1Hat, denom);
 
-        ApplyScaledParameterUpdateInPlace(param, adamStep, hasWd ? 1.0 - lr * wd : 1.0, -lr, liveParameter);
-    }
-
-    /// <inheritdoc />
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
-        if (gradient is null) throw new ArgumentNullException(nameof(gradient));
-        if (parameters.Rows != gradient.Rows || parameters.Columns != gradient.Columns)
-        {
-            throw new ArgumentException(
-                $"Parameter matrix shape ({parameters.Rows}x{parameters.Columns}) must match gradient matrix shape ({gradient.Rows}x{gradient.Columns}).",
-                nameof(gradient));
-        }
-
-        int m = parameters.Rows;
-        int n = parameters.Columns;
-        var paramTensor = Tensor<T>.FromMatrix(parameters);
-        var gradTensor = Tensor<T>.FromMatrix(gradient);
-
-        if (ShouldOrthogonalizeShape(paramTensor.Shape))
-        {
-            if (_matrixMomentum is null || _matrixMomentum.Shape.Length != 2
-                || _matrixMomentum.Shape[0] != m || _matrixMomentum.Shape[1] != n)
-            {
-                _matrixMomentum = new Tensor<T>([m, n]);
-            }
-
-            double lr = GetCurrentLearningRate();
-            double wd = _options.WeightDecay;
-            ApplyMuonMatrixUpdateInPlace(paramTensor, gradTensor, _matrixMomentum, lr, wd, wd > 0.0, liveParameter: false);
-            return paramTensor.ToMatrix();
-        }
-
-        var updatedFlat = UpdateParameters(parameters.ToVector(), gradient.ToVector());
-        return updatedFlat.Reshape(m, n);
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
-        if (gradient is null) throw new ArgumentNullException(nameof(gradient));
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_flatM1.Length != parameters.Length)
-        {
-            _flatM1 = new Vector<T>(parameters.Length);
-            _flatM2 = new Vector<T>(parameters.Length);
-            _flatStep = 0;
-        }
-
-        _flatStep++;
-        double lr = GetCurrentLearningRate();
-        double wd = _options.WeightDecay;
-
-        var pTensor = parameters.Clone().AsTensor();
-        var gTensor = gradient.AsTensor();
-        ApplyAuxiliaryAdamWUpdateInPlace(pTensor, gTensor, _flatM1.AsTensor(), _flatM2.AsTensor(), _flatStep, lr, wd, wd > 0.0, liveParameter: false);
-
-        var updatedVec = pTensor.AsVector();
-        _lastFlatAppliedDelta = (Vector<T>)Engine.Subtract(parameters, updatedVec);
-        return updatedVec;
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters is null) throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients is null) throw new ArgumentNullException(nameof(appliedGradients));
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters length ({updatedParameters.Length}) must match applied gradients length ({appliedGradients.Length}).",
-                nameof(appliedGradients));
-        }
-
-        if (_lastFlatAppliedDelta is null || _lastFlatAppliedDelta.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Muon optimizer flat-vector state is not initialized. ReverseUpdate must be called immediately after UpdateParameters(Vector, Vector).");
-        }
-
-        return (Vector<T>)Engine.Add(updatedParameters, _lastFlatAppliedDelta);
+        ApplyScaledParameterUpdateInPlace(param, adamStep, hasWd ? 1.0 - lr * wd : 1.0, -lr);
     }
 
     /// <inheritdoc />
@@ -617,11 +488,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         _tapeAdamFirstMoment.Clear();
         _tapeAdamSecondMoment.Clear();
         _tapeStep = 0;
-        _flatM1 = Vector<T>.Empty();
-        _flatM2 = Vector<T>.Empty();
-        _lastFlatAppliedDelta = null;
-        _flatStep = 0;
-        _matrixMomentum = null;
     }
 
     /// <inheritdoc />

@@ -314,6 +314,21 @@ public class QuantizationConfiguration
     public bool EnableLayerSensitivityProfiling { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether to run post-quantization retention attribution and residual spectral diagnostics
+    /// and attach a <see cref="Diagnostics.QuantizationRetentionReport"/> to
+    /// <see cref="Models.Results.AiModelResult{T, TInput, TOutput}.QuantizationRetentionReport"/>
+    /// (default: false).
+    /// </summary>
+    /// <value><c>true</c> to compute per-layer swap-in attribution, layer-group attribution, and residual
+    /// singular-value spectral statistics; <c>false</c> to skip retention diagnostics.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> After quantizing a model, enabling this option measures how much
+    /// quality was retained, which individual layers and layer families caused most of the loss increase
+    /// (by swapping full-precision weights back in), and how low-rank the quantization residual matrix is.</para>
+    /// </remarks>
+    public bool EnableRetentionDiagnostics { get; set; } = false;
+
+    /// <summary>
     /// Gets or sets the minimum bit width allowed during sensitivity-guided non-uniform per-layer bit allocation
     /// (default: 2). Must be between 2 and 16 inclusive.
     /// </summary>

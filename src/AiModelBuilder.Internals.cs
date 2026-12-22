@@ -1822,7 +1822,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
     /// <param name="skipPostTrainingQatSimulation">When true, skips the single-pass post-training QAT simulation because real per-step QAT already ran during training.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
-    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info) ApplyQuantizationIfConfigured(
+    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
         IEnumerable<TInput>? calibrationData = null,
@@ -1830,15 +1830,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (quantizer == null)
         {
-            return (null, null);
+            return (null, null, null);
         }
+
+        var referenceModel = model;
 
         // The quantizer carries its own configuration (its constructor's options, or industry-standard defaults), so
         // calibration, quantization-aware training and reporting all follow the instance the caller configured.
         var internalConfig = quantizer.Configuration;
         if (internalConfig.Mode == QuantizationMode.None || internalConfig.Mode == QuantizationMode.Float32)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         // Get model parameters for size calculation
@@ -1979,7 +1981,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _accelerationLogger?.Invoke(
                 $"[AiDotNet] Quantization skipped: could not preserve trained state ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the original trained model.");
-            return (null, null);
+            return (null, null, null);
         }
 
         // Calculate actual quantized size based on bit width
@@ -2006,7 +2008,31 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             QATMethod = internalConfig.UseQuantizationAwareTraining ? internalConfig.QATMethod : null
         };
 
-        return (quantizedModel, info);
+        AiDotNet.Diagnostics.QuantizationRetentionReport? retentionReport = null;
+        if (internalConfig.EnableRetentionDiagnostics)
+        {
+            try
+            {
+                retentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
+                    referenceModel,
+                    quantizedModel,
+                    internalConfig,
+                    calibrationData);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Warning: Quantization retention diagnostics failed ({ex.GetType().Name}): {ex.Message}.");
+                retentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
+                {
+                    ModelName = referenceModel.GetType().Name,
+                    MetricName = "Error",
+                    Error = $"{ex.GetType().Name}: {ex.Message}"
+                };
+            }
+        }
+
+        return (quantizedModel, info, retentionReport);
     }
 
     /// <summary>

@@ -66,7 +66,7 @@ internal static class ConvolutionBatchNormFolding<T>
         BatchNormalizationLayer<T>? post, Tensor<T> input, FusedActivationType activation, out Tensor<T> output)
     {
         output = input;
-        if (!CanFuse(pre, conv, input) || (post is not null && post.InTrainingMode) || !input.IsContiguous) return false;
+        if (!CanFuse(pre, conv, input) || (post is not null && (post.InTrainingMode || post.OverwriteRunningStatistics)) || !input.IsContiguous) return false;
         if (!conv.CanFoldFollowingBatchNorm || input.Shape[1] != conv.InputDepth) return false;
         if (!pre.TryGetFoldingStatistics(conv.InputDepth, out var preGamma, out var preBeta, out var preMean,
                 out var preVariance, out double preEpsilon))
@@ -150,6 +150,7 @@ internal static class ConvolutionBatchNormFolding<T>
         => InferenceFusionSettings.FoldBatchNormIntoConvolution
            && input.Rank == 4
            && !norm.InTrainingMode
+           && !norm.OverwriteRunningStatistics
            && (conv is null || !conv.InTrainingMode)
            && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive

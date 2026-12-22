@@ -10152,6 +10152,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal virtual IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates => null;
 
     /// <summary>
+    /// Runs after every successful optimizer step of the network that holds this layer, for a layer whose parameters
+    /// must stay in a set the optimizer does not know about (S4 keeps its state matrix stable).
+    /// </summary>
+    internal virtual void ConstrainParametersAfterOptimizerStep()
+    {
+    }
+
+    /// <summary>
     /// Invalidates cached learning-rate policy walks after a change to <see cref="OwnParameterLearningRateSegments"/>.
     /// </summary>
     internal static void NoteLearningRatePolicyChanged() =>

@@ -2212,14 +2212,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
     /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
     /// </summary>
-    private QuantizationInfo? ApplyStreamingPostTrainingQuantization(
+    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyStreamingPostTrainingQuantization(
         OptimizationResult<T, TInput, TOutput> optimizationResult,
         List<TInput>? calibrationSamples,
         bool skipPostTrainingQatSimulation)
     {
         if (_quantizer is null || optimizationResult.BestSolution is null)
         {
-            return null;
+            return (null, null);
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -2229,7 +2229,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ? calibrationSamples
                 : null;
 
-            var (quantizedModel, quantizationInfo) = ApplyQuantizationIfConfigured(
+            var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
                 optimizationResult.BestSolution,
                 _quantizer,
                 calibrationData,
@@ -2238,7 +2238,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (quantizedModel is not null && quantizationInfo is not null)
             {
                 optimizationResult.BestSolution = quantizedModel;
-                return quantizationInfo;
+                return (quantizationInfo, retentionReport);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
@@ -2246,7 +2246,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
         }
 
-        return null;
+        return (null, null);
     }
 
     /// <summary>
