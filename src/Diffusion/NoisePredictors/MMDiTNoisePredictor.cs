@@ -61,20 +61,20 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     private const int TimestepFeatures = 256;
     private const double QueryKeyNormEpsilon = 1e-6;
 
-    private readonly int _inputChannels;
-    private readonly int _hiddenSize;
-    private readonly int _numJointLayers;
-    private readonly int _numSingleLayers;
-    private readonly int _numHeads;
-    private readonly int _patchSize;
-    private readonly int _contextDim;
-    private readonly double _mlpRatio;
+    private int _inputChannels;
+    private int _hiddenSize;
+    private int _numJointLayers;
+    private int _numSingleLayers;
+    private int _numHeads;
+    private int _patchSize;
+    private int _contextDim;
+    private double _mlpRatio;
     private readonly NeuralNetworkArchitecture<T>? _architecture;
     private MMDiTOptions _options;
     private JointTransformerDesign _design;
 
     [Scratch]
-    private readonly DiffusionTransformerMath<T> _math;
+    private DiffusionTransformerMath<T> _math;
 
     private DenseLayer<T> _patchEmbed;
     private DenseLayer<T> _timeEmbed1;
@@ -92,7 +92,10 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     /// customJointBlocks/customSingleBlocks. Determines what Dispose tears down:
     /// caller-supplied blocks are NOT owned and must not be disposed.
     /// </summary>
-    private readonly bool _ownsBlocks;
+    private bool _ownsBlocks;
+
+    /// <summary>Whether the blocks have the structure a caller gave them, which the options cannot rebuild.</summary>
+    private bool _hasCustomBlocks;
     private DenseLayer<T> _outputProj;
     private DenseLayer<T> _adalnModulation;
 
@@ -204,15 +207,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     {
         _options = Checked(options, usesPositionTable: design.RotaryAxes is null);
         _design = design;
-        _inputChannels = _options.InputChannels;
-        _hiddenSize = _options.HiddenSize;
-        _numJointLayers = _options.NumLayers;
-        _numSingleLayers = design.NumSingleLayers;
-        _numHeads = _options.NumHeads;
-        _patchSize = _options.PatchSize;
-        _contextDim = _options.ContextDimension;
-        _mlpRatio = _options.MlpRatio;
-        _math = new DiffusionTransformerMath<T>(_hiddenSize, _numHeads);
+        ReadSizes();
         _jointBlocks = new List<MMDiTBlock>();
         _singleBlocks = new List<MMDiTSingleBlock>();
         _ownsBlocks = true;
@@ -295,7 +290,8 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
         _singleBlocks = new List<MMDiTSingleBlock>();
         // Own the blocks unless the caller supplied them — in the latter case
         // the caller is responsible for the block's lifetime.
-        _ownsBlocks = !(customJointBlocks != null && customJointBlocks.Count > 0);
+        _hasCustomBlocks = customJointBlocks is { Count: > 0 };
+        _ownsBlocks = !_hasCustomBlocks;
 
         InitializeLayers(customJointBlocks, customSingleBlocks);
     }
@@ -308,17 +304,86 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>The copy's constructor may have been the one that takes separate sizes, which cannot express every option.</remarks>
+    /// <remarks>
+    /// The copy's constructor may have been the one that takes separate sizes, which cannot express every option and received
+    /// the source's own blocks. The copy gets blocks of its own.
+    /// </remarks>
     private protected override void ReplayPostConstructionStructureFrom(NoisePredictorBase<T> source)
     {
         base.ReplayPostConstructionStructureFrom(source);
-        if (source is not MMDiTNoisePredictor<T> original || !original._ownsBlocks) return;
+        if (source is not MMDiTNoisePredictor<T> original) return;
         _options = new MMDiTOptions(original._options);
         _design = original._design;
+        ReadSizes();
+        _hasCustomBlocks = original._hasCustomBlocks;
+        _ownsBlocks = true;
         _jointBlocks.Clear();
         _singleBlocks.Clear();
-        InitializeLayers(null, null);
+        if (_hasCustomBlocks)
+            InitializeLayers(original._jointBlocks.ConvertAll(CopyOf), original._singleBlocks.ConvertAll(CopyOf));
+        else
+            InitializeLayers(null, null);
     }
+
+    /// <summary>Takes every size from the options and the design.</summary>
+    [MemberNotNull(nameof(_math))]
+    private void ReadSizes()
+    {
+        _inputChannels = _options.InputChannels;
+        _hiddenSize = _options.HiddenSize;
+        _numJointLayers = _options.NumLayers;
+        _numSingleLayers = _design.NumSingleLayers;
+        _numHeads = _options.NumHeads;
+        _patchSize = _options.PatchSize;
+        _contextDim = _options.ContextDimension;
+        _mlpRatio = _options.MlpRatio;
+        _math = new DiffusionTransformerMath<T>(_hiddenSize, _numHeads);
+    }
+
+    private static TLayer? CopyOf<TLayer>(TLayer? layer) where TLayer : LayerBase<T> => layer?.Clone() as TLayer;
+
+    private static TLayer CopyOfRequired<TLayer>(TLayer layer) where TLayer : LayerBase<T> =>
+        CopyOf(layer) ?? throw new InvalidOperationException($"The copy of a {layer.GetType().Name} is not a {typeof(TLayer).Name}.");
+
+    private static MMDiTBlock CopyOf(MMDiTBlock b) => new()
+    {
+        ImageAdaLN = CopyOfRequired(b.ImageAdaLN),
+        ImageQProj = CopyOfRequired(b.ImageQProj),
+        ImageKProj = CopyOfRequired(b.ImageKProj),
+        ImageVProj = CopyOfRequired(b.ImageVProj),
+        ImageOutProj = CopyOfRequired(b.ImageOutProj),
+        ImageQNorm = CopyOf(b.ImageQNorm),
+        ImageKNorm = CopyOf(b.ImageKNorm),
+        ImageMLP1 = CopyOfRequired(b.ImageMLP1),
+        ImageMLP2 = CopyOfRequired(b.ImageMLP2),
+        DualQProj = CopyOf(b.DualQProj),
+        DualKProj = CopyOf(b.DualKProj),
+        DualVProj = CopyOf(b.DualVProj),
+        DualOutProj = CopyOf(b.DualOutProj),
+        DualQNorm = CopyOf(b.DualQNorm),
+        DualKNorm = CopyOf(b.DualKNorm),
+        TextAdaLN = CopyOfRequired(b.TextAdaLN),
+        TextQProj = CopyOfRequired(b.TextQProj),
+        TextKProj = CopyOfRequired(b.TextKProj),
+        TextVProj = CopyOfRequired(b.TextVProj),
+        TextOutProj = CopyOf(b.TextOutProj),
+        TextQNorm = CopyOf(b.TextQNorm),
+        TextKNorm = CopyOf(b.TextKNorm),
+        TextMLP1 = CopyOf(b.TextMLP1),
+        TextMLP2 = CopyOf(b.TextMLP2),
+    };
+
+    private static MMDiTSingleBlock CopyOf(MMDiTSingleBlock s) => new()
+    {
+        QProj = CopyOfRequired(s.QProj),
+        KProj = CopyOfRequired(s.KProj),
+        VProj = CopyOfRequired(s.VProj),
+        QNorm = CopyOf(s.QNorm),
+        KNorm = CopyOf(s.KNorm),
+        MLPProj = CopyOfRequired(s.MLPProj),
+        OutProj = CopyOfRequired(s.OutProj),
+        AdaLN = CopyOfRequired(s.AdaLN),
+    };
 
     #endregion
 
@@ -750,7 +815,7 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     internal ControlNetCopy CreateControlNetCopy(int numJointLayers, int numSingleLayers)
     {
-        if (!_ownsBlocks)
+        if (_hasCustomBlocks)
             throw new InvalidOperationException(
                 "A transformer ControlNet copies the predictor's blocks, so it needs a predictor that built its own blocks.");
         if (numJointLayers < 0 || numJointLayers > _jointBlocks.Count)

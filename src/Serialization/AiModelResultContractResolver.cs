@@ -19,8 +19,22 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
                 .ToList();
         }
 
+        // A diffusion model's networks are saved in the model's own bytes (SerializedModelData). Their JSON would hold only
+        // the sizes that happen to be public, from which loading would build them a second time, wrongly or not at all.
+        if (ImplementsRawGeneric(type, typeof(IDiffusionModel<>)))
+        {
+            properties = properties
+                .Where(p => p.PropertyType is null || !DiffusionParts.Any(part => ImplementsRawGeneric(p.PropertyType, part)))
+                .ToList();
+        }
+
         return properties;
     }
+
+    private static readonly Type[] DiffusionParts = { typeof(INoisePredictor<>), typeof(IVAEModel<>), typeof(IConditioningModule<>) };
+
+    private static bool ImplementsRawGeneric(Type type, Type rawInterface) =>
+        type.GetInterfaces().Append(type).Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == rawInterface);
 
     private static bool IsNeuralNetworkArchitecture(Type type)
     {

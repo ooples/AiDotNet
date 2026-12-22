@@ -6,6 +6,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Diffusion;
 using AiDotNet.Diffusion.Conditioning;
 using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
@@ -354,11 +355,38 @@ public class Flux1ModelPaperTests
         Assert.Equal(Generate(1.5), Generate(null));
     }
 
+    [Theory]
+    [InlineData(3.0, false, null)]
+    [InlineData(1.0, true, 0.1)]
+    public void ASavedScheduler_KeepsItsSchedule(double shift, bool dynamicShift, double? terminal)
+    {
+        var scheduler = new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow(), shift, dynamicShift,
+            baseShift: 0.4, maxShift: 1.2, baseImageSequenceLength: 100, maxImageSequenceLength: 900, shiftTerminal: terminal)
+        {
+            SigmaGrid = FlowMatchingSigmaGrid.SchedulerDefault,
+        };
+        var settings = new Newtonsoft.Json.JsonSerializerSettings { ContractResolver = new AiDotNet.Serialization.AiModelResultContractResolver() };
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(scheduler, settings);
+        var loaded = Assert.IsType<FlowMatchingScheduler<double>>(
+            Newtonsoft.Json.JsonConvert.DeserializeObject<FlowMatchingScheduler<double>>(json, settings));
+
+        double[] Steps(FlowMatchingScheduler<double> used)
+        {
+            ((IImageSequenceLengthAware)used).SetImageSequenceLength(400);
+            used.SetTimesteps(4);
+            var output = new Vector<double>(new[] { 1.0, -2.0 });
+            var sample = new Vector<double>(new[] { 0.5, 0.25 });
+            return used.Timesteps.SelectMany(t => (sample = used.Step(output, t, sample, 0.0)).ToArray()).ToArray();
+        }
+        Assert.Equal(Steps(scheduler), Steps(loaded));
+        Assert.NotEqual(Steps(new FlowMatchingScheduler<double>(SchedulerConfig<double>.CreateRectifiedFlow())), Steps(loaded));
+    }
+
     [Fact(Timeout = 300000)]
     public async Task Builder_TrainsPredictsSavesAndLoads()
     {
         await Task.Yield();
-        Flux1Model<float> New() => new(options: new FluxOptions<float> { Transformer = Tiny(), Seed = 1 }, vae: Vae(), seed: 1);
+        Flux1Model<float> New() => new(options: new FluxOptions<float> { Transformer = Tiny(), Seed = 1, TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent }, vae: Vae(), seed: 1);
         var model = New();
         var latents = new Tensor<float>(Enumerable.Range(0, 2 * 16 * 8 * 8).Select(i => (float)Math.Sin(0.37 * i)).ToArray(), new[] { 2, 16, 8, 8 });
         var before = Transformer(model).GetParameters().ToArray();

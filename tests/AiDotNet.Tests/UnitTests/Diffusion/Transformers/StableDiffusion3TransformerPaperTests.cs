@@ -250,6 +250,15 @@ public class MMDiTNoisePredictorPaperTests
         Assert.Contains(expected, value => value != 0);
         // This block also updates its text: four more modulation parts, the output projection and the MLP.
         Assert.Equal(usual.ParameterCount + 5 * (width * width + width) + (width * 16 + 16) + (16 * width + width), own.ParameterCount);
+
+        // A copy has blocks of its own, with this structure, and so has a copy of the copy.
+        var copy = (MMDiTNoisePredictor<double>)own.Clone();
+        var second = (MMDiTNoisePredictor<double>)copy.Clone();
+        Assert.Equal(expected, second.PredictNoise(sample, 1).ToArray());
+        copy.SetParameters(new Vector<double>(new double[copy.ParameterCount]));
+        Assert.Equal(expected, own.PredictNoise(sample, 1).ToArray());
+        second.Dispose();
+        copy.Dispose();
         own.Dispose();
         using var again = Create(new List<MMDiTNoisePredictor<double>.MMDiTBlock> { block });
         Assert.Equal(expected, WithRandomOutputLayer(again).PredictNoise(sample, 1).ToArray());
@@ -327,7 +336,7 @@ public abstract class StableDiffusion3FamilyPaperTests
     public async Task Builder_TrainsPredictsSavesAndLoads()
     {
         await Task.Yield();
-        LatentDiffusionModelBase<float> New() => Create(new StableDiffusion3Options<float> { Transformer = Tiny(), Seed = 1 });
+        LatentDiffusionModelBase<float> New() => Create(new StableDiffusion3Options<float> { Transformer = Tiny(), Seed = 1, TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent });
         var model = New();
         var latents = new Tensor<float>(Enumerable.Range(0, 2 * 16 * 8 * 8).Select(i => (float)Math.Sin(0.37 * i)).ToArray(), new[] { 2, 16, 8, 8 });
         var before = Transformer(model).GetParameters().ToArray();

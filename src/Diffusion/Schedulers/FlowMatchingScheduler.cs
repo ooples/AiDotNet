@@ -66,24 +66,31 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// <summary>
     /// The timestep shift: the noise level t of the linear schedule becomes shift * t / (1 + (shift - 1) * t).
     /// </summary>
+    [JsonProperty("shift", Required = Required.Always)]
     private readonly double _shift;
 
     /// <summary>Whether the shift is resolution-dependent (diffusers' <c>use_dynamic_shifting</c>).</summary>
+    [JsonProperty("useDynamicShifting", Required = Required.Always)]
     private readonly bool _useDynamicShifting;
 
     /// <summary>The <c>mu</c> at <see cref="_baseImageSequenceLength"/> tokens (diffusers' <c>base_shift</c>).</summary>
+    [JsonProperty("baseShift", Required = Required.Always)]
     private readonly double _baseShift;
 
     /// <summary>The <c>mu</c> at <see cref="_maxImageSequenceLength"/> tokens (diffusers' <c>max_shift</c>).</summary>
+    [JsonProperty("maxShift", Required = Required.Always)]
     private readonly double _maxShift;
 
     /// <summary>diffusers' <c>base_image_seq_len</c>.</summary>
+    [JsonProperty("baseImageSequenceLength", Required = Required.Always)]
     private readonly int _baseImageSequenceLength;
 
     /// <summary>diffusers' <c>max_image_seq_len</c>.</summary>
+    [JsonProperty("maxImageSequenceLength", Required = Required.Always)]
     private readonly int _maxImageSequenceLength;
 
     /// <summary>How mu follows from the token count (and step count) with dynamic shifting.</summary>
+    [JsonProperty("dynamicShiftRule", Required = Required.Always)]
     private readonly FlowMatchingDynamicShiftRule _dynamicShiftRule;
 
     /// <summary>The token count of the sample being generated, set by the model before each schedule.</summary>
@@ -96,12 +103,14 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     private double[]? _scheduleTimes;
 
     /// <summary>diffusers' <c>shift_terminal</c>, or null.</summary>
+    [JsonProperty("shiftTerminal", Required = Required.AllowNull)]
     private readonly double? _shiftTerminal;
 
     /// <summary>
     /// Which unshifted noise-level grid the schedule starts from; each diffusers pipeline builds its own (internal: the
     /// model that owns the scheduler sets it).
     /// </summary>
+    [JsonProperty("sigmaGrid", Required = Required.Always)]
     internal FlowMatchingSigmaGrid SigmaGrid { get; init; } = FlowMatchingSigmaGrid.OneOverSteps;
 
     /// <summary>
@@ -171,6 +180,7 @@ public sealed partial class FlowMatchingScheduler<T> : NoiseSchedulerBase<T>, IN
     /// The shift is not a positive finite number, the shifts are not finite, the sequence lengths are not positive
     /// and increasing, or the terminal shift is outside (0, 1).
     /// </exception>
+    [JsonConstructor]
     public FlowMatchingScheduler(
         SchedulerConfig<T> config,
         double shift = 1.0,
