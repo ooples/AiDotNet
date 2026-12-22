@@ -82,7 +82,7 @@ internal static class GraphModelGraph<T>
         int[]? labelledRows,
         Func<Tensor<T>, Tensor<T>> forward,
         AiDotNet.LossFunctions.LossFunctionBase<T> loss,
-        bool graphIsDirected = false)
+        GraphStep<T>? sample = null)
     {
         var data = new List<Tensor<T>> { features };
         if (labelledRows is null)
@@ -95,7 +95,10 @@ internal static class GraphModelGraph<T>
             data.Add(RowSelection(labelledRows, target.Shape[0]));
         }
 
-        var graphs = new GraphStepGraphs<T>(layers, graph, graphIsDirected, data);
+        int weights = data.Count;
+        if (sample?.RowWeights is { } rowWeights) data.Add(rowWeights);
+        bool isWeighted = data.Count > weights;
+        var graphs = new GraphStepGraphs<T>(layers, graph, sample, data);
         return new AiDotNet.Training.TrainingObjective<T>(
             data,
             step =>
@@ -104,7 +107,9 @@ internal static class GraphModelGraph<T>
                 var prediction = forward(step[0]);
                 if (labelledRows is not null)
                     prediction = AiDotNetEngine.Current.TensorMatMul(step[2], prediction);
-                return loss.ComputeTapeLoss(prediction, step[1]);
+                return isWeighted
+                    ? GraphRowLosses<T>.WeightedSum(loss, prediction, step[1], step[weights])
+                    : loss.ComputeTapeLoss(prediction, step[1]);
             })
         {
             Parameters = parameters,
@@ -127,6 +132,13 @@ internal static class GraphModelGraph<T>
 
         return directions.Count == 0 ? graph : GraphNeighborhood<T>.Directed(graph, directions[0]);
     }
+
+    /// <summary>The number of graph layers, which is how many hops away a node still counts.</summary>
+    internal static int GraphLayerCount(IEnumerable<ILayer<T>> layers) => layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+
+    /// <summary>Whether every graph layer takes a neighbour with weight 2 as the same neighbour twice.</summary>
+    internal static bool CountsWeights(IEnumerable<ILayer<T>> layers)
+        => layers.OfType<IGraphConvolutionLayer<T>>().All(layer => layer is IDirectedGraphLayer { CountsWeights: true });
 
     /// <summary>The rows a mask selects, in order.</summary>
     internal static int[]? LabelledRows(bool[]? mask, Tensor<T> labels)

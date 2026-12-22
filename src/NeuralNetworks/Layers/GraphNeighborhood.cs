@@ -11,6 +11,9 @@ internal interface IDirectedGraphLayer
     /// used as it is: the network has already turned it.
     /// </summary>
     GraphAggregationDirection AggregationDirection { get; }
+
+    /// <summary>Whether a neighbour with weight 2 is the same to the layer as the same neighbour twice.</summary>
+    bool CountsWeights { get; }
 }
 
 /// <summary>
@@ -61,12 +64,18 @@ internal static class GraphNeighborhood<T>
             Engine.TensorWhere(Engine.TensorEquals(reversed, NumOps.Zero), adjacency, Engine.TensorMax(adjacency, reversed)));
     }
 
+    /// <summary>The summed connection weights of each row, [batch, rows, 1].</summary>
+    internal static Tensor<T> Degrees(Tensor<T> adjacency)
+        => GraphStepAdjacency<T>.Degrees is { } degrees
+            ? Engine.Reshape(degrees, [1, degrees.Shape[0], 1])
+            : Engine.ReduceSum(adjacency, [2], keepDims: true);
+
     /// <summary>The mean over the neighbours, weighted by the adjacency; zero for a row without any.</summary>
     internal static Tensor<T> Mean(Tensor<T> input, Tensor<T> adjacency)
     {
         // Only an isolated node divides by 1. Clamping the sum at 1 would also catch fractional edge weights
         // that sum to less than 1, whose neighbourhood would then not be averaged.
-        var degrees = Engine.ReduceSum(adjacency, [2], keepDims: true);
+        var degrees = Degrees(adjacency);
         var divisor = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
         return Engine.TensorDivide(Engine.BatchMatMul(adjacency, input), Engine.TensorTile(divisor, [1, 1, input.Shape[2]]));
     }

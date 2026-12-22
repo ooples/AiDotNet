@@ -347,7 +347,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
 
     Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
 
-    int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+    IReadOnlyList<ILayer<T>> IGraphTrainable<T>.GetNetworkLayers() => Layers;
 
     int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => _options.NeighborSampleSizes;
 
@@ -356,22 +356,19 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
-    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes,
-        bool graphIsDirected)
+    void IGraphTrainable<T>.TrainOnGraphStep(GraphStep<T> step)
     {
-        _cachedAdjacencyMatrix = graph;
-        _graphIsDirected = graphIsDirected;
+        _cachedAdjacencyMatrix = step.Graph;
+        _graphStep = step;
         try
         {
-            TrainRows(nodeFeatures, labels, labelledRows);
+            TrainRows(step.Features, step.Labels, step.LabelledRows);
         }
         finally
         {
-            _graphIsDirected = false;
+            _graphStep = null;
         }
     }
-
-    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
     T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
         => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
@@ -391,8 +388,8 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
     // The rows of the target that the current step scores; null for all.
     private int[]? _labelledRows;
 
-    // Whether the rows of the current step's graph already list the nodes each node collects from.
-    private bool _graphIsDirected;
+    // The graph of the current step when the caller of TrainOnGraphStep chose it, or null.
+    private GraphStep<T>? _graphStep;
 
     private void TrainRows(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows)
     {
@@ -426,7 +423,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
                 Layers,
                 () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
                 nodes, EnsureAdjacencyMatrix(nodes), target, _labelledRows,
-                features => RunLayers(features, Layers.Count), loss, _graphIsDirected),
+                features => RunLayers(features, Layers.Count), loss, _graphStep),
         ];
     }
 
@@ -466,37 +463,28 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
         var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         var sampler = new GraphNeighborSampler<T>(GraphModelGraph<T>.ForSampling(Layers, adjacencyMatrix));
         var trainable = (IGraphTrainable<T>)this;
-        var neighborsPerHop = GraphNeighborSampler<T>.PerHop(_options.NeighborSampleSizes, trainable.GraphLayerCount);
+        var neighborsPerHop = GraphNeighborSampler<T>.PerHop(_options.NeighborSampleSizes, GraphModelGraph<T>.GraphLayerCount(Layers));
         var order = trainIndices.Distinct().ToArray();
 
-        _graphIsDirected = true;
         try
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
-                for (int i = order.Length - 1; i > 0; i--)
-                {
-                    int swap = random.Next(i + 1);
-                    (order[i], order[swap]) = (order[swap], order[i]);
-                }
-
+                GraphSampling.Shuffle(order, random);
                 for (int start = 0; start < order.Length; start += batchSize)
                 {
                     var targets = order.Skip(start).Take(batchSize).ToArray();
                     var (nodes, sampledGraph) = sampler.Sample(targets, neighborsPerHop, random);
                     var rows = new Tensor<int>(nodes, [nodes.Length]);
-                    _cachedAdjacencyMatrix = sampledGraph;
                     // The batch's own nodes come first. A sampled neighbour is only aggregated: its label is not used.
-                    TrainRows(
-                        Engine.TensorIndexSelect(nodeFeatures, rows, 0),
-                        Engine.TensorIndexSelect(labels, rows, 0),
-                        Enumerable.Range(0, targets.Length).ToArray());
+                    trainable.TrainOnGraphStep(new GraphStep<T>(
+                        Engine.TensorIndexSelect(nodeFeatures, rows, 0), sampledGraph, Engine.TensorIndexSelect(labels, rows, 0),
+                        Enumerable.Range(0, targets.Length).ToArray(), [nodes.Length]) { IsDirected = true });
                 }
             }
         }
         finally
         {
-            _graphIsDirected = false;
             SetAdjacencyMatrix(adjacencyMatrix);
         }
     }

@@ -102,11 +102,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
         var data = new GraphTrainingSet<T>(
             graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
-            network.PredictsWholeGraphs, graphLabels, network.GraphForSampling);
+            network.PredictsWholeGraphs, graphLabels, network.GetNetworkLayers());
         long? maxSteps = ApplyTrainingLength(
             optimizer.GetOptions(), data.StepsPerEpoch(GraphBatchSize), lengthSetElsewhere: SearchesTrainingLength);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
-            options.NeighborSampleSizes ?? network.DefaultNeighborSampleSizes ?? [-1], network.GraphLayerCount);
+            options.NeighborSampleSizes ?? network.DefaultNeighborSampleSizes ?? [-1], GraphModelGraph<T>.GraphLayerCount(network.GetNetworkLayers()));
         // A layer without a seed of its own gets one here, so that its dropout can be repeated too.
         ConfigureStochasticStreams(distBackend: null, data.Seed);
 
@@ -258,7 +258,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             foreach (var batch in training.Data.Batches(epoch, graphBatchSize, training.NeighborsPerHop))
             {
                 training.CancellationToken.ThrowIfCancellationRequested();
-                network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes, batch.IsSampled);
+                network.TrainOnGraphStep(batch);
                 lossSum = numOps.Add(lossSum, network.GetLastLoss());
                 batches++;
                 if (++steps >= training.MaxSteps) break;
@@ -400,9 +400,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ["shuffle"] = options.Shuffle != false,
                 ["hide_held_out_nodes"] = options.HideHeldOutNodes ?? training.Network.HidesHeldOutNodes,
             });
-            if (options.NodeBatchSize is not int nodeBatchSize) return;
-            _run.LogParameter("node_batch_size", nodeBatchSize);
-            _run.LogParameter("neighbor_sample_sizes", string.Join(",", training.NeighborsPerHop));
+            _run.LogParameter("sampler", options.SamplerInUse.ToString());
+            if (options.NodeBatchSize is not null)
+                _run.LogParameter("neighbor_sample_sizes", string.Join(",", training.NeighborsPerHop));
+            foreach (var (name, value) in new (string, object?)[]
+            {
+                ("node_batch_size", options.NodeBatchSize),
+                ("max_neighbors_kept", options.MaxNeighborsKept),
+                ("cluster_count", options.ClusterCount),
+                ("clusters_per_batch", options.ClustersPerBatch),
+                ("clusterer", options.Clusterer is null ? null : ModelName(options.Clusterer)),
+                ("subgraph_method", options.SubgraphMethod?.ToString()),
+                ("subgraph_size", options.SubgraphSize),
+                ("walk_length", options.WalkLength),
+                ("frontier_size", options.FrontierSize),
+                ("max_frontier_degree", options.MaxFrontierDegree),
+                ("sample_coverage", options.SampleCoverage),
+                ("steps_per_epoch", options.StepsPerEpoch),
+                ("custom_sampler", options.CustomSampler is null ? null : ModelName(options.CustomSampler)),
+            })
+            {
+                if (value is not null) _run.LogParameter(name, value);
+            }
         }
 
         internal bool IsTracked => _run is not null;
