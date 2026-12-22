@@ -58,43 +58,28 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
     protected int MaxIterations { get; set; } = 1000;
 
     /// <summary>
-    /// Computes the BIC score for a variable given its parents.
-    /// BIC = -n * log(RSS/n) - penalty * (k+1) * log(n)
+    /// Computes the Gaussian BIC score of a variable given its parents, higher is better:
+    /// -n * log(residual variance) - penalty * (k + 1) * log(n). With the default penalty of 1 this is twice the
+    /// score of causal-learn's <c>local_score_BIC</c> (lambda 0.5), up to a constant.
     /// </summary>
     protected double ComputeBIC(Matrix<T> data, int target, HashSet<int> parents)
     {
-        int n = data.Rows;
-        int k = parents.Count;
-
-        // No parents: the RSS about the mean, one parameter; otherwise k slopes + 1 intercept.
-        T rss = k == 0
-            ? CausalTensorHelpers.CenteredSumOfSquares(data, target)
-            : CausalTensorHelpers.CenteredOlsRss(data, target, parents.ToList(), 1e-6);
-        T fit = NumOps.Multiply(NumOps.FromDouble(-n),
-            NumOps.Log(NumOps.Add(NumOps.Divide(rss, NumOps.FromDouble(n)), NumOps.FromDouble(1e-10))));
-        return NumOps.ToDouble(NumOps.Subtract(fit, NumOps.FromDouble(PenaltyDiscount * (k + 1) * Math.Log(n))));
+        double fit = data.Rows * StatisticsOf(data).LogResidualVariance(target, parents.OrderBy(p => p).ToArray());
+        return -fit - PenaltyDiscount * (parents.Count + 1) * Math.Log(data.Rows);
     }
 
     /// <summary>
-    /// The [d x d] adjacency with weight max(|corr(from, to)|, <paramref name="minimumWeight"/>) on every
-    /// edge from -> to with from in <paramref name="parentSets"/>[to], and 0 elsewhere, computed in T.
+    /// The [d x d] adjacency of the graph in which <paramref name="parentSets"/>[to] holds every from with an edge
+    /// from -> to (a pair that holds each other is undirected), weighted with signed linear effects.
     /// </summary>
-    private protected Matrix<T> CorrelationWeightedAdjacency(Matrix<T> data, HashSet<int>[] parentSets,
-        double minimumWeight)
+    private protected Matrix<T> WeighParents(Matrix<T> data, HashSet<int>[] parentSets)
     {
         int d = data.Columns;
-        var correlations = new Dictionary<int, T>();
+        var mask = new bool[d * d];
         for (int to = 0; to < d; to++)
             foreach (int from in parentSets[to])
-                correlations[from * d + to] = CausalTensorHelpers.PearsonCorrelation(data, from, to);
-
-        if (correlations.Count == 0)
-            return new Matrix<T>(d, d);
-
-        var raw = Tensor<T>.FromMatrix(CausalTensorHelpers.FromValues(d, d, correlations));
-        var selected = Tensor<T>.FromMatrix(CausalTensorHelpers.KeepPositions(Engine.TensorOnesLike(raw), correlations.Keys));
-        var weighted = Engine.TensorMax(Engine.TensorAbs(raw), NumOps.FromDouble(minimumWeight));
-        return Engine.TensorWhere(selected, weighted, Engine.TensorZerosLike(raw)).ToMatrix();
+                mask[from * d + to] = true;
+        return StructuralWeights(StatisticsOf(data), mask);
     }
 
     /// <summary>

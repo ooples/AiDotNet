@@ -32,11 +32,6 @@ namespace AiDotNet.CausalDiscovery.ScoreBased;
 [ResearchPaper("Learning Bayesian Networks: The Combination of Knowledge and Statistical Data", "https://doi.org/10.1023/A:1022623210503")]
 public class HillClimbingAlgorithm<T> : ScoreBasedBase<T>
 {
-    /// <summary>
-    /// Smallest weight given to a selected edge, so an edge whose correlation is near zero stays in the graph.
-    /// </summary>
-    private const double MinimumEdgeWeight = 1e-10;
-
     /// <inheritdoc/>
     public override string Name => "Hill Climbing";
 
@@ -158,6 +153,6 @@ public class HillClimbingAlgorithm<T> : ScoreBasedBase<T>
         }
 
         // Build adjacency using Matrix<T>
-        return CorrelationWeightedAdjacency(data, parentSets, MinimumEdgeWeight);
+        return WeighParents(data, parentSets);
     }
 }

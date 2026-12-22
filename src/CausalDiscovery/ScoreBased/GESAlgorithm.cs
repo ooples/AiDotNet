@@ -15,7 +15,8 @@ namespace AiDotNet.CausalDiscovery.ScoreBased;
 /// <item><b>Backward phase:</b> Greedily applies the Delete operator that most improves the BIC score.</item>
 /// </list>
 /// The result is the CPDAG of the selected equivalence class: edges whose direction is not identifiable
-/// from observational data are returned in both directions.
+/// from observational data are returned in both directions. An edge weight is the signed linear effect: the
+/// coefficient of the cause in the regression of the effect on all its parents.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> GES builds a causal graph by first adding edges that improve the
@@ -45,36 +46,11 @@ public class GESAlgorithm<T> : ScoreBasedBase<T>
 
     public GESAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        MaxIterations = int.MaxValue;
         ApplyScoreOptions(options);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Returns the CPDAG found by the equivalence-class search: a compelled edge i -&gt; j has a weight only
-    /// at [i, j], and an edge whose direction the data cannot identify (i — j) has a weight at both [i, j]
-    /// and [j, i], the same convention as the PC algorithm. Weights are max(|simple regression slope|, 0.01).
-    /// </remarks>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
-    {
-        int d = data.Columns;
-        var incoming = GreedyEquivalenceSearch(d, (node, parents) => ComputeBIC(data, node, parents));
-
-        // Build weighted adjacency using Matrix<T>
-        var W = new Matrix<T>(d, d);
-        for (int to = 0; to < d; to++)
-        {
-            foreach (int from in incoming[to])
-            {
-                double weight = Math.Abs(ComputeRegCoef(data, from, to));
-                W[from, to] = NumOps.FromDouble(Math.Max(weight, 0.01));
-            }
-        }
-
-        return W;
-    }
-
-    private double ComputeRegCoef(Matrix<T> data, int from, int to)
-    {
-        return NumOps.ToDouble(CausalTensorHelpers.RegressionSlope(data, from, to));
-    }
+        => WeighParents(data, GreedyEquivalenceSearch(data.Columns, (node, parents) => ComputeBIC(data, node, parents)));
 }
