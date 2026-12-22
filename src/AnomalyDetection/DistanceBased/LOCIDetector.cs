@@ -247,7 +247,32 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         Array.Sort(radii, counting);
         long joined = joins ? 1 : 0;
         long minimum = Math.Min(_minNeighbors, n);
+        // Per point of the neighbourhood: its count, and the next distance that raises it. Keeping those distances side by
+        // side lets one comparison skip several points, because few counts change from one radius to the next.
         var counts = new int[n];
+        var passed = new int[n];
+        var next = new double[n];
+        long sum = 0;
+        long squares = 0;
+        int lanes = System.Numerics.Vector<double>.Count;
+
+        void Raise(int i, int by)
+        {
+            squares += (long)by * (2L * counts[i] + by);
+            sum += by;
+            counts[i] += by;
+        }
+
+        void Advance(int i, double reached)
+        {
+            var near = sorted[order[i]];
+            int count = passed[i];
+            while (count < n && Counts(near[count], reached)) count++;
+            Raise(i, count - passed[i]);
+            passed[i] = count;
+            next[i] = count < n ? near[count] : double.PositiveInfinity;
+        }
+
         int within = 0;
         int ownCount = 0;
         double limit = 0.0;
@@ -256,33 +281,36 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
         {
             if (!(radii[e] > 0.0)) continue;
             limit = Math.Max(limit, _allRadii ? counting[e] : radii[e] * _alpha);
-            while (within < n && own[within] <= radii[e]) within++;
-            while (ownCount < n && Counts(own[ownCount], limit)) ownCount++;
+            for (; within < n && own[within] <= radii[e]; within++) next[within] = sorted[order[within]][0];
+            for (; ownCount < n && Counts(own[ownCount], limit); ownCount++)
+            {
+                if (joins) Raise(ownCount, 1);
+            }
+
+            var reached = new System.Numerics.Vector<double>(limit);
+            int point = 0;
+            for (; point <= within - lanes; point += lanes)
+            {
+                var distance = new System.Numerics.Vector<double>(next, point);
+                if (!System.Numerics.Vector.LessThanOrEqualAny(distance, reached)) continue;
+                for (int lane = point; lane < point + lanes; lane++) Advance(lane, limit);
+            }
+
+            for (; point < within; point++) Advance(point, limit);
+
             long size = within + joined;
             if (_allRadii && size < minimum) continue;
 
+            // A new point is a member of its own neighbourhood
             long center = ownCount + joined;
-            long sum = joins ? center : 0;
-            long squares = joins ? center * center : 0;
-            for (int i = 0; i < within; i++)
-            {
-                int q = order[i];
-                var near = sorted[q];
-                int count = counts[i];
-                while (count < n && Counts(near[count], limit)) count++;
-                counts[i] = count;
-                long c = count + (joins && Counts(own[i], limit) ? 1 : 0);
-                sum += c;
-                squares += c * c;
-            }
-
-            long spread = size * squares - sum * sum;
-            double ratio = spread > 0 ? (sum - size * center) / Math.Sqrt(spread) : 0.0;
+            long total = sum + joined * center;
+            long spread = size * (squares + joined * center * center) - total * total;
+            double ratio = spread > 0 ? (total - size * center) / Math.Sqrt(spread) : 0.0;
             if (_allRadii)
             {
                 best = Math.Max(best, ratio);
             }
-            else if (sum >= _minNeighbors * size)
+            else if (total >= _minNeighbors * size)
             {
                 best = ratio;
                 if (ratio > _deviations) break;
