@@ -130,3 +130,17 @@ fixture as provenance but is not pinned, so the verify run ignores it; every lib
 every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
+
+## Regression trees, option by option
+
+`tree_regression.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/tree_regression_reference.json`: scikit-learn's
+predictions and importances for `DecisionTreeRegressor` and `GradientBoostingRegressor`, one option at a time, on data
+with ties, a constant feature, missing values and sample weights. A case is stored only when 25 random states give the
+same answer, so no test depends on how scikit-learn breaks a tie between features.
+
+```sh
+python -m venv .venv-ref
+.venv-ref/Scripts/pip install scikit-learn==1.10.0 numpy==2.5.5
+.venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
+```
