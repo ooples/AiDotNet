@@ -50,6 +50,9 @@ public class InMemoryDataLoader<T, TInput, TOutput> : InputOutputDataLoaderBase<
     private readonly int _outputDimension;
 
     /// <inheritdoc/>
+    public override AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? RowData { get; }
+
+    /// <inheritdoc/>
     public override string Name => "InMemoryDataLoader";
 
     /// <inheritdoc/>
@@ -110,6 +113,21 @@ public class InMemoryDataLoader<T, TInput, TOutput> : InputOutputDataLoaderBase<
         }
     }
 
+    /// <summary>
+    /// Creates a new in-memory data loader with sample weights or other per-row training data.
+    /// </summary>
+    /// <param name="features">The input features (X data).</param>
+    /// <param name="labels">The output labels (Y data).</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException">A setting does not have one entry per row.</exception>
+    public InMemoryDataLoader(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData)
+        : this(features, labels)
+    {
+        RowData = rowData ?? throw new ArgumentNullException(nameof(rowData));
+        AiDotNet.Helpers.TrainingRows.Validate(rowData, _sampleCount);
+    }
+
     /// <inheritdoc/>
     protected override Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
@@ -158,6 +176,9 @@ public class InMemoryDataLoader<T, TInput, TOutput> : InputOutputDataLoaderBase<
         var valIndices = shuffledIndices.Skip(trainSize).Take(valSize).ToArray();
         var testIndices = shuffledIndices.Skip(trainSize + valSize).ToArray();
 
+        AiDotNet.Helpers.TrainingRows.RequireWholeGroups(RowData?.QueryGroups, trainIndices, valIndices);
+        AiDotNet.Helpers.TrainingRows.RequireWholeGroups(RowData?.QueryGroups, trainIndices, testIndices);
+
         // Create split loaders
         var trainLoader = CreateSubsetLoader(trainIndices);
         var valLoader = CreateSubsetLoader(valIndices);
@@ -173,7 +194,9 @@ public class InMemoryDataLoader<T, TInput, TOutput> : InputOutputDataLoaderBase<
     {
         var subsetFeatures = ExtractFeatures(indices);
         var subsetLabels = ExtractLabels(indices);
-        return new InMemoryDataLoader<T, TInput, TOutput>(subsetFeatures, subsetLabels);
+        return AiDotNet.Helpers.TrainingRows.Select(RowData, indices) is { } subsetRowData
+            ? new InMemoryDataLoader<T, TInput, TOutput>(subsetFeatures, subsetLabels, subsetRowData)
+            : new InMemoryDataLoader<T, TInput, TOutput>(subsetFeatures, subsetLabels);
     }
 
     /// <summary>

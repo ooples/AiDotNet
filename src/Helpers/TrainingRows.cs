@@ -37,6 +37,20 @@ internal static class TrainingRows
         Validate(validation, ConversionsHelper.GetSampleCount<T, TOutput>(validationLabels));
     }
 
+    /// <summary>A copy that can be changed without touching the caller's object. The settings are shared.</summary>
+    public static TrainingRowData<T, TInput, TOutput> Copy<T, TInput, TOutput>(TrainingRowData<T, TInput, TOutput> data)
+        => new()
+        {
+            SampleWeights = data.SampleWeights,
+            InitialScores = data.InitialScores,
+            QueryGroups = data.QueryGroups,
+            LabelLowerBounds = data.LabelLowerBounds,
+            LabelUpperBounds = data.LabelUpperBounds,
+            ValidationFeatures = data.ValidationFeatures,
+            ValidationLabels = data.ValidationLabels,
+            ValidationRowData = data.ValidationRowData,
+        };
+
     /// <summary>The settings of the given rows. The validation set is kept as it is.</summary>
     public static TrainingRowData<T, TInput, TOutput>? Select<T, TInput, TOutput>(
         TrainingRowData<T, TInput, TOutput>? data, int[] rows)
@@ -65,6 +79,59 @@ internal static class TrainingRows
                     $"The split puts rows of query group {groups[row]} in both training and evaluation. Use a splitter " +
                     "that keeps groups whole, such as group k-fold.");
             }
+        }
+    }
+
+    /// <summary>The rows of each group, groups in order of first appearance.</summary>
+    public static int[][] RowsByGroup(int[] groups)
+        => Enumerable.Range(0, groups.Length).GroupBy(row => groups[row]).Select(g => g.ToArray()).ToArray();
+
+    /// <summary>
+    /// Splits whole groups in the order they appear: the first train and the last test. Each part takes groups while
+    /// it stays within its share of the rows, and gets at least one.
+    /// </summary>
+    public static (int[] Train, int[] Validation, int[] Test) SplitGroups(
+        int[] queryGroups, double trainShare, double validationShare, bool ownValidation)
+    {
+        int[][] groups = RowsByGroup(queryGroups);
+        int parts = ownValidation ? 3 : 2;
+        if (groups.Length < parts)
+        {
+            throw new ArgumentException(
+                $"The split needs at least {parts} query groups, one for each part, and the data has {groups.Length}.");
+        }
+
+        double heldOutStart = trainShare + validationShare;
+        int trainEnd = GroupsWithin(groups, queryGroups.Length * (ownValidation ? trainShare : heldOutStart));
+        trainEnd = Math.Min(Math.Max(trainEnd, 1), groups.Length - parts + 1);
+        int validationEnd = trainEnd;
+        if (ownValidation)
+        {
+            validationEnd = GroupsWithin(groups, queryGroups.Length * heldOutStart);
+            validationEnd = Math.Min(Math.Max(validationEnd, trainEnd + 1), groups.Length - 1);
+        }
+
+        return (Rows(0, trainEnd), Rows(trainEnd, validationEnd), Rows(validationEnd, groups.Length));
+
+        int[] Rows(int start, int end) => groups.Skip(start).Take(end - start).SelectMany(g => g).ToArray();
+    }
+
+    private static int GroupsWithin(int[][] groups, double rows)
+    {
+        int taken = 0;
+        int count = 0;
+        while (count < groups.Length && taken + groups[count].Length <= rows + 1e-9) taken += groups[count++].Length;
+        return count;
+    }
+
+    /// <summary>Throws unless query groups are the only setting, which is all a neural network can use.</summary>
+    public static void RequireOnlyGroups<T, TInput, TOutput>(object model, TrainingRowData<T, TInput, TOutput> data)
+    {
+        if (data.SampleWeights is not null) throw TrainingWeights.NotSupported(model);
+        string? other = SettingsBesidesWeights(data).FirstOrDefault(s => s != nameof(data.QueryGroups));
+        if (other is not null)
+        {
+            throw new NotSupportedException($"{TrainingWeights.NameOf(model)} does not support {other}. Remove it.");
         }
     }
 

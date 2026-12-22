@@ -66,6 +66,9 @@ public class StatefulDataLoader<T, TInput, TOutput> :
     public TOutput Labels => _inner.Labels;
 
     /// <inheritdoc/>
+    public AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? RowData => _inner.RowData;
+
+    /// <inheritdoc/>
     public int FeatureCount => _inner.FeatureCount;
 
     /// <inheritdoc/>

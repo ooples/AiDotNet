@@ -142,12 +142,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
         AiDotNet.Preprocessing.PreprocessingPipeline<T, TOutput, TOutput>? pipeline = null);
 
     /// <summary>
-    /// Configures GROUPED training (one fit per query group per epoch) for ranking-style objectives —
-    /// see the builder method for semantics. Neural models with Tensor inputs only.
-    /// </summary>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureTrainingGroups(IReadOnlyList<IReadOnlyList<int>> groups);
-
-    /// <summary>
     /// Configures the output postprocessing pipeline for the model using a fluent builder.
     /// </summary>
     /// <remarks>
@@ -1983,6 +1977,31 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <see cref="BuildAsync(TInput, TOutput, CancellationToken)"/> in a UI or classic ASP.NET context.
     /// </remarks>
     AiModelResult<T, TInput, TOutput> Build(TInput features, TOutput labels);
+
+    /// <summary>Builds the model against data supplied directly, with sample weights or other per-row data.</summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="cancellationToken">A token that cancels the build.</param>
+    /// <returns>The built result.</returns>
+    /// <remarks>
+    /// The settings follow their rows through the split. A given validation set takes the place of the rows the build
+    /// would otherwise hold out for validation. A setting the model cannot use is an error.
+    /// </remarks>
+    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Builds the model against data supplied directly, with sample weights or other per-row data, blocking until the
+    /// build completes.
+    /// </summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <returns>The built result.</returns>
+    AiModelResult<T, TInput, TOutput> Build(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData);
 
     /// <summary>
     /// Builds a survival model from covariates, observed times, and who was censored.

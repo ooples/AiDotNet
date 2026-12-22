@@ -188,6 +188,27 @@ public static class DataSplitter
         return (trainSize, valStart, valSize, testStart, testSize);
     }
 
+    /// <summary>The rows <see cref="Split{T, TInput, TOutput}"/> puts in each part, in order.</summary>
+    internal static (int[] Train, int[] Validation, int[] Test) SplitRows(
+        int totalSamples, double trainRatio, double validationRatio, bool shuffle, int randomSeed, int embargo)
+    {
+        if (!shuffle)
+        {
+            // Chronological path: honor the embargo gap so horizon-`embargo` labels never cross a boundary.
+            var layout = ComputeEmbargoedLayout(totalSamples, trainRatio, validationRatio, embargo);
+            return (Enumerable.Range(0, layout.trainSize).ToArray(),
+                Enumerable.Range(layout.valStart, layout.valSize).ToArray(),
+                Enumerable.Range(layout.testStart, layout.testSize).ToArray());
+        }
+
+        // i.i.d. path: shuffle, then contiguous partitions (embargo is meaningless without temporal order).
+        var random = RandomHelper.CreateSeededRandom(randomSeed);
+        int[] rows = Enumerable.Range(0, totalSamples).OrderBy(_ => random.Next()).ToArray();
+        var (trainSize, validationSize, testSize) = ComputeSplitSizes(totalSamples, trainRatio, validationRatio);
+        return (rows.Take(trainSize).ToArray(), rows.Skip(trainSize).Take(validationSize).ToArray(),
+            rows.Skip(trainSize + validationSize).Take(testSize).ToArray());
+    }
+
     private static (Matrix<T> XTrain, Vector<T> yTrain, Matrix<T> XVal, Vector<T> yVal, Matrix<T> XTest, Vector<T> yTest)
         SplitMatrix<T>(
             Matrix<T> X,
@@ -198,29 +219,8 @@ public static class DataSplitter
             int randomSeed,
             int embargo = 0)
     {
-        int totalSamples = X.Rows;
-        var indices = Enumerable.Range(0, totalSamples).ToList();
-
-        int trainSize, valStart, validationSize, testStart, testSize;
-        if (shuffle)
-        {
-            // i.i.d. path: shuffle, then contiguous partitions (embargo is meaningless without temporal order).
-            var random = RandomHelper.CreateSeededRandom(randomSeed);
-            indices = [.. indices.OrderBy(_ => random.Next())];
-            (trainSize, validationSize, testSize) = ComputeSplitSizes(totalSamples, trainRatio, validationRatio);
-            valStart = trainSize;
-            testStart = trainSize + validationSize;
-        }
-        else
-        {
-            // Chronological path: honor the embargo gap so horizon-`embargo` labels never cross a boundary.
-            (trainSize, valStart, validationSize, testStart, testSize) =
-                ComputeEmbargoedLayout(totalSamples, trainRatio, validationRatio, embargo);
-        }
-
-        var trainRows = indices.Skip(0).Take(trainSize).ToArray();
-        var valRows = indices.Skip(valStart).Take(validationSize).ToArray();
-        var testRows = indices.Skip(testStart).Take(testSize).ToArray();
+        var (trainRows, valRows, testRows) =
+            SplitRows(X.Rows, trainRatio, validationRatio, shuffle, randomSeed, embargo);
         var XTrain = PreprocessingTensorOps.SelectRows(X, trainRows);
         var yTrain = PreprocessingTensorOps.SelectElements(y, trainRows);
         var XVal = PreprocessingTensorOps.SelectRows(X, valRows);
@@ -241,47 +241,32 @@ public static class DataSplitter
             int randomSeed,
             int embargo = 0)
     {
-        int totalSamples = X.Rows;
-        var indices = Enumerable.Range(0, totalSamples).ToList();
+        var (trainRows, valRows, testRows) =
+            SplitRows(X.Rows, trainRatio, validationRatio, shuffle, randomSeed, embargo);
 
-        int trainSize, valStart, validationSize, testStart, testSize;
-        if (shuffle)
+        var XTrain = new Matrix<T>(trainRows.Length, X.Columns);
+        var yTrain = new Matrix<T>(trainRows.Length, y.Columns);
+        var XVal = new Matrix<T>(valRows.Length, X.Columns);
+        var yVal = new Matrix<T>(valRows.Length, y.Columns);
+        var XTest = new Matrix<T>(testRows.Length, X.Columns);
+        var yTest = new Matrix<T>(testRows.Length, y.Columns);
+
+        for (int i = 0; i < trainRows.Length; i++)
         {
-            var random = RandomHelper.CreateSeededRandom(randomSeed);
-            indices = [.. indices.OrderBy(_ => random.Next())];
-            (trainSize, validationSize, testSize) = ComputeSplitSizes(totalSamples, trainRatio, validationRatio);
-            valStart = trainSize;
-            testStart = trainSize + validationSize;
-        }
-        else
-        {
-            (trainSize, valStart, validationSize, testStart, testSize) =
-                ComputeEmbargoedLayout(totalSamples, trainRatio, validationRatio, embargo);
+            XTrain.SetRow(i, X.GetRow(trainRows[i]));
+            yTrain.SetRow(i, y.GetRow(trainRows[i]));
         }
 
-        var XTrain = new Matrix<T>(trainSize, X.Columns);
-        var yTrain = new Matrix<T>(trainSize, y.Columns);
-        var XVal = new Matrix<T>(validationSize, X.Columns);
-        var yVal = new Matrix<T>(validationSize, y.Columns);
-        var XTest = new Matrix<T>(testSize, X.Columns);
-        var yTest = new Matrix<T>(testSize, y.Columns);
-
-        for (int i = 0; i < trainSize; i++)
+        for (int i = 0; i < valRows.Length; i++)
         {
-            XTrain.SetRow(i, X.GetRow(indices[i]));
-            yTrain.SetRow(i, y.GetRow(indices[i]));
+            XVal.SetRow(i, X.GetRow(valRows[i]));
+            yVal.SetRow(i, y.GetRow(valRows[i]));
         }
 
-        for (int i = 0; i < validationSize; i++)
+        for (int i = 0; i < testRows.Length; i++)
         {
-            XVal.SetRow(i, X.GetRow(indices[valStart + i]));
-            yVal.SetRow(i, y.GetRow(indices[valStart + i]));
-        }
-
-        for (int i = 0; i < testSize; i++)
-        {
-            XTest.SetRow(i, X.GetRow(indices[testStart + i]));
-            yTest.SetRow(i, y.GetRow(indices[testStart + i]));
+            XTest.SetRow(i, X.GetRow(testRows[i]));
+            yTest.SetRow(i, y.GetRow(testRows[i]));
         }
 
         return (XTrain, yTrain, XVal, yVal, XTest, yTest);
@@ -297,67 +282,52 @@ public static class DataSplitter
             int randomSeed,
             int embargo = 0)
     {
-        int totalSamples = X.Shape[0];
-        var indices = Enumerable.Range(0, totalSamples).ToList();
-
-        int trainSize, valStart, validationSize, testStart, testSize;
-        if (shuffle)
-        {
-            var random = RandomHelper.CreateSeededRandom(randomSeed);
-            indices = [.. indices.OrderBy(_ => random.Next())];
-            (trainSize, validationSize, testSize) = ComputeSplitSizes(totalSamples, trainRatio, validationRatio);
-            valStart = trainSize;
-            testStart = trainSize + validationSize;
-        }
-        else
-        {
-            (trainSize, valStart, validationSize, testStart, testSize) =
-                ComputeEmbargoedLayout(totalSamples, trainRatio, validationRatio, embargo);
-        }
+        var (trainRows, valRows, testRows) =
+            SplitRows(X.Shape[0], trainRatio, validationRatio, shuffle, randomSeed, embargo);
 
         // Create output tensors — MUST clone shape arrays because modifying
         // the first element would mutate the source tensor's internal _shape.
         int[] xTrainShape = X.Shape.ToArray();
-        xTrainShape[0] = trainSize;
+        xTrainShape[0] = trainRows.Length;
         var XTrain = new Tensor<T>(xTrainShape);
 
         int[] xValShape = X.Shape.ToArray();
-        xValShape[0] = validationSize;
+        xValShape[0] = valRows.Length;
         var XVal = new Tensor<T>(xValShape);
 
         int[] xTestShape = X.Shape.ToArray();
-        xTestShape[0] = testSize;
+        xTestShape[0] = testRows.Length;
         var XTest = new Tensor<T>(xTestShape);
 
         int[] yTrainShape = y.Shape.ToArray();
-        yTrainShape[0] = trainSize;
+        yTrainShape[0] = trainRows.Length;
         var yTrain = new Tensor<T>(yTrainShape);
 
         int[] yValShape = y.Shape.ToArray();
-        yValShape[0] = validationSize;
+        yValShape[0] = valRows.Length;
         var yVal = new Tensor<T>(yValShape);
 
         int[] yTestShape = y.Shape.ToArray();
-        yTestShape[0] = testSize;
+        yTestShape[0] = testRows.Length;
         var yTest = new Tensor<T>(yTestShape);
 
         // Copy data using recursive sample copying
-        for (int i = 0; i < trainSize; i++)
+        for (int i = 0; i < trainRows.Length; i++)
         {
-            CopySample(X, XTrain, indices[i], i);
-            CopySample(y, yTrain, indices[i], i);
+            CopySample(X, XTrain, trainRows[i], i);
+            CopySample(y, yTrain, trainRows[i], i);
         }
 
-        for (int i = 0; i < validationSize; i++)
+        for (int i = 0; i < valRows.Length; i++)
         {
-            CopySample(X, XVal, indices[valStart + i], i);
-            CopySample(y, yVal, indices[valStart + i], i);
+            CopySample(X, XVal, valRows[i], i);
+            CopySample(y, yVal, valRows[i], i);
         }
 
-        for (int i = 0; i < testSize; i++)
+        for (int i = 0; i < testRows.Length; i++)
         {
-            CopySample(X, XTest, indices[testStart + i], i);
-            CopySample(y, yTest, indices[testStart + i], i);
+            CopySample(X, XTest, testRows[i], i);
+            CopySample(y, yTest, testRows[i], i);
         }
 
         return (XTrain, yTrain, XVal, yVal, XTest, yTest);
