@@ -13,6 +13,11 @@ AiDotNet.ModelLoading.ModelInfo
 AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
 AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
 AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
+override AiDotNet.Audio.Effects.DemucsNoise<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.MPSENet<T>.ResetState() -> void
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.TEST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool

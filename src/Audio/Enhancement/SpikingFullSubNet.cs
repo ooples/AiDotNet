@@ -68,6 +68,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
+    private readonly StreamingEnhancer<T> _streaming;
     private bool _disposed;
 
     #endregion
@@ -82,9 +83,10 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FftSize);
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true, silentEnds: true);
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 
@@ -101,6 +103,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FftSize);
         _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true, silentEnds: true);
         InitializeLayers();
     }
@@ -137,7 +140,7 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     }
 
     /// <inheritdoc />
-    public int LatencySamples => _options.FftSize;
+    public int LatencySamples => _streaming.Latency;
 
     #endregion
 
@@ -165,10 +168,18 @@ public partial class SpikingFullSubNet<T> : AudioNeuralNetworkBase<T>, IAudioEnh
     }
 
     /// <inheritdoc />
-    public Tensor<T> ProcessChunk(Tensor<T> audioChunk) => Enhance(audioChunk);
+    public Tensor<T> ProcessChunk(Tensor<T> audioChunk)
+    {
+        ThrowIfDisposed();
+        return _streaming.Process(audioChunk);
+    }
 
     /// <inheritdoc />
-    public override void ResetState() => base.ResetState();
+    public override void ResetState()
+    {
+        base.ResetState();
+        _streaming.Reset();
+    }
 
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)

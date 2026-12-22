@@ -88,7 +88,7 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>Gets or sets the number of frequency bins. Follows <see cref="FftSize"/> until it is set.</summary>
     public int NumFreqBins
     {
-        get => _numFreqBins ?? ((FftSize / 2) + 1);
+        get => _numFreqBins ?? ((AudioEngineOps.NextPowerOfTwo(FftSize) / 2) + 1);
         set => _numFreqBins = value;
     }
 
@@ -201,4 +201,25 @@ public class MelBandRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     public int LossHopLength { get; set; } = 147;
 
     #endregion
+
+    /// <summary>The first frequency of every mel band and how many it has: where Slaney's overlapping filters are not zero.</summary>
+    internal static (int[] Starts, int[] Lengths) Bands(int sampleRate, int bands, int bins)
+    {
+        var filters = Features.MelFilterbanks.Slaney(sampleRate, 2 * (bins - 1), bands, 0, sampleRate / 2.0);
+        // The first and the last filter are zero at the very ends, which still have to belong to a band.
+        filters[0, 0] = 1;
+        filters[bands - 1, bins - 1] = 1;
+        var starts = new int[bands];
+        var lengths = new int[bands];
+        for (int b = 0; b < bands; b++)
+        {
+            var inside = Enumerable.Range(0, bins).Where(f => filters[b, f] > 0).ToArray();
+            if (inside.Length == 0)
+                throw new ArgumentException($"{bands} mel bands are too many for {bins} frequencies: band {b} has none.");
+            starts[b] = inside[0];
+            lengths[b] = inside.Length;
+        }
+
+        return (starts, lengths);
+    }
 }

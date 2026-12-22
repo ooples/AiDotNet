@@ -108,7 +108,8 @@ internal sealed class SpectrogramSeparation<T>
         int width = 2 * _channels, bins = spectrogram.Shape[2], frames = spectrogram.Shape[3];
         var shape = new[] { width, bins, frames };
         Tensor<T> Power(Tensor<T> x) => Engine.ReduceSum(Engine.TensorSquare(Engine.Reshape(x, shape)), new[] { 0 }, keepDims: false);
-        var estimate = _waveform
+        // A recording longer than a piece goes through the network in pieces, as when it is separated.
+        var estimate = _waveform || mixture.Shape[1] > _segment
             ? Spectrogram(Engine.TensorSlice(SeparatePieces(mixture), new[] { index * _channels, 0 }, new[] { _channels, mixture.Shape[1] }).Contiguous(), out _)
             : Engine.TensorSlice(_run(spectrogram), new[] { 0, index * width, 0, 0 }, new[] { 1, width, bins, frames });
         var ratio = Engine.TensorDivide(Power(estimate), Engine.TensorAddScalar(Power(spectrogram), NumOps.FromDouble(1e-10)));
@@ -140,22 +141,23 @@ internal sealed class SpectrogramSeparation<T>
     private Tensor<T> SeparatePieces(Tensor<T> mixture)
     {
         int samples = mixture.Shape[1], rows = _count * _channels, half = _segment / 2;
-        var output = new Tensor<T>(new[] { rows, samples });
-        var total = new Tensor<T>(new[] { 1, samples });
+        var output = new double[rows * samples];
+        var total = new double[samples];
         for (int start = 0; start < samples; start += _stride)
         {
             int length = Math.Min(_segment, samples - start);
-            var piece = SeparatePiece(Engine.TensorSlice(mixture, new[] { 0, start }, new[] { _channels, length }));
-            var ramp = new double[length];
-            for (int i = 0; i < length; i++) ramp[i] = !_fade ? 1 : (i < half ? i + 1 : _segment - i) / (double)(_segment - half);
-            var weight = new Tensor<double>(ramp, new[] { 1, length }).Cast<T>();
-            var around = new[] { start, samples - start - length };
-            output = Engine.TensorAdd(output, Engine.TensorConstantPad(
-                Engine.TensorMultiply(piece, Engine.TensorBroadcastTo(weight, new[] { rows, length })), around, NumOps.Zero));
-            total = Engine.TensorAdd(total, Engine.TensorConstantPad(weight, around, NumOps.Zero));
+            var piece = ConversionsHelper.ToDoubles<T>(
+                SeparatePiece(Engine.TensorSlice(mixture, new[] { 0, start }, new[] { _channels, length })).Contiguous().ToArray());
+            for (int i = 0; i < length; i++)
+            {
+                double weight = !_fade ? 1 : (i < half ? i + 1 : _segment - i) / (double)(_segment - half);
+                total[start + i] += weight;
+                for (int r = 0; r < rows; r++) output[(r * samples) + start + i] += weight * piece[(r * length) + i];
+            }
         }
 
-        return Engine.TensorDivide(output, Engine.TensorBroadcastTo(total, new[] { rows, samples }));
+        for (int i = 0; i < output.Length; i++) output[i] /= total[i % samples];
+        return new Tensor<double>(output, new[] { rows, samples }).Cast<T>();
     }
 
     private Tensor<T> SeparatePiece(Tensor<T> piece)

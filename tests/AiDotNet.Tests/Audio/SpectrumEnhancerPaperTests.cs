@@ -216,6 +216,13 @@ public class CMGANPaperTests
     }
 
     [Fact]
+    public void Gradients_ReachTheInput()
+    {
+        using var model = Loaded();
+        SpectrumEnhancerSizes.AssertDifferentiable(model, SpectrumEnhancerReference.Target());
+    }
+
+    [Fact]
     public void TrainingOptions_ChangeTraining()
     {
         double[] Trained(params (string Option, object Value)[] changes)
@@ -361,6 +368,13 @@ public class MPSENetPaperTests
     }
 
     [Fact]
+    public void Gradients_ReachTheInput()
+    {
+        using var model = Loaded();
+        SpectrumEnhancerSizes.AssertDifferentiable(model, Input());
+    }
+
+    [Fact]
     public void Sizes_FollowOtherOptionsUntilSet()
     {
         var o = new MPSENetOptions { FFTSize = 512, HiddenDim = 32 };
@@ -382,11 +396,46 @@ internal static class SpectrumEnhancerSizes
         + network.Transformers.Sum(b => b.Gru.Sum(g => (long)g.Length) + b.WeightedLayers().Sum(l => (long)l.GetParameters().Length))
         + network.Slope.Length;
 
+    /// <summary>Chunks come out as the recording up to then would, once, in order, and as late as the model says.</summary>
+    internal static void AssertStreams(AiDotNet.Interfaces.IAudioEnhancer<double> model, Tensor<double> recording)
+    {
+        var all = recording.ToArray();
+        for (int round = 0; round < 2; round++)
+        {
+            int read = 0, written = 0;
+            foreach (int size in new[] { 10, 190, 45, all.Length - 245 })
+            {
+                var chunk = model.ProcessChunk(new Tensor<double>(all.Skip(read).Take(size).ToArray(), new[] { size })).ToArray();
+                read += size;
+                Assert.Equal(Math.Max(0, read - model.LatencySamples) - written, chunk.Length);
+                if (chunk.Length == 0) continue;
+                var whole = model.Enhance(new Tensor<double>(all.Take(read).ToArray(), new[] { read })).ToArray();
+                for (int t = 0; t < chunk.Length; t++) Assert.Equal(whole[written + t], chunk[t], 9);
+                written += chunk.Length;
+            }
+
+            Assert.True(written > 0);
+            model.ResetState();
+        }
+    }
+
+    /// <summary>The gradient of the output with respect to the input exists.</summary>
+    internal static void AssertDifferentiable(AudioNeuralNetworkBase<double> model, Tensor<double> input)
+    {
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var output = model.PredictWithGradients(input);
+        var loss = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSquare(output), null);
+        var gradient = tape.ComputeGradients(loss, new[] { input })[input];
+        Assert.Contains(gradient.ToArray(), v => v != 0);
+    }
+
     internal static void AssertStrengthAndProfile<TModel>(TModel model) where TModel : AiDotNet.Interfaces.IAudioEnhancer<double>
     {
         var noisy = BandSplitRNNReference.Recording(405);
         var clean = model.Enhance(noisy).ToArray();
         Assert.All(clean, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+
+        AssertStreams(model, noisy);
 
         model.EnhancementStrength = 0.25;
         var blended = model.Enhance(noisy).ToArray();
@@ -398,5 +447,43 @@ internal static class SpectrumEnhancerSizes
         var silent = model.Enhance(noisy).ToArray();
         for (int t = 0; t < 405; t += 7) Assert.Equal(clean[t], silent[t], 6);
         Assert.NotEqual(clean, model.EnhanceWithReference(noisy, noisy).ToArray());
+    }
+}
+
+public class StreamingEnhancerTests
+{
+    // Reads two samples back and one ahead.
+    private static Tensor<double> Filtered(Tensor<double> x)
+    {
+        double At(int i) => i < 0 || i >= x.Length ? 0 : x[i];
+        return new Tensor<double>(Enumerable.Range(0, x.Length).Select(i => At(i) + (2 * At(i - 2)) - At(i + 1)).ToArray(), new[] { x.Length });
+    }
+
+    [Fact]
+    public void Chunks_JoinWithoutABreak()
+    {
+        var all = Enumerable.Range(0, 60).Select(i => Math.Sin(i * i)).ToArray();
+        int longest = 0;
+        var stream = new StreamingEnhancer<double>(x => { longest = Math.Max(longest, x.Length); return Filtered(x); }, context: 2, latency: 1);
+        var joined = new List<double>();
+        for (int at = 0, size = 1; at < all.Length; at += size, size = (size % 5) + 1)
+            joined.AddRange(stream.Process(new Tensor<double>(all.Skip(at).Take(size).ToArray(), new[] { Math.Min(size, all.Length - at) })).ToArray());
+
+        Assert.Equal(Filtered(new Tensor<double>(all, new[] { 60 })).ToArray().Take(59), joined);
+        // The past does not pile up.
+        Assert.True(longest <= 2 + 1 + 5);
+    }
+
+    [Fact]
+    public void Attention_InPartsGivesTheSame()
+    {
+        var x = new Tensor<double>(new[] { 5, 6, 8 });
+        for (int i = 0; i < x.Length; i++) x[i] = Math.Sin(0.7 * i);
+        var layer = new ShawConformerLayer<double>(8, 2, 3, 0);
+        layer.SetTrainingMode(false);
+        var whole = layer.Forward(x).ToArray();
+        layer.MostScores = 2 * 6 * 6 * 2;
+        var parts = layer.Forward(x).ToArray();
+        for (int i = 0; i < whole.Length; i++) Assert.Equal(whole[i], parts[i], 12);
     }
 }

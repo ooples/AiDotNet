@@ -142,8 +142,8 @@ public class TFGridNetPaperTests
     [Fact]
     public void Loss_MatchesTheReference()
     {
-        Assert.Equal(19.536130168899092, new SourceRatioLoss<double>(64, 32, 1).ComputeTapeLoss(Spectra(0, 1), Spectra(1, 1)).ToArray()[0], 7);
-        Assert.Equal(10.657933075440534, new SourceRatioLoss<double>(64, 32, 2).ComputeTapeLoss(Spectra(0, 2), Spectra(1, 2)).ToArray()[0], 7);
+        Assert.Equal(22.86121429653997, new SourceRatioLoss<double>(64, 32, 1).ComputeTapeLoss(Spectra(0, 1), Spectra(1, 1)).ToArray()[0], 7);
+        Assert.Equal(23.162211229096897, new SourceRatioLoss<double>(64, 32, 2).ComputeTapeLoss(Spectra(0, 2), Spectra(1, 2)).ToArray()[0], 7);
 
         // The sources in the other order, slightly changed.
         var estimate = Spectra(0, 2);
@@ -153,7 +153,7 @@ public class TFGridNetPaperTests
             for (int c = 0; c < 4; c++)
                 for (int k = 0; k < 33; k++)
                     for (int t = 0; t < 6; t++) target[b, c, k, t] = estimate[b, (c + 2) % 4, k, t] + (0.1 * change[b, c, k, t]);
-        Assert.Equal(-19.582468691594954, new SourceRatioLoss<double>(64, 32, 2).ComputeTapeLoss(estimate, target).ToArray()[0], 7);
+        Assert.Equal(-19.973995474158095, new SourceRatioLoss<double>(64, 32, 2).ComputeTapeLoss(estimate, target).ToArray()[0], 7);
     }
 
     [Fact]
@@ -198,6 +198,8 @@ public class TFGridNetPaperTests
             using var model = Create(changes.Append(("Seed", (object)5)).ToArray());
             var clean = model.Enhance(BandSplitRNNReference.Recording(405));
             Assert.Equal(new[] { 405 }, clean.Shape.ToArray());
+            // Frames are centered, so the first sample is inside a window.
+            Assert.NotEqual(0, clean[0]);
             return clean.ToArray();
         }
 

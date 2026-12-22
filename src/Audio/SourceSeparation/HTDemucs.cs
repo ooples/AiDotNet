@@ -82,8 +82,8 @@ public partial class HTDemucs<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepara
         _options = options ?? new HTDemucsOptions(); Options = _options; _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _separation = CreateSeparation();
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 

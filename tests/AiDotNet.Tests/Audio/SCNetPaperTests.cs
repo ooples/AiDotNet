@@ -205,6 +205,56 @@ public class SCNetPaperTests
     }
 
     [Fact]
+    public void KernelsLongerThanTheirStride_KeepTheBands()
+    {
+        var options = Small();
+        options.FftSize = 256;
+        options.BandKernels = new[] { 3, 5, 16 };
+        using var model = Model(options);
+        Assert.Equal(new[] { 1, 8, 129, 7 }, model.Predict(new Tensor<double>(new[] { 1, 4, 129, 7 })).Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void DefaultLayers_HaveTheAskedForBlocks(int blocks)
+    {
+        var network = Assert.IsType<SCNetNetworkLayer<float>>(Assert.Single(
+            AiDotNet.Helpers.LayerHelper<float>.CreateDefaultSCNetLayers(compressionDim: 64, numEncoderBlocks: blocks, numStems: 2)));
+        Assert.Equal(blocks, network.GetMetadata()["Channels"].Split(',').Length);
+        Assert.Equal(new[] { 1, 8, 1025, 4 }, network.Forward(new Tensor<float>(new[] { 1, 4, 1025, 4 })).Shape.ToArray());
+    }
+
+    [Fact]
+    public void LongRecordings_NeverReachTheNetworkWhole()
+    {
+        int longest = 0;
+        var separation = new SpectrogramSeparation<double>(new AiDotNet.Diffusion.Audio.ShortTimeFourierTransform<double>(64, 16), 16, x =>
+        {
+            longest = Math.Max(longest, x.Shape[3]);
+            return x;
+        }, new[] { "a" }, 1, 2, 100, 1, 0.5, 1, fade: true, evenFrames: false);
+
+        var recording = Recording(1000);
+        var mask = separation.Mask(recording, "a");
+        Assert.True(longest < 20, $"The network read {longest} frames.");
+        Assert.Equal(new[] { 1 + (1000 / 16), 33 }, mask.Shape.ToArray());
+        // This network returns its input, so the pieces join to the recording.
+        var joined = separation.Separate(recording).GetSource("a");
+        for (int t = 0; t < 1000; t += 7) Assert.InRange(joined[1, t] - recording[1, t], -1e-8, 1e-8);
+    }
+
+    [Fact]
+    public void Remix_KeepsTheChannels()
+    {
+        using var model = Loaded(Small());
+        var result = model.Separate(Recording(300));
+        var mix = model.Remix(result, new Dictionary<string, double> { ["a"] = 0.5 });
+        Assert.Equal(new[] { 2, 300 }, mix.Shape.ToArray());
+        for (int t = 0; t < 300; t += 17) Assert.Equal((0.5 * result.GetSource("a")[1, t]) + result.GetSource("b")[1, t], mix[1, t], 9);
+    }
+
+    [Fact]
     public void OddFrameCounts_KeepTheirLength()
     {
         using var model = Loaded(Small());

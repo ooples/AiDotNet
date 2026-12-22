@@ -82,8 +82,8 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
+    private readonly StreamingEnhancer<T> _streaming;
     private bool _disposed;
-    private List<T>? _streamingBuffer;
 
     #endregion
 
@@ -99,9 +99,10 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FftSize);
         _options.ModelPath = modelPath;
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true);
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
         InitializeLayers();
     }
 
@@ -120,7 +121,8 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
         base.SampleRate = _options.SampleRate;
-        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, framed: true);
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FftSize);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true);
         InitializeLayers();
     }
 
@@ -161,7 +163,7 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     }
 
     /// <inheritdoc />
-    public int LatencySamples => _options.FftSize;
+    public int LatencySamples => _streaming.Latency;
 
     #endregion
 
@@ -197,17 +199,15 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public Tensor<T> ProcessChunk(Tensor<T> audioChunk)
     {
         ThrowIfDisposed();
-        _streamingBuffer ??= [];
-        _streamingBuffer.AddRange(audioChunk.ToArray());
-        int frameSize = _options.FftSize;
-        if (_streamingBuffer.Count < frameSize) return new Tensor<T>([0]);
-        var frame = new Tensor<T>(_streamingBuffer.GetRange(0, frameSize).ToArray(), [frameSize]);
-        _streamingBuffer.RemoveRange(0, _options.HopLength);
-        return Enhance(frame);
+        return _streaming.Process(audioChunk);
     }
 
     /// <inheritdoc />
-    public override void ResetState() { base.ResetState(); _streamingBuffer = null; }
+    public override void ResetState()
+    {
+        base.ResetState();
+        _streaming.Reset();
+    }
 
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
@@ -258,8 +258,8 @@ public partial class TFGridNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         Tensor<T> Wide(Tensor<T> level, Tensor<T> like)
             => Engine.TensorBroadcastTo(Engine.Reshape(level, Enumerable.Repeat(1, like.Rank - 1).Prepend(rows).ToArray()), like.Shape.ToArray());
 
-        // Samples of unit variance have real and imaginary parts of this deviation under the root of a Hann window.
-        var level = Engine.StopGradient(Engine.TensorMultiplyScalar(RootMeanSquares(input, rows), NumOps.FromDouble(2 / Math.Sqrt(_options.FftSize))));
+        // Samples of unit variance have real and imaginary parts of this deviation under a Hann window, whose mean square is 3/8.
+        var level = Engine.StopGradient(Engine.TensorMultiplyScalar(RootMeanSquares(input, rows), NumOps.FromDouble(4 / Math.Sqrt(3.0 * _options.FftSize))));
 
         var output = run(Engine.TensorDivide(input, Wide(OneIfZero(level), input)));
         return Engine.TensorMultiply(output, Wide(level, output));

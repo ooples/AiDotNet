@@ -83,8 +83,8 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _separation = CreateSeparation();
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 

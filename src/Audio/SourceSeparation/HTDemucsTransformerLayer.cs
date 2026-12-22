@@ -170,6 +170,19 @@ internal sealed partial class HTDemucsTransformerLayer<T> : LayerBase<T>, IShape
     private IEnumerable<LayerBase<T>> Parts() => ((IEnumerable<LayerBase<T>>)_norms).Concat(Linears).Concat(_dropout);
 
     /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) DisposeOnceGuard.DisposeAll(Parts(), GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <inheritdoc />
     internal override Dictionary<string, string> GetMetadata()
     {
         var culture = System.Globalization.CultureInfo.InvariantCulture;

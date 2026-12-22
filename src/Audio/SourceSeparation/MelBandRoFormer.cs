@@ -81,8 +81,8 @@ public partial class MelBandRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourc
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _separation = CreateSeparation();
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 
@@ -251,25 +251,7 @@ public partial class MelBandRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourc
 
     /// <summary>The first frequency of every mel band, and how many it has.</summary>
     private (int[] Starts, int[] Lengths) Bands()
-    {
-        int bands = _options.NumMelBands, bins = _options.NumFreqBins;
-        var filters = Features.MelFilterbanks.Slaney(_options.SampleRate, 2 * (bins - 1), bands, 0, _options.SampleRate / 2.0);
-        // The first and the last filter are zero at the very ends, which still have to belong to a band.
-        filters[0, 0] = 1;
-        filters[bands - 1, bins - 1] = 1;
-        var starts = new int[bands];
-        var lengths = new int[bands];
-        for (int b = 0; b < bands; b++)
-        {
-            var inside = Enumerable.Range(0, bins).Where(f => filters[b, f] > 0).ToArray();
-            if (inside.Length == 0)
-                throw new ArgumentException($"{bands} mel bands are too many for {bins} frequencies: band {b} has none.");
-            starts[b] = inside[0];
-            lengths[b] = inside.Length;
-        }
-
-        return (starts, lengths);
-    }
+        => MelBandRoFormerOptions.Bands(_options.SampleRate, _options.NumMelBands, _options.NumFreqBins);
 
     private static int NextPowerOfTwo(int v)
     {

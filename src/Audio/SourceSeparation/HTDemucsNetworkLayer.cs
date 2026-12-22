@@ -87,11 +87,13 @@ internal sealed partial class HTDemucsNetworkLayer<T> : LayerBase<T>, IShapeCont
         if (transformerLayers < 0) throw new ArgumentOutOfRangeException(nameof(transformerLayers));
         if (transformerLayers > 0 && transformerChannels % 4 != 0)
             throw new ArgumentException($"The positions of both axes need a width that is a multiple of 4, not {transformerChannels}.", nameof(transformerChannels));
+        // What a level's convolution returns, which is not always its input over the stride.
+        int After(int length) => ((length + (2 * (kernelSize / 4)) - kernelSize) / stride) + 1;
         int bins = fft / 2;
-        for (int level = 0; level < widths.Length; level++, bins /= stride)
+        for (int level = 0; level < widths.Length; level++, bins = After(bins))
         {
-            if (bins <= kernelSize || bins % stride != 0)
-                throw new ArgumentException($"Level {level + 1} would see {bins} frequencies, which must be a multiple of the stride and more than the kernel. Use a longer transform or fewer levels.", nameof(fft));
+            if (bins <= kernelSize)
+                throw new ArgumentException($"Level {level + 1} would see {bins} frequencies, which must be more than the kernel. Use a longer transform or fewer levels.", nameof(fft));
         }
 
         _audioChannels = audioChannels;
@@ -123,7 +125,7 @@ internal sealed partial class HTDemucsNetworkLayer<T> : LayerBase<T>, IShapeCont
         var random = RandomSeed.HasValue
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
-        int rows = fft / 2 / stride;
+        int rows = After(fft / 2);
         var embedding = new double[rows * widths[0]];
         for (int c = 0; c < widths[0]; c++)
         {
@@ -387,6 +389,19 @@ internal sealed partial class HTDemucsNetworkLayer<T> : LayerBase<T>, IShapeCont
     public override void ResetState()
     {
         foreach (var layer in Parts()) layer.ResetState();
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) DisposeOnceGuard.DisposeAll(Parts(), GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
     }
 
     /// <inheritdoc />

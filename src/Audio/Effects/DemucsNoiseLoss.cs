@@ -18,6 +18,15 @@ internal sealed class DemucsNoiseLoss<T> : RecordingLoss<T>
         => _analyses = Resolutions.Select(r => Analysis(r.Window, r.Fft)).ToArray();
 
     /// <inheritdoc />
+    public override T CalculateLoss(Vector<T> predicted, Vector<T> actual)
+    {
+        ValidateVectorLengths(predicted, actual);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var shape = new[] { predicted.Length };
+        return ComputeTapeLoss(new Tensor<T>(shape, predicted), new Tensor<T>(shape, actual)).ToArray()[0];
+    }
+
+    /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         if (predicted is null) throw new ArgumentNullException(nameof(predicted));

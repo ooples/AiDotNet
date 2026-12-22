@@ -82,8 +82,8 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _separation = CreateSeparation();
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 
@@ -198,6 +198,10 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
         EnsureLayerRandomSeedsWired();
         return ForwardNative(input);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The networks run side by side, not one after the other.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => ForwardNative(input);
 
     private Tensor<T> ForwardNative(Tensor<T> input)
     {

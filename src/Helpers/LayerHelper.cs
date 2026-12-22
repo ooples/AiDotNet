@@ -7257,10 +7257,8 @@ public static partial class LayerHelper<T>
         int numFreqBins = 1025,
         double dropoutRate = 0.0)
     {
-        // Bands that overlap by half, as the mel bands do.
-        var edges = Enumerable.Range(0, numMelBands + 2).Select(b => b * numFreqBins / (numMelBands + 1)).ToArray();
-        var starts = Enumerable.Range(0, numMelBands).Select(b => edges[b]).ToArray();
-        var widths = starts.Select((start, b) => edges[b + 2] - start).ToArray();
+        // The published bands at the sample rate of the published model.
+        var (starts, widths) = AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.Bands(44100, numMelBands, numFreqBins);
         return CreateBandRoFormerLayers(audioChannels: 2, numStems, starts, widths, transformerDim, numTransformerLayers, numAttentionHeads,
             Math.Max(2, transformerDim / numAttentionHeads / 2 * 2), feedForwardDim, rotary: true, dropoutRate, maskHidden: 4 * transformerDim,
             maskHiddenLayers: 1, normalizeEachBlock: true);
@@ -20656,8 +20654,8 @@ public static partial class LayerHelper<T>
     /// Creates default layers for the SCNet source separation model (Tong et al. 2024).
     /// </summary>
     /// <param name="numClusters">Not read: SCNet compresses the frequencies in three bands.</param>
-    /// <param name="compressionDim">Channels of the last encoder block; the ones before have a half and a quarter as many.</param>
-    /// <param name="numEncoderBlocks">Number of dual-path LSTM layers.</param>
+    /// <param name="compressionDim">Channels of the last encoder block; each one before has half as many.</param>
+    /// <param name="numEncoderBlocks">Encoder blocks; the published network has three.</param>
     /// <param name="numDecoderBlocks">Not read: the decoder mirrors the encoder.</param>
     /// <param name="numAttentionHeads">Not read: SCNet has no attention.</param>
     /// <param name="feedForwardDim">Not read: SCNet has no feed-forward layers.</param>
@@ -20670,8 +20668,9 @@ public static partial class LayerHelper<T>
         int numEncoderBlocks = 6, int numDecoderBlocks = 6,
         int numAttentionHeads = 8, int feedForwardDim = 1024,
         int numStems = 4, int numFreqBins = 1025, double dropoutRate = 0.0)
-        => CreateSCNetLayers(audioChannels: 2, numStems, [Math.Max(1, compressionDim / 4), Math.Max(1, compressionDim / 2), compressionDim],
-            0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, numEncoderBlocks, expansion: 1);
+        => CreateSCNetLayers(audioChannels: 2, numStems,
+            Enumerable.Range(0, numEncoderBlocks).Select(i => Math.Max(1, compressionDim >> Math.Min(30, numEncoderBlocks - 1 - i))).ToArray(),
+            0.175, 0.392, [1, 4, 16], [3, 4, 16], [3, 2, 1], compression: 4, kernelSize: 3, dualPathLayers: 6, expansion: 1);
 
     /// <summary>
     /// Creates one band-split RNN per source (Luo and Yu 2023), which each read the whole mixture.

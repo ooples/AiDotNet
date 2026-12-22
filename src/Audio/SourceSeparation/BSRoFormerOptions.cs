@@ -90,7 +90,7 @@ public class BSRoFormerOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>Gets or sets the number of frequency bins. Follows <see cref="FftSize"/> until it is set.</summary>
     public int NumFreqBins
     {
-        get => _numFreqBins ?? ((FftSize / 2) + 1);
+        get => _numFreqBins ?? ((AudioEngineOps.NextPowerOfTwo(FftSize) / 2) + 1);
         set => _numFreqBins = value;
     }
 

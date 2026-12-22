@@ -14,7 +14,7 @@ internal sealed class SourceRatioLoss<T> : RecordingLoss<T>
 
     private readonly int _sources;
 
-    internal SourceRatioLoss(int fft, int hop, int sources) : base(fft, hop, fft, framed: true)
+    internal SourceRatioLoss(int fft, int hop, int sources) : base(fft, hop, fft)
     {
         if (sources <= 0 || sources > MostSources)
             throw new ArgumentOutOfRangeException(nameof(sources), sources, $"Every order of the sources is tried, so there can be 1 to {MostSources}.");

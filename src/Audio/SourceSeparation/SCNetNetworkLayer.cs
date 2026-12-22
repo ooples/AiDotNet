@@ -218,7 +218,7 @@ internal sealed partial class SCNetNetworkLayer<T> : LayerBase<T>, IShapeContrac
             var h = Engine.TensorPermute(Engine.TensorSlice(x, new[] { 0, 0, starts[b], 0 }, new[] { batch, input, length, frames }),
                 new[] { 0, 3, 1, 2 });
             h = Engine.Reshape(h, new[] { batch * frames, input, length });
-            int padding = stride == 1 ? _bandKernels[b] - 1 : (stride - (length % stride)) % stride;
+            int padding = ((stride - (length % stride)) % stride) + _bandKernels[b] - stride;
             if (padding > 0) h = Engine.TensorConstantPad(h, new[] { padding / 2, padding - (padding / 2) }, NumOps.Zero);
             h = _down[(block * Bands) + b].Forward(h);
             int after = lengths[b] = h.Shape[2];

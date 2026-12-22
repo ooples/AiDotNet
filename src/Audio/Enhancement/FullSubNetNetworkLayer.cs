@@ -24,6 +24,7 @@ internal sealed partial class FullSubNetNetworkLayer<T> : LayerBase<T>, IShapeCo
 {
     // Keeps the scale of silence finite.
     private const double Floor = 1e-5;
+    private const double Smallest = 1e-12;
     // The dilations of one stack of an extractor.
     private static readonly int[] Dilations = [1, 2, 5, 9];
 
@@ -104,7 +105,8 @@ internal sealed partial class FullSubNetNetworkLayer<T> : LayerBase<T>, IShapeCo
 
     /// <inheritdoc />
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => inputRank != 4 ? null :
+        // In training, a batch larger than the groups keeps only some of the frequencies.
+        => inputRank != 4 || (IsTrainingMode && _bandGroups > 1) ? null :
         [
             new(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
             new(TensorAxis.Channels, AxisRelation.Fixed(2)),
@@ -182,8 +184,13 @@ internal sealed partial class FullSubNetNetworkLayer<T> : LayerBase<T>, IShapeCo
 
     /// <summary>Every recording over its mean.</summary>
     private Tensor<T> Scaled(Tensor<T> x)
-        => Engine.TensorDivide(x, Engine.TensorBroadcastTo(
-            Engine.TensorAddScalar(Engine.ReduceMean(x, new[] { 1, 2 }, keepDims: true), NumOps.FromDouble(Floor)), x.Shape.ToArray()));
+    {
+        var mean = Engine.TensorAddScalar(Engine.ReduceMean(x, new[] { 1, 2 }, keepDims: true), NumOps.FromDouble(Floor));
+        // Real and imaginary parts have either sign, so their mean can cancel the floor.
+        var canceled = Engine.StopGradient(Engine.TensorLessThan(Engine.TensorAbs(mean), NumOps.FromDouble(Smallest)));
+        mean = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(canceled, NumOps.FromDouble(2 * Smallest)));
+        return Engine.TensorDivide(x, Engine.TensorBroadcastTo(mean, x.Shape.ToArray()));
+    }
 
     /// <summary>A frequency with its neighbors, <c>[B x F, 2 N + 1, T]</c>. The spectrum is mirrored at its ends.</summary>
     private Tensor<T> Neighborhoods(Tensor<T> x)

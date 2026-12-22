@@ -1,3 +1,4 @@
+using AiDotNet.Audio.Enhancement;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -74,6 +75,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     private readonly DemucsNoiseOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
+    private readonly StreamingEnhancer<T> _streaming;
     private bool _disposed;
 
     #endregion
@@ -87,7 +89,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <inheritdoc />
-    public int LatencySamples => DemucsNoiseNetworkLayer<T>.ValidLength(1, _options.Depth, _options.KernelSize, _options.Stride, _options.Resample);
+    public int LatencySamples => _streaming.Latency;
 
     #endregion
 
@@ -101,6 +103,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, DemucsNoiseNetworkLayer<T>.ValidLength(1, _options.Depth, _options.KernelSize, _options.Stride, _options.Resample));
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
@@ -123,6 +126,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, DemucsNoiseNetworkLayer<T>.ValidLength(1, _options.Depth, _options.KernelSize, _options.Stride, _options.Resample));
         InitializeLayers();
     }
 
@@ -164,7 +168,18 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     }
 
     /// <inheritdoc />
-    public Tensor<T> ProcessChunk(Tensor<T> audioChunk) => Enhance(audioChunk);
+    public Tensor<T> ProcessChunk(Tensor<T> audioChunk)
+    {
+        ThrowIfDisposed();
+        return _streaming.Process(audioChunk);
+    }
+
+    /// <inheritdoc />
+    public override void ResetState()
+    {
+        base.ResetState();
+        _streaming.Reset();
+    }
 
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)

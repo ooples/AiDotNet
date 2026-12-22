@@ -166,6 +166,29 @@ public class HTDemucsPaperTests
         Assert.Equal(expected, Snapshot(network).Sum(t => (long)t.Length));
     }
 
+    [Theory]
+    [InlineData(7, 4)]
+    [InlineData(8, 2)]
+    [InlineData(8, 5)]
+    public void OtherKernelsAndStrides_KeepTheLength(int kernel, int stride)
+    {
+        var network = new HTDemucsNetworkLayer<double>(1, 2, 256, new[] { 4, 8 }, kernel, stride, 2, 1, true, 1, 8, 2, 0);
+        network.SetTrainingMode(false);
+        Assert.Equal(new[] { 2, 2, 1001 }, network.Forward(Mixture(1)).Shape.ToArray());
+    }
+
+    [Fact]
+    public void Dispose_ReachesTheChildren()
+    {
+        var model = Create();
+        model.Predict(Mixture(1));
+        var network = Network(model);
+        var residual = network.Levels.SelectMany(l => l).SelectMany(l => l.Residuals).First();
+        network.Dispose();
+        Assert.True((bool)typeof(LayerBase<double>).GetField("_disposed", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(residual)!);
+        network.Dispose();
+    }
+
     [Fact]
     public void Training_UpdatesEveryTensor()
     {

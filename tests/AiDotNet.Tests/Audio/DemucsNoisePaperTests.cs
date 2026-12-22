@@ -116,6 +116,19 @@ public class DemucsNoisePaperTests
         Tensor<double> Signal(int s) => Recordings(2, 1, 3000, (b, _, t)
             => Math.Sin((0.05 * (s + 1) * t) + b) + (0.4 * Math.Sin(0.00007 * (s + 1) * t * t)) + (0.2 * Math.Sin((2.1 * t) + s)));
         Assert.Equal(8.000128874925796, new DemucsNoiseLoss<double>().ComputeTapeLoss(Signal(0), Signal(1)).ToArray()[0], 7);
+
+        // The loss of vectors is the same one, for one recording.
+        Tensor<double> one = Recordings(1, 1, 3000, (_, _, t) => Math.Sin(0.05 * t)), other = Recordings(1, 1, 3000, (_, _, t) => Math.Cos(0.3 * t));
+        var loss = new DemucsNoiseLoss<double>();
+        Assert.Equal(loss.ComputeTapeLoss(one, other).ToArray()[0], loss.CalculateLoss(new Vector<double>(one.ToArray()), new Vector<double>(other.ToArray())), 9);
+        Assert.ThrowsAny<ArgumentException>(() => loss.CalculateLoss(new Vector<double>(5), new Vector<double>(4)));
+    }
+
+    [Fact]
+    public void Chunks_ComeOutAsTheRecording()
+    {
+        using var model = Create();
+        SpectrumEnhancerSizes.AssertStreams(model, BandSplitRNNReference.Recording(1200));
     }
 
     [Fact]

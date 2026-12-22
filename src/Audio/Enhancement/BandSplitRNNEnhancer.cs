@@ -71,6 +71,7 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
+    private readonly StreamingEnhancer<T> _streaming;
     private bool _disposed;
 
     #endregion
@@ -84,9 +85,10 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, NextPowerOfTwo(_options.FFTSize));
         _options.ModelPath = modelPath;
-        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         _separation = CreateSeparation();
+        OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
         InitializeLayers();
     }
 
@@ -102,6 +104,7 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
+        _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, NextPowerOfTwo(_options.FFTSize));
         _separation = CreateSeparation();
         InitializeLayers();
     }
@@ -131,7 +134,7 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <inheritdoc />
-    public int LatencySamples => (int)(_options.SegmentSeconds * _options.SampleRate);
+    public int LatencySamples => _streaming.Latency;
 
     #endregion
 
@@ -163,7 +166,18 @@ public partial class BandSplitRNNEnhancer<T> : AudioNeuralNetworkBase<T>, IAudio
     }
 
     /// <inheritdoc />
-    public Tensor<T> ProcessChunk(Tensor<T> audioChunk) => Enhance(audioChunk);
+    public Tensor<T> ProcessChunk(Tensor<T> audioChunk)
+    {
+        ThrowIfDisposed();
+        return _streaming.Process(audioChunk);
+    }
+
+    /// <inheritdoc />
+    public override void ResetState()
+    {
+        base.ResetState();
+        _streaming.Reset();
+    }
 
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)

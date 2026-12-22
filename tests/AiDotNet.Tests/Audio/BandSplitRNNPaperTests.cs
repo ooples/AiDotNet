@@ -168,6 +168,19 @@ public class BandSplitRNNPaperTests
     }
 
     [Fact]
+    public void CompiledPrediction_IsTheSame()
+    {
+        using var model = Loaded();
+        var input = BandSplitRNNReference.Mixture(4);
+        var expected = model.Predict(input);
+        var compiled = (Tensor<double>)typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<double>)
+            .GetMethod("PredictCompiled", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!
+            .Invoke(model, new object[] { input })!;
+        Assert.Equal(expected.Shape.ToArray(), compiled.Shape.ToArray());
+        for (int i = 0; i < expected.Length; i += 13) Assert.Equal(expected[i], compiled[i], 9);
+    }
+
+    [Fact]
     public void Spectrograms_MatchTheReference()
     {
         using var model = Loaded();
@@ -336,6 +349,13 @@ public class BandSplitRNNEnhancerPaperTests
         Assert.NotEqual(expected, Pieces(("HopLength", 8)));
         Assert.NotEqual(expected, Pieces(("SegmentSeconds", 1.5)));
         Assert.NotEqual(expected, Pieces(("SegmentOverlap", 0.25)));
+    }
+
+    [Fact]
+    public void Chunks_ComeOutAsTheRecording()
+    {
+        using var model = Loaded();
+        SpectrumEnhancerSizes.AssertStreams(model, BandSplitRNNReference.Recording(400));
     }
 
     [Fact]

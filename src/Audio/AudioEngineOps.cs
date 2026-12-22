@@ -1339,8 +1339,16 @@ internal static class AudioEngineOps
         return MapPrefix(engine, x, count, head => engine.TensorAdd(head, FitLength(engine, other, count)));
     }
 
+    /// <summary>The smallest power of two that is at least <paramref name="value"/>.</summary>
+    internal static int NextPowerOfTwo(int value)
+    {
+        int power = 1;
+        while (power < value && power < 1 << 30) power <<= 1;
+        return power;
+    }
+
     /// <summary>
-    /// The volume-weighted remix shared by the source separators: a <c>[longest source]</c> tensor summing each
+    /// The volume-weighted remix shared by the source separators: a tensor of the longest source's shape summing each
     /// source times its volume (1 when <paramref name="volumes"/> has none). A source of the output's length and
     /// rank is added whole; any other source adds its first min(source, output) samples (<see cref="AddPrefix{T}"/>).
     /// </summary>
@@ -1348,9 +1356,8 @@ internal static class AudioEngineOps
     internal static Tensor<T> Remix<T>(IEngine engine, AiDotNet.Interfaces.SourceSeparationResult<T> separation, IReadOnlyDictionary<string, double> volumes)
     {
         var ops = MathHelper.GetNumericOperations<T>();
-        int length = 0;
-        foreach (var source in separation.Sources.Values) if (source.Length > length) length = source.Length;
-        var output = new Tensor<T>([length]);
+        var longest = separation.Sources.Values.OrderByDescending(source => source.Length).FirstOrDefault();
+        var output = new Tensor<T>(longest is null ? [0] : longest.Shape.ToArray());
         foreach (var kvp in separation.Sources)
         {
             var scaled = engine.TensorMultiplyScalar(kvp.Value, ops.FromDouble(volumes.TryGetValue(kvp.Key, out var v) ? v : 1.0));

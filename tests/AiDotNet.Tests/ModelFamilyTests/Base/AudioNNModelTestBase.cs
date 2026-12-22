@@ -132,6 +132,12 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
         }
 
         // Compute RMS of output
+        for (int i = 0; i < output.Length; i++)
+        {
+            double value = ConvertToDouble(output[i]);
+            Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"Silence gave {value} at {i}.");
+        }
+
         output = Loudness(output);
         double sumSq = 0;
         for (int i = 0; i < output.Length; i++)

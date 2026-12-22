@@ -154,6 +154,19 @@ internal sealed partial class HTDemucsLevelLayer<T> : LayerBase<T>, IShapeContra
     }
 
     /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            if (disposing) DisposeOnceGuard.DisposeAll(_residuals, GetType().Name);
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <inheritdoc />
     internal override Dictionary<string, string> GetMetadata()
     {
         var culture = System.Globalization.CultureInfo.InvariantCulture;

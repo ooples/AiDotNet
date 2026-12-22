@@ -296,6 +296,22 @@ public class BSRoFormerPaperTests : BandRoFormerPaperTests
         foreach (int size in new[] { 64, 512, 2048, 4096 })
             Assert.Equal((size / 2) + 1, new BSRoFormerOptions { FftSize = size }.BandWidths.Sum());
         Assert.Throws<ArgumentException>(() => Create(("BandWidths", new[] { 2, 3 })));
+
+        // The transform is as long as the next power of two.
+        Assert.Equal(1025, new BSRoFormerOptions { FftSize = 1500 }.NumFreqBins);
+        Assert.Equal(1025, new MelBandRoFormerOptions { FftSize = 1500 }.NumFreqBins);
+        Assert.Equal(1025, new BandSplitRNNOptions { FftSize = 1500 }.NumFreqBins);
+    }
+
+    [Fact]
+    public void DefaultMelLayers_HaveThePublishedBands()
+    {
+        var (starts, widths) = MelBandRoFormerOptions.Bands(44100, 60, 1025);
+        var network = Assert.IsType<BandRoFormerNetworkLayer<float>>(Assert.Single(
+            AiDotNet.Helpers.LayerHelper<float>.CreateDefaultMelBandRoFormerLayers(numTransformerLayers: 1)));
+        var metadata = network.GetMetadata();
+        Assert.Contains(string.Join(",", starts), metadata.Values);
+        Assert.Contains(string.Join(",", widths), metadata.Values);
     }
 
     [Fact]

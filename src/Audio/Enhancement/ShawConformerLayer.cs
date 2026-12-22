@@ -22,6 +22,9 @@ internal sealed partial class ShawConformerLayer<T> : LayerBase<T>, IShapeContra
     /// <summary>Positions further apart than this share an embedding.</summary>
     internal const int MaxDistance = 512;
 
+    /// <summary>Attention scores computed at once, at most, unless one sequence alone needs more.</summary>
+    internal long MostScores { get; set; } = 1L << 26;
+
     private readonly int _channels;
     private readonly int _heads;
     private readonly int _kernelSize;
@@ -139,6 +142,14 @@ internal sealed partial class ShawConformerLayer<T> : LayerBase<T>, IShapeContra
     private Tensor<T> Attend(Tensor<T> x)
     {
         int batch = x.Shape[0], length = x.Shape[1], width = _heads * _headDim, rows = batch * _heads;
+        // Every pair of positions has a score for each head: a long recording's sequences go through a few at a time.
+        int most = (int)Math.Max(1, MostScores / ((long)length * length * _heads));
+        if (batch > most)
+        {
+            return Engine.TensorConcatenate(Enumerable.Range(0, (batch + most - 1) / most).Select(i => Attend(Engine.TensorSlice(
+                x, new[] { i * most, 0, 0 }, new[] { Math.Min(most, batch - (i * most)), length, _channels }))).ToArray(), 0);
+        }
+
         Tensor<T> Heads(Tensor<T> all) => Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(all, new[] { batch, length, _heads, _headDim }), new[] { 0, 2, 1, 3 }).Contiguous(),
             new[] { rows, length, _headDim });
