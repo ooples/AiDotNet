@@ -81,6 +81,35 @@ public class CraftReferenceTests
         AssertClose(Values(k.GetProperty("affinity")), maps[1], 1e-8, "affinity");
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task LoadWeights_RejectsAVersion3FileWithTheNarrowClassifier()
+    {
+        var craft = new CRAFT<double>(new TextDetectionOptions<double>
+        {
+            InputSize = new[] { 64, 64 },
+            Size = AiDotNet.Models.Options.ModelSize.Small
+        });
+        string path = Path.Combine(Path.GetTempPath(), "craft_v3_" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            // The header alone: the file must be refused before any parameter is read.
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write(0x43524146);
+                writer.Write(3);
+                writer.Write(craft.Name);
+                writer.Write(128);
+            }
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => craft.LoadWeightsAsync(path));
+            Assert.Contains("classifier", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact(Timeout = 600000)]
     public async Task Vgg16BnBackbone_TapsAreCraftsBasenetSlices()
     {
