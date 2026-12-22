@@ -151,7 +151,7 @@ public partial class EmotiVoice<T>
 
     // ---------------------------------------------------------------- data, as the released loader prepares it
 
-    private Step Prepare(TtsTrainingSample<T> sample, int seed, bool training)
+    internal Step Prepare(TtsTrainingSample<T> sample, int seed, bool training)
     {
         var o = _options;
         var recording = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on the recording; set Audio.", nameof(sample));
@@ -386,7 +386,7 @@ public partial class EmotiVoice<T>
     }
 
     /// <summary>HiFi-GAN's discriminator loss: Σ mean (1 − D(y))² + mean D(ŷ)² over the period and scale discriminators.</summary>
-    private Tensor<T> DiscriminatorLoss(List<(Tensor<T> Score, List<Tensor<T>> Features)> real, List<(Tensor<T> Score, List<Tensor<T>> Features)> fake)
+    internal Tensor<T> DiscriminatorLoss(List<(Tensor<T> Score, List<Tensor<T>> Features)> real, List<(Tensor<T> Score, List<Tensor<T>> Features)> fake)
     {
         Tensor<T>? loss = null;
         for (int d = 0; d < real.Count; d++)
