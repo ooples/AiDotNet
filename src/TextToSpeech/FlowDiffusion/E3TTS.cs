@@ -78,7 +78,11 @@ public partial class E3TTS<T> : TtsModelBase<T>, IEndToEndTts<T>
         InitializePaperModel();
         // E3 does not disclose an optimizer and has no official training release, so do not present a guessed recipe
         // as a paper setting. Callers can inject one; AdamW is only AiDotNet's native fallback.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay,
+            });
     }
 
     private void ApplyBaseOptions()
