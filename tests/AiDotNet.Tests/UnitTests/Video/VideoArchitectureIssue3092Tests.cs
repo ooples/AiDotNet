@@ -135,6 +135,25 @@ public class VideoArchitectureIssue3092Tests
         }
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(8, 8)] // 6 x 6 = 36 interior responses: even, where the upper median differs from the midpoint
+    [InlineData(7, 9)] // 5 x 7 = 35: odd
+    public async Task FastDVDNet_RecordedNoiseSigma_EqualsTheKthvalueUpperMedian(int height, int width)
+    {
+        await Task.Yield();
+        // The training noise map's sigma (a 0.5 quantile, higher neighbour, which a compiled plan records) must equal
+        // EstimateNoiseLevel's TensorKthvalue(count / 2 + 1) for odd and even response counts alike. No parameter
+        // gradient flows through it: sigma depends only on the input clip.
+        using var m = new FastDVDNet<double>(Arch(8), new FastDVDNetOptions { NumFeatures = 4 });
+        var clip = new Tensor<double>(new[] { 2, 3, height, width },
+            new Vector<double>(SineBlock($"sigma{height}x{width}", 2 * 3 * height * width, 0.1, 0.8)));
+        double expected = m.EstimateNoiseLevel(clip);
+        var sigma = m.NoiseSigmaTensor(clip, height, width);
+        Assert.Equal(1, sigma.Length);
+        Assert.True(expected > 0, "the clip should have a nonzero noise estimate.");
+        Assert.Equal(expected, sigma[0]);
+    }
+
     [Fact(Timeout = 300000)]
     public async Task FastDVDNet_CompiledTraining_RebuildsTheWindowsAndNoiseMapFromEachClip()
     {
