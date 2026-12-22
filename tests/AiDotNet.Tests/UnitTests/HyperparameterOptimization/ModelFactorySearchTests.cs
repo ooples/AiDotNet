@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Deployment.Configuration;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
+using AiDotNet.LoRA;
+using AiDotNet.LoRA.Adapters;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -15,6 +20,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training.Memory;
 using Xunit;
 using Model = AiDotNet.Interfaces.IFullModel<
     double, AiDotNet.Tensors.LinearAlgebra.Matrix<double>, AiDotNet.Tensors.LinearAlgebra.Vector<double>>;
@@ -166,8 +172,9 @@ public class ModelFactorySearchTests
         Assert.Contains("alpha", unknown.Message);
     }
 
-    [Fact]
-    public async Task ANetworksWidth_CanBeSearched_WithTheConfiguredLossAndOptimizer()
+    /// <summary>Builds a network whose width a factory reads. The first network built is the untrained probe.</summary>
+    private static async Task<(AiModelResult<float, Tensor<float>, Tensor<float>> Result, List<FeedForwardNeuralNetwork<float>> Built, Tensor<float> X)>
+        BuildNetwork(Action<IAiModelBuilder<float, Tensor<float>, Tensor<float>>>? configure = null)
     {
         var (matrix, targets) = Data();
         var x = new Tensor<float>(new[] { Rows, 4 });
@@ -178,22 +185,21 @@ public class ModelFactorySearchTests
             y[i, 0] = (float)targets[i];
         }
 
-        var loss = new MeanAbsoluteErrorLoss<float>();
         var built = new List<FeedForwardNeuralNetwork<float>>();
         var space = new HyperparameterSearchSpace();
-        space.AddCategorical("width", 1, 16);
+        space.AddCategorical("width", 2, 16);
         space.AddCategorical("optimizer.InitialLearningRate", 0.02, 1e-6);
-        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>
                 {
                     MaxIterations = 30, BatchSize = 8, Seed = 11, UseAdaptiveLearningRate = false, UseEarlyStopping = false,
                 }))
-            .ConfigureLossFunction(loss)
             .ConfigureHyperparameterOptimizer(
                 new GridSearchOptimizer<float, Tensor<float>, Tensor<float>>(), space, 20,
                 new HyperparameterSearchOptions<float, Tensor<float>, Tensor<float>>
                 {
+                    ThrowOnTrialFailure = true,
                     ModelFactory = values =>
                     {
                         var network = new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
@@ -207,15 +213,87 @@ public class ModelFactorySearchTests
                         built.Add(network);
                         return network;
                     },
-                })
-            .BuildAsync(x, y);
+                });
+        configure?.Invoke(builder);
+        var result = await builder.BuildAsync(x, y);
 
         var search = result.HyperparameterOptimizationResult ?? throw new InvalidOperationException("No search result.");
         Assert.Equal(4, search.CompletedTrials);
-        Assert.Equal(0.02, search.BestParameters["optimizer.InitialLearningRate"]);
         Assert.Equal(6, built.Count);
+        return (result, built, x);
+    }
 
-        // The first is the probe; the others are trained.
+    [Fact]
+    public async Task ANetworksWidth_CanBeSearched_WithTheConfiguredLossAndOptimizer()
+    {
+        var loss = new MeanAbsoluteErrorLoss<float>();
+        var (result, built, _) = await BuildNetwork(builder => builder.ConfigureLossFunction(loss));
+
+        Assert.Equal(0.02, result.HyperparameterOptimizationResult?.BestParameters["optimizer.InitialLearningRate"]);
         Assert.All(built.Skip(1), network => Assert.Same(loss, network.DefaultLossFunction));
+    }
+
+    [Fact]
+    public async Task LoRA_IsAttachedToEveryTrialAndTheWinner()
+    {
+        var (_, built, _) = await BuildNetwork(
+            builder => builder.ConfigureLoRA(new DefaultLoRAConfiguration<float>(rank: 1, alpha: 1)));
+        Assert.All(built.Skip(1), network => Assert.Contains(network.Layers, layer => layer is LoRAAdapterBase<float>));
+    }
+
+    [Fact]
+    public async Task MixedPrecision_IsEnabledOnEveryTrialAndTheWinner()
+    {
+        var (_, built, _) = await BuildNetwork(builder => builder.ConfigureMixedPrecision());
+        Assert.All(built.Skip(1), network => Assert.True(network.IsMixedPrecisionEnabled));
+    }
+
+    [Fact]
+    public async Task GradientCheckpointing_IsSetOnEveryTrialAndTheWinner()
+    {
+        var (_, built, _) = await BuildNetwork(builder => builder.ConfigureMemoryManagement(new TrainingMemoryConfig
+        {
+            CheckpointingMode = GradientCheckpointingMode.Always,
+            CheckpointEveryNLayers = 2,
+        }));
+        Assert.All(built.Skip(1), network => Assert.Equal(2, network.GradientCheckpointingSegmentSize));
+    }
+
+    [Fact]
+    public async Task WeightStreaming_IsForcedOnEveryTrialAndTheWinner()
+    {
+        var (_, built, _) = await BuildNetwork(
+            builder => builder.ConfigureWeightStreaming(new WeightStreamingConfig { Enabled = true }));
+        Assert.All(built.Skip(1), network => Assert.True(network.IsWeightStreamingActive));
+    }
+
+    /// <summary>The result is an ordinary model: copying and loading it never call the factory.</summary>
+    [Fact]
+    public async Task TheWinner_IsCopiedSavedAndLoadedWithoutTheFactory()
+    {
+        var (result, built, x) = await BuildNetwork();
+        var expected = result.Predict(x).ToArray();
+
+        Assert.Equal(expected, result.Clone().Predict(x).ToArray());
+        Assert.Equal(expected, result.DeepCopy().Predict(x).ToArray());
+
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aimodel");
+        try
+        {
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                result.SaveModel(path);
+                var loaded = AiModelResult<float, Tensor<float>, Tensor<float>>.LoadModel(
+                    path, _ => new FeedForwardNeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+                        InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 1)));
+                Assert.Equal(expected, loaded.Predict(x).ToArray());
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Assert.Equal(6, built.Count);
     }
 }
