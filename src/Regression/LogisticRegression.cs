@@ -1,30 +1,28 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 
 namespace AiDotNet.Regression;
 
 /// <summary>
-/// Represents a logistic regression model for binary classification problems.
+/// Logistic regression: a linear classifier for two or more classes, with an L2, L1 or elastic net penalty.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Logistic regression is a statistical method used for binary classification tasks, where the goal is to predict
-/// one of two possible outcomes (such as yes/no, true/false, 0/1). Unlike linear regression, which predicts continuous values,
-/// logistic regression outputs probabilities between 0 and 1, which can be interpreted as the likelihood of belonging to the
-/// positive class.
+/// Two classes share one set of coefficients; more classes have one set each and are fitted together (the multinomial
+/// or softmax model). Objective, defaults and results match scikit-learn's <c>LogisticRegression</c>.
 /// </para>
-/// <para><b>For Beginners:</b> Logistic regression is like a decision-maker that predicts whether something belongs to
-/// one category or another.
-/// 
-/// Think of it like determining whether an email is spam or not:
-/// - The model looks at different "features" of the email (like certain words or sender information)
-/// - It calculates how much each feature suggests "spam" or "not spam"
-/// - It combines all this information to make a final prediction between 0 and 1
-/// - Values closer to 1 mean "more likely spam", values closer to 0 mean "more likely not spam"
-/// 
-/// For example, words like "free" or "offer" might increase the spam probability, while emails from your contacts
-/// might decrease it. Logistic regression finds the right balance of these factors to make accurate predictions.
+/// <para><b>For Beginners:</b> Logistic regression decides which category something belongs to.
+///
+/// Think of deciding whether an email is spam:
+/// - Each feature, such as a word in the email, gets a number that says how strongly it points to "spam"
+/// - The numbers of an email are added up and turned into a probability between 0 and 1
+/// - The most likely category is the prediction
+///
+/// <see cref="Predict"/> returns that category, using the labels you trained with. Call
+/// <see cref="PredictProbabilities"/> when you need to know how sure the model is.
 /// </para>
 /// </remarks>
 /// <example>
@@ -43,435 +41,481 @@ namespace AiDotNet.Regression;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("Applied Logistic Regression", "https://doi.org/10.1002/0471722146")]
+[ResearchPaper("Applied Logistic Regression", "https://doi.org/10.1002/0471722146")]
 public partial class LogisticRegression<T> : RegressionBase<T>
 {
-    /// <summary>
-    /// The configuration options for the logistic regression model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// These options control the behavior of the logistic regression algorithm during training, including
-    /// parameters such as the maximum number of iterations and convergence tolerance.
-    /// </para>
-    /// <para><b>For Beginners:</b> These are the settings that control how the model learns.
-    /// 
-    /// They include:
-    /// - How many attempts (iterations) the model makes to improve itself
-    /// - How precise the model needs to be before it stops training
-    /// - How quickly the model adjusts its predictions (learning rate)
-    /// 
-    /// Think of these like the knobs on a machine that you can adjust to get better results.
-    /// </para>
-    /// </remarks>
     private readonly LogisticRegressionOptions<T> _options;
+
+    /// <summary>
+    /// The coefficients of a fit on more than two classes, [classes, features + 1] with the intercept last; null for
+    /// two classes, whose fit is <see cref="RegressionBase{T}.Coefficients"/> and
+    /// <see cref="RegressionBase{T}.Intercept"/>.
+    /// </summary>
+    [FittedParameter(Availability = ParameterAvailability.Conditional)]
+    private Matrix<T>? _multinomialWeights;
+
+    private List<T> _classLabels = new List<T>();
+
+    /// <summary>
+    /// The number of classes of the fit. Files written before this model predicted labels do not have it and are
+    /// rejected on load, because their coefficients belong to a different model.
+    /// </summary>
+    [RequiredState]
+    private int _fittedClasses;
+
+    private int _solverUsed;
+    private bool _converged;
+
+    // -1 when the solver did not report it.
+    private int _iterationCount = -1;
+    private int _stopReason = -1;
+    private string _stopMessage = string.Empty;
+    private Vector<T> _objectiveHistory = new Vector<T>(0);
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="LogisticRegression{T}"/> class with optional custom options
-    /// and regularization.
+    /// Creates the model.
     /// </summary>
-    /// <param name="options">Custom options for the logistic regression algorithm. If null, default options are used.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization is applied.</param>
-    /// <remarks>
-    /// <para>
-    /// This constructor creates a new logistic regression model with the specified options and regularization.
-    /// If no options are provided, default values are used. Regularization helps prevent overfitting by penalizing
-    /// large coefficient values.
-    /// </para>
-    /// <para><b>For Beginners:</b> This creates a new logistic regression model with your chosen settings.
-    /// 
-    /// When creating a logistic regression model:
-    /// - You can provide custom settings (options) or use the defaults
-    /// - You can add regularization, which helps the model generalize better to new data
-    /// 
-    /// Regularization is like adding training wheels to prevent the model from memorizing the training data too closely,
-    /// which would make it perform poorly on new, unseen data.
-    /// </para>
-    /// </remarks>
+    /// <param name="options">The options, or null for the defaults.</param>
+    /// <param name="regularization">
+    /// An L1, L2 or elastic net regularizer. When given, its strength and ratio are used instead of
+    /// <see cref="LogisticRegressionOptions{T}.Alpha"/> and <see cref="LogisticRegressionOptions{T}.L1Ratio"/>.
+    /// </param>
     public LogisticRegression(LogisticRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new LogisticRegressionOptions<T>(), regularization)
     {
-        _options = options ?? new LogisticRegressionOptions<T>();
+        _options = options;
     }
 
     /// <summary>
-    /// Trains the logistic regression model using the provided features and target values.
+    /// Always false: the fit is direct, so an optimizer must not start it from random parameters.
     /// </summary>
-    /// <param name="x">The feature matrix where each row is a sample and each column is a feature.</param>
-    /// <param name="y">The target vector containing the binary labels (0 or 1) for each sample.</param>
-    /// <exception cref="ArgumentException">Thrown when the number of rows in X does not match the length of y.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method trains the logistic regression model using gradient ascent to maximize the likelihood of the observed data.
-    /// The algorithm iteratively updates the coefficients and intercept based on the prediction errors until convergence
-    /// or until the maximum number of iterations is reached. Regularization is applied if specified.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is where the model learns from your data.
-    /// 
-    /// During training:
-    /// - The model starts with initial guesses for how important each feature is
-    /// - It makes predictions based on these guesses
-    /// - It compares its predictions with the actual answers
-    /// - It adjusts its guesses to reduce errors
-    /// - This process repeats until the model stops improving significantly
-    /// 
-    /// For example, with email classification, the model might learn that the word "meeting" is a strong indicator
-    /// of a legitimate email, while "click here to claim" suggests spam.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Logistic regression is a classification model — no optimizer parameter injection.
-    /// </summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
     /// <summary>
-    /// The two class labels the model was trained on, ascending. <see cref="Predict"/> returns the
-    /// probability of <c>ClassLabels[1]</c>, the higher of the two.
+    /// Gets the class labels seen in training, in ascending order. Columns of
+    /// <see cref="PredictProbabilities"/> follow this order.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> If you trained on labels like -1 and +1, this remembers them, so you can tell
-    /// which of your own two categories the returned probability refers to. It is always the second one.
-    /// </remarks>
     public IReadOnlyList<T> ClassLabels => _classLabels;
 
-    private List<T> _classLabels = new List<T>();
+    /// <summary>
+    /// Gets the solver that ran in training. It is never <see cref="LogisticSolverType.Auto"/> after training.
+    /// </summary>
+    public LogisticSolverType SolverUsed => (LogisticSolverType)_solverUsed;
 
-    /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <summary>
+    /// Gets how many iterations training took: passes over the data for Sag and Saga, steps for the other solvers. Null
+    /// when a solver of your own does not report it, and before training.
+    /// </summary>
+    public int? IterationCount => _iterationCount < 0 ? null : _iterationCount;
+
+    /// <summary>
+    /// Gets whether training reached <see cref="LogisticRegressionOptions{T}.Tolerance"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The model checks this itself on the coefficients it was given, also after a solver of your own. It is false when
+    /// your solver reports that it did not converge.
+    /// </para>
+    /// </remarks>
+    public bool Converged => _converged;
+
+    /// <summary>
+    /// Gets why the solver stopped. Null when a solver of your own does not report it, and before training.
+    /// </summary>
+    public SolverStopReason? StopReason => _stopReason < 0 ? null : (SolverStopReason)_stopReason;
+
+    /// <summary>Gets what a solver of your own said about why it stopped, or null.</summary>
+    public string? StopMessage => _stopMessage.Length == 0 ? null : _stopMessage;
+
+    /// <summary>
+    /// Gets the training objective, the mean log loss plus the penalty, at the start and after every iteration. Null when
+    /// a solver of your own does not report it, and before training.
+    /// </summary>
+    public Vector<T>? ObjectiveHistory => _objectiveHistory.Length == 0 ? null : _objectiveHistory.Clone();
+
+    /// <summary>
+    /// Gets the coefficients, one row per class: [1, features] for two classes, where a positive value speaks for the
+    /// second class, and [classes, features] for more.
+    /// </summary>
+    public Matrix<T> ClassCoefficients
     {
-        if (x.Rows != y.Length)
-            throw new ArgumentException("The number of rows in X must match the length of y.");
-        int n = x.Rows;
-        int p = x.Columns;
-
-        // A target that is not two classes is a caller error, not a cue to fit something else.
-        // This previously set `_useOLS = true` and fitted ordinary least squares, so the object
-        // reported Coefficients from a linear model while presenting as a logistic one -- and
-        // Predict skipped the sigmoid, returning unbounded values where a probability was promised.
-        // EncodeBinaryTarget accepts any two labels ({0,1}, {-1,1}, {1,2}, ...) and throws with a
-        // diagnostic naming the observed target otherwise.
-        var (encodedY, classes) = ValidationHelper<T>.EncodeBinaryTarget(y, nameof(LogisticRegression<T>));
-        _classLabels = classes;
-        y = encodedY;
-
-        // Fit on standardized features, then transform the coefficients back.
-        //
-        // Batch gradient ascent moves the intercept by at most LearningRate per iteration, so on raw
-        // features it cannot reach the intercept the fit requires. With features spanning [0,10] and a
-        // balanced split, that intercept is around -60; at the default learning rate of 0.01 over 1000
-        // iterations the intercept can travel about 5, and the coefficients end up absorbing the shortfall
-        // by turning NEGATIVE -- so the fitted model ran the response backwards in every feature. Centering
-        // and scaling puts the required intercept near zero and every coefficient on a comparable scale,
-        // which is exactly why standardization is the standing advice for gradient-based logistic
-        // regression. The back-transform at the end keeps Coefficients and Intercept meaningful on the
-        // caller's own scale, so nothing outside this method has to know.
-        var (standardized, targets, featureMean, featureStd) = StandardizedData(x, y);
-
-        // One objective for every solver: the mean log loss plus the regularization penalty, over [coefficients,
-        // intercept]. This was a hand-written gradient ascent of 1,000 fixed steps, 160x slower than scikit-learn's
-        // L-BFGS on 20,000 rows to the same accuracy, and it added the penalty's gradient with the ascent's sign, so
-        // regularization pushed the coefficients AWAY from zero during the fit and a single shrink at the end stood
-        // in for it. As a term of the minimized objective the penalty now acts throughout.
-        var solver = _options.Solver ?? LBFGSOptimizer<T, Matrix<T>, Vector<T>>.CreateForFunction();
-        var solution = solver.Minimize(
-            new Vector<T>(p + 1),
-            weights => LogLossAndGradient(weights, standardized, targets, p),
-            _options.MaxIterations,
-            NumOps.FromDouble(_options.Tolerance));
-
-        Coefficients = new Vector<T>(p);
-        for (int j = 0; j < p; j++)
-            Coefficients[j] = solution[j];
-        Intercept = solution[p];
-
-        // Back to the caller's scale: a standardized fit b*(x - mu)/sigma + a is the same linear
-        // predictor as (b/sigma) * x + (a - sum(b * mu / sigma)).
-        var rescaled = new Vector<T>(p);
-        T interceptShift = NumOps.Zero;
-        for (int j = 0; j < p; j++)
+        get
         {
-            rescaled[j] = NumOps.Divide(Coefficients[j], featureStd[j]);
-            interceptShift = NumOps.Add(interceptShift, NumOps.Multiply(rescaled[j], featureMean[j]));
+            RequireTrained();
+            if (_multinomialWeights is { } weights) return weights.GetSubMatrix(0, 0, weights.Rows, weights.Columns - 1);
+            return DoubleArrays.ToMatrix<T>(DoubleArrays.From(Coefficients), 1, Coefficients.Length);
         }
-
-        Coefficients = rescaled;
-        Intercept = NumOps.Subtract(Intercept, interceptShift);
-        TrainingFeatureCount = p;
     }
 
     /// <summary>
-    /// Creates a fixed-step gradient descent solver at this model's <see cref="LogisticRegressionOptions{T}.LearningRate"/>,
-    /// for <see cref="LogisticRegressionOptions{T}.Solver"/>.
+    /// Gets the intercepts, one per row of <see cref="ClassCoefficients"/>.
     /// </summary>
-    /// <returns>A gradient descent optimizer configured for function minimization.</returns>
+    public Vector<T> ClassIntercepts
+    {
+        get
+        {
+            RequireTrained();
+            return _multinomialWeights is { } weights
+                ? weights.GetColumn(weights.Columns - 1)
+                : new Vector<T>(new[] { Intercept });
+        }
+    }
+
+    /// <summary>
+    /// Fits the model.
+    /// </summary>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The class label of every row. Any two or more distinct values are accepted.</param>
+    /// <exception cref="ArgumentException">
+    /// The target is continuous or has a single class, or the lengths differ.
+    /// </exception>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+    {
+        ValidationHelper<T>.ValidateInputData(x, y);
+        _options.Validate();
+        var (encoded, labels) = ValidationHelper<T>.EncodeMulticlassTarget(y, nameof(LogisticRegression<T>));
+        int classes = labels.Count;
+        int features = x.Columns;
+        int[] classOfRow = Array.ConvertAll(DoubleArrays.From(encoded), value => (int)value);
+        double[]? given = sampleWeights is null ? null : DoubleArrays.From(sampleWeights);
+        double[] classWeights = TrainingWeights.ForClasses(
+            _options, DoubleArrays.From(new Vector<T>(labels)), classOfRow, given);
+        double[]? weights = TrainingWeights.ForRows(given, classWeights, classOfRow, allowNegative: false);
+
+        var (l1, l2) = GetPenalty();
+        double alpha = l1 + l2;
+        double l1Ratio = alpha > 0.0 ? l1 / alpha : 0.0;
+        if (Regularization is NoRegularization<T, Matrix<T>, Vector<T>>)
+        {
+            alpha = _options.Alpha;
+            l1Ratio = _options.L1Ratio;
+        }
+
+        RequirePerFeature(_options.PenaltyFactors, features, nameof(_options.PenaltyFactors));
+        RequirePerFeature(_options.LowerBounds, features, nameof(_options.LowerBounds));
+        RequirePerFeature(_options.UpperBounds, features, nameof(_options.UpperBounds));
+        if (classes > 2 && _options.DecisionThreshold != 0.5)
+        {
+            throw new InvalidOperationException(
+                $"DecisionThreshold applies to two classes, but the target has {classes}. Leave it at 0.5.");
+        }
+
+        var solver = _options.Solver is null ? _options.SolverType : LogisticSolverType.Custom;
+        var constrained = _options.Solver as IConstrainedFunctionOptimizer<T>;
+        Random? random = null;
+        if (solver is LogisticSolverType.Sag or LogisticSolverType.Saga)
+        {
+            _options.Seed ??= RandomHelper.CreateSecureRandom().Next();
+            random = RandomHelper.CreateSeededRandom(_options.Seed.Value);
+        }
+
+        var fit = LogisticFit.Fit(DoubleArrays.From(x), x.Rows, features, classOfRow, classes, weights, new LogisticFitSettings
+        {
+            Alpha = alpha,
+            L1Ratio = l1Ratio,
+            PenaltyFactors = _options.PenaltyFactors,
+            LowerBounds = _options.LowerBounds,
+            UpperBounds = _options.UpperBounds,
+            Intercept = _options.UseIntercept,
+            Tolerance = _options.Tolerance,
+            MaxIterations = _options.MaxIterations,
+            Solver = solver,
+            CustomSolver = _options.Solver is null ? null : RunCustomSolver,
+            CustomHandlesL1 = constrained?.SupportsL1Penalty ?? false,
+            CustomHandlesBounds = constrained?.SupportsBounds ?? false,
+            Random = random,
+        });
+        var search = fit.Search;
+        if (!search.Converged)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] Warning: LogisticRegression did not reach its tolerance. Solver: {fit.Solver}, iterations: " +
+                $"{search.Iterations?.ToString() ?? "not reported"}, stop reason: {search.StopReason?.ToString() ?? "not reported"}. " +
+                "Raise MaxIterations, scale the features or use a stronger penalty.");
+        }
+
+        _classLabels = labels;
+        _fittedClasses = classes;
+        _solverUsed = (int)fit.Solver;
+        _converged = search.Converged;
+        _iterationCount = search.Iterations ?? -1;
+        _stopReason = search.StopReason is { } reason ? (int)reason : -1;
+        _stopMessage = search.StopMessage ?? string.Empty;
+        _objectiveHistory = DoubleArrays.ToVector<T>(search.History ?? Array.Empty<double>());
+        TrainingFeatureCount = features;
+        if (classes == 2)
+        {
+            _multinomialWeights = null;
+            Coefficients = DoubleArrays.ToVector<T>(fit.Coefficients);
+            Intercept = NumOps.FromDouble(fit.Intercepts[0]);
+            return;
+        }
+
+        // Each class has its own coefficients. The single vector of the base class reports how much a feature is used:
+        // the mean absolute coefficient over the classes, zero exactly when no class uses the feature.
+        var perClass = new double[classes * (features + 1)];
+        var usage = new double[features];
+        for (int c = 0; c < classes; c++)
+        {
+            int row = c * (features + 1);
+            for (int j = 0; j < features; j++)
+            {
+                double value = fit.Coefficients[c * features + j];
+                perClass[row + j] = value;
+                usage[j] += Math.Abs(value) / classes;
+            }
+
+            perClass[row + features] = fit.Intercepts[c];
+        }
+
+        _multinomialWeights = DoubleArrays.ToMatrix<T>(perClass, classes, features + 1);
+        Coefficients = DoubleArrays.ToVector<T>(usage);
+        Intercept = NumOps.Zero;
+    }
+
+    private static void RequirePerFeature(double[]? values, int features, string name)
+    {
+        if (values is not null && values.Length != features)
+        {
+            throw new ArgumentException($"{name} has {values.Length} entries for {features} features; give one per feature.");
+        }
+    }
+
+    // Runs the caller's solver on the objective, in the model's numeric type.
+    private LogisticCustomSolution RunCustomSolver(
+        double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper)
+    {
+        var solver = _options.Solver ?? throw new InvalidOperationException("No solver is configured.");
+        var tolerance = NumOps.FromDouble(_options.Tolerance);
+        var initial = DoubleArrays.ToVector<T>(start);
+        (T objective, Vector<T> gradient) Evaluate(Vector<T> point)
+        {
+            var (value, gradient) = objective(DoubleArrays.From(point));
+            return (NumOps.FromDouble(value), DoubleArrays.ToVector<T>(gradient));
+        }
+
+        // LogisticFit has already refused a penalty or bounds that the solver does not support.
+        if (solver is not IConstrainedFunctionOptimizer<T> constrained)
+        {
+            return new LogisticCustomSolution
+            {
+                Parameters = DoubleArrays.From(solver.Minimize(initial, Evaluate, _options.MaxIterations, tolerance)),
+            };
+        }
+
+        var result = constrained.Minimize(
+            initial, Evaluate, DoubleArrays.ToVector<T>(l1 ?? new double[start.Length]),
+            lower is null ? null : DoubleArrays.ToVector<T>(lower), upper is null ? null : DoubleArrays.ToVector<T>(upper),
+            _options.MaxIterations, tolerance);
+        return new LogisticCustomSolution
+        {
+            Parameters = DoubleArrays.From(result.Parameters),
+            Iterations = result.Iterations,
+            Converged = result.Converged,
+            StopReason = result.StopReason,
+            StopMessage = result.StopMessage,
+            History = result.ObjectiveHistory is { } history ? DoubleArrays.From(history) : null,
+        };
+    }
+
+    /// <summary>
+    /// Creates a gradient descent solver with <see cref="LogisticRegressionOptions{T}.LearningRate"/>, for
+    /// <see cref="LogisticRegressionOptions{T}.Solver"/>.
+    /// </summary>
+    /// <returns>The solver.</returns>
     /// <remarks>
-    /// <para>
-    /// This is how the model was fitted before L-BFGS became the default. It reaches the same minimum given enough
-    /// iterations, but typically needs many more of them.
-    /// </para>
-    /// <para><b>For Beginners:</b> Only use this if you specifically want plain gradient descent:
-    /// <code>
-    /// var options = new LogisticRegressionOptions&lt;double&gt; { LearningRate = 0.05, MaxIterations = 5000 };
-    /// var model = new LogisticRegression&lt;double&gt;(options);
-    /// options.Solver = model.CreateGradientDescentSolver();
-    /// </code>
+    /// <para><b>For Beginners:</b> Gradient descent takes many small steps. It reaches the same answer as the built-in
+    /// solver, only slower, and is here for comparison and teaching.
     /// </para>
     /// </remarks>
     public IFunctionOptimizer<T> CreateGradientDescentSolver()
         => GradientDescentOptimizer<T, Matrix<T>, Vector<T>>.CreateForFunction(
             new GradientDescentOptimizerOptions<T, Matrix<T>, Vector<T>> { InitialLearningRate = _options.LearningRate });
 
-    /// <summary>Rows per block of the objective's parallel pass.</summary>
-    private const int LossBlockRows = 2048;
-
     /// <summary>
-    /// The objective every solver minimizes, and its gradient, at <paramref name="weights"/> = [coefficients, intercept].
+    /// Computes the linear score of every row, before it is turned into a probability.
     /// </summary>
-    /// <remarks>
-    /// The mean log loss uses <c>softplus(z) - y z</c>, which stays finite for any margin <c>z</c>. The penalty's value is
-    /// recovered from the regularizer's gradient by integrating along the ray from zero, <c>integral over t in [0, 1] of
-    /// beta . g(t beta)</c>, with the midpoint rule <c>beta . g(beta / 2)</c>: exact for L1, L2 and elastic net, whose
-    /// penalty gradients are constant or linear along that ray for t &gt; 0. A rule that samples t = 0 is not exact for L1,
-    /// whose gradient there is the subgradient 0 rather than the constant it takes on the rest of the ray. The objective and gradient must agree for a line search to work, and
-    /// <see cref="IRegularization{T, TInput, TOutput}"/> exposes only the gradient. The intercept is not penalized.
-    /// </remarks>
-    internal (T Objective, Vector<T> Gradient) LogLossAndGradient(
-        Vector<T> weights, double[] x, double[] y, int p)
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>[rows, 1] for two classes, where a positive score means the second class, and [rows, classes] for more.</returns>
+    public Matrix<T> DecisionFunction(Matrix<T> x)
     {
-        int n = y.Length;
-        var coefficients = new Vector<T>(p);
-        var beta = new double[p];
-        for (int j = 0; j < p; j++)
+        var (scores, columns) = Scores(x);
+        return DoubleArrays.ToMatrix<T>(scores, x.Rows, columns);
+    }
+
+    // The scores, row-major: one column for two classes, one per class for more.
+    private (double[] Values, int Columns) Scores(Matrix<T> x)
+    {
+        RequireTrained();
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        if (x.Columns != Coefficients.Length)
         {
-            coefficients[j] = weights[j];
-            beta[j] = NumOps.ToDouble(weights[j]);
+            throw new ArgumentException(
+                $"The input has {x.Columns} features but the model was trained on {Coefficients.Length}.", nameof(x));
         }
 
-        double intercept = NumOps.ToDouble(weights[p]);
-
-        // One pass over the rows: the margin, its loss term and residual, and the residual's share of the gradient.
-        // Fixed blocks of rows run in parallel and their sums are added in block order, so the result does not
-        // depend on how many threads ran it. Each block keeps [gradient sums..., loss, residual total].
-        int blocks = (n + LossBlockRows - 1) / LossBlockRows;
-        var partials = new double[blocks][];
-        System.Threading.Tasks.Parallel.For(0, blocks, block =>
-        {
-            var sums = new double[p + 2];
-            int end = Math.Min(n, (block + 1) * LossBlockRows);
-            for (int i = block * LossBlockRows; i < end; i++)
-            {
-                int offset = i * p;
-                double z = intercept;
-                for (int j = 0; j < p; j++) z += x[offset + j] * beta[j];
-
-                // One exponential serves both terms: with e = exp(-|z|),
-                // softplus(z) = max(z, 0) + log(1 + e), and sigmoid(z) = 1 / (1 + e) for z >= 0, e / (1 + e) below.
-                double e = Math.Exp(-Math.Abs(z));
-                double onePlusE = 1.0 + e;
-                sums[p] += (z > 0 ? z : 0) + Math.Log(onePlusE) - y[i] * z;
-
-                double residual = (z >= 0 ? 1.0 : e) / onePlusE - y[i];
-                sums[p + 1] += residual;
-                for (int j = 0; j < p; j++) sums[j] += residual * x[offset + j];
-            }
-
-            partials[block] = sums;
-        });
-
-        var gradientSums = new double[p];
-        double loss = 0;
-        double residualTotal = 0;
-        foreach (var sums in partials)
-        {
-            for (int j = 0; j < p; j++) gradientSums[j] += sums[j];
-            loss += sums[p];
-            residualTotal += sums[p + 1];
-        }
-
-        var coefficientGradient = new Vector<T>(p);
-        for (int j = 0; j < p; j++) coefficientGradient[j] = NumOps.FromDouble(gradientSums[j] / n);
-        T objective = NumOps.FromDouble(loss / n);
-        T residualSum = NumOps.FromDouble(residualTotal);
-
-        if (Regularization != null)
-        {
-            var zero = new Vector<T>(p);
-            var atEnd = Regularization.Regularize(zero, coefficients);
-            var atMiddle = Regularization.Regularize(zero, coefficients.Multiply(NumOps.FromDouble(0.5)));
-            objective = NumOps.Add(objective, coefficients.DotProduct(atMiddle));
-            coefficientGradient = coefficientGradient.Add(atEnd);
-        }
-
-        var gradient = new Vector<T>(p + 1);
-        for (int j = 0; j < p; j++)
-            gradient[j] = coefficientGradient[j];
-        gradient[p] = NumOps.Divide(residualSum, NumOps.FromDouble(n));
-        return (objective, gradient);
+        double[] intercepts = DoubleArrays.From(ClassIntercepts);
+        int columns = intercepts.Length;
+        if (x.Rows == 0) return (Array.Empty<double>(), columns);
+        double[] scores = DoubleArrays.From(x.Multiply(ClassCoefficients.Transpose()));
+        for (int u = 0; u < scores.Length; u++) scores[u] += intercepts[u % columns];
+        return (scores, columns);
     }
 
     /// <summary>
-    /// The design matrix with each column centered and scaled, row-major in double precision, the 0/1 targets, and the
-    /// per-feature mean and standard deviation used (a constant column gets a deviation of 1): the data every evaluation
-    /// of the objective reads, and the statistics that map the fit back to the caller's scale.
+    /// Computes the probability of every class for every row.
     /// </summary>
-    /// <remarks>
-    /// One conversion to double, then the column sums, the squared deviations and the scaling each run over fixed
-    /// blocks of rows in parallel, merged in block order so the result does not depend on the thread count. Three serial
-    /// passes through the generic matrix took about three times as long as the whole L-BFGS solve on 20,000 x 20.
-    /// </remarks>
-    private (double[] X, double[] Y, Vector<T> Mean, Vector<T> Std) StandardizedData(Matrix<T> x, Vector<T> y)
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>[rows, classes], with columns in the order of <see cref="ClassLabels"/>. Each row sums to one.</returns>
+    public Matrix<T> PredictProbabilities(Matrix<T> x)
+        => DoubleArrays.ToMatrix<T>(Probabilities(x), x.Rows, _fittedClasses);
+
+    private double[] Probabilities(Matrix<T> x)
     {
-        int n = x.Rows;
-        int p = x.Columns;
-        int blocks = (n + LossBlockRows - 1) / LossBlockRows;
-        var values = new double[n * p];
-
-        var blockSums = new double[blocks][];
-        System.Threading.Tasks.Parallel.For(0, blocks, block =>
+        var (scores, columns) = Scores(x);
+        int classes = _fittedClasses;
+        var probabilities = new double[x.Rows * classes];
+        for (int i = 0; i < x.Rows; i++)
         {
-            var sums = new double[p];
-            int end = Math.Min(n, (block + 1) * LossBlockRows);
-            for (int i = block * LossBlockRows; i < end; i++)
-            {
-                var row = x.GetRowReadOnlySpan(i);
-                int offset = i * p;
-                for (int j = 0; j < p; j++)
-                {
-                    double value = NumOps.ToDouble(row[j]);
-                    values[offset + j] = value;
-                    sums[j] += value;
-                }
-            }
+            int row = i * classes;
 
-            blockSums[block] = sums;
-        });
+            // Two classes are the softmax of the scores 0 and m.
+            if (columns == 1) probabilities[row + 1] = scores[i];
+            else Array.Copy(scores, row, probabilities, row, classes);
 
-        var means = new double[p];
-        foreach (var sums in blockSums)
-            for (int j = 0; j < p; j++) means[j] += sums[j];
-        for (int j = 0; j < p; j++) means[j] /= n;
-
-        var blockSquares = new double[blocks][];
-        System.Threading.Tasks.Parallel.For(0, blocks, block =>
-        {
-            var squares = new double[p];
-            int end = Math.Min(n, (block + 1) * LossBlockRows);
-            for (int i = block * LossBlockRows; i < end; i++)
-            {
-                int offset = i * p;
-                for (int j = 0; j < p; j++)
-                {
-                    double d = values[offset + j] - means[j];
-                    squares[j] += d * d;
-                }
-            }
-
-            blockSquares[block] = squares;
-        });
-
-        var squareTotals = new double[p];
-        foreach (var squares in blockSquares)
-            for (int j = 0; j < p; j++) squareTotals[j] += squares[j];
-
-        // The scaling applied is the one stored in T, so the back-transform divides by exactly what the fit saw.
-        var mean = new Vector<T>(p);
-        var std = new Vector<T>(p);
-        var center = new double[p];
-        var scale = new double[p];
-        for (int j = 0; j < p; j++)
-        {
-            double deviation = Math.Sqrt(squareTotals[j] / n);
-            if (deviation < 1e-10) deviation = 1.0;
-
-            mean[j] = NumOps.FromDouble(means[j]);
-            std[j] = NumOps.FromDouble(deviation);
-            center[j] = NumOps.ToDouble(mean[j]);
-            scale[j] = NumOps.ToDouble(std[j]);
+            double largest = double.NegativeInfinity;
+            for (int c = 0; c < classes; c++) largest = Math.Max(largest, probabilities[row + c]);
+            double total = 0.0;
+            for (int c = 0; c < classes; c++) total += probabilities[row + c] = Math.Exp(probabilities[row + c] - largest);
+            for (int c = 0; c < classes; c++) probabilities[row + c] /= total;
         }
 
-        System.Threading.Tasks.Parallel.For(0, blocks, block =>
-        {
-            int end = Math.Min(n, (block + 1) * LossBlockRows);
-            for (int i = block * LossBlockRows; i < end; i++)
-            {
-                int offset = i * p;
-                for (int j = 0; j < p; j++) values[offset + j] = (values[offset + j] - center[j]) / scale[j];
-            }
-        });
-
-        var labels = y.AsSpan();
-        var targets = new double[labels.Length];
-        for (int i = 0; i < labels.Length; i++) targets[i] = NumOps.ToDouble(labels[i]);
-        return (values, targets, mean, std);
+        return probabilities;
     }
 
     /// <summary>
-    /// Makes predictions for new data points using the trained logistic regression model.
+    /// Predicts the class label of every row.
     /// </summary>
-    /// <param name="x">The feature matrix where each row is a sample and each column is a feature.</param>
-    /// <returns>A vector of predicted probabilities for the positive class.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the predicted probabilities for each sample in the input feature matrix.
-    /// It computes the raw scores by multiplying the features by the learned coefficients and adding the intercept,
-    /// then transforms these scores into probabilities using the sigmoid function.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is where the model makes predictions on new data.
-    /// 
-    /// During prediction:
-    /// - The model calculates a score for each example using the learned weights
-    /// - The score is converted to a probability between 0 and 1 using the sigmoid function
-    /// - Values closer to 1 indicate higher confidence in the positive class
-    /// 
-    /// For instance, if you've trained the model to detect fraudulent transactions, 
-    /// a probability of 0.92 would suggest the transaction is likely fraudulent,
-    /// while 0.03 would suggest it's probably legitimate.
-    /// </para>
-    /// </remarks>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <returns>
+    /// The most likely label of each row, as it was given in training. For two classes
+    /// <see cref="LogisticRegressionOptions{T}.DecisionThreshold"/> can move the boundary.
+    /// </returns>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        Vector<T> scores = x.Multiply(Coefficients).Add(Intercept);
-        return scores.Transform(Sigmoid);
+        if (_fittedClasses == 2 && _options.DecisionThreshold != 0.5) return PredictAtThreshold(x);
+        var (scores, columns) = Scores(x);
+        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
+        var predictions = new double[x.Rows];
+        for (int i = 0; i < predictions.Length; i++)
+        {
+            int best = 0;
+            if (columns == 1)
+            {
+                best = scores[i] > 0.0 ? 1 : 0;
+            }
+            else
+            {
+                for (int c = 1; c < columns; c++)
+                {
+                    if (scores[i * columns + c] > scores[i * columns + best]) best = c;
+                }
+            }
+
+            predictions[i] = labels[best];
+        }
+
+        return DoubleArrays.ToVector<T>(predictions);
+    }
+
+    private Vector<T> PredictAtThreshold(Matrix<T> x)
+    {
+        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
+        double[] probabilities = Probabilities(x);
+        var predictions = new double[x.Rows];
+        for (int i = 0; i < predictions.Length; i++)
+        {
+            predictions[i] = labels[probabilities[2 * i + 1] >= _options.DecisionThreshold ? 1 : 0];
+        }
+
+        return DoubleArrays.ToVector<T>(predictions);
     }
 
     /// <summary>
-    /// Applies the sigmoid (logistic) function to transform a raw score into a probability.
+    /// Computes the gradient of the mean log loss with respect to <see cref="RegressionBase{T}.GetParameters"/>,
+    /// without the penalty.
     /// </summary>
-    /// <param name="x">The raw score to transform.</param>
-    /// <returns>A probability value between 0 and 1.</returns>
-    /// <remarks>
-    /// <para>
-    /// The sigmoid function transforms any real number into a value between 0 and 1, which can be interpreted as a probability.
-    /// It is defined as f(x) = 1 / (1 + e^(-x)), where e is the base of the natural logarithm.
-    /// </para>
-    /// <para><b>For Beginners:</b> The sigmoid function converts any number into a probability between 0 and 1.
-    /// 
-    /// The sigmoid function:
-    /// - Takes any number as input (from negative infinity to positive infinity)
-    /// - Always outputs a number between 0 and 1
-    /// - Has an S-shaped curve that flattens at the extremes
-    /// 
-    /// For example:
-    /// - Large positive numbers (like +5) become close to 1
-    /// - Large negative numbers (like -5) become close to 0
-    /// - Zero becomes exactly 0.5
-    /// 
-    /// This is perfect for binary classification because it converts raw scores into probabilities.
-    /// </para>
-    /// </remarks>
-    private T Sigmoid(T x)
+    /// <param name="input">The features, one row per sample.</param>
+    /// <param name="target">The class label of every row.</param>
+    /// <param name="lossFunction">Not supported: the model has its own loss.</param>
+    /// <returns>The gradient.</returns>
+    public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
-        T expNegX = NumOps.Exp(NumOps.Negate(x));
-        return NumOps.Divide(NumOps.One, NumOps.Add(NumOps.One, expNegX));
+        if (lossFunction is not null)
+        {
+            throw new NotSupportedException("LogisticRegression is defined by its log loss and cannot use another loss function.");
+        }
+
+        double[] probabilities = Probabilities(input);
+        double[] rows = DoubleArrays.From(input);
+        double[] truths = DoubleArrays.From(target);
+        double[] labels = DoubleArrays.From(new Vector<T>(_classLabels));
+        if (input.Rows != target.Length)
+        {
+            throw new ArgumentException($"There are {target.Length} labels for {input.Rows} rows.", nameof(target));
+        }
+
+        int features = input.Columns;
+        int outputs = _multinomialWeights is null ? 1 : _fittedClasses;
+        var sums = new double[outputs * (features + 1)];
+        for (int i = 0; i < input.Rows; i++)
+        {
+            int truth = Array.IndexOf(labels, truths[i]);
+            if (truth < 0) throw new ArgumentException($"Label {truths[i]} was not seen in training.", nameof(target));
+            for (int c = 0; c < outputs; c++)
+            {
+                int column = outputs == 1 ? 1 : c;
+                double residual = probabilities[i * _fittedClasses + column] - (truth == column ? 1.0 : 0.0);
+                int start = c * (features + 1);
+                for (int j = 0; j < features; j++) sums[start + j] += residual * rows[i * features + j];
+                sums[start + features] += residual;
+            }
+        }
+
+        // Two classes: the coefficients, then the intercept if there is one. More classes: the vector and intercept of
+        // the base class only summarize the fit and do not affect predictions, then one row per class.
+        int summary = outputs == 1 ? 0 : features + (HasIntercept ? 1 : 0);
+        int own = outputs == 1 && !HasIntercept ? features : sums.Length;
+        var gradient = new double[summary + own];
+        for (int u = 0; u < own; u++)
+        {
+            bool unusedIntercept = !HasIntercept && u % (features + 1) == features;
+            gradient[summary + u] = unusedIntercept ? 0.0 : sums[u] / input.Rows;
+        }
+
+        return DoubleArrays.ToVector<T>(gradient);
+    }
+
+    /// <inheritdoc/>
+    public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
+    {
+        // The class labels are not parameters, so the copy starts from the fitted model.
+        var copy = (LogisticRegression<T>)Clone();
+        copy.SetParameters(parameters);
+        return copy;
+    }
+
+    private void RequireTrained()
+    {
+        if (_fittedClasses == 0) throw new InvalidOperationException("The model must be trained first. Call Train.");
     }
 }

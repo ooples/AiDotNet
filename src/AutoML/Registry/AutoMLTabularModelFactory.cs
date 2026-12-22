@@ -44,9 +44,6 @@ internal static class AutoMLTabularModelFactory<T>
         [typeof(LogisticRegression<>)] = p => CreateWithOptions(
             (LogisticRegressionOptions<T> o) => new LogisticRegression<T>(o), new LogisticRegressionOptions<T>(), p),
 
-        [typeof(MultinomialLogisticRegression<>)] = p => CreateWithOptions(
-            (MultinomialLogisticRegressionOptions<T> o) => new MultinomialLogisticRegression<T>(o), new MultinomialLogisticRegressionOptions<T>(), p),
-
         [typeof(GaussianProcessRegression<>)] = p => CreateWithOptions(
             (GaussianProcessRegressionOptions o) => new GaussianProcessRegression<T>(o), new GaussianProcessRegressionOptions(), p),
 

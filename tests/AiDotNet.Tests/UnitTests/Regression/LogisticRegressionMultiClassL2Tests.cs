@@ -1,9 +1,7 @@
 using System;
-using AiDotNet.Enums;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
-using AiDotNet.Regularization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -15,7 +13,7 @@ namespace AiDotNet.Tests.UnitTests.Regression;
 /// LogisticRegression(C = 1 / (n lambda), solver="newton-cg", tol=1e-12), whose objective is mean cross-entropy +
 /// lambda / 2 ||W||^2 over the non-intercept weights of all classes, on the data below (lambda = 0.1).
 /// </summary>
-public class MultinomialLogisticRegressionL2Tests
+public class LogisticRegressionMultiClassL2Tests
 {
     [Fact]
     [Trait("category", "unit")]
@@ -33,10 +31,9 @@ public class MultinomialLogisticRegressionL2Tests
             y[i] = c;
         }
 
-        var regularization = new L2Regularization<double, Matrix<double>, Vector<double>>(
-            new RegularizationOptions { Type = RegularizationType.L2, Strength = 0.1 });
-        var model = new MultinomialLogisticRegression<double>(
-            new MultinomialLogisticRegressionOptions<double> { MaxIterations = 200, Tolerance = 1e-12 }, regularization);
+        // scikit-learn's alpha for a penalty of 0.1 on the mean loss: 0.1 * 150 rows.
+        var model = new LogisticRegression<double>(
+            new LogisticRegressionOptions<double> { Alpha = 15.0, MaxIterations = 200, Tolerance = 1e-12 });
         model.Train(x, y);
 
         // Without the penalty row 0 is [0.0207, 0.3626, 0.6167]; the penalized optimum moves it toward uniform.

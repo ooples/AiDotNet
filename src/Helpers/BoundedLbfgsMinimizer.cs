@@ -78,11 +78,13 @@ internal sealed class BoundedLbfgsMinimizer
     /// The typical size of f (positive). The search runs on f / valueScale, so its stopping rules mean the same for
     /// a series measured in millionths as for one measured in millions; the returned value is in f's own units.
     /// </param>
+    /// <param name="onIteration">Called with f after every accepted step, or null.</param>
     /// <returns>f at the solution.</returns>
     internal double Minimize(
         Objective objective, double[] start, double[] lower, double[] upper, double[] scale,
         int maxIterations = 1000, double relativeTolerance = 1e-15, double gradientTolerance = 1e-12,
-        double valueScale = 1.0)
+        double valueScale = 1.0,
+        Action<double>? onIteration = null)
     {
         int n = _n;
         if (start.Length != n || lower.Length != n || upper.Length != n || scale.Length != n)
@@ -218,6 +220,7 @@ internal sealed class BoundedLbfgsMinimizer
             Array.Copy(_zTrial, _z, n);
             Array.Copy(_gTrial, _g, n);
             f = fTrial;
+            onIteration?.Invoke(f * _valueScale);
             if (previous - f <= relativeTolerance * Math.Max(Math.Max(Math.Abs(previous), Math.Abs(f)), 1e-300))
             {
                 break;
