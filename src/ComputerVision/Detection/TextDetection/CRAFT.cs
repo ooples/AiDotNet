@@ -514,9 +514,10 @@ public partial class CRAFT<T> : TextDetectorBase<T>
         if (version == 3 && (hiddenDim / 16 < MinimumWideClassifier || hiddenDim / 32 < MinimumNarrowClassifier))
         {
             throw new InvalidDataException(
-                $"This version 3 CRAFT file holds a classifier of {hiddenDim / 16} and {hiddenDim / 32} channels; this model's "
-                + $"has {Math.Max(MinimumWideClassifier, hiddenDim / 16)} and {Math.Max(MinimumNarrowClassifier, hiddenDim / 32)}. "
-                + "Train or export the weights again with this version.");
+                $"This version 3 CRAFT file cannot be loaded: the model must be retrained. Its classifier has {hiddenDim / 16} and "
+                + $"{hiddenDim / 32} channels, too few to train reliably, so CRAFT now uses "
+                + $"{Math.Max(MinimumWideClassifier, hiddenDim / 16)} and {Math.Max(MinimumNarrowClassifier, hiddenDim / 32)}, "
+                + "and the saved weights do not fit those layers.");
         }
 
         // Read component weights

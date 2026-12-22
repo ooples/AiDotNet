@@ -102,7 +102,8 @@ public class CraftReferenceTests
             }
 
             var error = await Assert.ThrowsAsync<InvalidDataException>(() => craft.LoadWeightsAsync(path));
-            Assert.Contains("classifier", error.Message, StringComparison.Ordinal);
+            Assert.Contains("must be retrained", error.Message, StringComparison.Ordinal);
+            Assert.Contains("classifier has 8 and 4 channels", error.Message, StringComparison.Ordinal);
         }
         finally
         {
