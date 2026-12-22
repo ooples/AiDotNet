@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
@@ -207,5 +208,28 @@ public class AiModelBuilderRowDataTests
                 x, y, new RowData { SampleWeights = new Vector<double>(new[] { 1.0 }) }));
         await Assert.ThrowsAsync<ArgumentException>(
             () => Builder(new RecordingModel()).BuildAsync(x, y, new RowData { ValidationFeatures = x }));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task RowData_PassesThroughATransformedLoaderAndItsSplit()
+    {
+        await Task.Yield();
+        var x = new Tensor<double>(Enumerable.Range(0, Rows).Select(i => (double)i).ToArray(), new[] { Rows, 1 });
+        var y = new Tensor<double>(new[] { Rows, 1 });
+        var rowData = new TrainingRowData<double, Tensor<double>, Tensor<double>>
+        {
+            SampleWeights = new Vector<double>(Enumerable.Range(0, Rows).Select(i => 1.0 + i).ToArray()),
+        };
+        IInputOutputDataLoader<double, Tensor<double>, Tensor<double>> loader = new TransformedDataLoader<double>(
+            new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y, rowData),
+            new IdentityTransform<double[]>());
+
+        Assert.Same(rowData, loader.RowData);
+
+        var train = loader.Split(0.5, 0.25, seed: 3).Train;
+        var weights = train.RowData?.SampleWeights;
+        Assert.NotNull(weights);
+        Assert.Equal(train.Features.Shape[0], weights.Length);
+        for (int i = 0; i < weights.Length; i++) Assert.Equal(1.0 + train.Features[i, 0], weights[i]);
     }
 }

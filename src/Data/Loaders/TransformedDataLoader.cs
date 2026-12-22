@@ -51,6 +51,11 @@ public class TransformedDataLoader<T> :
     public Tensor<T> Labels => _inner.Labels;
 
     /// <inheritdoc/>
+    /// <remarks>Its validation features are untransformed, like <see cref="Features"/>.</remarks>
+    AiDotNet.Models.Inputs.TrainingRowData<T, Tensor<T>, Tensor<T>>? IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>.RowData
+        => _inner.RowData;
+
+    /// <inheritdoc/>
     public int FeatureCount => _inner.FeatureCount;
 
     /// <inheritdoc/>
