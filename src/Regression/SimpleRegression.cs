@@ -139,27 +139,6 @@ public class SimpleRegression<T> : RegressionBase<T>
         }
 
         TrainingFeatureCount = x.Columns;
-
-        if (Options.UseIntercept)
-        {
-            // OLS with intercept: augment X with a constant column
-            var xWithInt = x.AddConstantColumn(NumOps.One);
-            var xTx = xWithInt.Transpose().Multiply(xWithInt);
-            var xTy = xWithInt.Transpose().Multiply(y);
-            // Scale-adaptive regularization: use relative epsilon based on diagonal magnitude
-            xTx = RegressionEngineOps2.AddRelativeDiagonalJitter(xTx, NumOps.FromDouble(1e-12), NumOps.FromDouble(1e-30));
-            var solution = SolveSystem(xTx, xTy);
-            Intercept = solution[0];
-            Coefficients = solution.Slice(1, x.Columns);
-        }
-        else
-        {
-            // OLS without intercept: slope = (X'X)^(-1) X'y
-            var xTx = x.Transpose().Multiply(x);
-            var xTy = x.Transpose().Multiply(y);
-            xTx = RegressionEngineOps2.AddRelativeDiagonalJitter(xTx, NumOps.FromDouble(1e-12), NumOps.FromDouble(1e-30));
-            Coefficients = SolveSystem(xTx, xTy);
-            Intercept = NumOps.Zero;
-        }
+        FitLeastSquares(x, y);
     }
 }

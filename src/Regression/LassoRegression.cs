@@ -129,128 +129,18 @@ public partial class LassoRegression<T> : RegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        int n = x.Rows;
-        int p = x.Columns;
-
-        Matrix<T> xProcessed = x;
-
-        // Add intercept column if needed
-        if (Options.UseIntercept)
-        {
-            xProcessed = xProcessed.AddConstantColumn(NumOps.One);
-            p = xProcessed.Columns;
-        }
-
-        // Initialize coefficients (warm start or zeros)
-        // Warm start only if coefficients were previously set (Length > 0) and match expected size
-        Vector<T> w;
-        if (Options.WarmStart && Coefficients.Length > 0 && Coefficients.Length == (Options.UseIntercept ? p - 1 : p))
-        {
-            // Use existing coefficients as warm start
-            w = Options.UseIntercept
-                ? Vector<T>.Concatenate(new[] { new Vector<T>(new[] { Intercept }), Coefficients })
-                : Coefficients.Clone();
-        }
-        else
-        {
-            w = new Vector<T>(p);
-        }
-
-        // Precompute X^T X diagonal (column sums of squares) and the columns for efficiency
-        var xSquaredSum = Engine.ReduceSum(
-            Engine.TensorSquare(Tensor<T>.FromMatrix(xProcessed)), new[] { 0 }, keepDims: false).ToVector();
-        var columns = new Vector<T>[p];
-        for (int j = 0; j < p; j++)
-        {
-            columns[j] = Engine.GetColumn(xProcessed, j);
-        }
-
-        // Compute initial residuals: residuals = y - X*w using Engine
-        var residuals = Engine.Subtract(y, Engine.MatrixVectorMultiply(xProcessed, w));
-
-        // The data term is (1/2n) * ||y - Xw||^2, so in the unnormalized coordinate update
-        // (rho and xSquaredSum are raw sums over the n rows) the penalty scales by n.
-        // This makes Alpha mean the same thing as scikit-learn's alpha.
-        T alpha = NumOps.FromDouble(Options.Alpha * n);
-        T tolerance = NumOps.FromDouble(Options.Tolerance);
-        int startIdx = Options.UseIntercept ? 1 : 0; // Don't regularize intercept
-
-        // Coordinate descent
-        for (_iterationsUsed = 0; _iterationsUsed < Options.MaxIterations; _iterationsUsed++)
-        {
-            T maxChange = NumOps.Zero;
-
-            for (int j = 0; j < p; j++)
-            {
-                T oldW = w[j];
-
-                // Compute partial residual (add back contribution of current coefficient)
-                var xCol = columns[j];
-                residuals = Engine.Add(residuals, Engine.Multiply(xCol, oldW));
-
-                // Compute correlation with residuals: rho = x[:,j]' * residuals
-                T rho = Engine.DotProduct(xCol, residuals);
-
-                // Apply soft-thresholding (don't regularize intercept)
-                // Intercept or zero column gets no regularization; otherwise apply L1 soft-thresholding
-                T newW = (j < startIdx || NumOps.Equals(xSquaredSum[j], NumOps.Zero))
-                    ? (NumOps.Equals(xSquaredSum[j], NumOps.Zero) ? NumOps.Zero : NumOps.Divide(rho, xSquaredSum[j]))
-                    : SoftThreshold(rho, alpha, xSquaredSum[j]);
-
-                w[j] = newW;
-
-                // Update residuals
-                residuals = Engine.Subtract(residuals, Engine.Multiply(xCol, newW));
-
-                // Track maximum change
-                T change = NumOps.Abs(NumOps.Subtract(newW, oldW));
-                if (NumOps.Compare(change, maxChange) > 0)
-                {
-                    maxChange = change;
-                }
-            }
-
-            // Check convergence
-            if (NumOps.Compare(maxChange, tolerance) < 0)
-            {
-                break;
-            }
-        }
-
-        // Extract coefficients and intercept
-        if (Options.UseIntercept)
-        {
-            Intercept = w[0];
-            Coefficients = RegressionEngineOps2.Slice(w, 1, p - 1);
-        }
-        else
-        {
-            Intercept = NumOps.Zero;
-            Coefficients = w;
-        }
-    }
-
-    /// <summary>
-    /// Applies the soft-thresholding operator for L1 regularization.
-    /// </summary>
-    /// <param name="rho">The correlation value.</param>
-    /// <param name="alpha">The regularization parameter.</param>
-    /// <param name="xSquaredSum">The sum of squared feature values.</param>
-    /// <returns>The soft-thresholded coefficient.</returns>
-    private T SoftThreshold(T rho, T alpha, T xSquaredSum)
-    {
-        // Soft-thresholding: sign(rho) * max(0, |rho| - alpha) / xSquaredSum
-        T absRho = NumOps.Abs(rho);
-
-        if (NumOps.Compare(absRho, alpha) <= 0)
-        {
-            return NumOps.Zero;
-        }
-
-        T sign = NumOps.Compare(rho, NumOps.Zero) >= 0 ? NumOps.One : NumOps.Negate(NumOps.One);
-        T magnitude = NumOps.Divide(NumOps.Subtract(absRho, alpha), xSquaredSum);
-
-        return NumOps.Multiply(sign, magnitude);
+        // Alpha multiplies the penalty next to a mean squared error over 2, as in scikit-learn; the solver's data term
+        // is the sum over the rows.
+        double alpha = Options.Alpha * x.Rows;
+        var (l1, l2) = GetPenalty();
+        double[]? start = Options.WarmStart && Coefficients.Length > 0 && Coefficients.Length == x.Columns
+            ? Coefficients.Select(NumOps.ToDouble).ToArray()
+            : null;
+        var fit = PenalizedLeastSquares.Fit(
+            x, y, Options.UseIntercept, alpha + l1, l2,
+            maxIterations: Options.MaxIterations, tolerance: Options.Tolerance, start: start);
+        _iterationsUsed = fit.Iterations;
+        SetLeastSquaresFit(fit);
     }
 
     /// <summary>

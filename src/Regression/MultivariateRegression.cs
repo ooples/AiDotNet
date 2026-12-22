@@ -108,21 +108,7 @@ public class MultivariateRegression<T> : RegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        if (Options.UseIntercept)
-            x = x.AddConstantColumn(NumOps.One);
-        var xTx = x.Transpose().Multiply(x);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-        var xTy = x.Transpose().Multiply(y);
-        var solution = SolveSystem(regularizedXTx, xTy);
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = solution.Slice(1, solution.Length - 1);
-        }
-        else
-        {
-            Coefficients = solution;
-        }
+        FitLeastSquares(x, y);
     }
 
     /// <summary>

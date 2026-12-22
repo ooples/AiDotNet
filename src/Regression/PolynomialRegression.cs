@@ -80,26 +80,7 @@ public partial class PolynomialRegression<T> : RegressionBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         TrainingFeatureCount = x.Columns;
-        var polyX = CreatePolynomialFeatures(x);
-
-        if (Options.UseIntercept)
-            polyX = polyX.AddConstantColumn(NumOps.One);
-
-        var xTx = polyX.Transpose().Multiply(polyX);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-        var xTy = polyX.Transpose().Multiply(y);
-
-        var solution = SolveSystem(regularizedXTx, xTy);
-
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = new Vector<T>([.. solution.Skip(1)]);
-        }
-        else
-        {
-            Coefficients = new Vector<T>(solution);
-        }
+        FitLeastSquares(CreatePolynomialFeatures(x), y);
     }
 
     /// <summary>

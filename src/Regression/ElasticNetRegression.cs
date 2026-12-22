@@ -130,143 +130,18 @@ public partial class ElasticNetRegression<T> : RegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        int n = x.Rows;
-        int p = x.Columns;
-
-        Matrix<T> xProcessed = x;
-
-        // Add intercept column if needed
-        if (Options.UseIntercept)
-        {
-            xProcessed = xProcessed.AddConstantColumn(NumOps.One);
-            p = xProcessed.Columns;
-        }
-
-        // Initialize coefficients (warm start or zeros)
-        // Warm start only if coefficients were previously set (Length > 0) and match expected size
-        Vector<T> w;
-        if (Options.WarmStart && Coefficients.Length > 0 && Coefficients.Length == (Options.UseIntercept ? p - 1 : p))
-        {
-            // Use existing coefficients as warm start
-            w = Options.UseIntercept
-                ? Vector<T>.Concatenate(new[] { new Vector<T>(new[] { Intercept }), Coefficients })
-                : Coefficients.Clone();
-        }
-        else
-        {
-            w = new Vector<T>(p);
-        }
-
-        // Precompute X^T X diagonal (column sums of squares) and the columns for efficiency
-        var xSquaredSum = Engine.ReduceSum(
-            Engine.TensorSquare(Tensor<T>.FromMatrix(xProcessed)), new[] { 0 }, keepDims: false).ToVector();
-        var columns = new Vector<T>[p];
-        for (int j = 0; j < p; j++)
-        {
-            columns[j] = Engine.GetColumn(xProcessed, j);
-        }
-
-        // Compute initial residuals: residuals = y - X*w using Engine
-        var residuals = Engine.Subtract(y, Engine.MatrixVectorMultiply(xProcessed, w));
-
-        // The data term is (1/2n) * ||y - Xw||^2, so in the unnormalized coordinate update
-        // (rho and xSquaredSum are raw sums over the n rows) the penalty scales by n.
-        // This makes Alpha mean the same thing as scikit-learn's alpha.
-        T alpha = NumOps.FromDouble(Options.Alpha * n);
-        T l1Ratio = NumOps.FromDouble(Options.L1Ratio);
-        T l2Ratio = NumOps.Subtract(NumOps.One, l1Ratio);
-        T tolerance = NumOps.FromDouble(Options.Tolerance);
-        int startIdx = Options.UseIntercept ? 1 : 0; // Don't regularize intercept
-
-        // Coordinate descent
-        for (_iterationsUsed = 0; _iterationsUsed < Options.MaxIterations; _iterationsUsed++)
-        {
-            T maxChange = NumOps.Zero;
-
-            for (int j = 0; j < p; j++)
-            {
-                T oldW = w[j];
-
-                // Compute partial residual (add back contribution of current coefficient)
-                var xCol = columns[j];
-                residuals = Engine.Add(residuals, Engine.Multiply(xCol, oldW));
-
-                // Compute correlation: rho = x[:,j]' * residuals
-                T rho = Engine.DotProduct(xCol, residuals);
-
-                // Apply elastic net soft-thresholding (don't regularize intercept)
-                // Intercept or zero column gets no regularization; otherwise apply elastic net
-                T newW = (j < startIdx || NumOps.Equals(xSquaredSum[j], NumOps.Zero))
-                    ? (NumOps.Equals(xSquaredSum[j], NumOps.Zero) ? NumOps.Zero : NumOps.Divide(rho, xSquaredSum[j]))
-                    : ElasticNetSoftThreshold(rho, alpha, l1Ratio, l2Ratio, xSquaredSum[j]);
-
-                w[j] = newW;
-
-                // Update residuals
-                residuals = Engine.Subtract(residuals, Engine.Multiply(xCol, newW));
-
-                // Track maximum change
-                T change = NumOps.Abs(NumOps.Subtract(newW, oldW));
-                if (NumOps.Compare(change, maxChange) > 0)
-                {
-                    maxChange = change;
-                }
-            }
-
-            // Check convergence
-            if (NumOps.Compare(maxChange, tolerance) < 0)
-            {
-                break;
-            }
-        }
-
-        // Extract coefficients and intercept
-        if (Options.UseIntercept)
-        {
-            Intercept = w[0];
-            Coefficients = RegressionEngineOps2.Slice(w, 1, p - 1);
-        }
-        else
-        {
-            Intercept = NumOps.Zero;
-            Coefficients = w;
-        }
-    }
-
-    /// <summary>
-    /// Applies the elastic net soft-thresholding operator for combined L1 and L2 regularization.
-    /// </summary>
-    /// <param name="rho">The correlation value.</param>
-    /// <param name="alpha">The overall regularization parameter.</param>
-    /// <param name="l1Ratio">The ratio of L1 penalty (0 to 1).</param>
-    /// <param name="l2Ratio">The ratio of L2 penalty (1 - l1Ratio).</param>
-    /// <param name="xSquaredSum">The sum of squared feature values.</param>
-    /// <returns>The elastic net soft-thresholded coefficient.</returns>
-    /// <remarks>
-    /// The elastic net update is:
-    /// w_j = sign(rho) * max(0, |rho| - alpha * l1_ratio) / (x_squared_sum + alpha * l2_ratio)
-    /// </remarks>
-    private T ElasticNetSoftThreshold(T rho, T alpha, T l1Ratio, T l2Ratio, T xSquaredSum)
-    {
-        // Compute L1 threshold: alpha * l1_ratio
-        T l1Threshold = NumOps.Multiply(alpha, l1Ratio);
-
-        // Compute L2 denominator adjustment: alpha * l2_ratio
-        T l2Adjustment = NumOps.Multiply(alpha, l2Ratio);
-
-        T absRho = NumOps.Abs(rho);
-
-        // Soft-thresholding with L1 penalty
-        if (NumOps.Compare(absRho, l1Threshold) <= 0)
-        {
-            return NumOps.Zero;
-        }
-
-        T sign = NumOps.Compare(rho, NumOps.Zero) >= 0 ? NumOps.One : NumOps.Negate(NumOps.One);
-        T numerator = NumOps.Subtract(absRho, l1Threshold);
-        T denominator = NumOps.Add(xSquaredSum, l2Adjustment);
-
-        return NumOps.Multiply(sign, NumOps.Divide(numerator, denominator));
+        // Alpha multiplies the penalty next to a mean squared error over 2, as in scikit-learn; the solver's data term
+        // is the sum over the rows.
+        double alpha = Options.Alpha * x.Rows;
+        var (l1, l2) = GetPenalty();
+        double[]? start = Options.WarmStart && Coefficients.Length > 0 && Coefficients.Length == x.Columns
+            ? Coefficients.Select(NumOps.ToDouble).ToArray()
+            : null;
+        var fit = PenalizedLeastSquares.Fit(
+            x, y, Options.UseIntercept, alpha * Options.L1Ratio + l1, alpha * (1.0 - Options.L1Ratio) + l2,
+            maxIterations: Options.MaxIterations, tolerance: Options.Tolerance, start: start);
+        _iterationsUsed = fit.Iterations;
+        SetLeastSquaresFit(fit);
     }
 
     /// <summary>
