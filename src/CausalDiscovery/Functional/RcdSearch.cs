@@ -137,12 +137,21 @@ internal sealed class RcdSearch
         var residual = new double[n];
         var centred = new double[n];
 
+        // A width of zero makes any residual look independent, so the search does not cross it. lingam's can.
+        double startWidth = Width(slopes);
         var best = (double[])slopes.Clone();
         var unbounded = Enumerable.Repeat(double.PositiveInfinity, p).ToArray();
         new BoundedLbfgsMinimizer(p).Minimize(Dependence, best, unbounded.Select(v => -v).ToArray(), unbounded,
             Enumerable.Repeat(1.0, p).ToArray(), relativeTolerance: 1e-12, gradientTolerance: 1e-9);
         Fill(best);
         return residual;
+
+        double Width(double[] at)
+        {
+            double width = targetWidth;
+            for (int j = 0; j < p; j++) width -= at[j] * kernels[j].Width;
+            return width;
+        }
 
         void Fill(double[] at)
         {
@@ -156,8 +165,8 @@ internal sealed class RcdSearch
         double Dependence(double[] at, double[] gradient)
         {
             Fill(at);
-            double width = targetWidth;
-            for (int j = 0; j < p; j++) width -= at[j] * kernels[j].Width;
+            double width = Width(at);
+            if (!(width * startWidth > 0)) return double.PositiveInfinity;
             double precision = 1 / (width * width), sum = 0;
             Array.Clear(gradient, 0, p);
             for (int i = 0; i < n; i++)
