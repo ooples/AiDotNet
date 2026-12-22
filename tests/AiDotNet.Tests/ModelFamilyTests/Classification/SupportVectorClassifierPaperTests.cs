@@ -12,8 +12,9 @@ using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
-using Newtonsoft.Json.Linq;
 using Xunit;
+using RowData = AiDotNet.Models.Inputs.TrainingRowData<
+    double, AiDotNet.Tensors.LinearAlgebra.Matrix<double>, AiDotNet.Tensors.LinearAlgebra.Vector<double>>;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
@@ -126,9 +127,71 @@ internal static class SvmReference
         }
     }
 
-    internal static byte[] OldFile(string model)
-        => Convert.FromBase64String((string?)JObject.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
-            Path.Combine("ModelFamilyTests", "Classification", "ReferenceData", "svm-0.236.1.json"))))[model] ?? string.Empty);
+    /// <summary>A file written by the published 0.236.1 package, with what that version predicted.</summary>
+    internal static (byte[] File, Matrix<double> Query, double[] Labels, double[] Decision) Old(string model)
+    {
+        using var document = JsonDocument.Parse(System.IO.File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            Path.Combine("ModelFamilyTests", "Classification", "ReferenceData", "svm-0.236.1.json"))));
+        var entry = document.RootElement.GetProperty(model);
+        return (Convert.FromBase64String(entry.GetProperty("file").GetString() ?? string.Empty),
+            Rows(document.RootElement.GetProperty("query")), Numbers(entry.GetProperty("labels")), Numbers(entry.GetProperty("decision")));
+    }
+
+    /// <summary>A loaded older file predicts what the older version did, and has no probabilities.</summary>
+    internal static void CheckOldFile(SVMBase<double> model, string name)
+    {
+        var (file, query, labels, decision) = Old(name);
+        model.Deserialize(file);
+        Assert.Equal(labels, model.Predict(query).ToArray());
+        Close(new Vector<double>(decision).AsTensor().Reshape(decision.Length, 1).ToMatrix(), model.DecisionFunction(query), 1e-12);
+        Assert.Contains("train again", Assert.Throws<InvalidOperationException>(() => model.PredictProbabilities(query)).Message);
+        Assert.Null(model.Converged);
+
+        // Saved again, it is a file of this version.
+        var copy = (SVMBase<double>)model.Clone();
+        Close(model.DecisionFunction(query), copy.DecisionFunction(query), 0.0);
+        Assert.Equal(labels, copy.Predict(query).ToArray());
+    }
+
+    /// <summary>The bytes 0.238.0 writes for this model: supporting rows, labels and multipliers, and no layout version.</summary>
+    internal static byte[] InTheLayoutOf0238(SVMBase<double> model, SVMOptions<double> options, Matrix<double> x, Vector<double> y)
+    {
+        var labels = model.ClassLabels ?? throw new InvalidOperationException("The model is not trained.");
+        var support = model.SupportVectors ?? throw new InvalidOperationException("The model has no support vectors.");
+        double[] parameters = model.GetParameters().ToArray();
+        int rows = support.Rows, machines = parameters.Length / (rows + 1);
+        var targets = new Vector<double>(rows);
+        var multipliers = new Vector<double>(rows * machines);
+        for (int s = 0; s < rows; s++)
+        {
+            int row = Enumerable.Range(0, x.Rows).First(i => Enumerable.Range(0, x.Columns).All(j => x[i, j] == support[s, j]));
+            targets[s] = y[row];
+            for (int m = 0; m < machines; m++) multipliers[s * machines + m] = Math.Abs(parameters[m * rows + s]);
+        }
+
+        string owner = model is NuSupportVectorClassifier<double> ? "NuSupportVectorClassifier" : "SupportVectorClassifier";
+        var state = new AiDotNet.Models.ModelStateRegistry<double>();
+        state.DeclareOptions("ClassifierBase.Options", () => options);
+        state.Declare("ClassifierBase.ClassLabels", () => labels, _ => { });
+        state.DeclareInt32("ClassifierBase.NumClasses", () => labels.Length, _ => { });
+        state.DeclareInt32("ClassifierBase.NumFeatures", () => x.Columns, _ => { });
+        state.Declare("SVMBase._intercept", () => new Vector<double>(parameters.Skip(rows * machines).ToArray()), _ => { });
+        state.DeclareBoolean("SVMBase._fitOneVsRest", () => options.OneVsRest, _ => { });
+        state.Declare($"{owner}._xTrain", () => support, _ => { });
+        state.Declare($"{owner}._yTrain", () => targets, _ => { });
+        state.Declare($"{owner}._alphas", () => multipliers, _ => { });
+        byte[] inner = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
+        {
+            ModelData = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                NumClasses = labels.Length,
+                NumFeatures = x.Columns,
+                TaskType = 0,
+                ClassLabels = labels.ToArray(),
+            })),
+        }));
+        return AiDotNet.Models.ModelStateEnvelope.Append(state, inner);
+    }
 }
 
 /// <summary>
@@ -350,22 +413,46 @@ public class SupportVectorClassifierPaperTests
     [Fact]
     public void TheBuilder_TrainsSavesAndLoadsTheSameModel()
     {
-        var (x, y, query, _) = SvmReference.Data("three");
+        var (x, y, query, weights) = SvmReference.Data("three");
         var direct = new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-10 });
-        direct.Train(x, y);
+        direct.Train(x, y, weights);
+
+        // With validation rows of its own, the builder trains on every row of x.
+        var data = new RowData { SampleWeights = weights, ValidationFeatures = x, ValidationLabels = y };
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new SupportVectorClassifier<double>(new SVMOptions<double> { Tolerance = 1e-10 }))
-            .Build(x, y);
+            .Build(x, y, data);
         var restored = new AiModelResult<double, Matrix<double>, Vector<double>>();
         restored.Deserialize(result.Serialize());
         Assert.Equal(direct.Predict(query).ToArray(), result.Predict(query).ToArray());
         Assert.Equal(direct.Predict(query).ToArray(), restored.Predict(query).ToArray());
     }
 
+    [Theory]
+    [InlineData("SupportVectorClassifier")]
+    [InlineData("SupportVectorClassifierPolynomial")]
+    public void AFileOf0236_StillPredictsTheSame(string name) => SvmReference.CheckOldFile(new SupportVectorClassifier<double>(), name);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AThreeClassFileInTheLayoutOf0238_StillPredictsTheSame(bool oneVsRest)
+    {
+        var (x, y, query, _) = SvmReference.Data("three");
+        var options = new SVMOptions<double> { Gamma = 0.3, OneVsRest = oneVsRest, BreakTies = true };
+        var model = new SupportVectorClassifier<double>(options);
+        model.Train(x, y);
+        var loaded = new SupportVectorClassifier<double>();
+        loaded.Deserialize(SvmReference.InTheLayoutOf0238(model, options, x, y));
+        SvmReference.Close(model.DecisionFunction(query), loaded.DecisionFunction(query), 1e-12);
+        Assert.Equal(model.Predict(query).ToArray(), loaded.Predict(query).ToArray());
+        Assert.Throws<InvalidOperationException>(() => loaded.PredictProbabilities(query));
+    }
+
     [Fact]
-    public void AFileOfAnOlderVersion_IsRefused()
-        => Assert.Throws<InvalidDataException>(
-            () => new SupportVectorClassifier<double>().Deserialize(SvmReference.OldFile("SupportVectorClassifier")));
+    public void AThreeClassFileOf0236_IsRefused_BecauseItHoldsOneMachine()
+        => Assert.Contains("only told the last class from the rest", Assert.Throws<InvalidDataException>(
+            () => new SupportVectorClassifier<double>().Deserialize(SvmReference.Old("ThreeClasses").File)).Message);
 
     [Fact]
     public void TheReport_CountsStepsAndTellsWhyTrainingStopped()
@@ -518,7 +605,6 @@ public class NuSupportVectorClassifierPaperTests
     }
 
     [Fact]
-    public void AFileOfAnOlderVersion_IsRefused()
-        => Assert.Throws<InvalidDataException>(
-            () => new NuSupportVectorClassifier<double>().Deserialize(SvmReference.OldFile("NuSupportVectorClassifier")));
+    public void AFileOf0236_StillPredictsTheSame()
+        => SvmReference.CheckOldFile(new NuSupportVectorClassifier<double>(), "NuSupportVectorClassifier");
 }
