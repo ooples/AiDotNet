@@ -7201,56 +7201,15 @@ public static partial class LayerHelper<T>
         int numConformerLayers = 4,
         int numAttentionHeads = 4,
         double dropoutRate = 0.05)
+        => CreateSpectrumEnhancerLayers(numFreqBins, conformerDim, numConformerLayers, numAttentionHeads, kernelSize: 31, units: 0, dropoutRate, phase: false);
+
+    /// <summary>
+    /// Creates the network of CMGAN, or of MP-SENet with <paramref name="phase"/>, from every option.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateSpectrumEnhancerLayers(
+        int bins, int channels, int blocks, int heads, int kernelSize, int units, double dropoutRate, bool phase)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int feedForwardDim = conformerDim * 4;
-
-        // U-Net encoder
-        yield return new DenseLayer<T>(conformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Conformer blocks in bottleneck
-        for (int i = 0; i < numConformerLayers; i++)
-        {
-            // Feed-forward module
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(conformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Self-attention module
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (conformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Second feed-forward module
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(conformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-        }
-
-        // U-Net decoder feeding the decoupled output heads.
-        yield return new DenseLayer<T>(numFreqBins * 3, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Decoupled output per Cao et al., INTERSPEECH 2022 (arXiv:2203.15149): the decoder
-        // splits into a MASK head (B x T x F x 1) and a COMPLEX head (B x T x F x 2) carrying
-        // real and imaginary components, which are then jointly incorporated to reconstruct the
-        // enhanced speech. That decoupling is the paper's central contribution.
-        //
-        // Emitted as one 3F-wide projection over this sequential stack: bins [0, F) are the
-        // magnitude mask and bins [F, 3F) are the interleaved real/imaginary pair, so a single
-        // layer expresses both heads. Consumers slice on that layout.
-        //
-        // Activation is IDENTITY, not sigmoid. The paper is explicit that "no activation
-        // function is applied for the complex output since it is unbounded" — real and imaginary
-        // components are signed, so the previous sigmoid head clamped them into (0, 1) and made
-        // half the complex plane unrepresentable. The prior head was also only 2F wide and
-        // labelled "magnitude mask + phase correction", i.e. it predicted phase directly rather
-        // than the paper's complex pair.
-        yield return new DenseLayer<T>(numFreqBins * 3, identityActivation);
+        yield return new AiDotNet.Audio.Enhancement.SpectrumEnhancerNetworkLayer<T>(bins, channels, blocks, heads, kernelSize, units, dropoutRate, phase);
     }
 
     /// <summary>
@@ -20738,38 +20697,14 @@ public static partial class LayerHelper<T>
 
     /// <summary>
     /// Creates default layers for MP-SENet (Lu et al., 2023).
-    /// Dual-path Transformer with magnitude and phase estimation paths.
+    /// One layer over [batch, 2, frequencies, frames]; <paramref name="feedForwardDim"/> is the GRU units in each direction and
+    /// <paramref name="maxSequenceLength"/> has no effect.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultMPSENetLayers(
         int hiddenDim = 256, int numLayers = 6, int numAttentionHeads = 8,
         int feedForwardDim = 1024, int numFreqBins = 257, double dropoutRate = 0.1,
         int maxSequenceLength = 500)
-    {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
-
-        // Input projection (complex spectrogram: 2x freq bins for real+imag)
-        yield return new DenseLayer<T>(hiddenDim, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Dual-path Transformer blocks
-        for (int i = 0; i < numLayers; i++)
-        {
-            // Magnitude path
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (hiddenDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, geluActivation);
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            yield return new DenseLayer<T>(hiddenDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Cross-domain fusion
-            yield return new DenseLayer<T>(hiddenDim, geluActivation);
-        }
-
-        // Output heads: magnitude mask + phase correction
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
-    }
+        => CreateSpectrumEnhancerLayers(numFreqBins, hiddenDim, numLayers, numAttentionHeads, kernelSize: 1, units: feedForwardDim, dropoutRate, phase: true);
 
     /// <summary>
     /// Creates default layers for FRCRN (Zhao et al., 2022).

@@ -1,3 +1,4 @@
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.Audio;
 using AiDotNet.Enums;
@@ -16,23 +17,17 @@ namespace AiDotNet.Audio.Enhancement;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// CMGAN (Cao et al., INTERSPEECH 2022) combines a conformer-based generator with a metric
-/// discriminator for high-quality speech enhancement, achieving PESQ 3.41 and STOI 0.97
-/// on the VoiceBank-DEMAND dataset.
+/// CMGAN (Cao et al., INTERSPEECH 2022) reads the real part, imaginary part and magnitude of a compressed spectrogram. A dilated
+/// dense encoder halves the frequencies, two-stage conformers run along time and along frequency in turn, and two decoders write a
+/// mask for the magnitude and a complex correction. Networks take and return <c>[batch, 2, frequencies, frames]</c>.
 /// </para>
 /// <para>
-/// <b>Architecture:</b>
-/// <list type="number">
-/// <item><b>U-Net encoder</b>: Compresses the noisy spectrogram with convolutional blocks</item>
-/// <item><b>Conformer bottleneck</b>: Self-attention + convolution for global context</item>
-/// <item><b>U-Net decoder</b>: Reconstructs clean spectrogram with skip connections</item>
-/// <item><b>Metric discriminator</b>: Judges enhancement quality during training</item>
-/// </list>
+/// The metric discriminator, which scores the result by its estimated PESQ and contributes a twentieth of the paper's loss, is not
+/// implemented. Training uses the other losses, so a model trained here can score lower on PESQ than the paper reports.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> CMGAN uses a competition between two networks: a "generator" that
-/// cleans audio and a "discriminator" that judges quality. The generator uses Conformer
-/// layers that combine attention (understanding context) with convolution (local patterns).
+/// <b>For Beginners:</b> The model looks at a picture of the sound, with time across and pitch upward, and cleans it. One half turns
+/// noisy spots down; the other repairs what turning down alone cannot, such as the exact timing of each wave.
 ///
 /// <b>Usage:</b>
 /// <code>
@@ -58,26 +53,25 @@ namespace AiDotNet.Audio.Enhancement;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("CMGAN: Conformer-based Metric GAN for Speech Enhancement", "https://arxiv.org/abs/2203.15149", Year = 2022, Authors = "Ruizhe Cao, Sherif Abdulatif, Bin Yang")]
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4,
+                Schedule = LearningRateSchedulerType.Step, ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                StepSize = 30, DecayRate = 0.5,
+                Source = "Cao et al. 2022, Sec. 3.2 names AdamW; the authors' train.py starts at 5e-4 and halves the rate every 30 epochs.")]
 public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 {
     /// <inheritdoc />
-    /// <remarks>
-    /// DERIVED, not stored: <c>PredictCore</c> folds <c>Layers</c> and <c>PostprocessOutput</c> is the
-    /// identity, so the width is the final <c>DenseLayer&lt;T&gt;(numFreqBins * 3)</c> of
-    /// <c>CreateDefaultCMGANLayers</c>. The 3x is the paper's DECOUPLED head packed into one
-    /// projection - bins [0, F) are the magnitude mask and [F, 3F) the interleaved real/imaginary
-    /// pair - so the width is three times <c>_options.NumFreqBins</c>, not <c>NumFreqBins</c> itself.
-    /// </remarks>
-    protected override int OutputFeatureWidth => _options.NumFreqBins * 3;
+    /// <remarks>The options set the number of frequencies.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
 
     #region Fields
 
-    private const double ExponentComparisonTolerance = 1e-12;
     private readonly CMGANOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private ShortTimeFourierTransform<T> _stft;
-    [Scratch]
-    private Tensor<T>? _lastPhase;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpectrumEnhancement<T> _enhancement;
+    // Mean magnitude of the noise at every frequency.
     [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Tensor<T>? _noiseProfile;
     private bool _useNativeMode;
@@ -92,7 +86,7 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// Creates a CMGAN model in ONNX inference mode.
     /// </summary>
     public CMGAN(NeuralNetworkArchitecture<T> architecture, string modelPath, CMGANOptions? options = null)
-        : base(architecture)
+        : base(architecture, new CMGANLoss<T>((options ?? new CMGANOptions()).FftSize, (options ?? new CMGANOptions()).HopLength, (options ?? new CMGANOptions()).PowerLawCompressionExponent))
     {
         _options = options ?? new CMGANOptions();
         Options = _options;
@@ -100,9 +94,8 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, (int)(_options.SegmentSeconds * _options.SampleRate),
+            _options.PowerLawCompressionExponent, phase: false);
         InitializeLayers();
     }
 
@@ -111,21 +104,18 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// </summary>
     public CMGAN(NeuralNetworkArchitecture<T> architecture, CMGANOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new CMGANLoss<T>((options ?? new CMGANOptions()).FftSize, (options ?? new CMGANOptions()).HopLength, (options ?? new CMGANOptions()).PowerLawCompressionExponent))
     {
         _options = options ?? new CMGANOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
         base.SampleRate = _options.SampleRate;
-        int nFft = NextPowerOfTwo(_options.FftSize);
-        _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _options.HopLength,
-            windowLength: _options.FftSize <= nFft ? _options.FftSize : null);
+        _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, (int)(_options.SegmentSeconds * _options.SampleRate),
+            _options.PowerLawCompressionExponent, phase: false);
         InitializeLayers();
     }
 
@@ -157,7 +147,11 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public int NumChannels { get; } = 1;
 
     /// <inheritdoc />
-    public double EnhancementStrength { get; set; } = 1.0;
+    public double EnhancementStrength
+    {
+        get => _options.EnhancementStrength;
+        set => _options.EnhancementStrength = value;
+    }
 
     /// <inheritdoc />
     public int LatencySamples => _options.FftSize;
@@ -170,34 +164,15 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     public Tensor<T> Enhance(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var stft = ComputeSTFT(audio);
-
-        // Apply spectral subtraction if noise profile is available (per-bin, handles length differences)
-        if (_noiseProfile is not null)
-            stft = AudioEngineOps.SubtractNoiseClampPrefix(Engine, stft, _noiseProfile);
-
-        Tensor<T> decoded;
-        if (IsOnnxMode && OnnxEncoder is not null)
-            decoded = OnnxEncoder.Run(stft);
-        else
-            decoded = Predict(stft);
-
-        // Reconstruct from BOTH decoder heads (mask + complex), per the paper. This replaces the
-        // previous ApplyMask -> ComputeISTFT pair, which used the magnitude branch alone and fed
-        // the untouched noisy phase into the inverse transform.
-        var result = ReconstructFromDecoupledHeads(stft, decoded, audio.Length);
-
-        // Apply enhancement strength blending: output = strength * enhanced + (1 - strength) * original
+        var result = _enhancement.Enhance(audio, Run, _noiseProfile, keepPhase: !_options.EnhancePhase);
         double strength = _options.EnhancementStrength;
-        if (strength < 1.0)
-        {
-            T s = NumOps.FromDouble(strength);
-            T inv = NumOps.FromDouble(1.0 - strength);
-            result = AudioEngineOps.BlendPrefix(Engine, result, audio, s, inv);
-        }
-
-        return result;
+        return strength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(result, NumOps.FromDouble(strength)), Engine.TensorMultiplyScalar(audio, NumOps.FromDouble(1.0 - strength)))
+            : result;
     }
+
+    private Tensor<T> Run(Tensor<T> spectrogram)
+        => IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(spectrogram) : Predict(spectrogram);
 
     /// <inheritdoc />
     public Tensor<T> EnhanceWithReference(Tensor<T> audio, Tensor<T> reference)
@@ -226,12 +201,8 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <inheritdoc />
     public void EstimateNoiseProfile(Tensor<T> noiseOnlyAudio)
     {
-        // Compute STFT of noise-only audio to get spectral noise floor.
-        // Compressed with the same power law ComputeSTFT uses, because Enhance subtracts this
-        // profile from the compressed input spectrogram — mixing a raw profile into a
-        // compressed spectrogram would subtract wildly mismatched magnitudes.
-        _stft.MagnitudeAndPhase(noiseOnlyAudio, out var magnitude, out _);
-        _noiseProfile = ApplyPowerLaw(magnitude, _options.PowerLawCompressionExponent);
+        ThrowIfDisposed();
+        _noiseProfile = _enhancement.Profile(noiseOnlyAudio);
     }
 
     #endregion
@@ -244,12 +215,10 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
             Layers.AddRange(Architecture.Layers);
         else
-            Layers.AddRange(LayerHelper<T>.CreateDefaultCMGANLayers(
-                numFreqBins: _options.NumFreqBins,
-                conformerDim: _options.ConformerDim,
-                numConformerLayers: _options.NumConformerLayers,
-                numAttentionHeads: _options.NumAttentionHeads,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateSpectrumEnhancerLayers(
+                bins: _options.NumFreqBins, channels: _options.ConformerDim, blocks: _options.NumConformerLayers,
+                heads: _options.NumAttentionHeads, kernelSize: _options.ConformerKernelSize, units: 0,
+                dropoutRate: _options.DropoutRate, phase: false));
     }
 
     /// <inheritdoc />
@@ -257,9 +226,7 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input;
-        foreach (var l in Layers) c = l.Forward(c);
-        return c;
+        return base.PredictCore(input);
     }
 
     /// <inheritdoc />
@@ -268,7 +235,7 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
     /// <inheritdoc />
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => ComputeSTFT(rawAudio);
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => _enhancement.Spectrogram(rawAudio);
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
@@ -291,144 +258,6 @@ public partial class CMGAN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
 
 
 
-
-    #endregion
-
-    #region Private Helpers
-
-    private Tensor<T> ComputeSTFT(Tensor<T> audio)
-    {
-        _stft.MagnitudeAndPhase(audio, out var magnitude, out var phase);
-        _lastPhase = phase;
-
-        // Power-law compression |X|^c before the encoder, per Cao et al., INTERSPEECH 2022
-        // (arXiv:2203.15149), which uses c = 0.3. Speech magnitudes span a very large dynamic
-        // range, so an uncompressed spectrogram lets loud bins dominate the objective; the
-        // matching inverse is applied in ReconstructFromDecoupledHeads. The exponent is a public
-        // option (PowerLawCompressionExponent) and 1.0 disables compression.
-        return ApplyPowerLaw(magnitude, _options.PowerLawCompressionExponent);
-    }
-
-    /// <summary>
-    /// Raises every element to <paramref name="exponent"/>, preserving sign. Used for CMGAN's
-    /// power-law compression and its inverse.
-    /// </summary>
-    private Tensor<T> ApplyPowerLaw(Tensor<T> values, double exponent)
-    {
-        if (Math.Abs(exponent - 1.0) <= ExponentComparisonTolerance) return values;
-
-        return AudioEngineOps.SignedPower(Engine, values, exponent);
-    }
-
-    private Tensor<T> ApplyMask(Tensor<T> stft, Tensor<T> mask)
-    {
-        // Vectorised mask application: Engine.TensorMultiply is SIMD when
-        // shapes match. Fall back to the prior min-length scalar loop only
-        // for the (rare) mismatched-shape path.
-        if (stft.Length == mask.Length && stft._shape.SequenceEqual(mask._shape))
-            return Engine.TensorMultiply(stft, mask);
-
-        return AudioEngineOps.MultiplyPrefix(Engine, stft, mask);
-    }
-
-    private Tensor<T> ComputeISTFT(Tensor<T> magnitude, int originalLength)
-    {
-        if (_lastPhase is null)
-            throw new InvalidOperationException("Phase not available. Call ComputeSTFT first.");
-        return _stft.InverseFromMagnitudeAndPhase(magnitude, _lastPhase, originalLength);
-    }
-
-    /// <summary>
-    /// Reconstructs the enhanced waveform from the decoder's two decoupled heads, per
-    /// Cao et al., INTERSPEECH 2022 (arXiv:2203.15149).
-    /// </summary>
-    /// <remarks>
-    /// <para>The paper estimates the magnitude and the complex spectrogram in SEPARATE decoder
-    /// branches and then jointly incorporates them:</para>
-    /// <code>
-    ///   S_mag = (mask ⊙ |X|) · e^{jθx}      // magnitude branch, noisy phase
-    ///   S_cpx = Ŝr + j·Ŝi                    // complex branch, directly predicted
-    ///   Ŝ     = S_mag + S_cpx                // jointly incorporated
-    /// </code>
-    /// <para>Summing the branches is what lets the model correct phase. The previous
-    /// implementation only ever produced the magnitude branch and reconstructed with the
-    /// unmodified NOISY phase, so phase was never enhanced at all — which discards the paper's
-    /// central contribution.</para>
-    /// <para>Decoder layout is [mask(F) | interleaved real/imag(2F)] per frame, matching
-    /// <see cref="LayerHelper{T}.CreateDefaultCMGANLayers"/>.</para>
-    /// </remarks>
-    private Tensor<T> ReconstructFromDecoupledHeads(Tensor<T> noisyMagnitude, Tensor<T> decoded, int originalLength)
-    {
-        if (_lastPhase is null)
-            throw new InvalidOperationException("Phase not available. Call ComputeSTFT first.");
-
-        int f = _options.NumFreqBins;
-        int frames = f > 0 ? noisyMagnitude.Length / f : 0;
-
-        // Fall back to the magnitude-only path when the decoder output is not the expected
-        // 3F-per-frame layout (e.g. an ONNX graph exporting only a mask).
-        if (frames == 0 || decoded.Length < frames * 3 * f)
-        {
-            var maskedOnly = ApplyMask(noisyMagnitude, decoded);
-            // noisyMagnitude is power-law compressed, so expand before the inverse transform.
-            double fallbackExponent = _options.PowerLawCompressionExponent;
-            if (Math.Abs(fallbackExponent) > ExponentComparisonTolerance)
-                maskedOnly = ApplyPowerLaw(maskedOnly, 1.0 / fallbackExponent);
-            return ComputeISTFT(maskedOnly, originalLength);
-        }
-
-        // Magnitude branch: mask the noisy magnitude, keep the noisy phase.
-        // Decoder layout per frame: [mask (F) | interleaved real/imag pairs (2F)].
-        int span = frames * f;
-        var decodedRows = Engine.Reshape(
-            Engine.TensorSlice(AudioEngineOps.Flatten(Engine, decoded), [0], [frames * 3 * f]), [frames, 3 * f]);
-        var maskHead = Engine.Reshape(Engine.TensorSlice(decodedRows, [0, 0], [frames, f]), [span]);
-        var pairs = Engine.Reshape(Engine.TensorSlice(decodedRows, [0, f], [frames, 2 * f]), [frames, f, 2]);
-        var realHead = Engine.Reshape(Engine.TensorSlice(pairs, [0, 0, 0], [frames, f, 1]), [span]);
-        var imagHead = Engine.Reshape(Engine.TensorSlice(pairs, [0, 0, 1], [frames, f, 1]), [span]);
-
-        // Bins past frames * F (if any) stay zero, as before.
-        var maskedMagnitude = Engine.Reshape(
-            AudioEngineOps.FitLength(Engine, Engine.TensorMultiply(maskHead, AudioEngineOps.FitLength(Engine, noisyMagnitude, span)), noisyMagnitude.Length),
-            noisyMagnitude.Shape.ToArray());
-
-        var spectrogram = ShortTimeFourierTransform<T>.PolarToComplex(maskedMagnitude, _lastPhase);
-
-        // Complex branch: add the directly-predicted real/imaginary pair.
-        var real = AudioEngineOps.MapPrefix(Engine, Engine.TensorReal(spectrogram), span, head => Engine.TensorAdd(head, realHead));
-        var imag = AudioEngineOps.MapPrefix(Engine, Engine.TensorImag(spectrogram), span, head => Engine.TensorAdd(head, imagHead));
-
-        // Undo the power-law compression applied in ComputeSTFT. Everything above operates in
-        // the compressed domain (the mask scales a compressed magnitude and the complex head is
-        // trained against compressed targets), so the magnitude must be expanded by 1/c before
-        // the inverse transform while the phase angle is left untouched.
-        double c = _options.PowerLawCompressionExponent;
-        if (Math.Abs(c - 1.0) > ExponentComparisonTolerance &&
-            Math.Abs(c) > ExponentComparisonTolerance)
-        {
-            double inverseExponent = 1.0 / c;
-            var compressedMagnitude = Engine.TensorSqrt(Engine.TensorAdd(Engine.TensorSquare(real), Engine.TensorSquare(imag)));
-            var gain = Engine.TensorDivide(Engine.TensorPower(compressedMagnitude, NumOps.FromDouble(inverseExponent)), compressedMagnitude);
-
-            // A zero-magnitude bin is left as is (its gain would be 0/0).
-            var silent = Engine.TensorEquals(compressedMagnitude, NumOps.Zero);
-            real = Engine.TensorWhere(silent, real, Engine.TensorMultiply(real, gain));
-            imag = Engine.TensorWhere(silent, imag, Engine.TensorMultiply(imag, gain));
-        }
-
-        return _stft.Inverse(Engine.TensorComplex(real, imag), originalLength);
-    }
-
-    private static int NextPowerOfTwo(int v)
-    {
-        v--;
-        v |= v >> 1;
-        v |= v >> 2;
-        v |= v >> 4;
-        v |= v >> 8;
-        v |= v >> 16;
-        return v + 1;
-    }
 
     #endregion
 

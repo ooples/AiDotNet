@@ -30168,3 +30168,11 @@ override AiDotNet.Audio.SourceSeparation.MelBandRoFormer<T>.SizesLayersFromOptio
 override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.SizesLayersFromOptions.get -> bool
 override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.set -> void
+override AiDotNet.Audio.Enhancement.CMGAN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.MPSENet<T>.SizesLayersFromOptions.get -> bool

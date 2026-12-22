@@ -1848,11 +1848,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // MoreData gate in the exact Generated U-Z shard. Keep it explicitly
         // FP32 even if the temporary shard-wide precision rule is later removed.
         "UNINEXT",
-        // MP-SENet (Lu et al., 2023): magnitude+phase speech-enhancement net — AudioNN family, so the
-        // same audio-branch smoke-cap + <float> treatment as PANNsModel. Its 50+200 MoreData probe
-        // overran the 120 s gate at <double>; float halves the footprint and the Fp32-gated audio
-        // branch trims the many-iteration convergence tests.
-        "MPSENet",
         // WavLMSER (WavLM speech-emotion recognition): WavLM transformer encoder + emotion head.
         // Its LossStrictlyDecreasesOnMemorizationTask (and the other multi-iteration training
         // invariants) overran the 180 s gate at <double> (Generated Layers T-Z). <float> halves the
@@ -2452,7 +2447,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // override for the WHOLE grounding family (they share CreateDefaultGroundingDetectionLayers, a
         // paper-scale ViT encoder + fusion + detection decoder). Listing them here too would
         // double-define TrainingIterations / MemorizationTaskIterations.
-        // NOTE: PANNs / PANNsModel / MPSENet are NOT listed here — they are in Fp32TestClassNames, and
+        // NOTE: PANNs / PANNsModel are NOT listed here — they are in Fp32TestClassNames, and
         // the audio-family branch already emits the smoke-iteration overrides for every Fp32 member.
         // Listing them here as well would double-define TrainingIterations / MemorizationTaskIterations.
         // --- #1789 green-shard sweep (NN A-F, NN G-L, Gen J-M/N-P): plain-NeuralNetwork-family timeout
@@ -8540,6 +8535,24 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions { FftSize = 64, HopLength = 16, FusionDim = 8, " +
                     "NumBandRnnLayers = 1, BandRnnHiddenSize = 8, SequenceRnnHiddenSize = 8, NumStems = 2, " +
                     "Sources = new[] { \"drums\", \"vocals\" } })";
+            }
+            else if (model.ClassName == "CMGAN" && model.TypeParameterCount == 1)
+            {
+                // The published network at a size a test can train.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.CMGANOptions { FftSize = 64, HopLength = 16, ConformerDim = 8, NumConformerLayers = 1, ConformerKernelSize = 5, DropoutRate = 0.0 })";
+            }
+            else if (model.ClassName == "MPSENet" && model.TypeParameterCount == 1)
+            {
+                // Magnitude and phase of 33 bins.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.MPSENetOptions { FFTSize = 64, HopLength = 16, HiddenDim = 8, NumLayers = 1 })";
             }
             else if (model.ClassName == "BandSplitRNNEnhancer" && model.TypeParameterCount == 1)
             {
@@ -17495,32 +17508,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CMGAN")
             {
-                // CMGAN's decoder is DECOUPLED per Cao et al., INTERSPEECH 2022
-                // (arXiv:2203.15149): a magnitude-mask head (F) plus a complex head carrying
-                // real and imaginary components (2F), jointly incorporated to reconstruct the
-                // enhanced speech. So the per-frame width is 3F = 3*201 = 603.
-                // This previously read 2*201 = 402, which encoded the pre-paper
-                // "magnitude + phase" head — phase predicted directly instead of the paper's
-                // complex pair, and one head short.
-                // The generic audio scaffold supplies 64 frames, so [1,64,32] -> [1,64,603].
-                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 64, 603 };");
-                sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
-                // Repetition caps belong here, not in HeavyTrainingTimeoutClassNames: that set
-                // also emits MoreDataTolerance, which this block already owns, so membership
-                // double-emits (CS0102, confirmed by build).
-                //
-                // CMGAN is 54 s of training probes on the local 16 GB/4 CPU A-C run because the
-                // shapes above are the only thing bounded — the iteration counts still ran the
-                // generic 50+200 MoreData and 100-step memorization budgets. Predicting a
-                // 402-wide complex ratio mask for all 64 frames makes every step costly, so the
-                // repeat counts dominate. This block already relaxes MoreDataTolerance to 0.5,
-                // which covers the first-few-step Adam overshoot, so the aggressive 1-vs-2 that
-                // pushed ABINet red is safe here; memorization keeps the standard bounded 15.
-                sb.AppendLine("    protected override int TrainingIterations => 2;");
-                sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
-                sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
-                sb.AppendLine("    protected override int MemorizationTaskIterations => 15;");
+                // Two parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
+            }
+            else if (model.ClassName == "MPSENet")
+            {
+                // Magnitude, then phase, of 33 bins over 8 frames.
+                sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> Loudness(AiDotNet.Tensors.LinearAlgebra.Tensor<double> output)");
+                sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSlice(output, new[] { 0, 0, 0, 0 }, new[] { 1, 1, 33, 8 });");
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
             }
             else if (model.ClassName == "ConformerFP")
             {

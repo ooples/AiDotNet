@@ -10,13 +10,15 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
     private readonly int _fft;
     private readonly int _hop;
     private readonly int _window;
+    // The mean of the cosine window: 0.5 for Hann, 0.54 for Hamming.
+    private readonly double _edge;
     private readonly Lazy<Tensor<T>> _synthesis;
 
     /// <summary>Initializes the loss.</summary>
     /// <param name="fft">Length of the spectrograms' transform.</param>
     /// <param name="hop">Samples between the spectrograms' frames.</param>
     /// <param name="window">Samples in the spectrograms' Hann window.</param>
-    protected RecordingLoss(int fft, int hop, int window)
+    protected RecordingLoss(int fft, int hop, int window, bool hamming = false)
     {
         if (fft <= 1) throw new ArgumentOutOfRangeException(nameof(fft));
         if (hop <= 0 || hop > fft) throw new ArgumentOutOfRangeException(nameof(hop));
@@ -24,7 +26,8 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
         _fft = fft;
         _hop = hop;
         _window = window;
-        _synthesis = new Lazy<Tensor<T>>(() => Synthesis(window, fft));
+        _edge = hamming ? 0.54 : 0.5;
+        _synthesis = new Lazy<Tensor<T>>(() => Synthesis(window, fft, _edge));
     }
 
     /// <inheritdoc />
@@ -56,7 +59,7 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
     {
         int frames = spectra.Shape[2], samples = _hop * (frames - 1);
         var all = Engine.TensorConvTranspose1D(spectra, _synthesis.Value, _hop, 0, 0);
-        var window = Window(_window, _fft);
+        var window = Window(_window, _fft, _edge);
         var envelope = new double[samples];
         for (int t = 0; t < frames; t++)
             for (int n = 0; n < _fft; n++)
@@ -101,22 +104,22 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
         return Engine.TensorIndexSelect(x, new Tensor<int>(new[] { picks.Length }, new Vector<int>(picks)), 2);
     }
 
-    private static double[] Hann(int length)
-        => Enumerable.Range(0, length).Select(n => 0.5 - (0.5 * Math.Cos(2 * Math.PI * n / length))).ToArray();
+    private static double[] Cosine(int length, double edge)
+        => Enumerable.Range(0, length).Select(n => edge - ((1 - edge) * Math.Cos(2 * Math.PI * n / length))).ToArray();
 
     /// <summary>A Hann window in the middle of <paramref name="length"/> samples.</summary>
-    private static double[] Window(int window, int length)
+    private static double[] Window(int window, int length, double edge)
     {
         var padded = new double[length];
-        Hann(window).CopyTo(padded, (length - window) / 2);
+        Cosine(window, edge).CopyTo(padded, (length - window) / 2);
         return padded;
     }
 
     /// <summary>What each real and imaginary part adds to a windowed frame: <c>[2 x bins, 1, length]</c>.</summary>
-    private static Tensor<T> Synthesis(int windowLength, int length)
+    private static Tensor<T> Synthesis(int windowLength, int length, double edge)
     {
         int bins = (length / 2) + 1;
-        var window = Window(windowLength, length);
+        var window = Window(windowLength, length, edge);
         var kernel = new double[2 * bins * length];
         for (int k = 0; k < bins; k++)
         {
@@ -137,7 +140,7 @@ internal abstract class RecordingLoss<T> : LossFunctionBase<T>
     protected static Tensor<T> Analysis(int window, int length)
     {
         int bins = (length / 2) + 1;
-        var hann = Hann(window);
+        var hann = Cosine(window, 0.5);
         var kernel = new double[2 * bins * window];
         for (int k = 0; k < bins; k++)
             for (int n = 0; n < window; n++)
