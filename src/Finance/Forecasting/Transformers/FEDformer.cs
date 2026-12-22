@@ -603,31 +603,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        if (input is null)
-            throw new ArgumentNullException(nameof(input));
-        if (steps < 1)
-            throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be at least 1.");
-
-        var currentInput = input;
-        var allPredictions = new List<Tensor<T>>();
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var forecast = Forecast(currentInput);
-            int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
-            allPredictions.Add(forecast);
-            stepsRemaining -= stepsToUse;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, forecast, stepsToUse);
-            }
-        }
-
-        return ConcatenatePredictions(allPredictions, steps);
-    }
+        => RollForecast(input, steps);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -636,29 +612,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-    {
-        if (inputs is null)
-            throw new ArgumentNullException(nameof(inputs));
-        if (targets is null)
-            throw new ArgumentNullException(nameof(targets));
-
-        var predictions = Forecast(inputs);
-        var metrics = new Dictionary<string, T>();
-
-        int count = predictions.Length;
-        if (targets.Length < count)
-        {
-            // Every prediction is paired with a target; a short target buffer is an index error.
-            throw new IndexOutOfRangeException();
-        }
-
-        var (mseSum, maeSum, _) = SumSquaredAndAbsoluteError(predictions, targets);
-        metrics["MAE"] = NumOps.FromDouble(maeSum / count);
-        metrics["MSE"] = NumOps.FromDouble(mseSum / count);
-        metrics["RMSE"] = NumOps.Sqrt(metrics["MSE"]);
-
-        return metrics;
-    }
+        => ScoreForecast(inputs, targets);
 
     /// <inheritdoc/>
     /// <remarks>

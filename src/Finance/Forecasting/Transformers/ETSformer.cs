@@ -519,27 +519,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        var predictions = new List<Tensor<T>>();
-        var currentInput = input;
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var prediction = Forecast(currentInput, null);
-            predictions.Add(prediction);
-
-            int stepsUsed = Math.Min(_predictionHorizon, stepsRemaining);
-            stepsRemaining -= stepsUsed;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed);
-            }
-        }
-
-        return ConcatenatePredictions(predictions, steps);
-    }
+        => RollForecast(input, steps);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -548,17 +528,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-    {
-        var metrics = new Dictionary<string, T>();
-
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(predictions, actuals);
-
-        metrics["MSE"] = mse;
-        metrics["MAE"] = mae;
-        metrics["RMSE"] = NumOps.Sqrt(mse);
-
-        return metrics;
-    }
+        => ScoreForecast(predictions, actuals);
 
     /// <inheritdoc/>
     /// <remarks>

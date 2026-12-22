@@ -707,31 +707,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        if (input is null)
-            throw new ArgumentNullException(nameof(input));
-        if (steps < 1)
-            throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be at least 1.");
-
-        var currentInput = input;
-        var allPredictions = new List<Tensor<T>>();
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var forecast = Forecast(currentInput);
-            int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
-            allPredictions.Add(forecast);
-            stepsRemaining -= stepsToUse;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, forecast, stepsToUse);
-            }
-        }
-
-        return ConcatenatePredictions(allPredictions, steps);
-    }
+        => RollForecast(input, steps);
 
     /// <summary>
     /// Evaluates the model's forecasting performance on test data.
@@ -756,26 +732,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-    {
-        if (inputs is null)
-            throw new ArgumentNullException(nameof(inputs));
-        if (targets is null)
-            throw new ArgumentNullException(nameof(targets));
-
-        // Forecast can hand back a sliced VIEW, and the caller's targets may be one too; reading
-        // .Data off a non-contiguous view throws. Materialise both once, up front.
-        var forecast = Forecast(inputs);
-        var predictions = forecast.IsContiguous ? forecast : forecast.Contiguous();
-        var expected = targets.IsContiguous ? targets : targets.Contiguous();
-        var metrics = new Dictionary<string, T>();
-
-        var (mseSum, maeSum, count) = SumSquaredAndAbsoluteError(predictions, expected);
-        metrics["MAE"] = NumOps.FromDouble(maeSum / count);
-        metrics["MSE"] = NumOps.FromDouble(mseSum / count);
-        metrics["RMSE"] = NumOps.Sqrt(metrics["MSE"]);
-
-        return metrics;
-    }
+        => ScoreForecast(inputs, targets);
 
     /// <summary>
     /// Applies instance normalization (RevIN) during inference for distribution shift handling.

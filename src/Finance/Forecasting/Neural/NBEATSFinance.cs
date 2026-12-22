@@ -869,27 +869,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        var predictions = new List<Tensor<T>>();
-        var currentInput = input;
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var prediction = Forecast(currentInput, null);
-            predictions.Add(prediction);
-
-            int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining);
-            stepsRemaining -= stepsUsed;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed);
-            }
-        }
-
-        return ConcatenatePredictions(predictions, steps);
-    }
+        => RollForecast(input, steps);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -901,14 +881,15 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     {
         var metrics = new Dictionary<string, T>();
 
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(predictions, actuals);
+        var forecast = ForecastForScoring(predictions, actuals);
+        var (mse, mae, count) = MeanSquaredAndAbsoluteError(forecast, actuals.Contiguous());
         T smape = NumOps.Zero;
         if (count > 0)
         {
             // sMAPE terms |p - a| / (|p| + |a|), counted only where the denominator is positive.
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var p = FlattenPrefix(predictions, count);
-            var a = FlattenPrefix(actuals, count);
+            var p = FlattenPrefix(forecast, count);
+            var a = FlattenPrefix(actuals.Contiguous(), count);
             var absSum = Engine.TensorAdd(Engine.TensorAbs(p), Engine.TensorAbs(a));
             var positive = Engine.TensorGreaterThan(absSum, NumOps.Zero);
             var safeSum = Engine.TensorWhere(positive, absSum, Engine.TensorFullLike(absSum, NumOps.One));

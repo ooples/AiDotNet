@@ -711,41 +711,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        if (steps <= 0)
-            throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be positive.");
-
-        var result = new Tensor<T>(new[] { 1, steps, _numFeatures });
-        var currentInput = input;
-
-        for (int i = 0; i < steps; i += _predictionHorizon)
-        {
-            var prediction = Predict(currentInput);
-            int stepsToCopy = Math.Min(_predictionHorizon, steps - i);
-
-            // Copy predictions to result
-            for (int j = 0; j < stepsToCopy; j++)
-            {
-                for (int f = 0; f < _numFeatures; f++)
-                {
-                    int srcIdx = j * _numFeatures + f;
-                    int dstIdx = (i + j) * _numFeatures + f;
-                    if (srcIdx < prediction.Length && dstIdx < result.Length)
-                    {
-                        result.Data.Span[dstIdx] = prediction.Data.Span[srcIdx];
-                    }
-                }
-            }
-
-            // Update input for next iteration
-            if (i + _predictionHorizon < steps)
-            {
-                currentInput = ShiftAndAppend(currentInput, prediction);
-            }
-        }
-
-        return result;
-    }
+        => RollForecast(input, steps);
 
     /// <summary>
     /// Evaluates the model on a test dataset.
@@ -760,21 +726,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> testData, Tensor<T> testLabels)
-    {
-        var predictions = Predict(testData);
-        var mse = _lossFunction.CalculateLoss(predictions.ToVector(), testLabels.ToVector());
-
-        // Calculate MAE
-        var (_, sumAbsolute, _) = SumSquaredAndAbsoluteError(predictions, testLabels);
-        var mae = NumOps.FromDouble(sumAbsolute / predictions.Length);
-
-        return new Dictionary<string, T>
-        {
-            ["MSE"] = mse,
-            ["MAE"] = mae,
-            ["RMSE"] = NumOps.Sqrt(mse)
-        };
-    }
+        => ScoreForecast(testData, testLabels);
 
     /// <summary>
     /// Applies instance normalization (RevIN) to the input.
@@ -1075,56 +1027,6 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
             // constants (paper-faithful de-stationarization, Liu et al. 2022).
             var scaled = Engine.TensorMultiply(input, _instanceStd);
             return Engine.TensorAdd(scaled, _instanceMean);
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Shifts the input window and appends new predictions for autoregressive forecasting.
-    /// </summary>
-    /// <param name="input">Current input tensor.</param>
-    /// <param name="prediction">New prediction to append.</param>
-    /// <returns>Updated input tensor for next iteration.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In autoregressive forecasting, we slide the input window
-    /// forward in time, dropping old data and adding our predictions as new input.
-    /// This allows the model to make predictions based on its own previous predictions.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ShiftAndAppend(Tensor<T> input, Tensor<T> prediction)
-    {
-        var result = new Tensor<T>(input._shape);
-        int seqLen = _sequenceLength;
-        int predLen = Math.Min(_predictionHorizon, seqLen);
-
-        // Shift existing data left
-        for (int t = 0; t < seqLen - predLen; t++)
-        {
-            for (int f = 0; f < _numFeatures; f++)
-            {
-                int srcIdx = (t + predLen) * _numFeatures + f;
-                int dstIdx = t * _numFeatures + f;
-                if (srcIdx < input.Length && dstIdx < result.Length)
-                {
-                    result.Data.Span[dstIdx] = input.Data.Span[srcIdx];
-                }
-            }
-        }
-
-        // Append prediction
-        for (int t = 0; t < predLen; t++)
-        {
-            for (int f = 0; f < _numFeatures; f++)
-            {
-                int srcIdx = t * _numFeatures + f;
-                int dstIdx = (seqLen - predLen + t) * _numFeatures + f;
-                if (srcIdx < prediction.Length && dstIdx < result.Length)
-                {
-                    result.Data.Span[dstIdx] = prediction.Data.Span[srcIdx];
-                }
-            }
         }
 
         return result;

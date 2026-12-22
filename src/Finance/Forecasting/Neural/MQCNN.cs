@@ -716,30 +716,9 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        var predictions = new List<Tensor<T>>();
-        var currentInput = input;
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var prediction = Forecast(currentInput, null);
-
-            // Extract median (P50) for rolling forward
-            var medianPrediction = ExtractQuantilePrediction(prediction, 0.5);
-            predictions.Add(prediction);
-
-            int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining);
-            stepsRemaining -= stepsUsed;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, medianPrediction, stepsUsed);
-            }
-        }
-
-        return ConcatenatePredictions(predictions, steps);
-    }
+        // [batch, steps, quantiles]; the median rolls the window forward.
+        => RollForecast(input, steps, chunk => Engine.Reshape(
+            ExtractQuantilePrediction(chunk, 0.5), new[] { chunk.Shape[0], _forecastHorizon, 1 }));
 
     /// <inheritdoc/>
     /// <remarks>
@@ -752,11 +731,20 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         var metrics = new Dictionary<string, T>();
 
         // Calculate overall quantile loss
-        T totalQuantileLoss = CalculateQuantileLoss(predictions, actuals);
+        T totalQuantileLoss = CalculateQuantileLoss(forecast, actuals);
+        if (predictions is null) throw new ArgumentNullException(nameof(predictions));
+        if (actuals is null) throw new ArgumentNullException(nameof(actuals));
+        var forecast = Forecast(predictions).Contiguous();
+        actuals = actuals.Contiguous();
+        if (forecast.Length != actuals.Length * _quantiles.Length)
+            throw new ArgumentException(
+                $"MQCNN forecast {forecast.Length / _quantiles.Length} values but got {actuals.Length} targets: pass one for " +
+                "each forecast step of each row.", nameof(actuals));
+
         metrics["QuantileLoss"] = totalQuantileLoss;
 
         // Calculate MSE and MAE for median prediction
-        var medianPred = ExtractQuantilePrediction(predictions, 0.5);
+        var medianPred = ExtractQuantilePrediction(forecast, 0.5);
         var (mse, mae, count) = MeanSquaredAndAbsoluteError(medianPred, actuals);
 
         metrics["MSE"] = mse;
@@ -764,7 +752,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         metrics["RMSE"] = NumOps.Sqrt(mse);
 
         // Calculate coverage (percentage of actuals within P10-P90)
-        metrics["Coverage"] = CalculateCoverage(predictions, actuals, 0.1, 0.9);
+        metrics["Coverage"] = CalculateCoverage(forecast, actuals, 0.1, 0.9);
 
         return metrics;
     }
@@ -929,7 +917,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     private (Tensor<T> Error, int Count) QuantileErrors(Tensor<T> predictions, Tensor<T> actuals)
     {
         int levels = _quantiles.Length;
-        int steps = Math.Min(_forecastHorizon, actuals.Length);
+        int steps = actuals.Length;
         int count = levels == 0 || steps <= 0 ? 0 : Math.Min(steps * levels, predictions.Length);
         if (count == 0)
             return (new Tensor<T>(new[] { 0 }), 0);
@@ -1049,18 +1037,11 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
             }
         }
 
-        // Extract predictions for this quantile
-        var result = new Tensor<T>(new[] { _forecastHorizon });
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            int predIdx = t * _quantiles.Length + qIdx;
-            if (predIdx < predictions.Length)
-            {
-                result.Data.Span[t] = predictions.Data.Span[predIdx];
-            }
-        }
-
-        return result;
+        // Every row holds [step, quantile] pairs, so this is one column of the [rows * steps, quantiles] table.
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int cells = predictions.Length / _quantiles.Length;
+        var table = Engine.Reshape(predictions.Contiguous(), new[] { cells, _quantiles.Length });
+        return Engine.Reshape(Engine.TensorNarrow(table, 1, qIdx, 1).Contiguous(), new[] { cells });
     }
 
     /// <summary>
@@ -1083,7 +1064,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         var lowerPred = ExtractQuantilePrediction(predictions, lowerQuantile);
         var upperPred = ExtractQuantilePrediction(predictions, upperQuantile);
 
-        int total = Math.Max(0, Math.Min(_forecastHorizon, actuals.Length));
+        int total = actuals.Length;
         if (total == 0)
             return NumOps.Zero;
         if (lowerPred.Length < total || upperPred.Length < total)

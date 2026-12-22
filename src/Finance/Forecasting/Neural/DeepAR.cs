@@ -382,24 +382,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
 
     /// <inheritdoc/>
     public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-    {
-        if (predictions is null) throw new ArgumentNullException(nameof(predictions));
-        if (actuals is null) throw new ArgumentNullException(nameof(actuals));
-        double mae = 0, mse = 0;
-        int count = Math.Min(predictions.Length, actuals.Length);
-        for (int i = 0; i < count; i++)
-        {
-            double d = NumOps.ToDouble(predictions.Data.Span[i]) - NumOps.ToDouble(actuals.Data.Span[i]);
-            mae += Math.Abs(d);
-            mse += d * d;
-        }
-        return new Dictionary<string, T>
-        {
-            ["MAE"] = NumOps.FromDouble(mae / Math.Max(count, 1)),
-            ["MSE"] = NumOps.FromDouble(mse / Math.Max(count, 1)),
-            ["RMSE"] = NumOps.FromDouble(Math.Sqrt(mse / Math.Max(count, 1))),
-        };
-    }
+        => ScoreForecast(predictions, actuals);
 
     /// <inheritdoc />
     /// <remarks>Each series divided by the paper's scale ν of its own values (§3.3), as the network sees it.</remarks>

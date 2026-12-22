@@ -266,48 +266,11 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        if (input is null)
-            throw new ArgumentNullException(nameof(input));
-        if (steps < 1)
-            throw new ArgumentOutOfRangeException(nameof(steps), "Steps must be at least 1.");
-        var currentInput = input;
-        var allPredictions = new List<Tensor<T>>();
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var forecast = Forecast(currentInput);
-            int stepsToUse = Math.Min(stepsRemaining, PredictionHorizon);
-            allPredictions.Add(forecast);
-            stepsRemaining -= stepsToUse;
-            if (stepsRemaining > 0)
-                currentInput = ShiftInputWithPredictions(currentInput, forecast, stepsToUse);
-        }
-        return ConcatenatePredictions(allPredictions, steps);
-    }
+        => RollForecast(input, steps);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-    {
-        if (inputs is null)
-            throw new ArgumentNullException(nameof(inputs));
-        if (targets is null)
-            throw new ArgumentNullException(nameof(targets));
-        var predictions = Forecast(inputs);
-        // Every prediction is paired with a target; a short target buffer is an index error, as it was element by element.
-        if (targets.Length < predictions.Length)
-            throw new IndexOutOfRangeException();
-        // Summed in double and divided once: a Half sum of squared errors passes 65504 long before the mean does.
-        // No pairs keep the NaN metrics 0 / 0 gave before.
-        var (sumSquared, sumAbsolute, count) = SumSquaredAndAbsoluteError(predictions, targets);
-        double mse = sumSquared / count;
-        return new Dictionary<string, T>
-        {
-            ["MAE"] = NumOps.FromDouble(sumAbsolute / count),
-            ["MSE"] = NumOps.FromDouble(mse),
-            ["RMSE"] = NumOps.FromDouble(Math.Sqrt(mse)),
-        };
-    }
+        => ScoreForecast(inputs, targets);
 
     /// <inheritdoc />
     /// <remarks>Autoformer normalizes nothing per instance: the reference standardizes the whole dataset with training

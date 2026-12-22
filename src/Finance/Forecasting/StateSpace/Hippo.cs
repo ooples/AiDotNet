@@ -581,21 +581,7 @@ public partial class Hippo<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-    {
-        var predictions = new List<Tensor<T>>();
-        var currentInput = input;
-
-        for (int i = 0; i < steps; i++)
-        {
-            var prediction = Forecast(currentInput, null);
-            predictions.Add(prediction);
-
-            // Shift input window and append prediction for next step
-            currentInput = ShiftInputWindow(currentInput, prediction);
-        }
-
-        return ConcatenatePredictions(predictions);
-    }
+        => RollForecast(input, steps);
 
     /// <summary>
     /// Evaluates forecast quality against actual values.
@@ -609,23 +595,7 @@ public partial class Hippo<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-    {
-        var metrics = new Dictionary<string, T>();
-
-        // Calculate MSE
-        // The sums are doubles, divided here and rounded to T once (no pairs gives NaN, as before).
-        var (sumSquared, sumAbsolute, count) = SumSquaredAndAbsoluteError(predictions, actuals);
-
-        T mse = NumOps.FromDouble(sumSquared / count);
-        T mae = NumOps.FromDouble(sumAbsolute / count);
-        T rmse = NumOps.FromDouble(Math.Sqrt(sumSquared / count));
-
-        metrics["MSE"] = mse;
-        metrics["MAE"] = mae;
-        metrics["RMSE"] = rmse;
-
-        return metrics;
-    }
+        => ScoreForecast(predictions, actuals);
 
     /// <summary>
     /// Applies instance normalization to the input.
@@ -864,20 +834,6 @@ public partial class Hippo<T> : ForecastingModelBase<T>
 
         return (mean, lower, upper);
     }
-
-    /// <summary>
-    /// Shifts the input window by removing oldest values and appending new prediction.
-    /// </summary>
-    /// <param name="input">Current input tensor.</param>
-    /// <param name="prediction">New prediction to append.</param>
-    /// <returns>Shifted input tensor for next autoregressive step.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For autoregressive forecasting, we shift
-    /// the input window forward by removing old values and adding the prediction.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ShiftInputWindow(Tensor<T> input, Tensor<T> prediction)
-        => ShiftFlatWindow(input, prediction, prediction.Length, preserveInputShape: true);
 
     /// <summary>
     /// Concatenates multiple prediction tensors into a single tensor.

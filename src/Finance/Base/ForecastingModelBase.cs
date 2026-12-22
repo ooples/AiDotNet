@@ -832,6 +832,178 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// Forecasts <paramref name="steps"/> steps by feeding each forecast back as input: the shared implementation of
+    /// <see cref="AutoregressiveForecast"/>.
+    /// </summary>
+    /// <param name="input">The history: <c>[batch, time, features]</c>, one series <c>[time, features]</c>, a batch of
+    /// univariate series <c>[batch, time]</c>, or one flat series <c>[time * features]</c>.</param>
+    /// <param name="steps">How many future steps to return.</param>
+    /// <param name="pointForecast">Turns one forecast <c>[batch, horizon, outputs]</c> into the values fed back, for a
+    /// model with several outputs per step (quantiles); null feeds the forecast itself back.</param>
+    /// <returns><c>[batch, steps, outputs]</c>, whatever the rank of the input; a point forecaster has one output per
+    /// forecast feature.</returns>
+    /// <remarks>
+    /// One forward pass covers <see cref="FinancialModelBase{T}.PredictionHorizon"/> steps, so ceil(steps / horizon)
+    /// passes run. Every row of a batch rolls forward on its own predictions.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">More than one horizon is asked of a model that forecasts fewer series than
+    /// it reads: its forecast cannot fill the next input window.</exception>
+    private protected Tensor<T> RollForecast(Tensor<T> input, int steps, Func<Tensor<T>, Tensor<T>>? pointForecast = null)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), steps, "Steps must be at least 1.");
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var window = AsForecastWindow(input);
+        int batch = window.Shape[0], length = window.Shape[1], features = window.Shape[2], horizon = PredictionHorizon;
+        var chunks = new List<Tensor<T>>();
+        int outputFeatures = 0;
+        for (int done = 0; done < steps; done += horizon)
+        {
+            if (done > 0)
+            {
+                var previous = pointForecast is null ? chunks[chunks.Count - 1] : pointForecast(chunks[chunks.Count - 1]);
+                if (previous.Shape[2] != features)
+                    throw new NotSupportedException(
+                        $"{ModelDisplayName} reads {features} features but forecasts {previous.Shape[2]}, so its forecast cannot fill " +
+                        $"the next input window. Ask for at most {horizon} steps (its prediction horizon), or train it with a longer one.");
+
+                // A window shorter than the horizon keeps only the newest predictions.
+                int used = Math.Min(horizon, length);
+                var newest = used == horizon
+                    ? previous
+                    : Engine.TensorNarrow(previous, 1, horizon - used, used).Contiguous();
+                window = ForecastWindowOps.ShiftWindow(window, newest, length, used);
+            }
+
+            var forecast = Forecast(window);
+            int cells = batch * horizon;
+            if (forecast.Length == 0 || forecast.Length % cells != 0)
+                throw new InvalidOperationException(
+                    $"{ModelDisplayName} returned [{string.Join(", ", forecast.Shape.ToArray())}] for {batch} series; " +
+                    $"expected {horizon} steps for each.");
+            outputFeatures = forecast.Length / cells;
+            chunks.Add(Engine.Reshape(forecast.Contiguous(), new[] { batch, horizon, outputFeatures }));
+        }
+
+        return ForecastWindowOps.ConcatenateLeadingSteps(chunks, steps, outputFeatures);
+    }
+
+    /// <summary>
+    /// Forecasts <paramref name="inputs"/> and scores the forecast against <paramref name="targets"/>: the shared
+    /// implementation of <see cref="Evaluate"/>.
+    /// </summary>
+    /// <param name="inputs">The input windows.</param>
+    /// <param name="targets">The observed future, one value for each forecast value.</param>
+    /// <returns>MSE, MAE and RMSE.</returns>
+    /// <remarks>
+    /// The sums are doubles, divided once: a sum of squared errors passes Half's 65504 long before the mean does.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The targets are not as many as the forecast values.</exception>
+    private protected Dictionary<string, T> ScoreForecast(Tensor<T> inputs, Tensor<T> targets)
+    {
+        var predictions = ForecastForScoring(inputs, targets);
+        var (sumSquared, sumAbsolute, count) = SumSquaredAndAbsoluteError(predictions, targets.Contiguous());
+        double mse = sumSquared / count;
+        return new Dictionary<string, T>
+        {
+            ["MSE"] = NumOps.FromDouble(mse),
+            ["MAE"] = NumOps.FromDouble(sumAbsolute / count),
+            ["RMSE"] = NumOps.FromDouble(Math.Sqrt(mse)),
+        };
+    }
+
+    /// <summary>The point forecast of <paramref name="inputs"/>, checked to pair one to one with the targets.</summary>
+    private protected Tensor<T> ForecastForScoring(Tensor<T> inputs, Tensor<T> targets)
+    {
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        var predictions = Forecast(inputs).Contiguous();
+        if (targets.Length != predictions.Length || predictions.Length == 0)
+            throw new ArgumentException(
+                $"The targets [{string.Join(", ", targets.Shape.ToArray())}] do not match the forecast " +
+                $"[{string.Join(", ", predictions.Shape.ToArray())}] of {ModelDisplayName}: pass one target for each forecast value.",
+                nameof(targets));
+        return predictions;
+    }
+
+    /// <summary>The input as <c>[batch, time, features]</c>; see <see cref="RollForecast"/> for the accepted layouts.</summary>
+    private Tensor<T> AsForecastWindow(Tensor<T> input)
+    {
+        int features = Math.Max(1, NumFeatures);
+        int[]? shape = input.Rank switch
+        {
+            3 => new[] { input.Shape[0], input.Shape[1], input.Shape[2] },
+            2 when input.Shape[1] == features => new[] { 1, input.Shape[0], features },
+            2 when features == 1 => new[] { input.Shape[0], input.Shape[1], 1 },
+            1 when input.Length % features == 0 => new[] { 1, input.Length / features, features },
+            _ => null,
+        };
+        if (shape is null || input.Length == 0)
+            throw new ArgumentException(
+                $"{ModelDisplayName} expects [batch, time, {features}] or [time, {features}], got " +
+                $"[{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        return Engine.Reshape(input.Contiguous(), shape);
+    }
+
+    /// <summary>
+    /// The optimizer a forecaster trains with when the caller supplies none: its declared recipe
+    /// (<see cref="FinancialModelBase{T}.CreateRecipeOptimizer"/>) with the gradient clipping of the reference trainer.
+    /// </summary>
+    /// <param name="learningRate">The learning rate of the model's options.</param>
+    /// <param name="gradientClipNorm">The reference trainer's gradient-norm bound, or 0 when it does not clip.</param>
+    /// <param name="epochs">The epochs of the model's options, or null when they have none.</param>
+    /// <param name="batchSize">The batch size of the model's options, or null when they have none.</param>
+    /// <param name="warmupSteps">A warmup the model's options configure, applied to the recipe (0 for none).</param>
+    /// <remarks>
+    /// The optimizer options clip at norm 1 by default, so a trainer that does not clip has to say so. The model's own
+    /// bound (the constructor's <c>maxGradNorm</c>) has to agree: a training step uses the smaller of the two.
+    /// </remarks>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateForecastOptimizer(
+        double? learningRate, double gradientClipNorm = 0.0, int? epochs = null, int? batchSize = null, int warmupSteps = 0)
+    {
+        // CreateRecipeOptimizer releases an ONNX session opened before it when it rejects a value, so it runs first.
+        var optimizer = CreateRecipeOptimizer(learningRate, warmupSteps);
+        if (epochs is < 1 || batchSize is < 1)
+        {
+            OnnxSession?.Dispose();
+            OnnxSession = null;
+            throw epochs is < 1
+                ? new ArgumentOutOfRangeException(nameof(epochs), epochs, "Epochs must be at least 1.")
+                : new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "BatchSize must be at least 1.");
+        }
+
+        var options = optimizer.GetOptions();
+        if (epochs is { } maxIterations) options.MaxIterations = maxIterations;
+        if (options is AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> gradient)
+        {
+            gradient.EnableGradientClipping = gradientClipNorm > 0;
+            if (gradientClipNorm > 0) gradient.MaxGradientNorm = gradientClipNorm;
+        }
+
+        if (batchSize is { } rows)
+        {
+            switch (options)
+            {
+                case AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> adam: adam.BatchSize = rows; break;
+                case AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> adamW: adamW.BatchSize = rows; break;
+            }
+        }
+
+        return optimizer;
+    }
+
+    private string ModelDisplayName
+    {
+        get
+        {
+            string name = GetType().Name;
+            int arity = name.IndexOf('`');
+            return arity < 0 ? name : name.Substring(0, arity);
+        }
+    }
+
+    /// <summary>
     /// Whether the forward pass applies <see cref="NeuralNetworkBase{T}.Layers"/> one after another. A model that
     /// reshapes or branches between layers returns false, and its activations are recorded from a real forecast.
     /// </summary>

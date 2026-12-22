@@ -489,17 +489,17 @@ public class SumOfSquaresDoubleCallSiteTests
     }
 
     [Fact]
-    public void FinancialModelBase_Evaluate_Half_ReportsAFiniteMseWhereTheSumPassesHalfMaxValue()
+    public void FinancialModelBase_MeanSquaredAndAbsoluteError_Half_IsFiniteWhereTheSumPassesHalfMaxValue()
     {
-        // TimesNet.Evaluate is the plain FinancialModelBase error path: MeanSquaredAndAbsoluteError, then RMSE.
         var (predictions, actuals, mse, mae) = LargeErrors(Count);
         var model = UninitializedHalfNetwork<TimesNet<Half>>();
 
-        var metrics = model.Evaluate(predictions, actuals);
+        var (squared, absolute, count) = Assert.IsType<(Half, Half, int)>(
+            InvokePrivate(model, "MeanSquaredAndAbsoluteError", predictions, actuals));
 
-        AssertClose(mse, (double)metrics["MSE"], HalfTolerance);
-        AssertClose(mae, (double)metrics["MAE"], HalfTolerance);
-        AssertClose(Math.Sqrt(mse), (double)metrics["RMSE"], HalfTolerance);
+        AssertClose(mse, (double)squared, HalfTolerance);
+        AssertClose(mae, (double)absolute, HalfTolerance);
+        Assert.Equal(Count, count);
     }
 
     [Fact]
@@ -747,7 +747,7 @@ public class SumOfSquaresDoubleCallSiteTests
 
         AssertEvaluateAgainstOffsetTargets(model.Forecast(window), targets => model.Evaluate(window, targets));
         // Fewer targets than predictions is an error, not metrics over the paired prefix.
-        Assert.Throws<IndexOutOfRangeException>(() => model.Evaluate(window, new Tensor<Half>(new[] { 1 })));
+        Assert.Throws<ArgumentException>(() => model.Evaluate(window, new Tensor<Half>(new[] { 1 })));
     }
 
     [Fact]
@@ -765,7 +765,7 @@ public class SumOfSquaresDoubleCallSiteTests
         for (int t = 0; t < 16; t++) window[0, t, 0] = (Half)Math.Sin(t * 0.7);
 
         AssertEvaluateAgainstOffsetTargets(model.Forecast(window), targets => model.Evaluate(window, targets));
-        Assert.Throws<IndexOutOfRangeException>(() => model.Evaluate(window, new Tensor<Half>(new[] { 1 })));
+        Assert.Throws<ArgumentException>(() => model.Evaluate(window, new Tensor<Half>(new[] { 1 })));
     }
 
     [Fact]
