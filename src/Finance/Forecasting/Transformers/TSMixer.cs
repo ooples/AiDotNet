@@ -834,13 +834,9 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("TSMixer.$officialBlocks", 1, saved =>
-        {
-            if (saved < 1)
-                throw new InvalidDataException(
-                    "This TSMixer model was saved by a version with a different network, so it cannot be loaded. Train the "
-                    + "model again and save it with this version.");
-        });
+        state.DeclareLayoutVersion("TSMixer.$officialBlocks", 1,
+            "This TSMixer model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
     }
 
     /// <summary>

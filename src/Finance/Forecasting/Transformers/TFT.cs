@@ -569,13 +569,9 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("TFT.$quantileHead", 2, saved =>
-        {
-            if (saved < 2)
-                throw new InvalidDataException(
-                    "This TFT model was saved by a version with a different network, so it cannot be loaded. Train the model "
-                    + "again and save it with this version.");
-        });
+        state.DeclareLayoutVersion("TFT.$quantileHead", 2,
+            "This TFT model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
     }
 
     // Predict and the training forward are deliberately NOT overridden. The base routes Predict through Forecast and the

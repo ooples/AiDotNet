@@ -525,13 +525,9 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("WaveNet.$muLawOutputLayout", 2, saved =>
-        {
-            if (saved < 2)
-                throw new InvalidDataException(
-                    "This WaveNet model was saved by a version with a different network, so it cannot be loaded. Train the "
-                    + "model again and save it with this version.");
-        });
+        state.DeclareLayoutVersion("WaveNet.$muLawOutputLayout", 2,
+            "This WaveNet model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base

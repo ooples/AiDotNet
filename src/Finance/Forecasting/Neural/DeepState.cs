@@ -525,13 +525,9 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("DeepState.$officialNetwork", 1, saved =>
-        {
-            if (saved < 1)
-                throw new InvalidDataException(
-                    "This DeepState model was saved by a version with a different network, so it cannot be loaded. Train the "
-                    + "model again and save it with this version.");
-        });
+        state.DeclareLayoutVersion("DeepState.$officialNetwork", 1,
+            "This DeepState model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
     }
 
     /// <inheritdoc/>

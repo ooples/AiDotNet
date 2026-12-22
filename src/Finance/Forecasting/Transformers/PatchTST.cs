@@ -649,13 +649,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.DeclareLayoutVersion("PatchTST.$officialBackbone", 1, saved =>
-        {
-            if (saved < 1)
-                throw new InvalidDataException(
-                    "This PatchTST model was saved by a version with a different network, so it cannot be loaded. Train the "
-                    + "model again and save it with this version.");
-        });
+        state.DeclareLayoutVersion("PatchTST.$officialBackbone", 1,
+            "This PatchTST model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
     }
 
     /// <summary>
