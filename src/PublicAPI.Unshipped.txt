@@ -30030,6 +30030,8 @@ override AiDotNet.NeuralNetworks.HopfieldNetwork<T>.RegisterGeneratedParameterCo
 *REMOVED*override AiDotNet.Optimizers.NesterovAcceleratedGradientOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ApplyMixedPrecisionScaling(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradient) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferred(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null) -> T
+*REMOVED*virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TrainBatchGpuDeferredAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.IGpuOptimizerConfig! config, AiDotNet.Tensors.Engines.Gpu.GpuExecutionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<T>!
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.DropoutRate.get -> double
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.DropoutRate.set -> void
 *REMOVED*AiDotNet.Models.Options.TESTOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize
