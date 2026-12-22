@@ -427,4 +427,104 @@ public class LayerwiseLearningRateDecayTests
         Assert.DoesNotContain((await Build(Optimizer(decay: 1.0, paperDecay: LayerDecay))).TrainingNotices,
             notice => notice.Contains("was not applied"));
     }
+
+    private static NeuralNetworkArchitecture<double> Picture32 => new(
+        InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Deep, 0, 32, 32, 3, 0);
+
+    private interface IDepthGroups
+    {
+        IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups();
+    }
+
+    private sealed class SmallSam() : AiDotNet.ComputerVision.Segmentation.Foundation.SAM<double>(Picture32,
+        options: new AiDotNet.ComputerVision.Segmentation.Foundation.SAMOptions
+        { NumClasses = 1, EncoderDim = 32, EncoderDepth = Blocks, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 } }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    private sealed class SmallSamEncoder() : SAM<double>(Picture32,
+        new SAMOptions { ImageSize = 32, EmbeddingDim = 32, NumLayers = Blocks, NumHeads = 2, MaskDecoderDim = 32 }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    private sealed class SmallVim() : AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<double>(Picture32,
+        options: new AiDotNet.ComputerVision.Segmentation.Mamba.VisionMambaOptions { NumClasses = 2 }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    private sealed class SmallFinBert() : AiDotNet.Finance.NLP.FinBERT<double>(
+        new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 4, outputSize: 3),
+        new FinBERTOptions<double>
+        {
+            MaxSequenceLength = 8, VocabularySize = 16, HiddenDimension = 8, NumAttentionHeads = 2, IntermediateDimension = 16,
+            NumLayers = Blocks,
+        }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    private sealed class SmallQwenVL(double dropout) : AiDotNet.VisionLanguage.InstructionTuned.QwenVL<double>(Picture32,
+        new AiDotNet.VisionLanguage.InstructionTuned.QwenVLOptions
+        {
+            ImageSize = 32, VisionDim = 8, ResamplerDim = 8, DecoderDim = 8, NumVisionLayers = Blocks, NumResamplerLayers = 1,
+            NumDecoderLayers = 1, NumHeads = 2, NumResamplerHeads = 2, VocabSize = 16, MaxVisualTokens = 4, DropoutRate = dropout,
+        }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    private sealed class SmallMplugOwl2(double dropout) : AiDotNet.VisionLanguage.InstructionTuned.MPLUGOwl2<double>(Picture32,
+        new AiDotNet.VisionLanguage.InstructionTuned.MPLUGOwl2Options
+        {
+            ImageSize = 32, VisionDim = 8, AbstractorDim = 8, DecoderDim = 8, NumVisionLayers = Blocks, NumAbstractorLayers = 1,
+            NumDecoderLayers = 1, NumHeads = 2, NumAbstractorHeads = 2, VocabSize = 16, MaxVisualTokens = 4, DropoutRate = dropout,
+        }), IDepthGroups
+    {
+        public IReadOnlyList<IReadOnlyList<Tensor<double>>> Groups() => GetLearningRateDepthGroups();
+    }
+
+    /// <summary>
+    /// A model whose paper states a layer-wise decay carries it in its own optimizer and orders its embeddings and blocks by
+    /// depth: the first group is the embeddings, and no parameter is in two groups.
+    /// </summary>
+    [Theory]
+    [InlineData("SAM", 0.8, Blocks)]
+    [InlineData("SAM encoder", 0.8, Blocks)]
+    [InlineData("VisionMamba", 0.92, 24)]
+    [InlineData("FinBERT", 0.85, Blocks)]
+    [InlineData("QwenVL", 0.95, Blocks)]
+    [InlineData("QwenVL without dropout", 0.95, Blocks)]
+    [InlineData("MPLUGOwl2", 0.9, Blocks)]
+    [InlineData("MPLUGOwl2 without dropout", 0.9, Blocks)]
+    public void PaperDecay_ReachesEveryBlockOfTheModel(string name, double decay, int blocks)
+    {
+        NeuralNetworkBase<double> model = name switch
+        {
+            "SAM" => new SmallSam(),
+            "SAM encoder" => new SmallSamEncoder(),
+            "VisionMamba" => new SmallVim(),
+            "FinBERT" => new SmallFinBert(),
+            "QwenVL" => new SmallQwenVL(0.1),
+            "QwenVL without dropout" => new SmallQwenVL(0.0),
+            "MPLUGOwl2" => new SmallMplugOwl2(0.1),
+            _ => new SmallMplugOwl2(0.0),
+        };
+
+        Assert.Equal(decay, PaperOptimizerFactory.Find(model)?.LayerwiseLearningRateDecay);
+        Assert.Equal(blocks + 1, ((IDepthGroups)model).Groups().Count);
+
+        var factors = model.LearningRateDepthFactors(decay)
+            ?? throw new InvalidOperationException($"{name} declares no depth groups.");
+        Assert.All(factors.Values, factor => Assert.InRange(factor, Math.Pow(decay, blocks + 1) * (1 - 1e-12), decay * (1 + 1e-12)));
+        if (name is "SAM" or "SAM encoder" or "VisionMamba")
+        {
+            // Every layer is sized at construction here, so each depth has parameters, and the neck and heads have none of these rates.
+            Assert.Equal(blocks + 1, factors.Values.Distinct().Count());
+            Assert.True(factors.Count < model.Layers.SelectMany(TensorsOf).Count());
+        }
+    }
 }

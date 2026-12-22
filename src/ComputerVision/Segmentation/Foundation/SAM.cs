@@ -67,9 +67,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ResearchPaper("Segment Anything", "https://arxiv.org/abs/2304.02643", Year = 2023, Authors = "Alexander Kirillov, Eric Mintun, Nikhila Ravi, Hanzi Mao, Chloe Rolland, Laura Gustafson, Tete Xiao, Spencer Whitehead, Alexander C. Berg, Wan-Yen Lo, Piotr Dollár, Ross Girshick")]
 [PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.9, Beta2 = 0.999, LearningRate = 8e-4,
                 WeightDecay = 0.1, ReferenceBatchSize = 256, WarmupSteps = 250,
+                LayerwiseLearningRateDecay = 0.8,
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 Milestones = [60000, 86666],
-                Source = "Kirillov et al. 2023, Training recipe: AdamW with beta1 0.9, beta2 0.999, linear warmup for 250 iterations, initial rate 8e-4 after warmup, decreased 10x at 60k and again at 86666 iterations over a 90k-iteration run, batch size 256, weight decay 0.1.")]
+                Source = "Kirillov et al. 2023, Training recipe: AdamW with beta1 0.9, beta2 0.999, linear warmup for 250 iterations, initial rate 8e-4 after warmup, decreased 10x at 60k and again at 86666 iterations over a 90k-iteration run, batch size 256, weight decay 0.1, layer-wise learning rate decay 0.8.")]
 public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyModel<T>
 {
     private readonly SAMOptions _options;
@@ -190,6 +191,14 @@ public partial class SAM<T> : Common.PromptableSegmentationBase<T>, ISamFamilyMo
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }
+
+    /// <inheritdoc />
+    /// <remarks>The image encoder's embeddings, then each of its blocks; the neck, the prompt encoder and the mask decoder
+    /// train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _network is null
+            ? Array.Empty<IReadOnlyList<Tensor<T>>>()
+            : _network.ImageEncoder.DepthGroups.Select(layers => LearningRateDepthGroup(layers)).ToList();
 
     /// <summary>Loads an official SAM checkpoint's state dict.</summary>
     internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);

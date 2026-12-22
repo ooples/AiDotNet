@@ -22753,6 +22753,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return groups;
     }
 
+    /// <summary>
+    /// <see cref="GetLearningRateDepthGroups"/> for a model whose <see cref="Layers"/> are an embedding and then blocks of
+    /// <paramref name="layersPerBlock"/> layers each: the embedding, then each block.
+    /// </summary>
+    private protected IReadOnlyList<IReadOnlyList<Tensor<T>>> LearningRateDepthGroupsBySize(int layersPerBlock)
+    {
+        if (Layers.Count <= layersPerBlock) return Array.Empty<IReadOnlyList<Tensor<T>>>();
+        var groups = new List<IReadOnlyList<Tensor<T>>> { LearningRateDepthGroup(Layers.Take(1)) };
+        for (int start = 1; start < Layers.Count; start += layersPerBlock)
+            groups.Add(LearningRateDepthGroup(Layers.Skip(start).Take(layersPerBlock)));
+        return groups;
+    }
+
     /// <summary>Why a layer-wise decay the model's paper states was not applied, or null.</summary>
     internal string? LayerwiseDecayNotice { get; set; }
 
