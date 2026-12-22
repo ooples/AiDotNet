@@ -1856,6 +1856,17 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         }
     }
 
+    /// <summary>Receives every prediction. Tests use it to see that a comparison had something to compare.</summary>
+    [Scratch]
+    internal Action<Tensor<T>>? PredictionObserver;
+
+    /// <summary>The layers whose weights are this predictor's parameters.</summary>
+    internal IEnumerable<ILayer<T>> ParameterLayers()
+    {
+        _ = ParameterCount; // builds the layers of a predictor that has not run yet
+        return ReflectInstanceLayers(this);
+    }
+
     /// <summary>
     /// Starts a predictor forward that may need transparent weight streaming.
     /// The returned scope registers resolved lazy weights on successful completion
@@ -1966,6 +1977,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         {
             _owner.RegisterResolvedStreamingWeights();
             _completed = true;
+            _owner.PredictionObserver?.Invoke(result);
             return result;
         }
 

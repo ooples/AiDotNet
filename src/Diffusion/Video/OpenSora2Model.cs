@@ -136,6 +136,7 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
         TemporalVAE<T>? temporalVAE,
         int? seed)
     {
+        // Open-Sora 2's mmdit/model.py starts no layer of its blocks or output at zero.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 2048,
@@ -143,7 +144,7 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
-            seed: seed);
+            seed: seed) { ZeroStart = DiTZeroStart.None };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

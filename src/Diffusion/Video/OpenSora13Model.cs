@@ -122,13 +122,14 @@ public partial class OpenSora13Model<T> : VideoDiffusionModelBase<T>
         TemporalVAE<T>? temporalVAE,
         int? seed)
     {
+        // Open-Sora's stdit3.py zeroes only its temporal blocks, which this network does not have.
         _predictor = predictor ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS,
             hiddenSize: PredictorSize.HiddenSize ?? 1152,
             numLayers: PredictorSize.NumLayers ?? 28,
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM) { ZeroStart = DiTZeroStart.None };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

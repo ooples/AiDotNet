@@ -291,6 +291,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     [MemberNotNull(nameof(_latentPredictor))]
     private void InitializeLayers(DiTNoisePredictor<T>? latentPredictor, int? seed)
     {
+        // Zero start of shap-e's transformer.py: output_proj.
         _latentPredictor = latentPredictor ?? new DiTNoisePredictor<T>(
             inputChannels: SHAPE_LATENT_DIM,
             hiddenSize: PredictorSize.HiddenSize ?? SHAPE_HIDDEN_SIZE,
@@ -298,7 +299,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? SHAPE_NUM_HEADS,
             patchSize: 1,
             contextDim: SHAPE_CONTEXT_DIM,
-            seed: seed);
+            seed: seed) { ZeroStart = DiTZeroStart.Output };
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,
