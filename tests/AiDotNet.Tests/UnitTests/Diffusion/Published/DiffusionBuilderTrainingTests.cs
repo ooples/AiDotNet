@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
@@ -185,6 +186,70 @@ public class DiffusionBuilderTrainingTests
         var optimizer = Adam(epochs: 2, scheduler: new StepLRScheduler(1e-3, stepSize: 1, gamma: 0.1));
         await Build(optimizer, streaming);
         Assert.Equal(1e-5, optimizer.GetCurrentLearningRate(), 12);
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarlyStopping_EndsTraining(bool streaming)
+    {
+        await Task.Yield();
+        async Task<(int Steps, bool Stopped)> Train(bool stop)
+        {
+            var model = Model();
+            // No loss improves by this much, so the first epoch stays the best.
+            var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 1e-3, BatchSize = Samples, MaxIterations = 6,
+                UseEarlyStopping = stop, EarlyStoppingPatience = 2, EarlyStoppingMinDelta = 1e6,
+            });
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).ConfigureOptimizer(optimizer);
+            if (streaming) builder.ConfigureDataLoader(Stream(Samples));
+            else builder.ConfigureDataLoader(DataLoaders.FromTensors(Latents(0, 1, 2, 3), Latents(0, 1, 2, 3)));
+            var result = await builder.BuildAsync();
+            return (Steps(model), result.EarlyStopTriggered);
+        }
+        Assert.Equal((3, true), await Train(stop: true));
+        Assert.Equal((6, false), await Train(stop: false));
+    }
+
+    private sealed class StopAfter : ITrainingCallback<double>
+    {
+        private readonly int _epochs;
+
+        public StopAfter(int epochs) => _epochs = epochs;
+
+        public List<double> Losses { get; } = new();
+
+        public bool Ended { get; private set; }
+
+        public void OnTrainBegin(TrainingProgress<double> progress) { }
+
+        public bool OnEpochEnd(TrainingProgress<double> progress)
+        {
+            Losses.Add(progress.Loss);
+            return Losses.Count < _epochs;
+        }
+
+        public void OnTrainEnd(TrainingProgress<double> progress) => Ended = true;
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task ACallback_SeesEveryEpochAndCanStop()
+    {
+        await Task.Yield();
+        var model = Model();
+        var callback = new StopAfter(2);
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(Adam(epochs: 5))
+            .ConfigureTrainingCallback(callback)
+            .ConfigureDataLoader(DataLoaders.FromTensors(Latents(0, 1, 2, 3), Latents(0, 1, 2, 3)))
+            .BuildAsync();
+        Assert.Equal(2, Steps(model));
+        Assert.True(callback.Ended);
+        Assert.True(result.EarlyStopTriggered);
+        Assert.Equal(model.GetLastLoss(), callback.Losses[1]);
     }
 
     [Fact(Timeout = 600000)]

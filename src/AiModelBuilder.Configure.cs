@@ -2319,10 +2319,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
         int batchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int updates = 0;
+        using var progress = new OwnObjectiveProgress(this, epochs, cancellationToken);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var order = Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()).ToArray();
+            double epochLoss = 0;
             for (int start = 0; start < order.Length; start += batchSize)
             {
                 var batch = new ArraySegment<int>(order, start, Math.Min(batchSize, order.Length - start));
@@ -2333,15 +2335,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (TryJoinRows(samples, batch, out var input) && TryJoinRows(targets, batch, out var target))
                 {
                     model.Train(input, target);
+                    epochLoss += batch.Count * LastOwnObjectiveLoss();
                     updates++;
                     continue;
                 }
 
-                foreach (int index in batch) model.Train(samples[index], targets[index]);
+                foreach (int index in batch)
+                {
+                    model.Train(samples[index], targets[index]);
+                    epochLoss += LastOwnObjectiveLoss();
+                }
                 updates += batch.Count;
             }
             EndOwnObjectiveEpoch();
+            if (progress.Stops(epoch, epochLoss / order.Length)) break;
         }
+        progress.Dispose();
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
@@ -2396,7 +2405,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
-            quantizationRetentionReport: quantizationRetentionReport);
+            progress.History,
+            progress.StopReason is not null,
+            progress.StopReason,
+            quantizationRetentionReport);
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
