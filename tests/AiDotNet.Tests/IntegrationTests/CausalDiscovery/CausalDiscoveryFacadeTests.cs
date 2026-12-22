@@ -104,4 +104,38 @@ public class CausalDiscoveryFacadeTests
                 () => restored.Graph.ComputeInterventionalDistribution(0, 1.0, 1, new Matrix<double>(4, restored.Graph.NumVariables)));
         }
     }
+
+    [Fact(Timeout = 300000)]
+    public async Task FailedDiscovery_FailsTheBuildWithItsOwnException()
+    {
+        var (x, y) = Data();
+
+        // Options that the method does not have.
+        var foreign = await Assert.ThrowsAsync<ArgumentException>(() => Build(x, y,
+            new CausalDiscoveryOptions { Algorithm = CausalDiscoveryAlgorithmType.GES, MaxPathLength = 4 }));
+        Assert.Contains(nameof(CausalDiscoveryOptions.MaxPathLength), foreign.Message);
+
+        // Data that do not fit the names.
+        var names = await Assert.ThrowsAsync<ArgumentException>(() => Build(x, y,
+            new CausalDiscoveryOptions { Algorithm = CausalDiscoveryAlgorithmType.PC, FeatureNames = ["only one"] }));
+        Assert.Contains("Feature names", names.Message);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task TooFewSamplesForTheMethod_FailsTheBuild()
+    {
+        // RCD needs three samples more than variables: 63 for 59 features and the target. The ridge model trains on 62.
+        var rng = new Random(5);
+        var x = new Matrix<double>(62, 59);
+        var y = new Vector<double>(62);
+        for (int i = 0; i < 62; i++)
+        {
+            for (int j = 0; j < 59; j++) x[i, j] = rng.NextDouble();
+            y[i] = x[i, 0] + rng.NextDouble();
+        }
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => Build(x, y,
+            new CausalDiscoveryOptions { Algorithm = CausalDiscoveryAlgorithmType.RCD }));
+        Assert.Contains("RCD requires at least 63 samples", error.Message);
+    }
 }
