@@ -649,7 +649,9 @@ internal static class SimOtaMatcher
         double Cost(double logit)
         {
             double p = 1 / (1 + Math.Exp(-logit));
-            return Alpha * (1 - p) * (1 - p) * -Math.Log(p + 1e-8) - (1 - Alpha) * p * p * -Math.Log(1 - p + 1e-8);
+            // The reference's evaluation order, alpha * ((1 - p) ** 2) * -log(p + eps): squaring first rounds like torch,
+            // so near-tied costs order the same and the Hungarian matcher picks the reference's pairs.
+            return Alpha * ((1 - p) * (1 - p)) * -Math.Log(p + 1e-8) - (1 - Alpha) * (p * p) * -Math.Log(1 - p + 1e-8);
         }
 
         if (classMap is null) return Cost(logits[q * width + c]);
