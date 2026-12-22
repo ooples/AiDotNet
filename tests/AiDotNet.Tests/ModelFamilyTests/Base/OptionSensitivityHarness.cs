@@ -1005,6 +1005,9 @@ public static class OptionSensitivityHarness
                 candidates = candidates.Where(value => Convert.ToDouble(value) > 0 && Convert.ToDouble(value) < 2);
             if (option == "NumMels" && current is int)
                 candidates = candidates.Concat(new object[] { 80, 128 }).Where(value => !Equals(value, current)).Distinct();
+            if (option == "ContextStride" && current is int stride && stride > 0 && stride <= int.MaxValue / 2)
+                // A patched forecaster drops whole patches: only multiples of the patch length are valid.
+                candidates = new object[] { stride * 2 }.Concat(candidates).Distinct();
             if (option?.EndsWith("HeadDim", StringComparison.Ordinal) == true
                 && current is int headDim && headDim > 0 && headDim <= int.MaxValue / 2)
                 // Rotary embeddings need even head widths: prefer a valid structural change before +/-1.

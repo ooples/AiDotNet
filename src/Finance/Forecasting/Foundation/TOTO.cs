@@ -44,8 +44,9 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// mixture mean. A forecast draws sample paths: it samples a patch, appends it to the series, predicts the next patch, and
 /// repeats. <c>Forecast(input, levels)</c> returns the quantiles of the paths for any level between 0 and 1, as [batch,
 /// horizon, levels], or [batch, horizon, features, levels] with more than one feature. The point forecast is their median.
-/// The draws follow the options' <c>Seed</c>, so repeated calls agree. Pass a loss function to train the mixture mean of the
-/// horizon with it instead.
+/// The draws follow the options' <c>Seed</c>, so repeated calls agree. <c>AutoregressiveForecast</c> continues the same paths
+/// for as many steps as asked, so a long forecast does not restart from a median. Pass a loss
+/// function to train the mixture mean of the horizon with it instead.
 /// </para>
 /// <para>
 /// <b>Custom layers:</b> layers given in the architecture receive patches [batch x features, patches, patchLength] and must
@@ -103,6 +104,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     private int _mixtureComponents;
     private int _spacewiseCadence;
     private int _numSamples;
+    private int _contextStride;
     private double _nllLossWeight;
     private double _robustLossDelta;
 
@@ -206,6 +208,10 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         int stated = architecture.InputSize;
         if (stated > 0 && stated != _contextLength && stated != _numFeatures && stated % _numFeatures == 0)
             _contextLength = stated / _numFeatures;
+        if (_contextStride > 0 && _contextStride >= _contextLength)
+            throw new ArgumentException(
+                $"The context stride of {_contextStride} steps must be smaller than the {_contextLength} steps the architecture gives the model.",
+                nameof(options));
         InitializeLayers();
     }
 
@@ -244,6 +250,8 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
                 $"The {options.TotalTrainingSteps} total training steps must cover the {options.WarmupSteps} warmup steps and the {options.StableSteps} stable steps.",
                 nameof(options));
 
+        options.Validate();
+
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
@@ -257,6 +265,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         _mixtureComponents = options.NumMixtureComponents;
         _spacewiseCadence = options.SpacewiseLayerCadence;
         _numSamples = options.NumSamples;
+        _contextStride = options.ContextStride;
         _nllLossWeight = options.NllLossWeight;
         _robustLossDelta = options.RobustLossDelta;
     }
@@ -514,17 +523,29 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
         {
             ForecastQuantiles<T>.ValidateLevels(quantiles);
             if (!_useNativeMode) throw ForecastHead<T>.NoOnnxQuantiles("TOTO");
-            return ForecastQuantiles<T>.OfSamples(SamplePaths(historicalData), quantiles);
+            return ForecastQuantiles<T>.OfSamples(SamplePaths(historicalData, _forecastHorizon), quantiles);
         }
 
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The median of sample paths that run over all <paramref name="steps"/>, as one forecast with that horizon gives, in the
+    /// shape [batch, steps, features]. An ONNX model has only its point forecast to continue from.
+    /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
         if (steps <= 0)
             throw new ArgumentOutOfRangeException(nameof(steps), steps, "Steps must be positive.");
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_useNativeMode)
+        {
+            RequireArchitectureAgreesWithInput();
+            var median = InInferenceMode(() => ForecastQuantiles<T>.OfSamples(SamplePaths(input, steps), new[] { 0.5 }));
+            return Engine.Reshape(
+                median.Contiguous(), new[] { median.Length / (steps * _numFeatures), steps, _numFeatures });
+        }
 
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
@@ -605,7 +626,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var median = ForecastQuantiles<T>.OfSamples(SamplePaths(input), new[] { 0.5 });
+        var median = ForecastQuantiles<T>.OfSamples(SamplePaths(input, _forecastHorizon), new[] { 0.5 });
         int batch = median.Length / (_forecastHorizon * _numFeatures);
         var shape = _numFeatures == 1
             ? input.Rank == 1 ? new[] { _forecastHorizon } : new[] { batch, _forecastHorizon }
@@ -699,38 +720,65 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
     /// <c>generate_samples</c>). Every sample of the batch draws from its own stream with the same seed, so its paths do not
     /// depend on the rest of the batch.
     /// </summary>
-    private Tensor<T> SamplePaths(Tensor<T> input)
+    private Tensor<T> SamplePaths(Tensor<T> input, int horizon)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // The caller's arena would keep every buffer of every patch until the call returns.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var history = ReadSeries(input, _contextLength);
         int batch = history.Rows / _numFeatures;
-        int block = _forecastHorizon * _numFeatures * _numSamples;
+        int block = horizon * _numFeatures * _numSamples;
         var paths = new double[batch * block];
         for (int b = 0; b < batch; b++)
         {
             var values = new double[_numFeatures * history.Steps];
             Array.Copy(history.Values, b * values.Length, values, 0, values.Length);
-            SampleOne(values, history.Steps, history.Padding, paths, b * block);
+            SampleOne(values, history.Steps, history.Padding, horizon, paths, b * block);
         }
 
         return new Tensor<double>(paths, _numFeatures == 1
-            ? new[] { batch, _forecastHorizon, _numSamples }
-            : new[] { batch, _forecastHorizon, _numFeatures, _numSamples }).Cast<T>();
+            ? new[] { batch, horizon, _numSamples }
+            : new[] { batch, horizon, _numFeatures, _numSamples }).Cast<T>();
     }
 
     /// <summary>The paths of one sample whose history is [features, steps], written from <paramref name="offset"/>.</summary>
-    private void SampleOne(double[] values, int steps, int padding, double[] paths, int offset)
+    private void SampleOne(double[] values, int steps, int padding, int horizon, double[] paths, int offset)
     {
         var random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 7);
-        var memories = Layers.Select(_ => new TotoAttentionMemory<T>()).ToArray();
-        int historySteps = steps, rows = _numFeatures, perPatch = _patchLength * ValuesPerStep;
-        for (int p = 0; p < PatchesPerForecast; p++)
+        // The official sampler never drops anything: the sequence simply grows past the context it was given.
+        var window = _contextStride > 0
+            ? new StepWindow((_contextLength + _patchLength - 1) / _patchLength, _contextStride / _patchLength)
+            : null;
+        TotoAttentionMemory<T>[]? memories = null;
+        int prefix = steps, dropped = 0, rows = _numFeatures, perPatch = _patchLength * ValuesPerStep;
+        int count = (horizon + _patchLength - 1) / _patchLength;
+        for (int p = 0; p < count; p++)
         {
-            var (location, scale) = PatchStatistics(values, rows, steps, steps, _patchLength, padding, historySteps);
-            // The first call reads the history, which all paths share; later calls need only the newest patch of every path.
-            int start = p == 0 ? 0 : steps - _patchLength;
-            var mixture = ContinueMixture(ScaledPatches(values, rows, steps, start, steps, location, scale), memories)
-                ?? PredictMixture(ScaledPatches(values, rows, steps, 0, steps, location, scale));
+            window?.Advance(dropped + steps / _patchLength);
+            bool continues = p > 0 && (window is null || window.Continues);
+            if (window is not null && window.Start > dropped)
+            {
+                // What is left is read as if it were the whole history: its scaling starts at its own first step too.
+                int removed = (window.Start - dropped) * _patchLength;
+                values = KeepLast(values, rows, steps, steps - removed);
+                steps -= removed;
+                padding = Math.Max(0, padding - removed);
+                prefix = steps;
+                dropped = window.Start;
+            }
+
+            if (!continues)
+                memories = window is null || window.NextContinues
+                    ? Layers.Select(_ => new TotoAttentionMemory<T>()).ToArray()
+                    : null;
+
+            var (location, scale) = PatchStatistics(values, rows, steps, steps, _patchLength, padding, prefix);
+            // The first call reads the history, which all paths share; calls that continue need only the newest patch of every path.
+            int start = continues ? steps - _patchLength : 0;
+            var mixture = memories is null
+                ? null
+                : ContinueMixture(ScaledPatches(values, rows, steps, start, steps, location, scale), memories);
+            mixture ??= PredictMixture(ScaledPatches(values, rows, steps, 0, steps, location, scale));
             var parameters = Engine.TensorNarrow(mixture, 1, mixture.Shape[1] - _patchLength, _patchLength)
                 .Contiguous().ToArray().Select(NumOps.ToDouble).ToArray();
 
@@ -746,7 +794,7 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
                 double draw = DrawMixture(parameters, source * perPatch + t * ValuesPerStep, _mixtureComponents, random);
                 drawn[i] = ReplaceExtreme(draw * scale[statistics] + location[statistics]);
                 int step = p * _patchLength + t;
-                if (step < _forecastHorizon)
+                if (step < horizon)
                     paths[offset + (step * _numFeatures + row % _numFeatures) * _numSamples + row / _numFeatures] = drawn[i];
             }
 
@@ -754,6 +802,15 @@ public partial class TOTO<T> : TimeSeriesFoundationModelBase<T>
             values = Extend(values, rows, steps, drawn);
             steps += _patchLength;
         }
+    }
+
+    /// <summary>The last <paramref name="kept"/> steps of each row of [rows, steps].</summary>
+    private static double[] KeepLast(double[] values, int rows, int steps, int kept)
+    {
+        var last = new double[rows * kept];
+        for (int row = 0; row < rows; row++)
+            Array.Copy(values, row * steps + steps - kept, last, row * kept, kept);
+        return last;
     }
 
     /// <summary>[rows, steps] with one more patch per row.</summary>

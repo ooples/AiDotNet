@@ -114,6 +114,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.Classic.NonAttentiveTacotron<T>
                 && (NonAttentiveTacotronOptionFixture.UsesTraining(option) || option is "MaxMelLength" or "MaxTextLength") ? "nat-" + option
 
+            : network is AiDotNet.Finance.Forecasting.Foundation.TOTO<T> && option == "ContextStride" ? "toto-context-stride"
             : network is AiDotNet.Finance.Forecasting.StateSpace.Hippo<T> && option == "TimescaleMax" ? "hippo-timescale-clamp"
             : network is AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentation<T> && option == "ConfidenceWindow" ? "ctc-segmentation-confidence"
             : network is AiDotNet.TextToSpeech.Latest.MegaTTS3<T> ? "mega-" + option
@@ -241,6 +242,17 @@ internal static class OptionSensitivityFixtureSetup
 
         if (network is AiDotNet.Video.Segmentation.XMem<T> xmem && option == "MemoryTopK")
             task = OptionSensitivityHarness.Combine(task, ObserveXMemMemoryReadout(xmem, input));
+
+        // The stride acts once the context is full, so TOTO forecasts two patches from a history that fills it.
+        if (network is AiDotNet.Finance.Forecasting.Foundation.TOTO<T> toto && option == "ContextStride"
+            && toto.GetOptions() is AiDotNet.Models.Options.TOTOOptions<T> totoOptions)
+        {
+            var history = SineRamp<T>(totoOptions.ContextLength * totoOptions.NumFeatures, 0.13, 0.4);
+            var forecast = toto.AutoregressiveForecast(
+                Shaped(history, new[] { 1, totoOptions.ContextLength, totoOptions.NumFeatures }), 2 * totoOptions.PatchLength);
+            task = OptionSensitivityHarness.Combine(task,
+                OptionSensitivityHarness.Fingerprint(forecast.ToArray().Select(ops.ToDouble)));
+        }
 
         // PackedLayoutRows states how a token input whose trailing axis is 5 is read: packed (id, x0, y0, x1, y1) rows,
         // or five token IDs per document. The fixture's page input has no such axis, so the option is observed on one.
@@ -2582,6 +2594,12 @@ internal static class OptionSensitivityFixtureSetup
             KokoroOptionFixture.PrepareOptions(kokoro, option);
         if (options is AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentationOptions segmentation && option == "ConfidenceWindow")
             segmentation.ConfidenceWindow = 2;
+        // TOTO's default drops nothing. One patch, then two, are valid strides; two paths show the difference.
+        if (option == "ContextStride" && IsGenericOptions(options, typeof(AiDotNet.Models.Options.TOTOOptions<>)))
+        {
+            SetOption(options, "ContextStride", options.GetType().GetProperty("PatchLength")?.GetValue(options));
+            SetOption(options, "NumSamples", 2);
+        }
         // Infinity's only finite generic candidate is 1, above every LegS step 1/(t+1).
         // A finite cap below one exercises the upper-clamp contract.
         if (option == "TimescaleMax" && options.GetType().IsGenericType

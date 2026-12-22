@@ -10,6 +10,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -25,6 +26,16 @@ public class TotoPaperTests
 {
     private const int Steps = 16;
     private const int Patch = 4;
+
+    /// <summary>One series, a context of 4 patches, and enough horizon to pass it several times.</summary>
+    private static TOTO<double> LongModel(int horizon, int stride) => new(Arch(Steps, horizon), new TOTOOptions<double>
+    {
+        ContextLength = Steps, ForecastHorizon = horizon, ContextStride = stride, PatchLength = Patch, HiddenDimension = 8,
+        NumLayers = 2, NumHeads = 2, IntermediateSize = 12, NumMixtureComponents = 3, NumSamples = 5, DropoutRate = 0.0, Seed = 5,
+    });
+
+    private static Tensor<double> History(int steps) => new(
+        Enumerable.Range(0, steps).Select(t => Value(0, 0, t)).ToArray(), new[] { 1, steps });
 
     private static TOTOOptions<double> SmallOptions(int horizon) => new()
     {
@@ -196,6 +207,84 @@ public class TotoPaperTests
         }
     }
 
+    [Theory]
+    // The first patch each of six steps reads, once the context of 4 patches is passed. 0 never drops, as the official code.
+    [InlineData(0, 16, new[] { 0, 0, 0, 0, 0, 0 })]
+    [InlineData(4, 16, new[] { 0, 1, 2, 3, 4, 5 })]
+    [InlineData(8, 16, new[] { 0, 2, 2, 4, 4, 6 })]
+    [InlineData(12, 16, new[] { 0, 3, 3, 3, 6, 6 })]
+    [InlineData(8, 14, new[] { 0, 2, 2, 4, 4, 6 })]
+    public void Sampling_EqualsReadingEveryShortenedWindowFromScratch(int stride, int given, int[] starts)
+    {
+        const int horizon = 6 * Patch, samples = 5, width = 12;
+        var model = LongModel(horizon, stride);
+        var history = History(given);
+        var actual = model.Forecast(history, new[] { 0.25, 0.5, 0.75 }).ToArray();
+
+        // The same draws, with a plain forward pass of the whole window for every path and patch.
+        model.SetTrainingMode(false);
+        var random = RandomHelper.CreateSeededRandom(5 + 7);
+        int padded = (given + Patch - 1) / Patch * Patch, padding = padded - given;
+        var paths = Enumerable.Range(0, samples).Select(_ => new double[padding].Concat(history.ToArray()).ToList()).ToArray();
+        for (int p = 0; p < starts.Length; p++)
+        {
+            int first = starts[p] * Patch, length = padded + p * Patch - first;
+            foreach (var path in paths)
+            {
+                var window = path.Skip(first).ToArray();
+                Assert.Equal(length, window.Length);
+                var (location, scale) = TOTO<double>.PatchStatistics(
+                    window, 1, length, length, Patch, Math.Max(0, padding - first), starts[p] == 0 ? padded : length);
+                var current = new Tensor<double>(
+                    window.Select((x, i) => (x - location[i / Patch]) / scale[i / Patch]).ToArray(), new[] { 1, length / Patch, Patch });
+                foreach (var layer in model.Layers) current = layer.Forward(current);
+                var parameters = current.ToArray();
+                int last = length / Patch - 1;
+                for (int t = 0; t < Patch; t++)
+                    path.Add(location[last] + scale[last] * TOTO<double>.DrawMixture(
+                        parameters, (length - Patch + t) * width, 3, random));
+            }
+        }
+
+        // With 5 paths these three levels are exactly the second, third and fourth smallest.
+        var expected = Enumerable.Range(padded, horizon)
+            .SelectMany(t => paths.Select(path => path[t]).OrderBy(x => x).Skip(1).Take(3)).ToArray();
+        AssertClose(expected, actual, 1e-8);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public void AutoregressiveForecast_ContinuesTheSamePaths(int stride)
+    {
+        var (once, stepwise) = (LongModel(24, stride), LongModel(8, stride));
+        var history = History(Steps);
+        var expected = once.Forecast(history);
+        stepwise.Forecast(history);
+        stepwise.SetParameters(once.GetParameters());
+
+        var forecast = stepwise.AutoregressiveForecast(history, 24);
+        Assert.Equal(new[] { 1, 24, 1 }, forecast.Shape.ToArray());
+        AssertClose(expected.ToArray(), forecast.ToArray(), 1e-12);
+        Assert.Equal(new[] { 1, 3, 1 }, stepwise.AutoregressiveForecast(history, 3).Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData(-4)]
+    [InlineData(6)]
+    [InlineData(Steps)]
+    public void AContextStride_MustBeWholePatchesBelowTheContext(int stride)
+    {
+        Assert.Equal(0, new TOTOOptions<double>().ContextStride);
+        Assert.Throws<ArgumentOutOfRangeException>(() => LongModel(Patch, stride));
+        // An architecture may give the model a shorter context than the options do.
+        Assert.ThrowsAny<ArgumentException>(() => new TOTO<double>(Arch(8, Patch), new TOTOOptions<double>
+        {
+            ContextLength = Steps, ContextStride = 8, ForecastHorizon = Patch, PatchLength = Patch, HiddenDimension = 8, NumLayers = 1,
+            NumHeads = 2, IntermediateSize = 12,
+        }));
+    }
+
     [Fact]
     public void EveryWeight_GetsAGradient()
     {
@@ -234,8 +323,9 @@ public class TotoPaperTests
         var copy = new TOTOOptions<double>(new TOTOOptions<double>
         {
             NumFeatures = 3, SpacewiseLayerCadence = -1, StableSteps = 7, NumMixtureComponents = 5, NumSamples = 9,
-            NllLossWeight = 0.25, RobustLossDelta = 2,
+            NllLossWeight = 0.25, RobustLossDelta = 2, ContextStride = 64,
         });
+        Assert.Equal(64, copy.ContextStride);
         Assert.Equal(new[] { 3, -1, 7, 5, 9 }, new[]
             { copy.NumFeatures, copy.SpacewiseLayerCadence, copy.StableSteps, copy.NumMixtureComponents, copy.NumSamples });
         Assert.Equal(0.25, copy.NllLossWeight);

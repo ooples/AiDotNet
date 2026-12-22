@@ -36,6 +36,7 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
+        ContextStride = other.ContextStride;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
@@ -62,6 +63,28 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
     /// <value>Defaults to 4096, the longest context of the released model.</value>
     /// <remarks><para><b>For Beginners:</b> This is how much recent history Toto sees at once.</para></remarks>
     public int ContextLength { get; set; } = 4096;
+
+    /// <summary>Gets or sets how many of the oldest time steps are dropped at once when the history and the sampled steps no
+    /// longer fit in <see cref="ContextLength"/>.</summary>
+    /// <value>Defaults to 0, which drops nothing: the sequence grows past the context. Otherwise it must be a multiple of
+    /// <see cref="PatchLength"/> and smaller than <see cref="ContextLength"/>.</value>
+    /// <remarks>
+    /// <para>Every model defaults to what its authors' code does. The official TOTO code never drops anything while it samples,
+    /// hence 0 here. The official Kronos code drops its oldest candle at every step once the context is full, hence 1 in
+    /// <see cref="KronosOptions{T}"/>.</para>
+    /// <para>At 0 the memory grows with the forecast. For each <see cref="PatchLength"/> forecast steps, every sample path of
+    /// every series keeps 2 x <see cref="HiddenDimension"/> numbers in each layer that attends over time. With the default
+    /// sizes and 32-bit numbers that is about 17 MB per 64 steps and 1.1 GB per 4096 steps, for one series and its 256
+    /// paths. The history is stored once for all paths. A stride above 0 stops the growth at one context per path, which is
+    /// the same 1.1 GB, so it saves memory only for forecasts longer than the context; a lower <see cref="NumSamples"/>
+    /// always saves memory.</para>
+    /// <para>After a drop the model reads the shortened window again, separately for every path; the patches between two drops
+    /// reuse the work of the patch before. A larger stride reads it again less often, but leaves fewer steps to forecast
+    /// from.</para>
+    /// <para><b>For Beginners:</b> Leave this at 0 unless you forecast further ahead than the context is long and run out of
+    /// memory. Then try a quarter of the context length.</para>
+    /// </remarks>
+    public int ContextStride { get; set; }
 
     /// <summary>Gets or sets the number of future time steps of a forecast.</summary>
     /// <value>Defaults to 96.</value>
@@ -163,4 +186,13 @@ public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
     /// <value>Defaults to 135001, as in Table 6 of the paper.</value>
     /// <remarks><para><b>For Beginners:</b> It must be at least <see cref="WarmupSteps"/> plus <see cref="StableSteps"/>; lower those too for a short run.</para></remarks>
     public int TotalTrainingSteps { get; set; } = 135001;
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        base.Validate();
+        if (ContextStride != 0 && (PatchLength < 1 || ContextStride < 0 || ContextStride >= ContextLength || ContextStride % PatchLength != 0))
+            throw new ArgumentOutOfRangeException(nameof(ContextStride), ContextStride,
+                $"The context stride must be 0, or a multiple of PatchLength ({PatchLength}) smaller than ContextLength ({ContextLength}).");
+    }
 }
