@@ -8,9 +8,10 @@
     base; a workflow may key its group differently; and a re-run of a master push has a group of its own. This compares
     every active run with the live state instead.
 
-    Never cancelled: a run of an open pull request's head commit, a run of master's tip, the newest master push run, and
-    a merged pull request's Build & SonarCloud run (a master push may reuse its results; cancel-superseded-merged-runs.yml
-    decides about those). Anything that cannot be read is left alone.
+    Never cancelled: a run of an open pull request's head commit, a push run of master's tip, the newest master push run,
+    the newest nightly run (only a newer nightly replaces a nightly; pushes and age do not), and a merged pull request's
+    Build & SonarCloud run (a master push may reuse its results; cancel-superseded-merged-runs.yml decides about those).
+    Anything that cannot be read is left alone.
 #>
 [CmdletBinding()]
 param(
@@ -26,9 +27,6 @@ $buildWorkflow = '.github/workflows/sonarcloud.yml'
 $closeWorkflows = @('.github/workflows/cancel-on-pr-close.yml')
 # A run younger than this is left for the next sweep: the pull request API may still show the previous head.
 $graceMinutes = 2
-# The nightly full matrix takes about 100 minutes. One still unfinished after this long is waiting for runners, and is
-# cancelled once master has moved on; a younger one is left, or an evening merge would cost the night its full run.
-$nightlyHours = 6
 
 function ConvertTo-Instant($Value) {
     if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
@@ -56,16 +54,15 @@ function Get-PullRequestVerdict {
     return "#$($closed.number) is closed"
 }
 
-# Why a Build & SonarCloud run of master is outdated, or $null. $Newest: the newest push run of master, finished or not.
+# Why a Build & SonarCloud run of master is outdated, or $null. $Newest: the newest run of master started by the same
+# event, finished or not.
 function Get-MasterVerdict {
-    param($Run, $Newest, [string] $Tip, [datetime] $Now)
-    if ($null -eq $Newest -or $Run.head_sha -ceq $Tip -or $Run.id -eq $Newest.id) { return $null }
-    $created = ConvertTo-Instant $Run.created_at
+    param($Run, $Newest, [string] $Tip)
+    if ($null -eq $Newest -or $Run.event -cnotin @('push', 'schedule') -or $Run.event -cne $Newest.event) { return $null }
     # A re-run keeps its creation time, so a retried old push is older than the push that replaced it.
-    if ($created -ge (ConvertTo-Instant $Newest.created_at)) { return $null }
-    if ($Run.event -ceq 'schedule' -and ($Now - $created).TotalHours -lt $nightlyHours) { return $null }
-    if ($Run.event -cnotin @('push', 'schedule')) { return $null }
-    return "master has a newer push run, $($Newest.id) for $($Newest.head_sha.Substring(0, 9))"
+    if ((ConvertTo-Instant $Run.created_at) -ge (ConvertTo-Instant $Newest.created_at)) { return $null }
+    if ($Run.event -ceq 'push' -and $Run.head_sha -ceq $Tip) { return $null }
+    return "master has a newer $($Run.event) run, $($Newest.id) for $($Newest.head_sha.Substring(0, 9))"
 }
 
 if ($SelfTest) {
@@ -96,12 +93,17 @@ if ($SelfTest) {
     Assert-Verdict 'another workflow of a merged PR' $true (& $pr (New-Run 1 $a 'pull_request' $old '.github/workflows/codacy.yml') (New-Pull 1 'closed' $a $old))
     Assert-Verdict 'the close workflow itself' $false (& $pr (New-Run 1 $a 'pull_request' $old $closeWorkflows[0]) (New-Pull 1 'closed' $a))
     $newest = New-Run 9 $c 'push' $now.AddHours(-2).ToString('o')
-    $master = { param($Run, $Newer = $newest) Get-MasterVerdict -Run $Run -Newest $Newer -Tip $c -Now $now }
+    $master = { param($Run, $Newer = $newest) Get-MasterVerdict -Run $Run -Newest $Newer -Tip $c }
     Assert-Verdict 'a retried old push' $true (& $master (New-Run 1 $a 'push'))
     Assert-Verdict 'the newest push' $false (& $master $newest)
-    Assert-Verdict 'a nightly stuck behind a newer push' $true (& $master (New-Run 1 $a 'schedule'))
-    Assert-Verdict 'a nightly that may still be running' $false (& $master (New-Run 1 $a 'schedule' $now.AddHours(-3).ToString('o')))
-    Assert-Verdict 'a nightly of the tip' $false (& $master (New-Run 1 $c 'schedule'))
+    Assert-Verdict 'a retry of the tip' $false (& $master (New-Run 1 $c 'push'))
+    $nightly = New-Run 8 $c 'schedule' $now.AddHours(-1).ToString('o')
+    Assert-Verdict 'a nightly replaced by a newer nightly' $true (& $master (New-Run 1 $a 'schedule') $nightly)
+    Assert-Verdict 'a nightly of the same commit as the newer one' $true (& $master (New-Run 1 $c 'schedule') $nightly)
+    Assert-Verdict 'the newest nightly' $false (& $master $nightly $nightly)
+    Assert-Verdict 'an old nightly behind newer pushes only' $false (& $master (New-Run 1 $a 'schedule' $now.AddDays(-3).ToString('o')))
+    Assert-Verdict 'the newest nightly unknown' $false (& $master (New-Run 1 $a 'schedule') $null)
+    Assert-Verdict 'a push older than the newest nightly' $false (& $master (New-Run 1 $a 'push') $nightly)
     Assert-Verdict 'a manual run' $false (& $master (New-Run 1 $a 'workflow_dispatch'))
     Assert-Verdict 'the newest push unknown' $false (& $master (New-Run 1 $a 'push') $null)
     Write-Host 'Stop-OutdatedRuns self-test passed.'
@@ -142,12 +144,15 @@ foreach ($run in @($active | Where-Object { $_.event -ceq 'pull_request' })) {
 $masterRuns = @($active | Where-Object { $_.path -ceq $buildWorkflow -and $_.head_branch -ceq 'master' -and $_.event -cin @('push', 'schedule') })
 if ($masterRuns.Count -gt 0) {
     $tip = @(Get-Api "repos/$Repository/commits/master" '{sha} | tojson')[0].sha
-    # Not paginated: the runs come newest first, and only the first is needed.
-    $newest = gh api "repos/$Repository/actions/workflows/sonarcloud.yml/runs?branch=master&event=push&per_page=1" --jq '.workflow_runs[] | {id, head_sha, created_at} | tojson'
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read the newest master push run.' }
-    $newest = if ($newest) { $newest | ConvertFrom-Json } else { $null }
+    $newest = @{}
+    foreach ($trigger in 'push', 'schedule') {
+        # Not paginated: the runs come newest first, and only the first is needed.
+        $json = gh api "repos/$Repository/actions/workflows/sonarcloud.yml/runs?branch=master&event=$trigger&per_page=1" --jq '.workflow_runs[] | {id, event, head_sha, created_at} | tojson'
+        if ($LASTEXITCODE -ne 0) { throw "Could not read the newest $trigger run of master." }
+        $newest[$trigger] = if ($json) { $json | ConvertFrom-Json } else { $null }
+    }
     foreach ($run in $masterRuns) {
-        $reason = Get-MasterVerdict -Run $run -Newest $newest -Tip $tip -Now $now
+        $reason = Get-MasterVerdict -Run $run -Newest $newest[$run.event] -Tip $tip
         if ($reason) { $outdated.Add([pscustomobject]@{ Run = $run; Reason = $reason }) }
     }
 }
