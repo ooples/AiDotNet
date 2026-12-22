@@ -351,6 +351,62 @@ public class AnomalyDetectorLibraryReferenceTests
         }
     }
 
+    /// <summary>
+    /// A point whose neighbours are all duplicates has an infinite PLOF, so its outlier probability is 1. PyNomaly
+    /// 0.4.0 replaces the zero by 1e-8 and gives it 0.80, but that also pushes the outlier at 30 to 0.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Loop_FlagsAPointNextToDuplicatesAndKeepsTheOtherScores()
+    {
+        await Task.Yield();
+        var spread = new[] { 10.0, 11, 12, 13, 14, 15, 16, 17, 30 };
+        var data = Rows(new[] { 0.0, 0, 0, 0, 0, 0 }.Concat(spread).Concat(new[] { 0.5 }).ToArray());
+        var detector = new LoOPDetector<double>(k: 3);
+        detector.Fit(data);
+        var scores = detector.ScoreAnomalies(data).ToArray();
+        Assert.Equal(1.0, scores[15]);
+        Assert.All(scores.Take(6), score => Assert.Equal(0.0, score));
+
+        // The duplicates have PLOF 0 and count in the expectation; the infinite one does not
+        var without = new LoOPDetector<double>(k: 3);
+        without.Fit(Rows(new[] { 0.0, 0, 0, 0, 0, 0 }.Concat(spread).ToArray()));
+        Assert.Equal(without.ScoreAnomalies(data).ToArray().Skip(6).Take(9), scores.Skip(6).Take(9));
+        Assert.True(scores[14] > 0.3, $"The outlier at 30 scores {scores[14]}.");
+    }
+
+    /// <summary>
+    /// Constant and linearly dependent columns add nothing to the shape of the data, so the envelope is that of the
+    /// other columns. scikit-learn 1.10.0 fits too, but from a random subset: on the contaminated sample below it flags
+    /// 10 of the 30 planted rows with the constant column and all 30 without it.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EllipticEnvelope_RedundantColumnsChangeNothing(bool assumeCentered)
+    {
+        await Task.Yield();
+        var rng = new Random(3);
+        double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - rng.NextDouble())) * Math.Cos(2.0 * Math.PI * rng.NextDouble());
+        var a = Enumerable.Range(0, 100).Select(i => i < 70 ? Normal() : 8 + 0.3 * Normal()).ToArray();
+        var b = Enumerable.Range(0, 100).Select(i => i < 70 ? Normal() : 8 + 0.3 * Normal()).ToArray();
+        var sum = a.Select((v, i) => 2 * v - b[i]).ToArray();
+        var constant = Enumerable.Repeat(0.1, 100).ToArray();
+        var plain = new EllipticEnvelopeDetector<double>(contamination: 0.3, assumeCentered: assumeCentered);
+        plain.Fit(Rows(a, b));
+        var expected = plain.ScoreAnomalies(Rows(a, b)).ToArray();
+        foreach (var data in new[] { Rows(a, b, constant), Rows(a, constant, b, constant), Rows(a, sum, b) })
+        {
+            var detector = new EllipticEnvelopeDetector<double>(contamination: 0.3, assumeCentered: assumeCentered);
+            detector.Fit(data);
+            var scores = detector.ScoreAnomalies(data).ToArray();
+            for (int i = 0; i < 100; i++) AssertClose(expected[i], scores[i], 1e-8, $"row {i}");
+            AssertClose(plain.Threshold, detector.Threshold, 1e-8, "threshold");
+            Assert.Equal(30, detector.Predict(data).ToArray().Skip(70).Count(label => label == -1.0));
+        }
+
+        Assert.Throws<ArgumentException>(() => plain.Fit(Rows(constant, constant)));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Lscp_FitsFewerRowsThanItsLargestNeighbourhood()
     {

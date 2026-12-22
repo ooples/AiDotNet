@@ -32,6 +32,55 @@ internal static class MinimumCovarianceDeterminant
             : Math.Min((int)Math.Ceiling(0.5 * (n + d + 1)), n);
 
     /// <summary>
+    /// The directions in which the rows vary, as a [d, r] matrix, or null when that is all d of them. The columns of
+    /// rows times this matrix are uncorrelated with variance 1.
+    /// </summary>
+    /// <remarks>
+    /// With a constant column, or one that is a combination of others, every subset has covariance determinant 0, so the
+    /// determinant cannot tell a clean subset from a contaminated one. scikit-learn then keeps a random subset and loses
+    /// the robustness. Searching among the varying directions gives the estimate of the same data without the
+    /// redundant columns, because the estimator is affine equivariant.
+    /// </remarks>
+    /// <param name="rows">The data ([n, d]).</param>
+    /// <param name="means">The mean of every column; exactly the value of a constant one.</param>
+    /// <param name="rank">The number of varying directions r.</param>
+    internal static Tensor<T>? VaryingDirections<T>(Matrix<T> rows, out Vector<T> means, out int rank)
+    {
+        var engine = Engine;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int d = rows.Columns;
+        Vector<T> deviations;
+        (means, deviations) = AnomalyTensorOps.ColumnMeanStd(rows);
+        var std = deviations.AsTensor();
+        var varies = engine.TensorGreaterThan(std, numOps.Zero);
+        var ones = Tensor<T>.CreateOnes(new[] { d });
+        var inverse = engine.TensorMultiply(varies, engine.TensorReciprocal(engine.TensorWhere(varies, std, ones)));
+
+        // Eigenvectors of the correlation matrix, so the units of the columns do not decide what counts as zero.
+        // The tolerance is that of scikit-learn's pinvh.
+        var standardized = AnomalyTensorOps.MultiplyRow(
+            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(rows), means.AsTensor()), inverse);
+        var correlation = AnomalyTensorOps.Covariance(standardized, numOps.FromDouble(rows.Rows));
+        var (values, vectors) = AnomalyTensorOps.SymmetricEigenDescending(correlation);
+        double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+        double tolerance = d * epsilon * Math.Max(0.0, numOps.ToDouble(values[0]));
+        rank = 0;
+        while (rank < d && numOps.ToDouble(values[rank]) > tolerance)
+        {
+            rank++;
+        }
+
+        if (rank == d || rank == 0)
+        {
+            return null;
+        }
+
+        var kept = engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { rank, d });
+        var scales = engine.TensorReciprocal(engine.TensorSqrt(engine.TensorSlice(values, new[] { 0 }, new[] { rank })));
+        return AnomalyTensorOps.MultiplyRow(engine.TensorTranspose(AnomalyTensorOps.MultiplyRow(kept, inverse)), scales);
+    }
+
+    /// <summary>
     /// FastMCD's random starts: <see cref="CandidateCount"/> random h-subsets of the n rows drawn from
     /// <paramref name="random"/>.
     /// </summary>

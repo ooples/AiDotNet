@@ -144,7 +144,6 @@ public class CovarianceRidgeReferenceTests
 
         var x = new Matrix<double>(data);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new ChiSquareDetector<double>().Fit(x)).Message);
-        Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new EllipticEnvelopeDetector<double>().Fit(x)).Message);
         Assert.Contains("singular", Assert.Throws<InvalidOperationException>(() => new BayesianDetector<double>().Fit(x)).Message);
     }
 

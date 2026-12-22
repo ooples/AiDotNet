@@ -105,16 +105,50 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         int n = X.Rows;
         int d = X.Columns;
 
-        if (n <= d)
+        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var directions = MinimumCovarianceDeterminant.VaryingDirections(X, out var means, out int rank);
+        if (rank == 0)
+        {
+            throw new ArgumentException("All rows are equal, so there is no spread to fit an envelope to.", nameof(X));
+        }
+
+        // More rows than columns that vary; rows on fewer dimensions than that always span them
+        int varying = Enumerable.Range(0, d).Count(j => Enumerable.Range(1, n - 1).Any(i => !NumOps.Equals(X[i, j], X[0, j])));
+        if (n <= varying)
         {
             throw new ArgumentException(
-                $"Number of samples ({n}) must be greater than number of features ({d}).",
+                $"Number of samples ({n}) must be greater than number of features that vary ({varying}).",
                 nameof(X));
         }
 
         // scikit-learn's EllipticEnvelope is MinCovDet: the shared FastMCD estimate
-        int h = MinimumCovarianceDeterminant.SupportSize(n, d, _supportFraction);
-        FitFromStarts(X, MinimumCovarianceDeterminant.RandomStarts(n, h, RandomHelper.CreateSeededRandom(_randomSeed)));
+        int h = MinimumCovarianceDeterminant.SupportSize(n, rank, _supportFraction);
+        var starts = MinimumCovarianceDeterminant.RandomStarts(n, h, RandomHelper.CreateSeededRandom(_randomSeed));
+        if (directions is null)
+        {
+            FitFromStarts(X, starts);
+            return;
+        }
+
+        // Estimate among the varying directions z = B'(x - c), then carry the distance back: P = B P_z B'. The location
+        // in x is c + S B loc_z, with S the covariance of the data, for which B'S B = I. Centred data stays uncentred.
+        var engine = Engine;
+        var data = AnomalyTensorOps.ToTensor(X);
+        var centered = AnomalyTensorOps.SubtractRow(data, means.AsTensor());
+        var (reducedLocation, reducedCovariance) = MinimumCovarianceDeterminant.Estimate(
+            engine.TensorMatMul(_assumeCentered ? data : centered, directions), _supportFraction, starts,
+            nameof(EllipticEnvelopeDetector<T>), _assumeCentered);
+        var reducedPrecision = AnomalyTensorOps.InvertCovariance(reducedCovariance, nameof(EllipticEnvelopeDetector<T>));
+        var precision = engine.TensorMatMul(engine.TensorMatMul(directions, reducedPrecision), engine.TensorTranspose(directions));
+        var location = Tensor<T>.CreateZeros(new[] { d });
+        if (!_assumeCentered)
+        {
+            var spread = AnomalyTensorOps.Covariance(centered, NumOps.FromDouble(n));
+            var shift = engine.TensorMatMul(engine.TensorMatMul(spread, directions), engine.Reshape(reducedLocation, new[] { rank, 1 }));
+            location = engine.TensorAdd(means.AsTensor(), engine.Reshape(shift, new[] { d }));
+        }
+
+        Commit(data, location, precision);
     }
 
     /// <summary>
@@ -123,18 +157,21 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     internal void FitFromStarts(Matrix<T> X, int[][] starts)
     {
-        var engine = Engine;
         var data = AnomalyTensorOps.ToTensor(X);
         var (location, covariance) = MinimumCovarianceDeterminant.Estimate(
             data, _supportFraction, starts, nameof(EllipticEnvelopeDetector<T>), _assumeCentered);
-        // Precision matrix: the exact inverse of the covariance (throws when it is singular). Everything is computed
-        // into locals and committed only once it all succeeded, so a failed refit leaves the previous fit intact.
-        var precision = AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>));
+        Commit(data, location, AnomalyTensorOps.InvertCovariance(covariance, nameof(EllipticEnvelopeDetector<T>)));
+    }
 
+    // Sets the threshold and stores the estimate. Everything that can fail happens before this, so a failed refit
+    // leaves the previous fit intact.
+    private void Commit(Tensor<T> data, Tensor<T> location, Tensor<T> precision)
+    {
+        var engine = Engine;
         // Threshold (scikit-learn's EllipticEnvelope.fit): offset_ = percentile(-d^2, 100 contamination) with
         // linear interpolation, and a row is an outlier when -d^2 < offset_, i.e. d > sqrt(-offset_), which is
         // exactly Predict's score > Threshold on the distance scale.
-        int n = X.Rows;
+        int n = data.Shape[0];
         var squared = SquaredDistances(data, location, precision);
         var (sortedNegated, _) = engine.TensorSort(engine.TensorNegate(squared), 0, false);
         var offset = AnomalyTensorOps.SortedColumnPercentile(engine.Reshape(sortedNegated, new[] { n, 1 }), 100.0 * _contamination);
