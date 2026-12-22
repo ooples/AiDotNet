@@ -1830,7 +1830,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::StaticCovariateSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.TFT`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Transformers.TSMixer`1::FeaturesFirst", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Graph.DCRNN`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Graph.DCRNN`1::DiffusionSteps", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Graph.DCRNN`1::EarlyStoppingMinDelta", OptionSensitivityOutcome.Insensitive },

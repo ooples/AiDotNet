@@ -30094,3 +30094,8 @@ AiDotNet.Enums.ForecastInputScaling.StandardDeviation = 0 -> AiDotNet.Enums.Fore
 AiDotNet.Enums.ForecastInputScaling.MeanAbsolute = 1 -> AiDotNet.Enums.ForecastInputScaling
 AiDotNet.Enums.ForecastInputScaling.None = 2 -> AiDotNet.Enums.ForecastInputScaling
 override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.Models.Options.TSMixerOptions<T>.FeedForwardDimension.get -> int
+AiDotNet.Models.Options.TSMixerOptions<T>.FeedForwardDimension.set -> void
+AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.get -> bool
+AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

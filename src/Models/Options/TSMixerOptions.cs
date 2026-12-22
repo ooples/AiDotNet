@@ -17,7 +17,7 @@ namespace AiDotNet.Models.Options;
 ///
 /// Key settings:
 /// - <b>NumBlocks:</b> Number of mixer blocks (similar to layers in other models)
-/// - <b>HiddenDimension:</b> Size of hidden layers in the MLPs
+/// - <b>FeedForwardDimension:</b> Width of the feature-mixing layer
 /// - <b>FeaturesFirst:</b> Whether to mix features before time (affects performance)
 /// - <b>UseRevIN:</b> Whether to use reversible instance normalization
 ///
@@ -35,7 +35,7 @@ public class TSMixerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the number of mixer blocks.
-    /// Default: 4.
+    /// Default: 2, as in the official code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -43,41 +43,63 @@ public class TSMixerOptions<T> : ModelOptions
     /// More blocks can capture more complex patterns but increase computation.
     /// </para>
     /// </remarks>
-    public int NumBlocks { get; set; } = 4;
+    public int NumBlocks { get; set; } = 2;
 
     /// <summary>
-    /// Gets or sets the hidden dimension for MLP layers.
+    /// Gets or sets the width of the feature-mixing layer (<c>ff_dim</c> in the official code).
+    /// Default: 2048.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This setting wins over <see cref="HiddenDimension"/> and <see cref="FeedForwardExpansion"/>. Set it to 0 to use
+    /// their product instead.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Each block widens the features to this many values, mixes them and narrows them again.
+    /// Larger values can capture more complex patterns but need more memory.
+    /// </para>
+    /// </remarks>
+    public int FeedForwardDimension { get; set; } = 2048;
+
+    /// <summary>
+    /// Gets or sets the base width of the feature-mixing layer. Used only when <see cref="FeedForwardDimension"/> is 0:
+    /// the width is then HiddenDimension x <see cref="FeedForwardExpansion"/>.
     /// Default: 64.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The hidden dimension determines the size of intermediate
-    /// representations in the MLP layers. Larger values can capture more complex patterns.
+    /// <b>For Beginners:</b> This and the expansion factor are another way to choose the width of the feature-mixing
+    /// layer. The official code sets that width directly, through <see cref="FeedForwardDimension"/>.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when FeedForwardDimension is 0, the explicit width the official code sets; TSMixerOfficialNetworkTests covers that case.")]
     public int HiddenDimension { get; set; } = 64;
 
     /// <summary>
-    /// Gets or sets the feedforward expansion factor.
+    /// Gets or sets the factor <see cref="HiddenDimension"/> is multiplied by. Used only when
+    /// <see cref="FeedForwardDimension"/> is 0.
     /// Default: 2.0.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The feedforward layers expand the dimension temporarily
-    /// by this factor, allowing the model to learn richer representations.
+    /// <b>For Beginners:</b> With a HiddenDimension of 64 and a factor of 2, the feature-mixing layer has 128 values.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when FeedForwardDimension is 0, the explicit width the official code sets; TSMixerOfficialNetworkTests covers that case.")]
     public double FeedForwardExpansion { get; set; } = 2.0;
 
+    /// <summary>The width of the feature-mixing layer these options describe.</summary>
+    internal int EffectiveFeedForwardDimension =>
+        FeedForwardDimension > 0 ? FeedForwardDimension : (int)(HiddenDimension * FeedForwardExpansion);
+
     /// <summary>
-    /// Gets or sets whether to process features before time dimension.
-    /// Default: false (time-mixing first).
+    /// Gets or sets whether each block mixes the features before the time steps.
+    /// Default: false (time first), as in the paper.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The order of mixing can affect results. Time-mixing first
-    /// (false) focuses on temporal patterns, while feature-mixing first (true) focuses
-    /// on cross-variable relationships.
+    /// <b>For Beginners:</b> A block has two parts: one looks across time, one across the features. This setting swaps
+    /// their order. The paper looks across time first.
     /// </para>
     /// </remarks>
     public bool FeaturesFirst { get; set; } = false;
@@ -88,7 +110,7 @@ public class TSMixerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the dropout rate.
-    /// Default: 0.1.
+    /// Default: 0.05, as in the official code.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -96,7 +118,7 @@ public class TSMixerOptions<T> : ModelOptions
     /// helping prevent overfitting.
     /// </para>
     /// </remarks>
-    public double Dropout { get; set; } = 0.1;
+    public double Dropout { get; set; } = 0.05;
 
     #endregion
 
@@ -137,16 +159,30 @@ public class TSMixerOptions<T> : ModelOptions
     public bool UseNegativeBinomialOutput { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets whether to use batch normalization.
-    /// Default: false.
+    /// Gets or sets whether a gain and an offset per feature are learned after RevIN's scaling, and undone on the
+    /// forecast. Used only with <see cref="UseRevIN"/>.
+    /// Default: true, as in the official code.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Batch normalization normalizes across the batch dimension.
-    /// Usually RevIN is preferred for time series forecasting.
+    /// <b>For Beginners:</b> RevIN brings every feature to the same scale. This lets the model learn that some features
+    /// deserve a larger or smaller scale than others.
     /// </para>
     /// </remarks>
-    public bool UseBatchNorm { get; set; } = false;
+    public bool UseAffineRevIN { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether the blocks use batch normalization (true) or layer normalization (false). Both normalize
+    /// over the time steps and the features together.
+    /// Default: true, as in the official code (<c>norm_type = 'B'</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Batch normalization compares each value with the same value of the other windows in the
+    /// training batch, so it needs batches of several windows. Choose layer normalization to train with a batch size of 1.
+    /// </para>
+    /// </remarks>
+    public bool UseBatchNorm { get; set; } = true;
 
     #endregion
 
@@ -200,10 +236,14 @@ public class TSMixerOptions<T> : ModelOptions
 
         if (NumBlocks < 1)
             errors.Add("NumBlocks must be at least 1.");
+        if (FeedForwardDimension < 0)
+            errors.Add("FeedForwardDimension must be at least 1, or 0 to use HiddenDimension x FeedForwardExpansion.");
         if (HiddenDimension < 1)
             errors.Add("HiddenDimension must be at least 1.");
-        if (FeedForwardExpansion <= 0)
+        if (!(FeedForwardExpansion > 0) || double.IsInfinity(FeedForwardExpansion))
             errors.Add("FeedForwardExpansion must be positive.");
+        else if (FeedForwardDimension == 0 && HiddenDimension * FeedForwardExpansion < 1)
+            errors.Add("HiddenDimension x FeedForwardExpansion must be at least 1 when FeedForwardDimension is 0.");
         if (Dropout < 0.0 || Dropout >= 1.0)
             errors.Add("Dropout must be in [0, 1).");
         if (LearningRate <= 0)

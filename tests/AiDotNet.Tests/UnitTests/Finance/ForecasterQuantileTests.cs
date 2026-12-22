@@ -244,7 +244,8 @@ public class ForecasterQuantileTests
         Arch(1),
         new TSMixerOptions<double>
         {
-            SequenceLength = 8, PredictionHorizon = 3, NumFeatures = 1, HiddenDimension = 8, NumBlocks = 1, Dropout = 0,
+            SequenceLength = 8, PredictionHorizon = 3, NumFeatures = 1, FeedForwardDimension = 8, NumBlocks = 1, Dropout = 0,
+            UseBatchNorm = false,
             Seed = 42, LearningRate = learningRate, UseNegativeBinomialOutput = counts,
         });
 

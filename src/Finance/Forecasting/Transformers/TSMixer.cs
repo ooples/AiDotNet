@@ -100,28 +100,22 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     
     #region Native Mode Fields
 
-    /// <summary>
-    /// Input projection layer.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This layer transforms the input features into a hidden
-    /// representation suitable for the mixer blocks to process.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _inputProjection;
+    /// <summary>The layers of the mixer blocks, <see cref="LayersPerBlock"/> per block.</summary>
+    private readonly List<ILayer<T>> _mixerBlocks = [];
 
     /// <summary>
-    /// Mixer blocks containing time-mixing and feature-mixing MLPs.
+    /// A block's layers in order: time norm, time dense, dropout, feature norm, feature dense (wide), dropout, feature
+    /// dense (back), dropout.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each mixer block contains:
-    /// - Time-mixing: MLPs that learn patterns across the time dimension
-    /// - Feature-mixing: MLPs that learn relationships between variables
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _mixerBlocks = [];
+    private const int LayersPerBlock = 8;
+
+    /// <summary>RevIN's learned gain per feature, null without the learned affine map.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _revInGain;
+
+    /// <summary>RevIN's learned offset per feature, null without the learned affine map.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _revInOffset;
 
     /// <summary>
     /// Temporal projection layer.
@@ -133,16 +127,6 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     private ILayer<T>? _temporalProjection;
-
-    /// <summary>
-    /// Layer normalization after the last mixer block.
-    /// </summary>
-    private ILayer<T>? _finalNorm;
-
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
-    private ILayer<T>? _outputProjection;
 
     /// <summary>
     /// Instance mean for RevIN normalization.
@@ -186,20 +170,19 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </summary>
     private int _numFeatures;
 
-    /// <summary>
-    /// Hidden dimension for MLP layers.
-    /// </summary>
-    private int _hiddenDim;
+    /// <summary>The width of the feature-mixing layer.</summary>
+    private int _feedForwardDimension;
 
     /// <summary>
     /// Number of mixer blocks.
     /// </summary>
     private int _numBlocks;
 
-    /// <summary>
-    /// Feedforward expansion factor.
-    /// </summary>
-    private double _feedForwardExpansion;
+    /// <summary>Whether RevIN learns a gain and an offset per feature.</summary>
+    private bool _useAffineRevIN;
+
+    /// <summary>Whether the blocks use batch normalization instead of layer normalization.</summary>
+    private bool _useBatchNorm;
 
     /// <summary>
     /// Whether to mix features before time.
@@ -318,13 +301,14 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         _sequenceLength = opts.SequenceLength;
         _predictionHorizon = opts.PredictionHorizon;
         _numFeatures = opts.NumFeatures;
-        _hiddenDim = opts.HiddenDimension;
+        _feedForwardDimension = opts.EffectiveFeedForwardDimension;
         _numBlocks = opts.NumBlocks;
-        _feedForwardExpansion = opts.FeedForwardExpansion;
+        _useBatchNorm = opts.UseBatchNorm;
         _featuresFirst = opts.FeaturesFirst;
         _useNegativeBinomialOutput = opts.UseNegativeBinomialOutput;
         // The count distribution scales by the series mean instead: RevIN's shift would leave the counts' support.
         _useRevIN = opts.UseRevIN && !_useNegativeBinomialOutput;
+        _useAffineRevIN = _useRevIN && opts.UseAffineRevIN;
         _dropout = opts.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -368,13 +352,14 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         _sequenceLength = opts.SequenceLength;
         _predictionHorizon = opts.PredictionHorizon;
         _numFeatures = opts.NumFeatures;
-        _hiddenDim = opts.HiddenDimension;
+        _feedForwardDimension = opts.EffectiveFeedForwardDimension;
         _numBlocks = opts.NumBlocks;
-        _feedForwardExpansion = opts.FeedForwardExpansion;
+        _useBatchNorm = opts.UseBatchNorm;
         _featuresFirst = opts.FeaturesFirst;
         _useNegativeBinomialOutput = opts.UseNegativeBinomialOutput;
         // The count distribution scales by the series mean instead: RevIN's shift would leave the counts' support.
         _useRevIN = opts.UseRevIN && !_useNegativeBinomialOutput;
+        _useAffineRevIN = _useRevIN && opts.UseAffineRevIN;
         _dropout = opts.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -412,16 +397,44 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTSMixerLayers(
-                _sequenceLength,
-                _predictionHorizon,
-                _useNegativeBinomialOutput ? 2 * _numFeatures : _numFeatures,
-                _hiddenDim,
-                _numBlocks,
-                _feedForwardExpansion,
-                _dropout));
+            Layers.AddRange(CreateLayers());
             ExtractLayerReferences();
         }
+
+        if (_useAffineRevIN)
+        {
+            _revInGain = Engine.TensorOnesLike(new Tensor<T>(new[] { _numFeatures }));
+            _revInOffset = new Tensor<T>(new[] { _numFeatures });
+        }
+    }
+
+    /// <summary>
+    /// The layers of the official model (google-research/tsmixer, tsmixer_basic): per block a time-mixing linear layer
+    /// and a two-layer feature-mixing network, each after a normalization over time and features, then one linear layer
+    /// from the window's length to the horizon.
+    /// </summary>
+    private IEnumerable<ILayer<T>> CreateLayers()
+    {
+        // Keras defaults: epsilon 1e-3 for both normalizations, momentum 0.99 for the running statistics.
+        ILayer<T> Norm() => _useBatchNorm
+            ? new BatchNormalizationLayer<T>(1e-3, 0.99)
+            : new LayerNormalizationLayer<T>(1e-3);
+
+        for (int block = 0; block < _numBlocks; block++)
+        {
+            yield return Norm();
+            yield return new DenseLayer<T>(_sequenceLength, new ReLUActivation<T>() as IActivationFunction<T>);
+            yield return new DropoutLayer<T>(_dropout);
+            yield return Norm();
+            yield return new DenseLayer<T>(_feedForwardDimension, new ReLUActivation<T>() as IActivationFunction<T>);
+            yield return new DropoutLayer<T>(_dropout);
+            yield return new DenseLayer<T>(_numFeatures, (IActivationFunction<T>?)null);
+            yield return new DropoutLayer<T>(_dropout);
+        }
+
+        // A count distribution has two parameters per step.
+        yield return new DenseLayer<T>(
+            (_useNegativeBinomialOutput ? 2 : 1) * _predictionHorizon, (IActivationFunction<T>?)null);
     }
 
     /// <summary>
@@ -439,56 +452,16 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </summary>
     protected override int[]? TryGetArchitectureInputShape() => null;
 
-    /// <summary>
-    /// Extracts references to specific layers for the TSMixer architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After creating all layers, we identify which layer
-    /// serves which purpose (input, mixing, output) so we can use them correctly
-    /// during forward and backward passes.
-    /// </para>
-    /// </remarks>
+    /// <summary>Binds the mixer blocks and the temporal projection to the layer list.</summary>
     private void ExtractLayerReferences()
     {
-        int layerIndex = 0;
-
-        // Input projection (first layer - expected to be DenseLayer for feature projection)
-        // Using index-based extraction like PatchTST for robustness
-        if (layerIndex < Layers.Count)
-        {
-            _inputProjection = Layers[layerIndex++];
-        }
-
-        // Mixer blocks
-        // Each block has: LayerNorm, Dense (expand), Dense (project), Dropout (time),
-        //                 LayerNorm, Dense (expand), Dense (project), Dropout (feature)
-        int layersPerBlock = 8;
-        for (int i = 0; i < _numBlocks && layerIndex + layersPerBlock <= Layers.Count; i++)
-        {
-            for (int j = 0; j < layersPerBlock; j++)
-            {
-                _mixerBlocks.Add(Layers[layerIndex++]);
-            }
-        }
-
-        // Final layer normalization
-        if (layerIndex < Layers.Count)
-        {
-            _finalNorm = Layers[layerIndex++];
-        }
-
-        // Temporal projection
-        if (layerIndex < Layers.Count)
-        {
-            _temporalProjection = Layers[layerIndex++];
-        }
-
-        // Output projection
-        if (layerIndex < Layers.Count)
-        {
-            _outputProjection = Layers[layerIndex];
-        }
+        _mixerBlocks.Clear();
+        _temporalProjection = null;
+        if (Layers.Count != _numBlocks * LayersPerBlock + 1)
+            return;
+        for (int i = 0; i < Layers.Count - 1; i++)
+            _mixerBlocks.Add(Layers[i]);
+        _temporalProjection = Layers[Layers.Count - 1];
     }
 
     /// <summary>
@@ -505,11 +478,13 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     {
         base.ValidateCustomLayers(layers);
 
-        if (layers.Count < 3)
-        {
+        int needed = _numBlocks * LayersPerBlock + 1;
+        if (layers.Count != needed)
             throw new ArgumentException(
-                "TSMixer requires at least 3 layers: input projection, mixer block(s), and output projection.");
-        }
+                $"TSMixer with NumBlocks = {_numBlocks} needs {needed} layers, got {layers.Count}: for each block a norm, a dense "
+                + "layer over time, dropout, a norm, a wide dense layer over the features, dropout, a dense layer back to the "
+                + "features and dropout, then one dense layer from the window length to the horizon.",
+                nameof(layers));
     }
 
     #endregion
@@ -553,7 +528,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
                 ["SequenceLength"] = _sequenceLength,
                 ["PredictionHorizon"] = _predictionHorizon,
                 ["NumFeatures"] = _numFeatures,
-                ["HiddenDimension"] = _hiddenDim,
+                ["FeedForwardDimension"] = _feedForwardDimension,
                 ["NumBlocks"] = _numBlocks,
                 ["FeaturesFirst"] = _featuresFirst,
                 ["UseRevIN"] = _useRevIN,
@@ -741,7 +716,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
             ["LastTrainingLoss"] = LastLoss ?? NumOps.Zero,
             ["SequenceLength"] = NumOps.FromDouble(_sequenceLength),
             ["PredictionHorizon"] = NumOps.FromDouble(_predictionHorizon),
-            ["HiddenDimension"] = NumOps.FromDouble(_hiddenDim),
+            ["FeedForwardDimension"] = NumOps.FromDouble(_feedForwardDimension),
             ["NumBlocks"] = NumOps.FromDouble(_numBlocks)
         };
     }
@@ -770,93 +745,101 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
             return CountDistribution(input).Mean;
 
         // Apply RevIN if enabled
-        var normalized = _useRevIN ? ApplyRevIN(input, normalize: true) : input;
+        if (!_useRevIN)
+            return RunNetwork(input);
+
+        var normalized = ApplyRevIN(input, normalize: true);
+        if (_revInGain is not null && _revInOffset is not null)
+            normalized = Engine.TensorBroadcastAdd(Engine.TensorBroadcastMultiply(normalized, _revInGain), _revInOffset);
         var output = RunNetwork(normalized);
-        return _useRevIN ? ApplyRevIN(output, normalize: false) : output;
+        if (_revInGain is not null && _revInOffset is not null)
+            output = Engine.TensorBroadcastDivide(Engine.TensorBroadcastSubtract(output, _revInOffset), _revInGain);
+        return ApplyRevIN(output, normalize: false);
     }
 
     /// <summary>
-    /// The mixer network on input already scaled: [batch, lookback, features] to [batch, horizon, head width].
+    /// The mixer network on input already scaled: [batch, lookback, features] to [batch, horizon, features], or
+    /// [batch, horizon, 2 x features] with all first parameters before all second ones for the count distribution.
     /// </summary>
+    /// <remarks>
+    /// The official <c>res_block</c> (Chen et al. 2023, Fig. 1):
+    /// time mixing x + Dropout(ReLU(Linear(Norm(x)^T)))^T, then feature mixing x + Dropout(Linear(Dropout(ReLU(Linear(Norm(x)))))).
+    /// </remarks>
     private Tensor<T> RunNetwork(Tensor<T> normalized)
     {
-        // Input projection - transforms features from numFeatures to hiddenDim
-        // If _inputProjection is null but we have layers, use Layers[0] as fallback
-        Tensor<T> current;
-        if (_inputProjection != null)
-        {
-            current = _inputProjection.Forward(normalized);
-        }
-        else if (Layers.Count > 0)
-        {
-            // Defensive fallback: use first layer if _inputProjection wasn't set
-            current = Layers[0].Forward(normalized);
-        }
-        else
-        {
-            throw new InvalidOperationException(
-                "TSMixer requires an input projection layer. Ensure InitializeLayers was called.");
-        }
+        if (_temporalProjection is null || _mixerBlocks.Count != _numBlocks * LayersPerBlock)
+            throw new InvalidOperationException("TSMixer's layers are not bound to its mixer blocks and temporal projection.");
 
-        // Validate the projection transformed the input correctly
-        // Input should be [batch, seq, numFeatures], output should be [batch, seq, hiddenDim]
-        int currentLastDim = current.Shape[^1];
-        if (currentLastDim != _hiddenDim)
+        var current = normalized.Rank == 2
+            ? Engine.Reshape(normalized.Contiguous(), new[] { 1, normalized.Shape[0], normalized.Shape[1] })
+            : normalized;
+        if (current.Rank != 3 || current.Shape[1] != _sequenceLength || current.Shape[2] != _numFeatures)
+            throw new ArgumentException(
+                $"TSMixer expects [batch, {_sequenceLength}, {_numFeatures}] input, got [{string.Join(", ", normalized.Shape.ToArray())}].",
+                nameof(normalized));
+
+        for (int block = 0; block < _mixerBlocks.Count; block += LayersPerBlock)
         {
-            // Identify which layer was used for projection
-            string layerType = _inputProjection?.GetType().Name ?? "Layers[0]=" + (Layers.Count > 0 ? Layers[0].GetType().Name : "none");
-            throw new InvalidOperationException(
-                $"Input projection failed to transform features. " +
-                $"Expected output last dimension = {_hiddenDim}, got {currentLastDim}. " +
-                $"Input shape: [{string.Join(", ", normalized._shape)}], " +
-                $"Output shape: [{string.Join(", ", current._shape)}]. " +
-                $"Layer used: {layerType}. " +
-                $"NumFeatures={_numFeatures}, HiddenDim={_hiddenDim}.");
+            current = _featuresFirst
+                ? MixTime(MixFeatures(current, block), block)
+                : MixFeatures(MixTime(current, block), block);
         }
 
-        // Mixer blocks (Chen et al. 2023, Fig. 1 and the reference res_block). Each block is two residual MLPs:
-        //   time mixing:    x = x + Dropout(TimeMLP(Norm(x)^T)^T)   (the Dense layers act on the time axis)
-        //   feature mixing: x = x + Dropout(FeatureMLP(Norm(x)))    (the Dense layers act on the feature axis)
-        // Engine.TensorPermute (tape-safe), not Tensor.Transpose, so the time-mixing layers receive gradients (#1678).
-        const int layersPerBlock = 8;
-        for (int block = 0; block + layersPerBlock <= _mixerBlocks.Count; block += layersPerBlock)
+        // One linear layer from the window's length to the horizon, on the time axis. TensorPermute is recorded for
+        // training; Tensor.Transpose is not (#1678).
+        var byFeature = _temporalProjection.Forward(Engine.TensorPermute(current, new[] { 0, 2, 1 }).Contiguous());  // [B, F, H]
+        if (!_useNegativeBinomialOutput)
+            return Engine.TensorPermute(byFeature, new[] { 0, 2, 1 }).Contiguous();
+
+        int batch = current.Shape[0];
+        var byParameter = Engine.Reshape(byFeature, new[] { batch, _numFeatures, 2, _predictionHorizon });
+        return Engine.Reshape(
+            Engine.TensorPermute(byParameter, new[] { 0, 3, 2, 1 }).Contiguous(),
+            new[] { batch, _predictionHorizon, 2 * _numFeatures });
+    }
+
+    /// <summary>x + Dropout(ReLU(Linear(Norm(x)^T)))^T: the linear layer mixes the time steps of each feature.</summary>
+    private Tensor<T> MixTime(Tensor<T> x, int block)
+    {
+        var byFeature = Engine.TensorPermute(NormalizeWindow(_mixerBlocks[block], x), new[] { 0, 2, 1 }).Contiguous();
+        var mixed = Engine.TensorPermute(_mixerBlocks[block + 1].Forward(byFeature), new[] { 0, 2, 1 }).Contiguous();
+        return Engine.TensorAdd(_mixerBlocks[block + 2].Forward(mixed), x);
+    }
+
+    /// <summary>x + Dropout(Linear(Dropout(ReLU(Linear(Norm(x)))))): both linear layers mix the features of each step.</summary>
+    private Tensor<T> MixFeatures(Tensor<T> x, int block)
+    {
+        var mixed = NormalizeWindow(_mixerBlocks[block + 3], x);
+        for (int layer = 4; layer < LayersPerBlock; layer++)
+            mixed = _mixerBlocks[block + layer].Forward(mixed);
+        return Engine.TensorAdd(mixed, x);
+    }
+
+    /// <summary>
+    /// The normalization over time and features together (<c>norm(axis=[-2, -1])</c>): one gain, offset and, for batch
+    /// normalization, one mean and variance per (step, feature) pair.
+    /// </summary>
+    private Tensor<T> NormalizeWindow(ILayer<T> norm, Tensor<T> x)
+    {
+        var flat = Engine.Reshape(x.Contiguous(), new[] { x.Shape[0], x.Shape[1] * x.Shape[2] });
+        return Engine.Reshape(norm.Forward(flat), x.Shape.ToArray());
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the layout of the mixer blocks. A model saved before they matched the official code (version 0) has
+    /// other layers, so it is refused.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("TSMixer.$officialBlocks", 1, saved =>
         {
-            var residual = current;
-            var mixed = _mixerBlocks[block].Forward(current);
-            mixed = Engine.TensorPermute(mixed, [0, 2, 1]);   // [batch, seq, hidden] -> [batch, hidden, seq]
-            mixed = _mixerBlocks[block + 1].Forward(mixed);
-            mixed = _mixerBlocks[block + 2].Forward(mixed);
-            mixed = Engine.TensorPermute(mixed, [0, 2, 1]);   // back to [batch, seq, hidden]
-            mixed = _mixerBlocks[block + 3].Forward(mixed);
-            current = Engine.TensorAdd(mixed, residual);
-
-            residual = current;
-            mixed = _mixerBlocks[block + 4].Forward(current);
-            mixed = _mixerBlocks[block + 5].Forward(mixed);
-            mixed = _mixerBlocks[block + 6].Forward(mixed);
-            mixed = _mixerBlocks[block + 7].Forward(mixed);
-            current = Engine.TensorAdd(mixed, residual);
-        }
-
-        if (_finalNorm is not null)
-            current = _finalNorm.Forward(current);
-
-        if (_temporalProjection is null || _outputProjection is null)
-        {
-            throw new InvalidOperationException(
-                "TSMixer needs a temporal projection and an output projection after its mixer blocks.");
-        }
-
-        // Temporal projection Linear(L -> H) over the TIME axis (the paper's final projection):
-        // [batch, L, hidden] -> [batch, hidden, L] -> [batch, hidden, H] -> [batch, H, hidden].
-        current = Engine.TensorPermute(current, [0, 2, 1]);
-        current = _temporalProjection.Forward(current);
-        current = Engine.TensorPermute(current, [0, 2, 1]);
-
-        // Output projection hidden -> features at each forecast step: [batch, H, features].
-        current = _outputProjection.Forward(current);
-
-        return current;
+            if (saved < 1)
+                throw new InvalidDataException(
+                    "This TSMixer model was saved by a version with a different network, so it cannot be loaded. Train the "
+                    + "model again and save it with this version.");
+        });
     }
 
     /// <summary>

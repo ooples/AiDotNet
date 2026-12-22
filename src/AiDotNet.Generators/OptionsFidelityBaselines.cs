@@ -394,7 +394,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TCNOptions<T>.Epochs",
             "AiDotNet.Models.Options.TSDiffOptions<T>.KernelSize",
             "AiDotNet.Models.Options.TSMixerOptions<T>.LossFunction",
-            "AiDotNet.Models.Options.TSMixerOptions<T>.UseBatchNorm",
             "AiDotNet.Models.Options.TabNetOptions<T>.EnablePreTraining",
             "AiDotNet.Models.Options.TabNetOptions<T>.PreTrainingMaskingRatio",
             "AiDotNet.Models.Options.TemporalGCNOptions<T>.DropoutRate",
