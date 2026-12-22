@@ -132,6 +132,47 @@ public class SavedModelRowsTests
         Assert.Equal(0, RowsIn(result.SerializedModelData, data)); // the choice does not outlast the save
     }
 
+    /// <summary>
+    /// Every fold keeps the rows it was trained on after the configured preprocessing, and those must stay in memory.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_saved_cross_validation_never_has_the_prepared_rows_of_its_folds(bool includeTrainingData)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var targets = new Vector<double>(data.Rows);
+        for (int i = 0; i < data.Rows; i++) targets[i] = 7 + 0.3 * data[i, 0] - 0.1 * data[i, 3] + 0.01 * Math.Sin(i);
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigurePreprocessing(new AiDotNet.Preprocessing.Scalers.StandardScaler<double>())
+            .ConfigureCrossValidation(new AiDotNet.CrossValidators.KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
+                new CrossValidationOptions { NumberOfFolds = 3, ShuffleData = false }))
+            .Build(data, targets);
+        var folds = result.CrossValidationResult?.FoldResults
+            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+
+        byte[] file = result.Serialize(new ModelSaveOptions { IncludeTrainingData = includeTrainingData });
+        var settings = new JsonSerializerSettings { ContractResolver = new AiDotNet.Serialization.AiModelResultContractResolver() };
+
+        Assert.Equal(3, folds.Count);
+        foreach (var fold in folds)
+        {
+            var prepared = fold.Preparation?.TrainingFeatures ?? throw new InvalidOperationException("No prepared rows.");
+            // The control: the search does see these rows where they are written.
+            Assert.Equal(prepared.Rows, RowsIn(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(
+                prepared.GetRows().Select(row => row.ToArray()))), prepared));
+
+            Assert.Equal(0, RowsIn(file, prepared));
+            Assert.Equal(0, RowsIn(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(fold, settings)), prepared));
+            Assert.Null(fold.WithoutRows().Preparation);
+        }
+
+        if (!includeTrainingData) Assert.Equal(0, RowsIn(file, data));
+        Assert.All(folds, fold => Assert.NotNull(fold.Preparation)); // a save leaves the result in memory as it was
+    }
+
     [Fact(Timeout = 120000)]
     public async Task DBSCAN_writes_its_core_points_and_no_other_row()
     {
