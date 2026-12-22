@@ -244,6 +244,60 @@ internal static class FlowMatching<T>
         return Engine.TensorMultiply(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(0.5)), Engine.TensorAddScalar(erf, NumOps.One));
     }
 
+    /// <summary>
+    /// The 1/8-resolution convolution encoder the RAFT-family flow models here use in place of the published
+    /// normalized residual encoders: 7x7/2 (64), 3x3 (64), 3x3/2 (96), 3x3/2 (128), all ReLU, then a linear 1x1 to
+    /// <paramref name="outputs"/> channels.
+    /// </summary>
+    internal static List<ConvolutionalLayer<T>> ConvEncoder(int outputs) =>
+    [
+        new ConvolutionalLayer<T>(64, 7, 2, 3, (IActivationFunction<T>)new ReLUActivation<T>()),
+        new ConvolutionalLayer<T>(64, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
+        new ConvolutionalLayer<T>(96, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
+        new ConvolutionalLayer<T>(128, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>()),
+        new ConvolutionalLayer<T>(outputs, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>()),
+    ];
+
+    /// <summary>Runs <paramref name="encoder"/> in order.</summary>
+    internal static Tensor<T> Run(IEnumerable<ConvolutionalLayer<T>> encoder, Tensor<T> x)
+    {
+        foreach (var conv in encoder) x = conv.Forward(x);
+        return x;
+    }
+
+    /// <summary>
+    /// GMA's content-only <c>Attention</c> (one head): <c>to_qk</c> splits into q and k of
+    /// <paramref name="headDim"/> channels each and the result is <c>softmax(extraScale q k^T / sqrt(headDim))</c>, [B, N, N].
+    /// </summary>
+    internal static Tensor<T> ContextAttention(ConvolutionalLayer<T> toQueryKey, Tensor<T> inp, int headDim, double extraScale = 1.0)
+    {
+        int b = inp.Shape[0], h = inp.Shape[2], w = inp.Shape[3];
+        int n = h * w;
+        var qk = toQueryKey.Forward(inp);
+        var q = Engine.TensorPermute(Engine.Reshape(Engine.TensorNarrow(qk, 1, 0, headDim), [b, headDim, n]), [0, 2, 1]).Contiguous();
+        var k = Engine.Reshape(Engine.TensorNarrow(qk, 1, headDim, headDim), [b, headDim, n]).Contiguous();
+        q = Engine.TensorMultiplyScalar(q, NumOps.FromDouble(extraScale / Math.Sqrt(headDim)));
+        return Engine.Softmax(Engine.BatchMatMul(q, k), axis: -1);
+    }
+
+    /// <summary>GMA's <c>Aggregate</c> without the residual: <c>attention · to_v(x)</c>, [B, C, H, W].</summary>
+    internal static Tensor<T> Aggregate(ConvolutionalLayer<T> toValue, Tensor<T> attention, Tensor<T> x)
+    {
+        var v = toValue.Forward(x);
+        int b = v.Shape[0], c = v.Shape[1], h = v.Shape[2], w = v.Shape[3];
+        var tokens = Engine.TensorPermute(Engine.Reshape(v, [b, c, h * w]), [0, 2, 1]).Contiguous();
+        var output = Engine.BatchMatMul(attention, tokens);
+        return Engine.Reshape(Engine.TensorPermute(output, [0, 2, 1]).Contiguous(), [b, c, h, w]);
+    }
+
+    /// <summary>A learned scalar read as a [1, 1, 1, 1] tensor (GMA's <c>gamma</c>), stored in a 1x1 bias-free dense layer.</summary>
+    internal static Tensor<T> Scalar(DenseLayer<T> holder)
+        => Engine.Reshape(holder.Forward(Tensor<T>.CreateDefault([1, 1], NumOps.One)), [1, 1, 1, 1]);
+
+    /// <summary>A 1x1 bias-free dense layer holding one learned scalar.</summary>
+    internal static DenseLayer<T> ScalarHolder()
+        => new(1, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: BiasMode.Never);
+
     /// <summary>Linear projection without bias, as GMFlow's attention projections are declared.</summary>
     internal static DenseLayer<T> Linear(int outputs, bool bias = false)
         => new(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: bias ? BiasMode.Always : BiasMode.Never);

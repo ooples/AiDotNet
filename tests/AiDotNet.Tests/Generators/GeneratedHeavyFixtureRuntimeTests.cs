@@ -3,6 +3,7 @@ using AiDotNet.NER.Options;
 using AiDotNet.NER.TransformerBased;
 using AiDotNet.TextToSpeech.Vocoders;
 using AiDotNet.Video.Motion;
+using AiDotNet.Video.Options;
 using Xunit;
 
 namespace AiDotNet.Tests.Generators;
@@ -24,12 +25,7 @@ public sealed class GeneratedHeavyFixtureRuntimeTests
         Assert.Equal(64, model.Architecture.InputWidth);
         Assert.Equal(6, model.Architecture.InputDepth);
         Assert.Equal(2, model.Architecture.OutputSize);
-        Assert.Equal(4, model.Layers.Count);
-        for (int layer = 0; layer < 3; layer++)
-        {
-            Assert.Equal(8, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[layer]).OutputDepth);
-        }
-        Assert.Equal(2, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[3]).OutputDepth);
+        AssertMemFlowScale(model, numFeatures: 8, numIterations: 2);
     }
 
     [Fact]
@@ -41,12 +37,16 @@ public sealed class GeneratedHeavyFixtureRuntimeTests
         Assert.Equal(256, model.Architecture.InputWidth);
         Assert.Equal(6, model.Architecture.InputDepth);
         Assert.Equal(2, model.Architecture.OutputSize);
-        Assert.Equal(10, model.Layers.Count);
-        for (int layer = 0; layer < 9; layer++)
-        {
-            Assert.Equal(64, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[layer]).OutputDepth);
-        }
-        Assert.Equal(2, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[9]).OutputDepth);
+        AssertMemFlowScale(model, numFeatures: 128, numIterations: 15);
+    }
+
+    /// <summary>The feature encoder ends in a projection to twice the decoder's hidden width.</summary>
+    private static void AssertMemFlowScale(MemFlow<float> model, int numFeatures, int numIterations)
+    {
+        var options = Assert.IsType<MemFlowOptions>(model.GetOptions());
+        Assert.Equal(numFeatures, options.NumFeatures);
+        Assert.Equal(numIterations, options.NumIterations);
+        Assert.Equal(2 * numFeatures, Assert.IsType<ConvolutionalLayer<float>>(model.Layers[4]).OutputDepth);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using AiDotNet.ActivationFunctions;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -25,13 +26,15 @@ namespace AiDotNet.Video.Motion;
 /// VideoFlow exploits temporal cues from multiple frames simultaneously to improve optical flow estimation accuracy and temporal consistency.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the matching or correlation stage described above.
-/// It is the library's shared convolutional flow baseline: the two frames are stacked on the channel axis and a
-/// short stack of 3x3 convolutions regresses the flow directly. The flow at a pixel depends only on the
-/// stack's receptive field, one pixel of radius per 3x3 convolution (<c>NumLayers</c> + 2, ten pixels for the default
-/// eight layers). Features that moved farther than that are outside the field, so large motions are hard to match,
-/// although the output convolution does not bound the predicted flow itself. The paper's
-/// published checkpoints do not load into it.
+/// <b>Architecture:</b> the published three-frame VideoFlow network (TROF, <c>BOFNet</c> with the
+/// <c>GMA-SK2</c> decoder): the center frame is correlated with both of its neighbors through RAFT's all-pairs
+/// pyramids (4 levels, radius 4, 1/8 resolution), GMA's global context attention runs over the center frame's
+/// context features, and one super-kernel decoder (<c>SKUpdateBlock6_Deep_nopoolres_AllDecoder2</c>, a shared
+/// correlation encoder for both directions, depthwise kernels 1 and 15, updater kernels 1 and 7) refines the
+/// forward and backward flows together for <c>NumIterations</c> steps, each convex-upsampled with its own mask.
+/// A frame pair runs as the triplet (frame 0, frame 0, frame 1), as the reference toolkits do for two frames, and
+/// the forward flow (center to next) is returned. The feature and context encoders are plain convolution stacks
+/// rather than the published Twins / residual encoders, so the published checkpoints do not load into it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -59,13 +62,27 @@ namespace AiDotNet.Video.Motion;
     Authors = "Xiaoyu Shi, Zhaoyang Huang, Weikang Bian, Dasong Li, Manyuan Zhang, Ka Chun Cheung, Simon See, Hongwei Qin, Jifeng Dai, Hongsheng Li")]
 public partial class VideoFlow<T> : OpticalFlowBase<T>
 {
+    private const int UpsampleFactor = 8;
+    private const int CorrelationLevels = 4;
+    private const int CorrelationRadius = 4;
+    private const int MotionDim = 128;
+    private static readonly int[] SuperKernels = [1, 15];
+    private static readonly int[] UpdaterKernels = [1, 7];
+
     private readonly VideoFlowOptions _options;
 
-    private int _numFeatures;
-    private int _numLayers;
-    private ConvolutionalLayer<T>? _featureExtract;
-    private readonly List<ConvolutionalLayer<T>> _processingBlocks;
-    private ConvolutionalLayer<T>? _outputConv;
+    private readonly int _numFeatures;
+    private readonly int _frameChannels;
+    private readonly List<ConvolutionalLayer<T>> _featureEncoder;
+    private readonly List<ConvolutionalLayer<T>> _contextEncoder;
+    private readonly ConvolutionalLayer<T> _attentionQueryKey;
+    private readonly SuperKernelBlock<T> _corr1, _corr2, _flow2, _motion, _updater, _flowHead;
+    private readonly ConvolutionalLayer<T> _flow1;
+    private readonly ConvolutionalLayer<T> _aggregateValue;
+    private readonly DenseLayer<T> _aggregateGamma;
+    private readonly ConvolutionalLayer<T> _maskHidden;
+    private readonly ConvolutionalLayer<T> _maskOut;
+    private bool _shapesProbed;
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -74,22 +91,19 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.ThreeDimensional,
             taskType: Enums.NeuralNetworkTaskType.Regression,
-            // 2 frames stacked channel-wise (2×3=6): the lazy _featureExtract conv is sized from
-            // InputDepth by ResolveLazyLayerShapes, and EstimateFlow feeds it the concatenated pair,
-            // so it must be 6 not 3. Single-encoder flow models only (RAFT/GMFlow have a separate
-            // 3-channel context encoder and are excluded). PredictCore splits per-frame via Shape[1]/2.
+            // A frame pair stacked channel-wise (2 x 3 = 6); PredictCore splits it per frame via Shape[1] / 2.
             inputHeight: 256, inputWidth: 256, inputDepth: 6,
             outputSize: 2))
     {
     }
 
     /// <summary>
-    /// Creates a new VideoFlow model for native training and inference.
+    /// Creates a VideoFlow model.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of feature channels. Default: 64.</param>
-    /// <param name="numLayers">Number of processing layers. Default: 8.</param>
-    /// <param name="options">Optional configuration options.</param>
+    /// <param name="architecture">The architecture. <c>InputDepth</c> is the stacked pair's channel count (6 for RGB)
+    /// or, when odd, the per-frame channel count.</param>
+    /// <param name="options"><c>NumFeatures</c> is the hidden and context width (128 in the paper; the matching
+    /// features are twice that), <c>NumIterations</c> the number of decoder refinements (12 in the paper).</param>
     public VideoFlow(
         NeuralNetworkArchitecture<T> architecture,
         VideoFlowOptions? options = null)
@@ -100,41 +114,71 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         Options = _options;
 
         _numFeatures = _options.NumFeatures;
-        _numLayers = _options.NumLayers;
-        _processingBlocks = [];
+        NumIterations = _options.NumIterations;
+        int depth = architecture.InputDepth > 0 ? architecture.InputDepth : 6;
+        _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
-        InitializeNativeLayers(architecture);
-    }
-
-    private void InitializeNativeLayers(NeuralNetworkArchitecture<T> arch)
-    {
-        int height = arch.InputHeight > 0 ? arch.InputHeight : 64;
-        int width = arch.InputWidth > 0 ? arch.InputWidth : 64;
-        int channels = arch.InputDepth > 0 ? arch.InputDepth : 3;
-
-        _featureExtract = new ConvolutionalLayer<T>(_numFeatures, 3, 1, 1);
-
-        for (int i = 0; i < _numLayers; i++)
-        {
-            _processingBlocks.Add(new ConvolutionalLayer<T>(_numFeatures, 3, 1, 1));
-        }
-
-        _outputConv = new ConvolutionalLayer<T>(2, 3, 1, 1);
+        var linear = (IActivationFunction<T>)new IdentityActivation<T>();
+        _featureEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
+        _contextEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
+        int corrPlanes = CorrelationLevels * (2 * CorrelationRadius + 1) * (2 * CorrelationRadius + 1);
+        _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, biasMode: BiasMode.Never);
+        _corr1 = new SuperKernelBlock<T>(corrPlanes, 128, SuperKernels);
+        _corr2 = new SuperKernelBlock<T>(256, 192, SuperKernels);
+        _flow1 = new ConvolutionalLayer<T>(128, 1, 1, 0, linear);
+        _flow2 = new SuperKernelBlock<T>(128, 64, SuperKernels);
+        _motion = new SuperKernelBlock<T>(64 + 192, MotionDim - 4, SuperKernels);
+        _aggregateValue = new ConvolutionalLayer<T>(MotionDim, 1, 1, 0, linear, biasMode: BiasMode.Never);
+        _aggregateGamma = FlowMatching<T>.ScalarHolder();
+        _updater = new SuperKernelBlock<T>(_numFeatures + _numFeatures + MotionDim + MotionDim, _numFeatures, UpdaterKernels);
+        _flowHead = new SuperKernelBlock<T>(_numFeatures, 4, SuperKernels);
+        _maskHidden = new ConvolutionalLayer<T>(256, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>());
+        _maskOut = new ConvolutionalLayer<T>(2 * UpsampleFactor * UpsampleFactor * 9, 1, 1, 0, linear);
 
         InitializeLayers();
     }
 
     /// <inheritdoc/>
+    protected override bool SupportsBatchedEstimateFlow => true;
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EstimateFlowFromStackedPair(input);
+
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         ClearLayers();
+        foreach (var layer in _featureEncoder) Layers.Add(layer);
+        foreach (var layer in _contextEncoder) Layers.Add(layer);
+        Layers.Add(_attentionQueryKey);
+        foreach (var layer in _corr1.Layers) Layers.Add(layer);
+        foreach (var layer in _corr2.Layers) Layers.Add(layer);
+        Layers.Add(_flow1);
+        foreach (var layer in _flow2.Layers) Layers.Add(layer);
+        foreach (var layer in _motion.Layers) Layers.Add(layer);
+        Layers.Add(_aggregateValue);
+        Layers.Add(_aggregateGamma);
+        foreach (var layer in _updater.Layers) Layers.Add(layer);
+        foreach (var layer in _flowHead.Layers) Layers.Add(layer);
+        Layers.Add(_maskHidden);
+        Layers.Add(_maskOut);
+    }
 
-        if (_featureExtract is not null)
-            Layers.Add(_featureExtract);
-        foreach (var block in _processingBlocks)
-            Layers.Add(block);
-        if (_outputConv is not null)
-            Layers.Add(_outputConv);
+    /// <inheritdoc/>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_shapesProbed) return;
+        _shapesProbed = true;
+        int saved = NumIterations;
+        NumIterations = 1;
+        try
+        {
+            _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
+        }
+        finally { NumIterations = saved; }
+
+        // GMA initializes the aggregation gate to zero, so training starts from the local motion features.
+        _aggregateGamma.SetParameters(new Vector<T>(1));
     }
 
     /// <inheritdoc/>
@@ -144,49 +188,69 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>The output is a displacement field in pixels (signed), so it is returned as is.</remarks>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
     {
-        return DenormalizeFrames(modelOutput);
+        return modelOutput;
     }
 
     /// <inheritdoc/>
+    /// <remarks>Any height and width: the frames are padded to multiples of 8 (the reference InputPadder) and the flow is
+    /// cropped back to the input's size.</remarks>
     public override Tensor<T> EstimateFlow(Tensor<T> frame0, Tensor<T> frame1)
+        => EstimatePaddedFlow(frame0, frame1, 8, EstimateDivisibleFlow);
+
+    /// <summary>
+    /// The three-frame network on the triplet (frame 0, frame 0, frame 1), batched [B, C, H, W] with H and W multiples
+    /// of 8: returns the last refinement of the center-to-next flow, convex-upsampled to full resolution.
+    /// </summary>
+    private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
-        int channels = frame0.Shape[0];
-        int height = frame0.Shape[1];
-        int width = frame0.Shape[2];
+        int batch = frame0.Shape[0];
+        // The previous and center frames are the same image, so their features are computed once.
+        var features = FlowMatching<T>.Run(_featureEncoder, Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var center = Engine.TensorNarrow(features, 0, 0, batch);
+        var next = Engine.TensorNarrow(features, 0, batch, batch);
+        var pyramidNext = FlowMatching<T>.CorrelationPyramid(center, next, CorrelationLevels);
+        var pyramidPrev = FlowMatching<T>.CorrelationPyramid(center, center, CorrelationLevels);
 
-        // Concatenate frames as input pair
-        var concat = ConcatenateFeatures(frame0, frame1);
-        if (_featureExtract is null || _outputConv is null)
-            throw new InvalidOperationException("Model layers not initialized.");
+        var context = FlowMatching<T>.Run(_contextEncoder, frame0);
+        var net = Engine.Tanh(Engine.TensorNarrow(context, 1, 0, _numFeatures));
+        var inp = Engine.ReLU(Engine.TensorNarrow(context, 1, _numFeatures, _numFeatures));
+        var attention = FlowMatching<T>.ContextAttention(_attentionQueryKey, inp, _numFeatures);
 
-        var feat = _featureExtract.Forward(concat);
-        foreach (var block in _processingBlocks)
+        int h = center.Shape[2], w = center.Shape[3];
+        var flowNext = new Tensor<T>([batch, 2, h, w]);
+        var flowPrev = new Tensor<T>([batch, 2, h, w]);
+        Tensor<T>? upsampled = null;
+        for (int iter = 0; iter < NumIterations; iter++)
         {
-            feat = block.Forward(feat);
-        }
-        var rawFlow = _outputConv.Forward(feat);
+            var corrNext = FlowMatching<T>.CorrelationLookup(pyramidNext, flowNext, CorrelationRadius);
+            var corrPrev = FlowMatching<T>.CorrelationLookup(pyramidPrev, flowPrev, CorrelationRadius);
+            var flow = Engine.TensorConcatenate([flowNext, flowPrev], axis: 1);
 
-        // Extract 2-channel flow field
-        // The output convolution already emits exactly 2 channels at the input resolution
-        // (ConvolutionalLayer(2, kernel 3, stride 1, padding 1)), so rawFlow IS the flow field. The
-        // element-by-element Data.Span copy this replaced was a numeric no-op that severed the
-        // autodiff tape at the end of the forward pass, discarding the gradient path for the whole
-        // network behind it. Returning the tensor directly is bit-identical; the guard is kept so a
-        // layer misconfiguration still fails loudly instead of silently yielding a wrong-shaped field.
-        int expectedLength = 2 * height * width;
-        if (rawFlow.Length < expectedLength)
-        {
-            throw new InvalidOperationException(
-                $"Raw flow output ({rawFlow.Length} elements) is smaller than the expected flow field " +
-                $"({expectedLength} elements for 2x{height}x{width}).");
+            // SKMotionEncoder6_Deep_nopool_res (bidirectional): one correlation block for both directions.
+            var cor = FlowMatching<T>.Gelu(Engine.TensorConcatenate([_corr1.Forward(corrNext), _corr1.Forward(corrPrev)], axis: 1));
+            cor = _corr2.Forward(cor);
+            var flo = _flow2.Forward(_flow1.Forward(flow));
+            var motion = Engine.TensorConcatenate([_motion.Forward(Engine.TensorConcatenate([cor, flo], axis: 1)), flow], axis: 1);
+
+            var global = Engine.TensorAdd(motion, Engine.TensorMultiply(
+                FlowMatching<T>.Aggregate(_aggregateValue, attention, motion), FlowMatching<T>.Scalar(_aggregateGamma)));
+
+            net = _updater.Forward(Engine.TensorConcatenate([net, inp, motion, global], axis: 1));
+            var delta = _flowHead.Forward(net);
+            var mask = Engine.TensorMultiplyScalar(_maskOut.Forward(_maskHidden.Forward(net)), NumOps.FromDouble(0.25));
+            int maskPlanes = UpsampleFactor * UpsampleFactor * 9;
+            flowNext = Engine.TensorAdd(flowNext, Engine.TensorNarrow(delta, 1, 0, 2));
+            flowPrev = Engine.TensorAdd(flowPrev, Engine.TensorNarrow(delta, 1, 2, 2));
+            // The reference splits the mask as (previous, next).
+            upsampled = FlowMatching<T>.ConvexUpsample(flowNext, Engine.TensorNarrow(mask, 1, maskPlanes, maskPlanes), UpsampleFactor);
         }
 
-        return rawFlow;
+        return upsampled ?? throw new InvalidOperationException("VideoFlow needs at least one refinement iteration.");
     }
 
-    // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
@@ -196,15 +260,9 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
             {
                 { "ModelName", "VideoFlow" },
                 { "NumFeatures", _numFeatures },
-                { "NumLayers", _numLayers }
+                { "NumIterations", NumIterations }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

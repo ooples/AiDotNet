@@ -29655,3 +29655,12 @@ override AiDotNet.Video.Motion.SKFlow<T>.SupportsBatchedEstimateFlow.get -> bool
 override AiDotNet.Video.Motion.UniMatch<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Video.Motion.UniMatch<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Motion.UniMatch<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.MemFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.MemFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.MemFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.VideoFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.VideoFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.VideoFlow<T>.SupportsBatchedEstimateFlow.get -> bool

@@ -22,14 +22,15 @@ public class MemFlowOptions : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published MemFlow values: hidden and context width 128 and 15 decoder refinements at
+    /// inference (<c>val_decoder_depth</c>). <c>NumLayers</c> is not read by the architecture.
     /// </para>
     /// </remarks>
     public MemFlowOptions()
     {
-        NumFeatures = 64;
+        NumFeatures = 128;
         NumLayers = 8;
+        NumIterations = 15;
     }
 
 

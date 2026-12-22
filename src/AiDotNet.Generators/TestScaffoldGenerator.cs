@@ -13720,8 +13720,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             else if (model.ClassName == "MemFlow" && model.TypeParameterCount == 1)
             {
                 // Apply the explicit fixture before the parameterless fallback: MemFlow exposes both
-                // constructors, and its production default builds 256x256 frames at 64 features over
-                // 8 layers. The bounded fixture must not be shadowed by that convenient default.
+                // constructors, and its production default runs 15 refinements at 128 features on
+                // 256x256 frames. The bounded fixture must not be shadowed by that convenient default.
                 //
                 // InputDepth stays 6: the two frames are stacked channel-wise and the lazy feature
                 // conv is sized from InputDepth, so 3 would build a single-frame extractor and
@@ -13731,7 +13731,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 2), " +
-                    "options: new AiDotNet.Video.Options.MemFlowOptions { NumFeatures = 8, NumLayers = 2 })";
+                    "options: new AiDotNet.Video.Options.MemFlowOptions { NumFeatures = 8, NumIterations = 2 })";
             }
             // These models expose convenient parameterless constructors that intentionally build their
             // paper/default scale. Do not let the generic fallback shadow their explicit CI-smoke branches
