@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// trainable parameters. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class OMGSegOptions : PanopticSegmentationOptions
+public class OMGSegOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OMGSegOptions()
@@ -75,5 +75,14 @@ public class OMGSegOptions : PanopticSegmentationOptions
     {
         ValidateCore();
         ArchitectureScale?.Validate();
+    }
+
+    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        var copy = (OMGSegOptions)source;
+        ArchitectureOverride = copy.ArchitectureOverride;
+        TextDimOverride = copy.TextDimOverride;
+        ArchitectureScale = copy.ArchitectureScale;
     }
 }
