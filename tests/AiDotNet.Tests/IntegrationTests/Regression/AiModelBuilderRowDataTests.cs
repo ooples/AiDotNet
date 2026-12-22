@@ -1,11 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Data.Transforms;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Preprocessing.DataPreparation;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
@@ -231,5 +235,85 @@ public class AiModelBuilderRowDataTests
         Assert.NotNull(weights);
         Assert.Equal(train.Features.Shape[0], weights.Length);
         for (int i = 0; i < weights.Length; i++) Assert.Equal(1.0 + train.Features[i, 0], weights[i]);
+    }
+
+    /// <summary>Adds one to every value, so a value shows how often it was transformed.</summary>
+    private static TransformedDataLoader<double> PlusOne(
+        Tensor<double> x, Tensor<double> y, TrainingRowData<double, Tensor<double>, Tensor<double>> rowData)
+        => new(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y, rowData),
+            new LambdaTransform<double[], double[]>(row => row.Select(value => value + 1).ToArray()));
+
+    [Fact(Timeout = 60000)]
+    public async Task ATransformedLoader_TransformsEveryRowOnce()
+    {
+        await Task.Yield();
+        var x = new Tensor<double>(Enumerable.Range(0, Rows).Select(i => (double)i).ToArray(), new[] { Rows, 1 });
+        var y = new Tensor<double>(Enumerable.Range(0, Rows).Select(i => (double)i).ToArray(), new[] { Rows, 1 });
+        var validation = new Tensor<double>(new[] { 100.0, 101.0 }, new[] { 2, 1 });
+        var loader = PlusOne(x, y, new TrainingRowData<double, Tensor<double>, Tensor<double>>
+        {
+            ValidationFeatures = validation,
+            ValidationLabels = validation,
+        });
+        IInputOutputDataLoader<double, Tensor<double>, Tensor<double>> typed = loader;
+
+        static void AssertOnce(Tensor<double> features, Tensor<double> labels)
+        {
+            Assert.True(features.Shape[0] > 0);
+            for (int i = 0; i < features.Shape[0]; i++) Assert.Equal(labels[i, 0] + 1, features[i, 0]);
+        }
+
+        for (int read = 0; read < 2; read++)
+        {
+            AssertOnce(typed.Features, typed.Labels);
+            Assert.Equal(new[] { 101.0, 102.0 }, typed.RowData?.ValidationFeatures?.ToArray());
+        }
+
+        foreach (var (features, labels) in loader.GetBatches(batchSize: 7, seed: 3)) AssertOnce(features, labels);
+        Assert.Equal(0.0, x[0, 0]);
+        Assert.Equal(100.0, validation[0, 0]);
+
+        var plain = PlusOne(x, y, new TrainingRowData<double, Tensor<double>, Tensor<double>>
+        {
+            SampleWeights = new Vector<double>(Enumerable.Repeat(1.0, Rows).ToArray()),
+        });
+        var (train, held, test) = plain.Split(0.5, 0.25, seed: 3);
+        foreach (var part in new[] { train, held, test }) AssertOnce(part.Features, part.Labels);
+    }
+
+    /// <summary>Records the rows it is trained on.</summary>
+    private sealed class RecordingNetwork : FeedForwardNeuralNetwork<double>
+    {
+        public RecordingNetwork(NeuralNetworkArchitecture<double> architecture)
+            : base(architecture)
+        {
+        }
+
+        public List<(double Feature, double Label)> Trained { get; } = new();
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            for (int i = 0; i < input.Shape[0]; i++) Trained.Add((input[i, 0], expectedOutput[i, 0]));
+            base.Train(input, expectedOutput);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AnInMemoryBuild_TrainsOnTheTransformedRows()
+    {
+        var x = new Tensor<double>(Enumerable.Range(0, Rows).Select(i => i / 100.0).ToArray(), new[] { Rows, 1 });
+        var loader = PlusOne(x, x, new TrainingRowData<double, Tensor<double>, Tensor<double>>());
+        var network = new RecordingNetwork(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1));
+
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureDataLoader(loader)
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+                network, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 2, BatchSize = 8 }))
+            .BuildAsync();
+
+        Assert.NotEmpty(network.Trained);
+        Assert.All(network.Trained, row => Assert.Equal(row.Label + 1, row.Feature, 12));
     }
 }
