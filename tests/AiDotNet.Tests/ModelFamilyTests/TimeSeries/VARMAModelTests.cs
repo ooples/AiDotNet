@@ -169,4 +169,94 @@ public class VARMAModelTests : TimeSeriesModelTestBase
             }
         }
     }
+
+    // statsmodels 0.15: VARMAX(y, order=(1, 1), trend='c'), refitted by BFGS from its own optimum, then
+    // impulse_responses(4, impulse, orthogonalized=True): rows are steps 0..4, columns the responding series. The moving
+    // average used to be left out of the responses.
+    [Fact(Timeout = 240000)]
+    public async System.Threading.Tasks.Task Impulse_responses_match_statsmodels()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        double[][][] expected =
+        {
+            new[]
+            {
+                new[] { 1.0029805069894302, 0.6142026579268396 }, new[] { 0.9230845528070526, -0.033160788523075135 },
+                new[] { 0.41813798699867977, -0.21210131800501705 }, new[] { 0.13265194251538656, -0.1984584594724427 },
+                new[] { 0.004308163509493396, -0.13110148234104424 },
+            },
+            new[]
+            {
+                new[] { 0.0, 1.0284228790480463 }, new[] { 0.10183771465045426, -0.026824328094640727 },
+                new[] { 0.03945895336643229, -0.03543415618867539 }, new[] { 0.008077853863851242, -0.02673793424315929 },
+                new[] { -0.003957412772874303, -0.015595400724377012 },
+            },
+        };
+        var (model, _) = FittedToSimulatedPath();
+        Assert.Equal("exact maximum likelihood", model.GetModelMetadata().AdditionalInfo["Estimator"]);
+        var responses = model.ImpulseResponseAnalysis(4);
+        for (int shock = 0; shock < 2; shock++)
+        {
+            for (int h = 0; h <= 4; h++)
+            {
+                for (int i = 0; i < 2; i++) Assert.Equal(expected[shock][h][i], responses[$"Variable_{shock}"][h, i], 2e-3);
+            }
+        }
+    }
+
+    // From the lagged values alone, a single prediction is the forecast after a history of just those values, moving average
+    // included; it used to be the autoregressive part only.
+    [Fact(Timeout = 240000)]
+    public async System.Threading.Tasks.Task A_single_prediction_uses_the_moving_average()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (model, path) = FittedToSimulatedPath();
+        var last = new Matrix<double>(1, 2);
+        for (int j = 0; j < 2; j++) last[0, j] = path[299, j];
+        var forecast = model.Forecast(last, 1);
+        for (int j = 0; j < 2; j++)
+        {
+            double single = model.PredictSingle(new Vector<double>(new[] { path[299, 0], path[299, 1], j }));
+            Assert.Equal(forecast[0, j], single, 1e-10);
+        }
+    }
+
+    // A VARMA(1,1) path with shocks from the Lehmer generator s -> 16807 s mod (2^31 - 1), as in the reference script.
+    private static (VARMAModel<double> Model, Matrix<double> Path) FittedToSimulatedPath()
+    {
+        const int n = 300;
+        static double[] Noise(long state)
+        {
+            var values = new double[n];
+            for (int t = 0; t < n; t++)
+            {
+                double sum = 0.0;
+                for (int k = 0; k < 12; k++)
+                {
+                    state = state * 16807 % 2147483647;
+                    sum += state / 2147483647.0;
+                }
+
+                values[t] = sum - 6.0;
+            }
+
+            return values;
+        }
+
+        double[] a = Noise(11), b = Noise(29);
+        var path = new Matrix<double>(n, 2);
+        double y0 = 0.0, y1 = 0.0, before0 = 0.0, before1 = 0.0;
+        for (int t = 0; t < n; t++)
+        {
+            double e0 = a[t], e1 = (0.5 * a[t]) + b[t];
+            (y0, y1) = (1 + (0.5 * y0) + (0.1 * y1) + e0 + (0.4 * before0), 2 - (0.2 * y0) + (0.3 * y1) + e1 + (0.2 * before0) - (0.3 * before1));
+            (before0, before1) = (e0, e1);
+            path[t, 0] = y0;
+            path[t, 1] = y1;
+        }
+
+        var model = new VARMAModel<double>(new VARMAModelOptions<double> { Lag = 1, MaLag = 1, OutputDimension = 2 });
+        model.Train(path, path.GetColumn(0));
+        return (model, path);
+    }
 }

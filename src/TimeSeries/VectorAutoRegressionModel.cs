@@ -726,8 +726,21 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
         int variableIndex = (int)indexValue;
 
         // The intercept plus the equation's coefficients times the lagged values (the input before the index).
-        return NumOps.Add(_intercepts[variableIndex], Engine.DotProduct(_coefficients.GetRow(variableIndex), input.Slice(0, lagged)));
+        return NextValue(input.Slice(0, lagged), variableIndex);
     }
+
+    // The next value of one variable from the lagged values of all of them, newest lag first.
+    private protected virtual T NextValue(Vector<T> lagged, int variable) =>
+        NumOps.Add(_intercepts[variable], Engine.DotProduct(_coefficients.GetRow(variable), lagged));
+
+    // The number of moving-average lags, and the coefficients of one of them (rows are equations); a VAR has none.
+    private protected virtual int MovingAverageOrder => 0;
+
+    private protected virtual Matrix<T> MovingAverageCoefficients(int lag) =>
+        throw new InvalidOperationException("A vector autoregression has no moving-average part.");
+
+    // How the coefficients were estimated, for the metadata.
+    private protected virtual string EstimatorName => "least squares";
 
     /// <summary>
     /// Creates a new instance of the VectorAutoRegressionModel class.
@@ -898,8 +911,10 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
                 identity);
         }
 
-        // statsmodels orth_irfs: Phi_h P, with Phi_h the top-left k x k block of the h-th power of the companion
-        // matrix and P the Cholesky factor; entry [response, shock].
+        // statsmodels orth_irfs: Phi_h P, with P the Cholesky factor; entry [response, shock]. Phi_h is the top-left k x k
+        // block of the h-th power of the companion matrix, plus the block of power h - j times the moving-average
+        // coefficients of lag j, for a model that has them.
+        var blocks = new Tensor<T>[horizon + 1];
         var companion = Tensor<T>.FromMatrix(ConstructVARMatrix());
         var power = Tensor<T>.FromMatrix(Matrix<T>.CreateIdentity(kp));
         var periods = new Tensor<T>[horizon + 1];
@@ -910,7 +925,14 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
                 power = engine.TensorMatMul(power, companion);
             }
 
-            periods[h] = engine.TensorMatMul(engine.TensorSlice(power, new[] { 0, 0 }, new[] { k, k }), cholesky);
+            blocks[h] = engine.TensorSlice(power, new[] { 0, 0 }, new[] { k, k });
+            var response = blocks[h];
+            for (int lag = 1; lag <= Math.Min(h, MovingAverageOrder); lag++)
+            {
+                response = engine.TensorAdd(response, engine.TensorMatMul(blocks[h - lag], Tensor<T>.FromMatrix(MovingAverageCoefficients(lag))));
+            }
+
+            periods[h] = engine.TensorMatMul(response, cholesky);
         }
 
         // [period, response, shock] -> one [period, response] matrix per shock.
@@ -948,7 +970,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
     /// - Performing impulse response analysis
     /// </para>
     /// </remarks>
-    private Matrix<T> EstimateResidualCovariance()
+    private protected virtual Matrix<T> EstimateResidualCovariance()
     {
         if (_residuals.Rows == 0)
         {
@@ -1154,6 +1176,7 @@ public partial class VectorAutoRegressionModel<T> : TimeSeriesModelBase<T>, IMul
                 { "OutputDimension", _varOptions.OutputDimension },
                 { "Lag", _varOptions.Lag },
                 { "DecompositionType", _varOptions.DecompositionType },
+                { "Estimator", EstimatorName },
             
                 // Include model statistics
                 { "HasTrainingData", _residuals.Rows > 0 },
