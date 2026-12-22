@@ -355,6 +355,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
@@ -416,6 +417,16 @@ public partial class TCN<T> : ForecastingModelBase<T>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
+        int expected = 2 + _numLayers * (_dropout > 0 ? 4 : 2);
+        if (layers.Count > expected)
+        {
+            throw new ArgumentException(
+                $"TCN runs {expected} layers with NumLayers = {_numLayers} and DropoutRate = {_dropout}: an input projection, " +
+                $"{(_dropout > 0 ? "convolution, dropout, convolution, dropout" : "two convolutions")} for each block, and an " +
+                $"output projection. {layers.Count} were given.",
+                nameof(layers));
+        }
+
         if (layers.Count < 3)
         {
             throw new ArgumentException(

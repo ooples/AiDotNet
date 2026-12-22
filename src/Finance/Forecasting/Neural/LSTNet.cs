@@ -401,6 +401,8 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
+            PinRecurrentInputWidths();
         }
         else if (_useNativeMode)
         {
@@ -468,10 +470,19 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     protected override void ValidateCustomLayers(List<ILayer<T>> layers)
     {
         base.ValidateCustomLayers(layers);
-        if (layers.Count < 4)
+        bool hasSkip = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod > 0;
+        var roles = new List<string> { "convolution" };
+        if (_dropout > 0) roles.Add("dropout");
+        roles.Add("GRU");
+        if (_dropout > 0) roles.Add("dropout");
+        if (hasSkip) roles.Add("skip GRU");
+        if (hasSkip && _dropout > 0) roles.Add("dropout");
+        roles.Add("autoregressive highway");
+        roles.Add("output projection");
+        if (layers.Count != roles.Count)
         {
             throw new ArgumentException(
-                "LSTNet requires at least 4 layers: convolution, GRU, skip-GRU, and output.",
+                $"LSTNet runs {roles.Count} layers with these options ({string.Join(", ", roles)}); {layers.Count} were given.",
                 nameof(layers));
         }
     }

@@ -376,6 +376,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
