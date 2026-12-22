@@ -286,6 +286,7 @@ public class CausalDiscoveryOptionTests
     [InlineData(nameof(CausalDiscoveryOptions.ForbiddenEdges), new[]
     {
         CausalDiscoveryAlgorithmType.PC, CausalDiscoveryAlgorithmType.FCI, CausalDiscoveryAlgorithmType.DAGMALinear,
+        CausalDiscoveryAlgorithmType.CAMUV,
     })]
     [InlineData(nameof(CausalDiscoveryOptions.OrderIndependentOrientation), new[] { CausalDiscoveryAlgorithmType.FCI })]
     [InlineData(nameof(CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses), new[] { CausalDiscoveryAlgorithmType.FCI })]

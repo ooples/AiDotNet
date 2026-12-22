@@ -982,9 +982,13 @@ internal static class LingamSolver
 
     /// <summary>What least squares with an intercept leaves over of the target.</summary>
     public static double[] LeastSquaresResidual(double[] target, IReadOnlyList<double[]> predictors)
+        => LeastSquares(target, predictors).Residual;
+
+    /// <summary>The residual and the slopes of least squares with an intercept.</summary>
+    public static (double[] Residual, double[] Slopes) LeastSquares(double[] target, IReadOnlyList<double[]> predictors)
     {
-        int n = target.Length, p = predictors.Count;
-        if (p == 0) return target;
+        int p = predictors.Count;
+        if (p == 0) return (target, Array.Empty<double>());
         var centred = predictors.Select(Standardized).ToArray();
         var gram = new double[p, p];
         for (int a = 0; a < p; a++)
@@ -992,13 +996,19 @@ internal static class LingamSolver
 
         double mean = target.Average();
         var residual = target.Select(v => v - mean).ToArray();
+        var slopes = new double[p];
         for (int pass = 0; pass < 2; pass++)
         {
             var step = SolveSymmetric(gram, centred.Select(x => Dot(x, residual)).ToArray());
-            for (int k = 0; k < p; k++) AddScaled(residual, -step[k], centred[k]);
+            for (int k = 0; k < p; k++)
+            {
+                AddScaled(residual, -step[k], centred[k]);
+                double spread = Spread(predictors[k]);
+                if (spread > 0) slopes[k] += step[k] / spread;
+            }
         }
 
-        return residual;
+        return (residual, slopes);
 
         double[] Standardized(double[] values)
         {

@@ -1,10 +1,11 @@
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.CausalDiscovery;
 
 /// <summary>
 /// The Hilbert-Schmidt independence test with a gamma approximation (Gretton et al. 2008), as in <c>lingam.hsic</c>:
-/// Gaussian kernels whose width is the median distance between the first 100 samples.
+/// Gaussian kernels whose width is the median distance between the first 100 samples, or follows another rule.
 /// </summary>
 internal static class HsicTest
 {
@@ -57,17 +58,21 @@ internal static class HsicTest
         private readonly double[]? _stored;
         private readonly double[] _buffer;
 
-        public Kernel(params double[][] columns)
+        public Kernel(params double[][] columns) : this(KernelWidthRule.MedianDistance, columns)
+        {
+        }
+
+        public Kernel(KernelWidthRule rule, params double[][] columns)
         {
             _columns = columns;
             Samples = columns[0].Length;
             RowMeans = new double[Samples];
             _buffer = Array.Empty<double>();
-            double median = MedianDistance();
-            IsConstant = !(median > 0);
+            IsConstant = columns.All(c => c.All(v => v == c[0]));
             if (IsConstant) return;
 
-            _factor = -1 / median;
+            Width = WidthOf(rule);
+            _factor = -1 / (2 * Width * Width);
             bool store = Samples <= StoredSamples;
             var stored = store ? new double[Samples * (Samples - 1) / 2] : Array.Empty<double>();
             if (!store) _buffer = new double[Samples];
@@ -95,7 +100,9 @@ internal static class HsicTest
 
         public int Samples { get; }
 
-        /// <summary>Whether the variable is constant on the samples that decide the width of the kernel.</summary>
+        /// <summary>The kernel is exp(-distance^2 / (2 Width^2)).</summary>
+        public double Width { get; }
+
         public bool IsConstant { get; }
 
         public double[] RowMeans { get; }
@@ -131,6 +138,46 @@ internal static class HsicTest
             return sum;
         }
 
+        private double WidthOf(KernelWidthRule rule)
+        {
+            if (rule != KernelWidthRule.MedianDistance)
+            {
+                double factor = rule == KernelWidthRule.Scott ? 1.059 : 0.9;
+                return factor * RobustSpread() * Math.Pow(Samples, -0.2);
+            }
+
+            // Equal values in all of the first samples say nothing about the width, so the variance decides then.
+            double squared = MedianDistance();
+            return squared > 0 ? Math.Sqrt(squared / 2) : Math.Sqrt(_columns.Sum(Variance));
+        }
+
+        /// <summary>The smaller of the standard deviation and the interquartile range / 1.349.</summary>
+        private double RobustSpread()
+        {
+            if (_columns.Length != 1) throw new InvalidOperationException("This width rule is for a single variable.");
+            double deviation = Math.Sqrt(Variance(_columns[0]));
+            var sorted = (double[])_columns[0].Clone();
+            Array.Sort(sorted);
+            double range = (Quantile(sorted, 0.75) - Quantile(sorted, 0.25)) / 1.349;
+            return range > 0 ? Math.Min(range, deviation) : deviation;
+        }
+
+        private static double Variance(double[] values)
+        {
+            double mean = values.Average();
+            return values.Sum(v => (v - mean) * (v - mean)) / (values.Length - 1);
+        }
+
+        private static double Quantile(double[] sorted, double share)
+        {
+            double position = share * (sorted.Length - 1);
+            int below = (int)position;
+            return below + 1 < sorted.Length
+                ? sorted[below] + ((position - below) * (sorted[below + 1] - sorted[below]))
+                : sorted[below];
+        }
+
+        /// <summary>The median squared distance between the first samples, 0 when they are all equal.</summary>
         private double MedianDistance()
         {
             var distances = new List<double>();

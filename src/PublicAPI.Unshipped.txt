@@ -30123,3 +30123,26 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrelationLevel.get -> double?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrelationLevel.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.NonGaussianityLevel.get -> double?
+AiDotNet.Models.Options.CausalDiscoveryOptions.NonGaussianityLevel.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ResidualIndependence.get -> AiDotNet.Enums.ResidualIndependenceMeasure?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ResidualIndependence.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.FCorrelationLimit.get -> double?
+AiDotNet.Models.Options.CausalDiscoveryOptions.FCorrelationLimit.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.KernelWidth.get -> AiDotNet.Enums.KernelWidthRule?
+AiDotNet.Models.Options.CausalDiscoveryOptions.KernelWidth.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaximizeResidualIndependence.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaximizeResidualIndependence.set -> void
+*REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.ConfoundingEvidenceCutoff.get -> double?
+*REMOVED*AiDotNet.Models.Options.CausalDiscoveryOptions.ConfoundingEvidenceCutoff.set -> void
+AiDotNet.Enums.ResidualIndependenceMeasure
+AiDotNet.Enums.ResidualIndependenceMeasure.Hsic = 0 -> AiDotNet.Enums.ResidualIndependenceMeasure
+AiDotNet.Enums.ResidualIndependenceMeasure.FCorrelation = 1 -> AiDotNet.Enums.ResidualIndependenceMeasure
+AiDotNet.Enums.KernelWidthRule
+AiDotNet.Enums.KernelWidthRule.MedianDistance = 0 -> AiDotNet.Enums.KernelWidthRule
+AiDotNet.Enums.KernelWidthRule.Scott = 1 -> AiDotNet.Enums.KernelWidthRule
+AiDotNet.Enums.KernelWidthRule.Silverman = 2 -> AiDotNet.Enums.KernelWidthRule

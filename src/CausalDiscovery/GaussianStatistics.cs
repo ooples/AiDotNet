@@ -89,6 +89,9 @@ internal sealed class GaussianStatistics : IIndependenceTest
     /// <summary>Number of variables (columns).</summary>
     public int Variables { get; }
 
+    /// <summary>Standard deviation of a column.</summary>
+    public double Scale(int variable) => _scale[variable];
+
     /// <summary>Whether the column never varies.</summary>
     public bool IsConstant(int variable) => _scale[variable] == 0;
 

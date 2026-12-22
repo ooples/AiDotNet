@@ -42,7 +42,6 @@ public class CausalDiscoveryOptions : ModelOptions
         Seed = other.Seed;
         Algorithm = other.Algorithm;
         SignificanceLevel = other.SignificanceLevel;
-        ConfoundingEvidenceCutoff = other.ConfoundingEvidenceCutoff;
         SparsityPenalty = other.SparsityPenalty;
         EdgeThreshold = other.EdgeThreshold;
         MaxConditioningSetSize = other.MaxConditioningSetSize;
@@ -88,6 +87,13 @@ public class CausalDiscoveryOptions : ModelOptions
         LagSelection = other.LagSelection;
         PruneLaggedEffects = other.PruneLaggedEffects;
         CentreSeries = other.CentreSeries;
+        MaxExplanatoryVariables = other.MaxExplanatoryVariables;
+        CorrelationLevel = other.CorrelationLevel;
+        NonGaussianityLevel = other.NonGaussianityLevel;
+        ResidualIndependence = other.ResidualIndependence;
+        FCorrelationLimit = other.FCorrelationLimit;
+        KernelWidth = other.KernelWidth;
+        MaximizeResidualIndependence = other.MaximizeResidualIndependence;
     }
 
     /// <summary>
@@ -109,37 +115,6 @@ public class CausalDiscoveryOptions : ModelOptions
     /// (fewer edges). Typical range: 0.01 to 0.10.</para>
     /// </remarks>
     public double? SignificanceLevel { get; set; }
-
-    /// <summary>
-    /// Fraction (0..1) of a candidate's direction-evidence that may point the "wrong" way before RCD
-    /// treats the remaining variables as latently confounded and stops. Default: null (0.05).
-    /// </summary>
-    /// <value>
-    /// A finite value in <c>[0, 1]</c>, or <see langword="null"/> to use the calibrated default of
-    /// <c>0.05</c>.
-    /// </value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This knob controls how eagerly RCD declares "these variables share
-    /// a hidden common cause, stop here." Lower values stop sooner (more cautious about hidden
-    /// confounders); higher values demand stronger wrong-way evidence before stopping.</para>
-    /// <para><b>Reference:</b> Maeda &amp; Shimizu, "RCD: Repetitive Causal Discovery of Linear
-    /// Non-Gaussian Acyclic Models with Latent Confounders" (AISTATS 2020). The <c>0.05</c> default is
-    /// a conservative operating point on the scale-free confounding-ratio described below (a clean
-    /// root scores ≈ 0; a symmetric latently-confounded pair ≈ 0.5), leaving wide margin above the
-    /// clean-root floor while still flagging genuine common-cause structure.</para>
-    /// <para>Used by <c>RCDAlgorithm</c>. RCD scores each candidate root by the DirectLiNGAM entropy
-    /// criterion (<c>DiffMutualInfo</c>): positive evidence means the candidate is a cause, negative
-    /// means it is an effect. The confounding score is the SCALE-FREE ratio
-    /// <c>Σ min(0, DiffMI)² / Σ DiffMI²</c> — the fraction of the best candidate's squared
-    /// direction-evidence that indicates it is actually an effect of some other variable. A clean root
-    /// scores ≈ 0 (all evidence points outward); a latently-confounded set has no clean root, so even
-    /// the best candidate carries substantial wrong-way evidence (≈ 0.5 for a symmetric common-cause
-    /// pair). When the score exceeds this cutoff the remaining variables are flagged confounded and
-    /// left unordered (per RCD). Because it is a ratio in [0, 1] it needs no per-dataset rescaling —
-    /// unlike a raw <c>DiffMI²</c> sum, whose magnitude drifts with sample size and non-Gaussianity.
-    /// Lower values stop more eagerly (more conservative about confounding); typical range 0.02–0.20.</para>
-    /// </remarks>
-    public double? ConfoundingEvidenceCutoff { get; set; }
 
     /// <summary>
     /// L1 sparsity penalty (lambda1). Default: null (algorithm-specific default).
@@ -493,14 +468,16 @@ public class CausalDiscoveryOptions : ModelOptions
     public (int From, int To)[]? RequiredEdges { get; set; }
 
     /// <summary>
-    /// Edges that cannot be there, as column indices (cause, effect), for PC, FCI and DAGMA Linear. Default: null (none).
+    /// Edges that cannot be there, as column indices (cause, effect), for PC, FCI, DAGMA Linear and CAM-UV. Default: null
+    /// (none).
     /// </summary>
     /// <remarks>
     /// <para>
     /// Forbid both directions to keep two variables apart. When only one direction is forbidden and the tests of PC
     /// or FCI keep the edge, it gets the other direction. For FCI that is a strong statement, as in causal-learn: it also
-    /// excludes that a hidden variable causes both, unless <see cref="ForbiddenEdgesAllowHiddenCauses"/> is set. An index that the data don't have, or an edge that is also required,
-    /// throws, and so does any other method when this is set.
+    /// excludes that a hidden variable causes both, unless <see cref="ForbiddenEdgesAllowHiddenCauses"/> is set.
+    /// CAM-UV can still find a hidden cause of the two. An index that the data don't have, or an edge that is also
+    /// required, throws, and so does any other method when this is set.
     /// </para>
     /// <para><b>For Beginners:</b> use this for what is impossible, such as that income influences age.</para>
     /// </remarks>
@@ -561,6 +538,8 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <para>
     /// The first variable then comes before the second in the causal order. That alone does not put an edge between them:
     /// edges are still those that the data support. A cycle, or a path that <see cref="ForbiddenPaths"/> contradicts, throws.
+    /// So does an indirect contradiction, such as 0 to 1 and 1 to 2 required with 0 to 2 forbidden, which the Python package
+    /// lingam accepts.
     /// Any other method throws when this is set; for direct effects see <see cref="RequiredEdges"/>.
     /// </para>
     /// </remarks>
@@ -614,4 +593,75 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </para>
     /// </remarks>
     public bool? CentreSeries { get; set; }
+
+    /// <summary>
+    /// How many variables at most explain another one together in the search of RCD and CAM-UV. Default: null (2).
+    /// </summary>
+    /// <remarks>
+    /// <para>The number of sets that are examined grows quickly with it: with 20 variables there are 1,330 sets of up to 3
+    /// variables, and 21,679 sets of up to 5. RCD examines sets of one more than this number, CAM-UV sets of this number
+    /// but at least 2, as the authors' code does.</para>
+    /// <para><b>For Beginners:</b> Raise it when an effect has several causes that only show themselves together.</para>
+    /// </remarks>
+    public int? MaxExplanatoryVariables { get; set; }
+
+    /// <summary>
+    /// RCD: variables count as correlated when the p-value of Pearson's correlation is below this. Default: null (0.01).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A smaller value asks for stronger evidence before two variables are linked.</para>
+    /// </remarks>
+    public double? CorrelationLevel { get; set; }
+
+    /// <summary>
+    /// RCD: a set of variables is only used when the Shapiro-Wilk test finds each of them non-normal with a p-value of at
+    /// most this. Default: null (0.01).
+    /// </summary>
+    /// <remarks>
+    /// <para>The direction of a linear effect cannot be found from normally distributed data. RCD leaves such variables
+    /// without a direction instead of guessing one.</para>
+    /// <para><b>For Beginners:</b> A larger value lets RCD use data that look more like a bell curve, at the risk of wrong
+    /// directions.</para>
+    /// </remarks>
+    public double? NonGaussianityLevel { get; set; }
+
+    /// <summary>
+    /// RCD and CAM-UV: how to decide whether a residual is independent of a variable. Default: null (the HSIC test, with
+    /// <see cref="SignificanceLevel"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Both choices detect relations of any shape. The default gives a p-value; the other one
+    /// compares a number between 0 and 1 with <see cref="FCorrelationLimit"/>.</para>
+    /// </remarks>
+    public ResidualIndependenceMeasure? ResidualIndependence { get; set; }
+
+    /// <summary>
+    /// RCD and CAM-UV with <see cref="ResidualIndependence"/> = FCorrelation: values are independent when their
+    /// F-correlation is below this. Default: null (0.5).
+    /// </summary>
+    /// <remarks>
+    /// <para>The F-correlation of independent values is not 0 and falls with the number of samples, so the best limit
+    /// depends on the size of the data.</para>
+    /// <para><b>For Beginners:</b> A smaller value asks for stronger independence, which gives fewer arrows.</para>
+    /// </remarks>
+    public double? FCorrelationLimit { get; set; }
+
+    /// <summary>
+    /// RCD: how the kernel width of the HSIC test follows from the data. Default: null (the median distance).
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> It decides which samples count as close to each other. The default suits most data.</para>
+    /// </remarks>
+    public KernelWidthRule? KernelWidth { get; set; }
+
+    /// <summary>
+    /// RCD: whether a regression on several variables whose residual is not independent of them is fitted again, this time
+    /// for the most independent residual. Default: null (false).
+    /// </summary>
+    /// <remarks>
+    /// <para>It can find ancestors that least squares misses when a hidden cause biases the slopes, and it takes longer.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn it on when you expect hidden causes and have time to spare.</para>
+    /// </remarks>
+    public bool? MaximizeResidualIndependence { get; set; }
 }

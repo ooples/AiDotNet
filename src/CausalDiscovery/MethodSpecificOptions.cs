@@ -34,7 +34,21 @@ internal enum MethodSpecificOptions
     /// <summary><see cref="CausalDiscoveryOptions.PruneLaggedEffects"/>.</summary>
     PruneLaggedEffects = 65536,
     /// <summary><see cref="CausalDiscoveryOptions.CentreSeries"/>.</summary>
-    CentreSeries = 131072
+    CentreSeries = 131072,
+    /// <summary><see cref="CausalDiscoveryOptions.MaxExplanatoryVariables"/>.</summary>
+    MaxExplanatoryVariables = 262144,
+    /// <summary><see cref="CausalDiscoveryOptions.CorrelationLevel"/>.</summary>
+    CorrelationLevel = 524288,
+    /// <summary><see cref="CausalDiscoveryOptions.NonGaussianityLevel"/>.</summary>
+    NonGaussianityLevel = 1048576,
+    /// <summary><see cref="CausalDiscoveryOptions.ResidualIndependence"/>.</summary>
+    ResidualIndependence = 2097152,
+    /// <summary><see cref="CausalDiscoveryOptions.FCorrelationLimit"/>.</summary>
+    FCorrelationLimit = 4194304,
+    /// <summary><see cref="CausalDiscoveryOptions.KernelWidth"/>.</summary>
+    KernelWidth = 8388608,
+    /// <summary><see cref="CausalDiscoveryOptions.MaximizeResidualIndependence"/>.</summary>
+    MaximizeResidualIndependence = 16777216
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -61,6 +75,13 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.LagSelection, options.LagSelection.HasValue);
         Check(MethodSpecificOptions.PruneLaggedEffects, options.PruneLaggedEffects.HasValue);
         Check(MethodSpecificOptions.CentreSeries, options.CentreSeries.HasValue);
+        Check(MethodSpecificOptions.MaxExplanatoryVariables, options.MaxExplanatoryVariables.HasValue);
+        Check(MethodSpecificOptions.CorrelationLevel, options.CorrelationLevel.HasValue);
+        Check(MethodSpecificOptions.NonGaussianityLevel, options.NonGaussianityLevel.HasValue);
+        Check(MethodSpecificOptions.ResidualIndependence, options.ResidualIndependence.HasValue);
+        Check(MethodSpecificOptions.FCorrelationLimit, options.FCorrelationLimit.HasValue);
+        Check(MethodSpecificOptions.KernelWidth, options.KernelWidth.HasValue);
+        Check(MethodSpecificOptions.MaximizeResidualIndependence, options.MaximizeResidualIndependence.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {

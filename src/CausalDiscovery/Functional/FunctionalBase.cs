@@ -143,129 +143,6 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
     }
 
     /// <summary>
-    /// Hyvärinen's (1998) maximum-entropy approximation of the differential entropy of a
-    /// STANDARDIZED (zero-mean, unit-variance) variable, for every column of <paramref name="u"/> [n x m].
-    /// Lower entropy ⇒ more non-Gaussian.
-    /// This is the entropy term DirectLiNGAM (Shimizu et al. 2011) — which RCD (Maeda &amp;
-    /// Shimizu 2020) builds on — uses to score causal direction, because the non-Gaussianity of
-    /// a residual is what identifies direction; a histogram MI cannot resolve this on
-    /// near-collinear data.
-    /// </summary>
-    private protected static Tensor<T> DifferentialEntropy(Tensor<T> u)
-    {
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
-
-        // Constants from Hyvärinen (1998) "New approximations of differential entropy…":
-        // the two non-quadratic contrast functions G1(u)=log cosh(u), G2(u)=u·exp(-u²/2),
-        // with gamma = E[G1(standard normal)].
-        const double k1 = 79.047;
-        const double k2 = 7.4129;
-        const double gamma = 0.37457;
-        double gaussEntropy = (1.0 + Math.Log(2.0 * Math.PI)) / 2.0;
-
-        var m1 = engine.ReduceMean(engine.TensorLog(engine.TensorCosh(u)), new[] { 0 }, false);
-        var m2 = engine.ReduceMean(engine.TensorMultiply(u,
-            engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorSquare(u), numOps.FromDouble(-0.5)))),
-            new[] { 0 }, false);
-
-        var m1Excess = engine.TensorSquare(engine.TensorSubtractScalar(m1, numOps.FromDouble(gamma)));
-        var penalty = engine.TensorAdd(engine.TensorMultiplyScalar(m1Excess, numOps.FromDouble(k1)),
-            engine.TensorMultiplyScalar(engine.TensorSquare(m2), numOps.FromDouble(k2)));
-        return engine.TensorSubtract(engine.TensorFullLike(penalty, numOps.FromDouble(gaussEntropy)), penalty);
-    }
-
-    /// <summary>
-    /// Both direction-evidence accumulators for <paramref name="candidate"/> against the other
-    /// variables in <paramref name="remaining"/>, in ONE pass.
-    /// </summary>
-    /// <returns>
-    /// <c>EffectEvidence</c> is the sum of squared WRONG-WAY evidence, min(0, DiffMI)^2, which the
-    /// discovery loop ranks candidates by. <c>TotalEvidence</c> is the sum of DiffMI^2, the
-    /// denominator that makes the RCD confounding ratio scale-free.
-    /// </returns>
-    /// <remarks>
-    /// One definition of the criterion, called from both the candidate ranking and the confounding
-    /// stop. The two used to accumulate the same quantity from the same DiffMutualInfo calls, so the
-    /// selected candidate's calls ran twice per round and a change to the criterion had to be made
-    /// in two places to stay correct.
-    /// </remarks>
-    private protected static (double EffectEvidence, double TotalEvidence) DirectionEvidence(
-        Tensor<T> residualData, int candidate, IReadOnlyList<int> remaining)
-    {
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var others = remaining.Where(other => other != candidate).ToArray();
-        if (others.Length == 0)
-            return (0, 0);
-
-        var diffMI = DiffMutualInfo(residualData, candidate, others);
-        var wrongWay = engine.TensorMin(diffMI, numOps.Zero);
-        double effectEvidence = numOps.ToDouble(engine.TensorSum(engine.TensorSquare(wrongWay)));   // sum of min(0, DiffMI)^2
-        double totalEvidence = numOps.ToDouble(engine.TensorSum(engine.TensorSquare(diffMI)));      // sum of DiffMI^2
-
-        return (effectEvidence, totalEvidence);
-    }
-
-    /// <summary>
-    /// DirectLiNGAM's entropy-based mutual-information difference for the ordered pairs (i, j), one per
-    /// column j in <paramref name="others"/>:
-    /// a positive value means <c>i → j</c> (variable i is the cause), a negative value means
-    /// <c>j → i</c>. Both variables are standardized; the regression residuals in each direction
-    /// are r_{i|j} = x_i − ρ·x_j and r_{j|i} = x_j − ρ·x_i (ρ = correlation), and the measure is
-    /// [H(x_j) + H(r_{i|j})] − [H(x_i) + H(r_{j|i})] using
-    /// <see cref="DifferentialEntropy(Tensor{T})"/>. A pair where either standard deviation is below
-    /// 1e-12 scores 0.
-    /// </summary>
-    private protected static Tensor<T> DiffMutualInfo(Tensor<T> data, int i, int[] others)
-    {
-        var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = data.Shape[0];
-        int m = others.Length;
-        var tiny = numOps.FromDouble(1e-12);
-
-        var di = engine.TensorSubtractScalar(engine.TensorSliceAxis(data, 1, i), engine.TensorMean(engine.TensorSliceAxis(data, 1, i)))
-            .Reshape(new[] { n, 1 });
-        var columns = engine.TensorIndexSelect(data, new Tensor<int>(others, new[] { m }), 1);
-        var dj = engine.TensorSubtract(columns,
-            engine.TensorBroadcastTo(engine.ReduceMean(columns, new[] { 0 }, true), new[] { n, m }));
-
-        T stdI = numOps.Sqrt(engine.TensorMean(engine.TensorSquare(di)));
-        var stdJ = engine.TensorSqrt(engine.ReduceMean(engine.TensorSquare(dj), new[] { 0 }, true)); // [1, m]
-        var cov = engine.ReduceMean(engine.TensorMultiply(engine.TensorBroadcastTo(di, new[] { n, m }), dj), new[] { 0 }, true);
-
-        // A pair is scored only when neither standard deviation is below 1e-12 (NaN is scored).
-        var degenerate = engine.TensorLessThan(stdJ, tiny);
-        if (numOps.LessThan(stdI, tiny))
-            degenerate = engine.TensorOnesLike(stdJ);
-        var safeStdJ = engine.TensorWhere(degenerate, engine.TensorOnesLike(stdJ), stdJ);
-        T safeStdI = numOps.LessThan(stdI, tiny) ? numOps.One : stdI;
-
-        var rho = engine.TensorDivideScalar(engine.TensorDivide(cov, safeStdJ), safeStdI);
-        rho = engine.TensorWhere(engine.TensorGreaterThan(rho, numOps.One), engine.TensorOnesLike(rho), rho);
-        rho = engine.TensorWhere(engine.TensorLessThan(rho, numOps.Negate(numOps.One)),
-            engine.TensorFullLike(rho, numOps.Negate(numOps.One)), rho);
-        var oneMinusRhoSq = engine.TensorSubtract(engine.TensorOnesLike(rho), engine.TensorSquare(rho));
-        var residStd = engine.TensorSqrt(engine.TensorWhere(engine.TensorLessThan(oneMinusRhoSq, tiny),
-            engine.TensorFullLike(oneMinusRhoSq, tiny), oneMinusRhoSq));
-
-        var shape = new[] { n, m };
-        var xis = engine.TensorBroadcastTo(engine.TensorDivideScalar(di, safeStdI), shape);
-        var xjs = engine.TensorDivide(dj, engine.TensorBroadcastTo(safeStdJ, shape));
-        var rhoB = engine.TensorBroadcastTo(rho, shape);
-        var residStdB = engine.TensorBroadcastTo(residStd, shape);
-        var rIgivenJ = engine.TensorDivide(engine.TensorSubtract(xis, engine.TensorMultiply(rhoB, xjs)), residStdB);
-        var rJgivenI = engine.TensorDivide(engine.TensorSubtract(xjs, engine.TensorMultiply(rhoB, xis)), residStdB);
-
-        var hXi = DifferentialEntropy(engine.TensorDivideScalar(di, safeStdI));
-        var diff = engine.TensorSubtract(
-            engine.TensorAdd(DifferentialEntropy(xjs), DifferentialEntropy(rIgivenJ)),
-            engine.TensorAdd(engine.TensorBroadcastTo(hXi, new[] { m }), DifferentialEntropy(rJgivenI)));
-        return engine.TensorWhere(degenerate.Reshape(new[] { m }), engine.TensorZerosLike(diff), diff);
-    }
-
-    /// <summary>
     /// The direct effects of each column's possible causes on it, as DirectLiNGAM estimates them
     /// (<see cref="LingamSolver.DirectEffects"/>).
     /// </summary>
@@ -301,6 +178,71 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
     {
         var (raw, standardized) = EstimateDirectEffects(data, LingamSolver.Predecessors(order, data.Columns, paths));
         return KeepStandardizedEffectsAbove(raw, standardized, threshold);
+    }
+
+    /// <summary>The columns of the data, once there are enough rows for an independence test.</summary>
+    private protected static double[][] ColumnsForIndependenceTests(Matrix<T> data)
+    {
+        if (data.Rows < HsicTest.MinimumSamples)
+        {
+            throw new ArgumentException(
+                $"The independence test needs at least {HsicTest.MinimumSamples} samples, and there are {data.Rows}.",
+                nameof(data));
+        }
+
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        return Enumerable.Range(0, data.Columns)
+            .Select(j => Enumerable.Range(0, data.Rows).Select(i => values[(i * data.Columns) + j]).ToArray()).ToArray();
+    }
+
+    /// <summary>The largest number of variables that explain another one together, 2 when it is not set.</summary>
+    private protected static int MaxExplanatoryOf(CausalDiscoveryOptions? options)
+    {
+        int count = options?.MaxExplanatoryVariables ?? 2;
+        if (count < 1) throw new ArgumentException("MaxExplanatoryVariables must be at least 1.", nameof(options));
+        return count;
+    }
+
+    /// <summary>
+    /// The graph with an edge from every parent, and an edge with two arrowheads between variables that share a hidden
+    /// cause. An edge goes when its effect between standardized variables is below the threshold in every direction.
+    /// </summary>
+    private protected Matrix<T> GraphWithHiddenCauses(Matrix<T> data, int[][] parents,
+        IEnumerable<(int First, int Second)> confounded, double threshold)
+    {
+        int d = data.Columns;
+        var marks = new EdgeEndpoint[d, d];
+        for (int j = 0; j < d; j++)
+        {
+            foreach (int i in parents[j])
+            {
+                marks[i, j] = EdgeEndpoint.Arrow;
+                marks[j, i] = EdgeEndpoint.Tail;
+            }
+        }
+
+        foreach (var (i, j) in confounded) marks[i, j] = marks[j, i] = EdgeEndpoint.Arrow;
+
+        var statistics = ComputeStatistics(data);
+        var weights = StructuralWeights(statistics, marks);
+        DiscoveredEdgeMarks = marks;
+        if (threshold == 0) return weights;
+
+        var effects = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(weights));
+        for (int i = 0; i < d; i++)
+        {
+            for (int j = i + 1; j < d; j++)
+            {
+                if (marks[i, j] == EdgeEndpoint.None || IsLarge(i, j) || IsLarge(j, i)) continue;
+                marks[i, j] = marks[j, i] = EdgeEndpoint.None;
+                effects[(i * d) + j] = effects[(j * d) + i] = 0;
+            }
+        }
+
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(effects), new[] { d, d }).ToMatrix();
+
+        bool IsLarge(int source, int target)
+            => Math.Abs(effects[(source * d) + target]) * statistics.Scale(source) >= threshold * statistics.Scale(target);
     }
 
     /// <summary>The edge threshold of the options, or 0 (keep every edge) when it is not set.</summary>

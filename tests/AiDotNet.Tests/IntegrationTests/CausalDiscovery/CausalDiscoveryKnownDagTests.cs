@@ -1,6 +1,8 @@
+using AiDotNet.CausalDiscovery;
 using AiDotNet.CausalDiscovery.ContinuousOptimization;
 using AiDotNet.CausalDiscovery.Functional;
 using AiDotNet.CausalDiscovery.ScoreBased;
+using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using Xunit;
 using System;
@@ -13,8 +15,8 @@ namespace AiDotNet.Tests.IntegrationTests.CausalDiscovery;
 /// <summary>
 /// Structure recovery on data simulated from a known 5-node DAG (n = 2000):
 /// 0 -&gt; 2 (1.2), 1 -&gt; 2 (-0.9), 2 -&gt; 3 (0.8), 2 -&gt; 4 (-1.0), 3 -&gt; 4 (1.1), a v-structure at 2.
-/// Expected outputs are those of causal-learn 0.1.4.8 (GES, DirectLiNGAM) and the reference NOTEARS
-/// implementation (notears/linear.py) on the same data.
+/// Expected outputs are those of causal-learn 0.1.4.8 (GES, DirectLiNGAM), lingam 1.13.0 (RCD, CAM-UV) and the
+/// reference NOTEARS implementation (notears/linear.py) on the same data.
 /// </summary>
 public class CausalDiscoveryKnownDagTests
 {
@@ -69,6 +71,24 @@ public class CausalDiscoveryKnownDagTests
         Assert.True(expected.SetEquals(edges), $"{algorithm}: expected CPDAG {Describe(expected)}, got {Describe(edges)}");
     }
 
+    /// <summary>Checks the directed edges, and after them the edges with an arrowhead at both ends.</summary>
+    private static void AssertGraph(CausalGraph<double> graph, string expected)
+    {
+        var directed = new List<string>();
+        var twoHeaded = new List<string>();
+        for (int i = 0; i < 5; i++)
+        {
+            for (int j = 0; j < 5; j++)
+            {
+                var ends = graph.GetEndpoints(i, j);
+                if (ends == (EdgeEndpoint.Tail, EdgeEndpoint.Arrow)) directed.Add($"{i}->{j}");
+                else if (i < j && ends == (EdgeEndpoint.Arrow, EdgeEndpoint.Arrow)) twoHeaded.Add($"{i}<->{j}");
+            }
+        }
+
+        Assert.Equal(expected, string.Join(" ", directed.Concat(twoHeaded)));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task GES_RecoversTrueCpdag()
     {
@@ -99,20 +119,21 @@ public class CausalDiscoveryKnownDagTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task RCD_ReportsOnlyDirectParents()
+    public async Task RCD_FindsTheGraphOfLingam()
     {
         await Task.Yield();
-        var adjacency = new RCDAlgorithm<double>().DiscoverStructure(Simulate(false, 2)).AdjacencyMatrix;
-        Assert.Equal(0.0, adjacency[0, 3]);
-        Assert.Equal(0.0, adjacency[1, 3]);
-        AssertExactDag(adjacency, "RCD");
+        // lingam 1.13.0 finds these edges here too. The tests are at level 0.01, so a true edge can still be turned round
+        // (4 -> 3) or explained by a hidden cause (2 <-> 4), also with 2000 samples.
+        AssertGraph(new RCDAlgorithm<double>().DiscoverStructure(Simulate(false, 2)),
+            "0->2 1->2 2->3 4->3 0<->4 1<->4 2<->4");
     }
 
     [Fact(Timeout = 300000)]
-    public async Task CAMUV_RecoversDagOnNonGaussianData()
+    public async Task CAMUV_FindsTheGraphOfLingam()
     {
         await Task.Yield();
-        AssertExactDag(new CAMUVAlgorithm<double>().DiscoverStructure(Simulate(false, 2)).AdjacencyMatrix, "CAM-UV");
+        // lingam 1.13.0 finds these edges here too: at level 0.01 it misses 2 -> 4 and reports a hidden cause of 3 and 4.
+        AssertGraph(new CAMUVAlgorithm<double>().DiscoverStructure(Simulate(false, 2)), "0->2 1->2 2->3 3<->4");
     }
 
     [Fact(Timeout = 300000)]
