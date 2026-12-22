@@ -236,8 +236,8 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
     /// </para>
     /// <para>
     /// A neural network trained through the tape path keeps its average per parameter tensor, and it is
-    /// returned in the model's own <c>GetParameters()</c> order: each updated tensor temporarily holds its average while the model's flat vector is read, then gets its value back. Entries
-    /// the optimizer does not update (normalization buffers, frozen parameters) keep their current values.
+    /// returned in the model's own <c>GetParameters()</c> order: each updated tensor temporarily
+    /// holds its average while the model's flat vector is read, then gets its value back. Entries the optimizer does not update (normalization buffers, frozen parameters) keep their current values.
     /// </para>
     /// </remarks>
     public Vector<T> AveragedParameters()
