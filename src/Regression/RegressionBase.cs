@@ -30,7 +30,7 @@ namespace AiDotNet.Regression;
 /// functionality.
 /// </para>
 /// </remarks>
-public abstract partial class RegressionBase<T> : IRegression<T>, IConfigurableModel<T>, IModelShape,
+public abstract partial class RegressionBase<T> : IRegression<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>, IConfigurableModel<T>, IModelShape,
     IParameterizable<T, Matrix<T>, Vector<T>>, IFeatureAware, IGradientComputable<T, Matrix<T>, Vector<T>>,
     IParameterManifestProvider, IDirectFitModel
 {
@@ -246,6 +246,32 @@ public abstract partial class RegressionBase<T> : IRegression<T>, IConfigurableM
     /// </para>
     /// </remarks>
     public abstract void Train(Matrix<T> x, Vector<T> y);
+
+    /// <inheritdoc/>
+    public virtual bool SupportsSampleWeights => false;
+
+    /// <summary>
+    /// Gets whether negative sample weights are accepted. Override it where scikit-learn's counterpart accepts them.
+    /// </summary>
+    private protected virtual bool AllowsNegativeSampleWeights => false;
+
+    /// <inheritdoc/>
+    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
+    {
+        if (!SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
+        TrainingWeights.Validate(sampleWeights, x.Rows, AllowsNegativeSampleWeights);
+        TrainWeighted(x, y, sampleWeights);
+    }
+
+    /// <summary>
+    /// Trains the model with optional sample weights. A model that supports them overrides this and
+    /// <see cref="SupportsSampleWeights"/>, and calls it with null from its unweighted training, so both are one fit.
+    /// </summary>
+    /// <param name="x">The input features matrix.</param>
+    /// <param name="y">The target values.</param>
+    /// <param name="sampleWeights">One checked weight per row, or null when every row weighs 1.</param>
+    protected virtual void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+        => throw TrainingWeights.NotSupported(this);
 
     /// <summary>
     /// Makes predictions for the given input data.
