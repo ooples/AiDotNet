@@ -86,7 +86,6 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     private int _numHeads;
     private int _intermediateSize;
     private double _dropout;
-    private FoundationModelSize _modelSize;
     private int _bridgeDimension;
     private bool _useStationarityGating;
 
@@ -108,8 +107,6 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     public override bool IsChannelIndependent => true;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
@@ -184,7 +181,6 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         _numHeads = options.NumHeads;
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
-        _modelSize = options.ModelSize;
         _bridgeDimension = options.BridgeDimension;
         _useStationarityGating = options.UseStationarityGating;
     }
@@ -257,7 +253,6 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
                 { "NumHeads", _numHeads },
                 { "BridgeDimension", _bridgeDimension },
                 { "UseStationarityGating", _useStationarityGating },
-                { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

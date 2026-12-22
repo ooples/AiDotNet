@@ -123,8 +123,6 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// <inheritdoc />
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc />
-    public override FoundationModelSize ModelSize => FoundationModelSize.Small;
-    /// <inheritdoc />
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc />
     public override int MaxPredictionHorizon => _forecastHorizon;

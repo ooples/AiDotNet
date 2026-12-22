@@ -57,7 +57,6 @@ public class FlowStateOptions<T> : TimeSeriesFoundationModelOptions
         StateDimension = other.StateDimension;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
-        ModelSize = other.ModelSize;
         SSMRank = other.SSMRank;
         UseDiscretization = other.UseDiscretization;
     }
@@ -112,15 +111,6 @@ public class FlowStateOptions<T> : TimeSeriesFoundationModelOptions
     /// </remarks>
     public int NumLayers { get; set; } = 8;
 
-    /// <summary>
-    /// Gets or sets the model size variant.
-    /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Small"/>.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> FlowState defaults to Small (9.1M params) because
-    /// it achieves competitive results at this size.</para>
-    /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Small;
 
     /// <summary>
     /// Gets or sets the SSM rank for low-rank parameterization.

@@ -183,8 +183,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
 
-    /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => _modelSize;
+    /// <summary>The published size this model is configured as.</summary>
+    public FoundationModelSize ModelSize => _modelSize;
 
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;

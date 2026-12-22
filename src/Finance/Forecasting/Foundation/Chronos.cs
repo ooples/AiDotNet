@@ -166,7 +166,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
 
     /// <summary>The released size whose d_model is nearest this model's (Tiny 256, Mini 384, Small 512, Base 768,
     /// Large 1024).</summary>
-    public override FoundationModelSize ModelSize
+    public FoundationModelSize ModelSize
     {
         get
         {

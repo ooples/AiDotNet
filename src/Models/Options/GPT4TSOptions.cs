@@ -58,7 +58,6 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        ModelSize = other.ModelSize;
         Task = other.Task;
         FreezeBackbone = other.FreezeBackbone;
     }
@@ -121,15 +120,6 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// </remarks>
     public int NumHeads { get; set; } = 12;
 
-    /// <summary>
-    /// Gets or sets the model size variant.
-    /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Controls which GPT-2 checkpoint to load.
-    /// Larger models have more capacity but require more memory.</para>
-    /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 
     /// <summary>
     /// Gets or sets the downstream task for the model.

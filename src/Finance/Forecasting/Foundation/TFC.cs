@@ -145,8 +145,6 @@ public partial class TFC<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
-    public override FoundationModelSize ModelSize => FoundationModelSize.Small;
-    /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
     /// <inheritdoc/>
     public override int MaxPredictionHorizon => _forecastHorizon;
