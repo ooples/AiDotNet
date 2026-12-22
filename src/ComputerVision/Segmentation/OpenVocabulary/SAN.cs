@@ -248,6 +248,16 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
             : Engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
     }
 
+    /// <summary>
+    /// The last decoded output's class logits <c>[B, Q, K + 1]</c> for the active class names: CLIP-space cosines between
+    /// the normalized query embeddings and the normalized class (and background) rows, scaled by <c>1 / Temperature</c>.
+    /// </summary>
+    internal Tensor<T> ClassLogits(Tensor<T> images)
+    {
+        var outputs = Network.Forward(ToNetworkSize(images), ClassText(), _logitScale, all: false);
+        return outputs[outputs.Count - 1].ClassLogits;
+    }
+
     private Tensor<T> ClassText()
     {
         _prompts ??= new PromptEnsemble<T>(_textEncoder, PromptEnsemble<T>.VildTemplates);
