@@ -18,7 +18,7 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// <para>
 /// The algorithm works by (Campello, Moulavi and Sander 2013; Campello et al. 2015):
 /// 1. Core distance of each point: the distance to its <c>minSamples</c>-th nearest other point
-/// 2. Mutual reachability distance between two points: max(core distance of each, their distance)
+/// 2. Mutual reachability distance between two points: max(core distance of each, their distance divided by <c>alpha</c>)
 /// 3. Minimum spanning tree of the mutual reachability graph, turned into a single-linkage tree
 /// 4. Condensed tree: splits that leave fewer than <c>minClusterSize</c> points are points falling out of
 ///    their cluster, at lambda = 1 / distance
@@ -31,8 +31,13 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// the training rows; it does not change the clustering. A new point is scored by the same rule
 /// (<c>approximate_predict_scores</c> of <c>hdbscan</c>): it joins the training point with the smallest mutual
 /// reachability distance to it at lambda = 1 / that distance and is scored against the cluster that point fell out
-/// of; when the condensed tree has no cluster below the root, every new point scores 1. Identical training rows
-/// share one score (the largest of their GLOSH scores), and a row identical to a training row gets that score.
+/// of; when the condensed tree has no cluster below the root, every new point scores 1. A row
+/// identical to a training row gets that row's score.
+/// </para>
+/// <para>
+/// Merges at the same distance are treated as one, as in the paper, so scores do not depend on the order of the rows and
+/// identical rows score the same. The <c>hdbscan</c> package takes such ties in the order of a sort: there, a few scores
+/// change when the rows are shuffled.
 /// Scores are clamped to [0, 1].
 /// </para>
 /// <para>
@@ -44,7 +49,7 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - Min cluster size: 5
-/// - Min samples: 5
+/// - Min samples: the min cluster size
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
@@ -65,7 +70,9 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int _minClusterSize;
-    private readonly int _minSamples;
+    private readonly int? _minSamples;
+    private readonly DistanceMetricType _metric;
+    private readonly double _alpha;
     [Buffer]
     private Matrix<T>? _trainingData;
     // GLOSH score of every training row
@@ -92,18 +99,37 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
     public int MinClusterSize => _minClusterSize;
 
     /// <summary>
-    /// Gets the minimum number of samples for core points.
+    /// Gets the minimum number of samples for core points, or null when it is the minimum cluster size.
     /// </summary>
-    public int MinSamples => _minSamples;
+    public int? MinSamples => _minSamples;
+
+    /// <summary>
+    /// Gets the distance between rows.
+    /// </summary>
+    public DistanceMetricType Metric => _metric;
+
+    /// <summary>
+    /// Gets the divisor of the distances between rows; core distances are not divided.
+    /// </summary>
+    public double Alpha => _alpha;
 
     /// <summary>
     /// Creates a new HDBSCAN anomaly detector.
     /// </summary>
     /// <param name="minClusterSize">Minimum size of clusters. Default is 5.</param>
-    /// <param name="minSamples">Minimum number of samples for core points. Default is 5.</param>
+    /// <param name="minSamples">
+    /// The core distance of a row is the distance to its minSamples-th nearest other row. Null (default) uses
+    /// <paramref name="minClusterSize"/>, as the hdbscan package does. Larger values call more rows noise.
+    /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public HDBSCANDetector(int minClusterSize = 5, int minSamples = 5, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="metric">The distance between rows. Default is Euclidean.</param>
+    /// <param name="alpha">
+    /// Divides the distances between rows, as in robust single linkage (Chaudhuri and Dasgupta 2010). Default is 1. It
+    /// applies to new rows as well, where the hdbscan package leaves it out.
+    /// </param>
+    public HDBSCANDetector(int minClusterSize = 5, int? minSamples = null, double contamination = 0.1, int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean, double alpha = 1)
         : base(contamination, randomSeed)
     {
         if (minClusterSize < 2)
@@ -118,8 +144,15 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
                 "MinSamples must be at least 1. Recommended is 5.");
         }
 
+        if (!(alpha > 0) || double.IsInfinity(alpha))
+        {
+            throw new ArgumentOutOfRangeException(nameof(alpha), "Alpha must be positive and finite. Recommended is 1.");
+        }
+
         _minClusterSize = minClusterSize;
         _minSamples = minSamples;
+        _metric = RowDistances.Checked(metric);
+        _alpha = alpha;
     }
 
     /// <inheritdoc/>
@@ -128,20 +161,8 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int n = X.Rows;
-        var points = AnomalyTensorOps.ToTensor(X);
-        double[] distances = ToDoubles(AnomalyTensorOps.PairwiseDistances(points, points));
-        for (long i = 0; i < distances.Length; i++)
-        {
-            if (double.IsNaN(distances[i]) || double.IsInfinity(distances[i]))
-            {
-                throw new ArgumentException(
-                    $"The distance between training rows {i / n} and {i % n} is not finite (the feature values are too "
-                    + "large for their squared differences to be represented). Rescale the features before fitting.",
-                    nameof(X));
-            }
-        }
-
-        double[] core = new double[n];
+        var rows = RowDistances.Create(X, _metric);
+        var core = new double[n];
         double[] exits = new double[n];
         double[] deaths = new double[n];
         double[] glosh = new double[n];
@@ -149,19 +170,12 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         if (n > 1)
         {
             int k = CoreNeighbourIndex(n);
-            double[] row = new double[n];
-            for (int i = 0; i < n; i++)
-            {
-                Array.Copy(distances, (long)i * n, row, 0, n);
-                Array.Sort(row);
-                core[i] = row[k];
-            }
-
-            var (left, right, linkDistances, sizes) = SingleLinkageTree(distances, core, n);
+            var nearest = rows.Nearest(rows.Fitted, k, true, out _);
+            for (int i = 0; i < n; i++) core[i] = nearest[i * k + k - 1];
+            var (left, right, linkDistances, sizes) = SingleLinkageTree(rows, core, _alpha);
             hasClusters = CondenseAndScore(left, right, linkDistances, sizes, n, exits, deaths, glosh);
         }
 
-        ShareScoreAcrossIdenticalRows(distances, n, glosh);
         var outlierScores = FromDoubles(glosh);
 
         // The threshold is a percentile of the fit-time GLOSH scores, which ScoreAnomalies reproduces exactly for
@@ -179,66 +193,18 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         _isFitted = true;
     }
 
-    // Identical rows cannot be told apart, yet the condensed tree can give them different GLOSH scores: they tie on
-    // every mutual reachability distance, and which copy merges first is an arbitrary tie order (hdbscan's own
-    // order comes from numpy's unstable argsort, and its approximate_predict_scores scores an exact copy with
-    // whichever copy its KD-tree query lists first). Every group of rows at distance 0 from each other (transitively)
-    // therefore gets the largest score in the group: the score of the copy that fell out of its cluster earliest,
-    // which hdbscan reports for that point under some tie order, and the choice that never hides a copy that scored
-    // above the threshold. Exact-match queries read these shared scores.
-    private static void ShareScoreAcrossIdenticalRows(double[] distances, int n, double[] glosh)
-    {
-        var parent = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            parent[i] = -1;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            long start = (long)i * n;
-            for (int j = i + 1; j < n; j++)
-            {
-                if (distances[start + j] == 0.0)
-                {
-                    int a = FindRoot(parent, i);
-                    int b = FindRoot(parent, j);
-                    if (a != b)
-                    {
-                        parent[b] = a;
-                    }
-                }
-            }
-        }
-
-        var groupMax = new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            groupMax[i] = double.NegativeInfinity;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            int g = FindRoot(parent, i);
-            groupMax[g] = Math.Max(groupMax[g], glosh[i]);
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            glosh[i] = groupMax[FindRoot(parent, i)];
-        }
-    }
-
     // hdbscan's neighbour count: min(minSamples, n - 1), at least 1. The core distance is the distance at this index
     // of a row's ascending distances, where index 0 is the point itself.
-    private int CoreNeighbourIndex(int n) => Math.Max(1, Math.Min(_minSamples, n - 1));
+    private int CoreNeighbourIndex(int n) => Math.Max(1, Math.Min(_minSamples ?? _minClusterSize, n - 1));
 
     // Prim's algorithm on the dense mutual reachability graph (hdbscan's mst_linkage_core: starts at point 0, first
     // index on ties), edges sorted by weight (stable), then merged with union-find into a scipy-style linkage:
     // merge i joins clusters left[i] and right[i] at distance linkDistances[i] into node n + i of size sizes[i].
     private static (int[] Left, int[] Right, double[] LinkDistances, int[] Sizes) SingleLinkageTree(
-        double[] distances, double[] core, int n)
+        RowDistances rows, double[] core, double alpha)
     {
+        int n = rows.Count;
+        var distances = new double[n];
         var inTree = new bool[n];
         var current = new double[n];
         var source = new int[n];
@@ -257,7 +223,7 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
             double newDistance = double.PositiveInfinity;
             int newNode = -1;
             int sourceNode = -1;
-            long rowStart = (long)currentNode * n;
+            rows.Fill(rows.Fitted, currentNode, distances);
             double coreCurrent = core[currentNode];
             for (int j = 0; j < n; j++)
             {
@@ -266,7 +232,16 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
                     continue;
                 }
 
-                double mutualReachability = Math.Max(distances[rowStart + j], Math.Max(coreCurrent, core[j]));
+                double separation = distances[j];
+                if (double.IsNaN(separation) || double.IsInfinity(separation))
+                {
+                    throw new ArgumentException(
+                        $"The distance between training rows {currentNode} and {j} is not finite (the feature values are "
+                        + "too large for their squared differences to be represented). Rescale the features before fitting.",
+                        "X");
+                }
+
+                double mutualReachability = Math.Max(separation / alpha, Math.Max(coreCurrent, core[j]));
                 if (mutualReachability < current[j])
                 {
                     current[j] = mutualReachability;
@@ -364,6 +339,9 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         var rowDistance = new List<double>();
         var pointCluster = new int[n];
         var pending = new Stack<int>();
+        var parts = new List<int>();
+
+        int Size(int node) => node < n ? 1 : sizes[node - n];
 
         void AddRow(int parentCluster, int child, double distance)
         {
@@ -402,38 +380,43 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
                 continue;
             }
 
-            int merge = node - n;
-            int l = left[merge];
-            int r = right[merge];
-            double distance = linkDistances[merge];
-            int leftCount = l < n ? 1 : sizes[l - n];
-            int rightCount = r < n ? 1 : sizes[r - n];
+            // What is left of the cluster below this distance. Merges at the same distance happen at once (Campello et al.
+            // 2013, section 3.2), so their parts are taken together instead of in the arbitrary order of a sort
+            double distance = linkDistances[node - n];
             int cluster = relabel[node];
-            if (leftCount >= _minClusterSize && rightCount >= _minClusterSize)
+            parts.Clear();
+            pending.Push(left[node - n]);
+            pending.Push(right[node - n]);
+            while (pending.Count > 0)
             {
-                relabel[l] = nextLabel++;
-                AddRow(cluster, relabel[l], distance);
-                relabel[r] = nextLabel++;
-                AddRow(cluster, relabel[r], distance);
+                int part = pending.Pop();
+                if (part >= n && linkDistances[part - n] == distance)
+                {
+                    ignore[part] = true;
+                    pending.Push(left[part - n]);
+                    pending.Push(right[part - n]);
+                }
+                else
+                {
+                    parts.Add(part);
+                }
             }
-            else
-            {
-                if (leftCount < _minClusterSize)
-                {
-                    Drop(l, cluster, distance);
-                }
-                else
-                {
-                    relabel[l] = cluster;
-                }
 
-                if (rightCount < _minClusterSize)
+            int clusters = parts.Count(part => Size(part) >= _minClusterSize);
+            foreach (int part in parts)
+            {
+                if (Size(part) < _minClusterSize)
                 {
-                    Drop(r, cluster, distance);
+                    Drop(part, cluster, distance);
+                }
+                else if (clusters == 1)
+                {
+                    relabel[part] = cluster;
                 }
                 else
                 {
-                    relabel[r] = cluster;
+                    relabel[part] = nextLabel++;
+                    AddRow(cluster, relabel[part], distance);
                 }
             }
         }
@@ -491,7 +474,7 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         return Math.Min(1.0, Math.Max(0.0, (lambdaMax - lambda) / lambdaMax));
     }
 
-    private static double[] ToDoubles(Tensor<T> values) => values.Contiguous().Cast<double>().ToArray();
+    private double[] ToDoubles(Vector<T> values) => values.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
 
     private static Vector<T> FromDoubles(double[] values)
         => Tensor<double>.FromVector(Vector<double>.Wrap(values), new[] { values.Length }).Cast<T>().ToVector();
@@ -525,61 +508,33 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         }
 
         int n = trainingData.Rows;
-        int q = X.Rows;
-        double[] distances = ToDoubles(AnomalyTensorOps.PairwiseDistances(
-            AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(trainingData)));
-        double[] core = ToDoubles(coreDistances.AsTensor());
-        double[] deaths = ToDoubles(clusterDeathDistances.AsTensor());
-        double[] glosh = ToDoubles(outlierScores.AsTensor());
+        var rows = RowDistances.Create(trainingData, _metric);
+        var query = rows.Prepare(X);
+        double[] core = ToDoubles(coreDistances);
+        double[] deaths = ToDoubles(clusterDeathDistances);
+        double[] glosh = ToDoubles(outlierScores);
 
         // A query's core distance counts the training points as if it were one of them (hdbscan's
         // approximate_predict: index minSamples of its ascending distances to the training rows); the index is
         // fitted state, not the live minSamples setting
         int k = _queryCoreIndex;
         bool hasClusters = _hasClusters;
-        var row = new double[n];
-        var scores = new double[q];
-        for (int r = 0; r < q; r++)
+        double alpha = _alpha;
+        return FromDoubles(rows.Score(query, (_, distances) =>
         {
-            long start = (long)r * n;
-            int nearest = 0;
-            double nearestDistance = double.PositiveInfinity;
+            // A training row (or an exact copy of one) gets its fit-time GLOSH score, which identical training rows share
+            double exact = -1.0;
             for (int j = 0; j < n; j++)
             {
-                if (distances[start + j] < nearestDistance)
-                {
-                    nearestDistance = distances[start + j];
-                    nearest = j;
-                }
+                if (distances[j] == 0.0) exact = Math.Max(exact, glosh[j]);
             }
 
-            // A training row (or an exact copy of one) gets its fit-time GLOSH score, which identical training rows
-            // share (see ShareScoreAcrossIdenticalRows)
-            if (nearestDistance == 0.0)
-            {
-                double exact = glosh[nearest];
-                for (int j = nearest + 1; j < n; j++)
-                {
-                    if (distances[start + j] == 0.0)
-                    {
-                        exact = Math.Max(exact, glosh[j]);
-                    }
-                }
-
-                scores[r] = exact;
-                continue;
-            }
+            if (exact >= 0.0) return exact;
 
             // No cluster below the root: hdbscan's approximate_predict_scores scores every new point 1
-            if (!hasClusters)
-            {
-                scores[r] = 1.0;
-                continue;
-            }
+            if (!hasClusters) return 1.0;
 
-            Array.Copy(distances, start, row, 0, n);
-            Array.Sort(row);
-            double coreQuery = row[k];
+            double coreQuery = distances[RowDistances.Smallest(distances, n, k + 1, -1)[k]];
 
             // Training point with the smallest mutual reachability distance (closest raw distance, then first
             // index, on ties)
@@ -588,7 +543,7 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
             double bestDistance = double.PositiveInfinity;
             for (int j = 0; j < n; j++)
             {
-                double d = distances[start + j];
+                double d = distances[j] / alpha;
                 double reach = Math.Max(d, Math.Max(core[j], coreQuery));
                 if (reach < bestReach || (reach == bestReach && d < bestDistance))
                 {
@@ -601,9 +556,7 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
             // The query joins the neighbour's cluster at lambda = 1 / bestReach and is scored against that cluster's
             // lambda_max, as approximate_predict_scores does (no cap at the neighbour's own exit); Glosh clamps the
             // score to [0, 1] where hdbscan would return a negative value for a query denser than the cluster
-            scores[r] = Glosh(bestReach, deaths[neighbour]);
-        }
-
-        return FromDoubles(scores);
+            return Glosh(bestReach, deaths[neighbour]);
+        }));
     }
 }

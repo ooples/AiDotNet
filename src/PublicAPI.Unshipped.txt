@@ -30177,3 +30177,24 @@ AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.DistanceWeighted.get ->
 *REMOVED*AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false) -> void
 AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.DistanceWeighted.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.Beta.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.CBLOFDetector(int nClusters = 8, double alpha = 0.9, int beta = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.DBSCANDetector<T>.DBSCANDetector(double? epsilon = null, int? minPts = null, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.HDBSCANDetector(int minClusterSize = 5, int minSamples = 5, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.MinSamples.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.CBLOFDetector(int nClusters = 8, double alpha = 0.9, double beta = 5, double contamination = 0.1, int randomSeed = 42, bool useWeights = true, int nInit = 10, bool firstBoundary = true) -> void
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.Beta.get -> double
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.UseWeights.get -> bool
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.ClusterBased.CBLOFDetector<T>.FirstBoundary.get -> bool
+AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42, int nInit = 10) -> void
+AiDotNet.AnomalyDetection.ClusterBased.KMeansDetector<T>.NInit.get -> int
+AiDotNet.AnomalyDetection.ClusterBased.DBSCANDetector<T>.DBSCANDetector(double? epsilon = null, int? minPts = null, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.HDBSCANDetector(int minClusterSize = 5, int? minSamples = null, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, double alpha = 1) -> void
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.MinSamples.get -> int?
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.Alpha.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NInit.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.get -> int
+AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.set -> void

@@ -19,9 +19,12 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Cluster data into large and small clusters
-/// 2. For large cluster points: score = cluster_size * distance_to_center
-/// 3. For small cluster points: score = cluster_size * distance_to_nearest_large_cluster
+/// 1. Cluster the data with k-means and sort the clusters by size
+/// 2. Split them into large and small: the large ones end at the first boundary where they hold alpha of the rows
+///    together, or where the next cluster is beta times smaller
+/// 3. A row in a large cluster scores its distance to that cluster's center, a row in a small cluster its distance to
+///    the nearest large cluster's center
+/// 4. Multiply the score by the number of training rows in the row's own cluster
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -32,9 +35,13 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - K (clusters): 8
-/// - Alpha (large cluster threshold): 0.9 (90% of data)
-/// - Beta (size threshold): 5 points
+/// - Alpha: 0.9 (the large clusters hold 90% of the data)
+/// - Beta: 5 (a large cluster is 5 times the size of the next one)
 /// - Contamination: 0.1 (10%)
+/// </para>
+/// <para>
+/// These are the rules of the paper. PyOD differs in two of them: with <c>useWeights: false</c> and
+/// <c>firstBoundary: false</c> the scores are PyOD's.
 /// </para>
 /// <para>
 /// Reference: He, Z., et al. (2003). "Discovering Cluster-Based Local Outliers." Pattern Recognition Letters.
@@ -50,11 +57,18 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int _nClusters;
     private readonly double _alpha;
-    private readonly int _beta;
+    private readonly double _beta;
+    private readonly bool _useWeights;
+    private readonly int _nInit;
+    private readonly bool _firstBoundary;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _centroids;
     private int[]? _clusterSizes;
     private bool[]? _isLargeCluster;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 1: beta is a ratio of cluster sizes (was a minimum size).</remarks>
+    private protected override int ScoringVersion => 1;
 
     /// <summary>
     /// Gets the number of clusters.
@@ -67,27 +81,49 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
     public double Alpha => _alpha;
 
     /// <summary>
-    /// Gets the beta parameter (minimum size for large clusters).
+    /// Gets how many times larger the last large cluster is than the next one.
     /// </summary>
-    public int Beta => _beta;
+    public double Beta => _beta;
+
+    /// <summary>
+    /// Gets whether the distance is multiplied by the size of the row's cluster.
+    /// </summary>
+    public bool UseWeights => _useWeights;
+
+    /// <summary>
+    /// Gets the number of k-means++ starts, of which the one with the smallest sum of squared distances is kept.
+    /// </summary>
+    public int NInit => _nInit;
+
+    /// <summary>
+    /// Gets whether the first boundary that meets alpha or beta splits the clusters, as in the paper.
+    /// </summary>
+    public bool FirstBoundary => _firstBoundary;
 
     /// <summary>
     /// Creates a new CBLOF anomaly detector.
     /// </summary>
     /// <param name="nClusters">Number of clusters. Default is 8.</param>
     /// <param name="alpha">
-    /// Fraction of total points that large clusters should contain.
-    /// Default is 0.9 (90%). Clusters are marked as large if they collectively
-    /// contain at least alpha * total_points.
+    /// Share of the training rows that the large clusters hold together, in (0, 1]. Default is 0.9 (90%).
     /// </param>
     /// <param name="beta">
-    /// Minimum number of points for a cluster to be considered large.
-    /// Default is 5.
+    /// How many times larger a cluster must be than the next one to end the large clusters, at least 1. Default is 5.
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public CBLOFDetector(int nClusters = 8, double alpha = 0.9, int beta = 5,
-        double contamination = 0.1, int randomSeed = 42)
+    /// <param name="useWeights">
+    /// Whether the distance is multiplied by the size of the row's cluster, as in the paper. Default is true; PyOD's is
+    /// false.
+    /// </param>
+    /// <param name="nInit">Number of k-means++ starts, of which the best is kept. Default is 10.</param>
+    /// <param name="firstBoundary">
+    /// True (default) ends the large clusters at the first boundary that meets alpha or beta, as in the paper. False
+    /// prefers the first boundary that meets both, then the first that meets alpha, then the first that meets beta, as
+    /// PyOD does. Without any such boundary every cluster is large; PyOD throws an error there.
+    /// </param>
+    public CBLOFDetector(int nClusters = 8, double alpha = 0.9, double beta = 5,
+        double contamination = 0.1, int randomSeed = 42, bool useWeights = true, int nInit = 10, bool firstBoundary = true)
         : base(contamination, randomSeed)
     {
         if (nClusters < 1)
@@ -96,21 +132,29 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
                 "NClusters must be at least 1.");
         }
 
-        if (alpha <= 0 || alpha > 1)
+        if (!(alpha > 0 && alpha <= 1))
         {
             throw new ArgumentOutOfRangeException(nameof(alpha),
                 "Alpha must be between 0 (exclusive) and 1 (inclusive). Recommended is 0.9.");
         }
 
-        if (beta < 1)
+        if (!(beta >= 1))
         {
             throw new ArgumentOutOfRangeException(nameof(beta),
                 "Beta must be at least 1. Recommended is 5.");
         }
 
+        if (nInit < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nInit), "NInit must be at least 1.");
+        }
+
         _nClusters = nClusters;
         _alpha = alpha;
         _beta = beta;
+        _useWeights = useWeights;
+        _nInit = nInit;
+        _firstBoundary = firstBoundary;
     }
 
     /// <inheritdoc/>
@@ -125,19 +169,12 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Run K-Means clustering
-        var (centroids, assignments) = RunKMeans(X);
-        _centroids = centroids;
-
-        // Compute cluster sizes
-        _clusterSizes = new int[_nClusters];
-        for (int i = 0; i < X.Rows; i++)
-        {
-            _clusterSizes[assignments[i]]++;
-        }
-
-        // Determine large and small clusters
-        _isLargeCluster = DetermineLargeClusters(X.Rows);
+        var rows = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var (centers, _, sizes) = ClusterCenters.Fit(rows, X.Rows, X.Columns, _nClusters, _nInit, 100,
+            RandomHelper.CreateSeededRandom(_randomSeed));
+        _centroids = ClusterCenters.ToMatrix<T>(centers, Enumerable.Range(0, _nClusters).ToArray(), X.Columns);
+        _clusterSizes = sizes;
+        _isLargeCluster = ClusterCenters.Large(sizes, _alpha, _beta, _firstBoundary);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -165,113 +202,8 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var engine = Engine;
-        int k = _nClusters;
-        var large = new int[k];
-        for (int c = 0; c < k; c++)
-        {
-            large[c] = isLargeCluster[c] ? 1 : 0;
-        }
-
-        var largeTensor = Tensor<int>.FromVector(Vector<int>.Wrap(large), new[] { k }).Cast<T>();
-        var sizes = Tensor<int>.FromVector(Vector<int>.Wrap(clusterSizes), new[] { k }).Cast<T>();
-
-        // Nearest cluster (first on ties) and the distance to it
-        var distances = AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(centroids));
-        var nearestCluster = AnomalyTensorOps.FirstArgMinRows(distances);
-        var nearestDist = engine.TensorAmin(distances, new[] { 1 }, false);
-
-        // Distance to the nearest large cluster
-        var smallColumns = engine.TensorEqScalar(AnomalyTensorOps.BroadcastRow(largeTensor, X.Rows), NumOps.Zero);
-        var minLargeDist = engine.TensorAmin(engine.TensorMaskedFill(distances, smallColumns, NumOps.MaxValue), new[] { 1 }, false);
-
-        // Large cluster: CBLOF = size * distance_to_centroid;
-        // small cluster: CBLOF = size * distance_to_nearest_large_cluster
-        return engine.TensorMultiply(
-            engine.TensorGather(sizes, nearestCluster, 0),
-            engine.TensorWhere(engine.TensorGather(largeTensor, nearestCluster, 0), nearestDist, minLargeDist)).ToVector();
-    }
-
-    private bool[] DetermineLargeClusters(int totalPoints)
-    {
-        var isLarge = new bool[_nClusters];
-        var clusterSizes = _clusterSizes ?? throw new InvalidOperationException("_clusterSizes has not been initialized.");
-
-        // Sort clusters by size (descending)
-        var sortedClusters = Enumerable.Range(0, _nClusters)
-            .OrderByDescending(c => clusterSizes[c])
-            .ToList();
-
-        // Mark clusters as large until we reach alpha * total_points
-        int cumulativeSize = 0;
-        int threshold = (int)(_alpha * totalPoints);
-
-        foreach (int c in sortedClusters)
-        {
-            if (clusterSizes[c] >= _beta && cumulativeSize < threshold)
-            {
-                isLarge[c] = true;
-                cumulativeSize += clusterSizes[c];
-            }
-        }
-
-        // Ensure at least one large cluster
-        if (!isLarge.Any(l => l) && sortedClusters.Count > 0)
-        {
-            isLarge[sortedClusters[0]] = true;
-        }
-
-        return isLarge;
-    }
-
-    private (Matrix<T> centroids, int[] assignments) RunKMeans(Matrix<T> X)
-    {
-        var random = RandomHelper.CreateSeededRandom(_randomSeed);
-        int n = X.Rows;
-        int k = _nClusters;
-        var engine = Engine;
-        var points = AnomalyTensorOps.ToTensor(X);
-
-        // Initialize centroids randomly
-        var initial = new int[k];
-        var selectedIndices = new HashSet<int>();
-
-        for (int c = 0; c < k; c++)
-        {
-            int idx;
-            do
-            {
-                idx = random.Next(n);
-            } while (selectedIndices.Contains(idx));
-
-            selectedIndices.Add(idx);
-            initial[c] = idx;
-        }
-
-        var centroids = AnomalyTensorOps.SelectRows(points, initial);
-        var assignments = new int[n];
-        int maxIterations = 100;
-
-        for (int iter = 0; iter < maxIterations; iter++)
-        {
-            // Assignment step (first nearest on ties)
-            var nearest = AnomalyTensorOps.FirstArgMinRows(AnomalyTensorOps.PairwiseDistances(points, centroids)).ToArray();
-            bool changed = false;
-            for (int i = 0; i < n; i++)
-            {
-                if (assignments[i] != nearest[i])
-                {
-                    assignments[i] = nearest[i];
-                    changed = true;
-                }
-            }
-
-            if (!changed) break;
-
-            // Update step: cluster means, empty clusters re-initialized from a random point
-            centroids = AnomalyTensorOps.KMeansUpdate(points, assignments, k, random);
-        }
-
-        return (centroids.ToMatrix(), assignments);
+        bool weighted = _useWeights;
+        return ClusterCenters.Score(X, centroids, isLargeCluster,
+            (own, distance) => weighted ? distance * clusterSizes[own] : distance);
     }
 }

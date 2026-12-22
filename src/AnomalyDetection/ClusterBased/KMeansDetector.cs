@@ -19,8 +19,9 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Partition data into k clusters using K-Means
-/// 2. For each point, find distance to nearest centroid
+/// 1. Partition data into k clusters using K-Means, keeping the best of several k-means++ starts
+/// 2. For each point, find distance to nearest centroid. A cluster of one training row does not count: that row would
+///    score 0 however far away it is
 /// 3. Points with large distances are anomalies
 /// </para>
 /// <para>
@@ -32,7 +33,7 @@ namespace AiDotNet.AnomalyDetection.ClusterBased;
 /// <para>
 /// <b>Industry Standard Defaults:</b>
 /// - K (clusters): 8 (or estimated from data)
-/// - Max iterations: 100
+/// - Max iterations: 100 per start, 10 starts
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// </remarks>
@@ -46,6 +47,7 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
 {
     private readonly int _k;
     private readonly int _maxIterations;
+    private readonly int _nInit;
     // Centroids of the clusters that score points: every k-means cluster with at least two members.
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _centroids;
@@ -65,13 +67,20 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
     public int MaxIterations => _maxIterations;
 
     /// <summary>
+    /// Gets the number of k-means++ starts, of which the one with the smallest sum of squared distances is kept.
+    /// </summary>
+    public int NInit => _nInit;
+
+    /// <summary>
     /// Creates a new K-Means anomaly detector.
     /// </summary>
     /// <param name="k">Number of clusters. Default is 8.</param>
     /// <param name="maxIterations">Maximum iterations for K-Means. Default is 100.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="nInit">Number of starts, of which the best is kept. Default is 10.</param>
+    public KMeansDetector(int k = 8, int maxIterations = 100, double contamination = 0.1, int randomSeed = 42,
+        int nInit = 10)
         : base(contamination, randomSeed)
     {
         if (k < 1)
@@ -86,8 +95,14 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
                 "MaxIterations must be at least 1.");
         }
 
+        if (nInit < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(nInit), "NInit must be at least 1.");
+        }
+
         _k = k;
         _maxIterations = maxIterations;
+        _nInit = nInit;
     }
 
     /// <inheritdoc/>
@@ -102,33 +117,14 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        // Run K-Means clustering. A cluster with a single member is that training point itself, so it
-        // would score the point 0 however isolated it is; a normal pattern needs at least two members.
-        // Only those clusters score points (all of them when every cluster is a singleton).
-        var centroids = AnomalyTensorOps.ToTensor(RunKMeans(X));
-
-        // Count members against the centroids actually returned: when maxIterations ends right after an update the
-        // last assignment step describes the previous centroids.
-        var nearest = AnomalyTensorOps.FirstArgMinRows(
-            AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), centroids)).ToArray();
-        var clusterSizes = new int[centroids.Shape[0]];
-        foreach (int c in nearest)
-        {
-            clusterSizes[c]++;
-        }
-
-        var patterns = new List<int>(clusterSizes.Length);
-        for (int c = 0; c < clusterSizes.Length; c++)
-        {
-            if (clusterSizes[c] >= 2)
-            {
-                patterns.Add(c);
-            }
-        }
-
-        _centroids = patterns.Count > 0 && patterns.Count < clusterSizes.Length
-            ? AnomalyTensorOps.SelectRows(centroids, patterns.ToArray()).ToMatrix()
-            : centroids.ToMatrix();
+        // A cluster with a single member is that training row itself, so it would score the row 0 however isolated it is.
+        // Only clusters with two or more members score rows (all of them when every cluster has one).
+        var rows = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var (centers, _, sizes) = ClusterCenters.Fit(rows, X.Rows, X.Columns, _k, _nInit, _maxIterations,
+            RandomHelper.CreateSeededRandom(_randomSeed));
+        var patterns = Enumerable.Range(0, _k).Where(c => sizes[c] >= 2).ToArray();
+        if (patterns.Length == 0) patterns = Enumerable.Range(0, _k).ToArray();
+        _centroids = ClusterCenters.ToMatrix<T>(centers, patterns, X.Columns);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -154,115 +150,8 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Distance to the nearest centroid. It is in the units of the data, so rescaling every feature
-        // by c rescales every score by c and leaves the ranking and the labels unchanged.
-        var distances = AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(centroids));
-        return Engine.TensorAmin(distances, new[] { 1 }, false).ToVector();
-    }
-
-    private Matrix<T> RunKMeans(Matrix<T> X)
-    {
-        var random = RandomHelper.CreateSeededRandom(_randomSeed);
-        int n = X.Rows;
-        int k = _k;
-        var engine = Engine;
-        var points = AnomalyTensorOps.ToTensor(X);
-
-        // Initialize centroids using K-Means++
-        var centroids = AnomalyTensorOps.ToTensor(InitializeCentroids(X, random));
-
-        // Assignment array
-        var assignments = new int[n];
-
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            // Assignment step: assign each point to nearest centroid (first on ties)
-            var nearest = AnomalyTensorOps.FirstArgMinRows(AnomalyTensorOps.PairwiseDistances(points, centroids)).ToArray();
-            bool changed = false;
-            for (int i = 0; i < n; i++)
-            {
-                if (assignments[i] != nearest[i])
-                {
-                    assignments[i] = nearest[i];
-                    changed = true;
-                }
-            }
-
-            if (!changed) break;
-
-            // Update step: recalculate centroids, re-initializing empty clusters from a random point
-            centroids = AnomalyTensorOps.KMeansUpdate(points, assignments, k, random);
-        }
-
-        return centroids.ToMatrix();
-    }
-
-    private Matrix<T> InitializeCentroids(Matrix<T> X, Random random)
-    {
-        // K-Means++ initialization
-        int n = X.Rows;
-        int d = X.Columns;
-        var centroids = new Matrix<T>(_k, d);
-
-        // Choose first centroid randomly
-        int firstIdx = random.Next(n);
-        for (int j = 0; j < d; j++)
-        {
-            centroids[0, j] = X[firstIdx, j];
-        }
-
-        // Choose remaining centroids
-        for (int c = 1; c < _k; c++)
-        {
-            // Calculate distance to nearest centroid for each point
-            // K-Means++ distance calculation — compute in T, convert to double only for sampling
-            var distances = new double[n];
-            double totalDist = 0;
-
-            for (int i = 0; i < n; i++)
-            {
-                T minDist = NumOps.MaxValue;
-                var point = new Vector<T>(X.GetRowReadOnlySpan(i).ToArray());
-
-                for (int prevC = 0; prevC < c; prevC++)
-                {
-                    var centroid = new Vector<T>(centroids.GetRowReadOnlySpan(prevC).ToArray());
-                    // Vectorized distance via Engine
-                    var diff = Engine.Subtract(point, centroid);
-                    T dist = NumOps.Sqrt(Engine.DotProduct(diff, diff));
-                    if (NumOps.LessThan(dist, minDist))
-                    {
-                        minDist = dist;
-                    }
-                }
-
-                // Convert to double only at sampling boundary (random.NextDouble is double)
-                double minDistDouble = NumOps.ToDouble(minDist);
-                distances[i] = minDistDouble * minDistDouble;
-                totalDist += distances[i];
-            }
-
-            // Choose next centroid with probability proportional to distance squared
-            double threshold = random.NextDouble() * totalDist;
-            double cumulative = 0;
-            int selectedIdx = 0;
-
-            for (int i = 0; i < n; i++)
-            {
-                cumulative += distances[i];
-                if (cumulative >= threshold)
-                {
-                    selectedIdx = i;
-                    break;
-                }
-            }
-
-            for (int j = 0; j < d; j++)
-            {
-                centroids[c, j] = X[selectedIdx, j];
-            }
-        }
-
-        return centroids;
+        // The distance is in the units of the data, so rescaling every feature by c rescales every score by c and leaves
+        // the ranking and the labels unchanged.
+        return ClusterCenters.Score(X, centroids, null, (_, distance) => distance);
     }
 }

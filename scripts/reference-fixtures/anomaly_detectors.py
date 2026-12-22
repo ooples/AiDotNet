@@ -35,25 +35,31 @@ import warnings
 
 os.environ.setdefault("OMP_NUM_THREADS", "4")
 
+import hdbscan  # noqa: E402
+import hdbscan.prediction  # noqa: E402
 import numpy as np  # noqa: E402
 from pyod.models.abod import ABOD  # noqa: E402
 from pyod.models.cof import COF  # noqa: E402
 from pyod.models.copod import COPOD  # noqa: E402
 from pyod.models.ecod import ECOD  # noqa: E402
+from pyod.models.cblof import CBLOF  # noqa: E402
 from pyod.models.gmm import GMM  # noqa: E402
 from pyod.models.hbos import HBOS  # noqa: E402
 from pyod.models.knn import KNN  # noqa: E402
 from pyod.models.loci import LOCI  # noqa: E402
 from pyod.models.mad import MAD  # noqa: E402
 from pyod.models.sos import SOS  # noqa: E402
+from scipy.sparse.csgraph import connected_components, minimum_spanning_tree  # noqa: E402
 from scipy.spatial.distance import cdist  # noqa: E402
 from scipy.special import erf  # noqa: E402
 from scipy.stats import chi2, t as student  # noqa: E402
+from sklearn.cluster import DBSCAN, KMeans  # noqa: E402
 from sklearn.covariance import EllipticEnvelope  # noqa: E402
 from sklearn.ensemble import IsolationForest  # noqa: E402
 from sklearn.neighbors import LocalOutlierFactor  # noqa: E402
 
-PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10"}
+PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10",
+          "hdbscan": "0.8.44"}
 FIXTURE = os.path.join("tests", "AiDotNet.Tests", "UnitTests", "AnomalyDetection", "ReferenceData",
                        "anomaly_detector_reference.json")
 CONTAMINATION = 0.1
@@ -84,7 +90,11 @@ def datasets():
     blobs_query = np.round(np.r_[blobs[::12] + .3, rng.uniform(-9, 20, size=(8, 3))], 6)
     counts = rng.integers(0, 3, size=(60, 7)).astype(float)
     counts_query = rng.integers(0, 3, size=(10, 7)).astype(float)
-    return {"blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
+    # Cluster sizes on which He et al.'s and PyOD's split into large and small clusters differ
+    corners = np.array([[0, 0], [30, 0], [0, 30], [30, 30], [60, 15]])
+    groups = np.round(np.r_[[c + rng.normal(size=2) for c, n in zip(corners, (70, 12, 10, 6, 2)) for _ in range(n)]], 6)
+    groups_query = np.round(np.r_[corners + 1.5, rng.uniform(-5, 60, size=(10, 2))], 6)
+    return {"groups": (groups, groups_query), "blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
             "duplicates": (duplicates, duplicates_query), "wide": (wide, wide_query),
             "missing": (missing, missing_query)}
 
@@ -237,6 +247,131 @@ def loop(x, q, k, lam, metric):
         return max(0.0, erf(plof(np.sqrt(np.mean(d[n] ** 2)), n) / (np.sqrt(2) * scale)))
     return (np.array([score(x[i], dx[i]) for i in range(len(x))]),
             np.array([score(row, d) for row, d in zip(q, distances(q, x, metric))]))
+
+
+def large_clusters(sizes, alpha, beta):
+    """He et al. (2003): the first boundary with the share alpha or the ratio beta ends the large clusters."""
+    order = np.argsort(-sizes, kind="stable")
+    for b in range(1, len(sizes)):
+        if sizes[order[:b]].sum() >= alpha * sizes.sum() or sizes[order[b - 1]] >= beta * sizes[order[b]]:
+            return order[:b]
+    return order
+
+
+def glosh(x, q, k, samples, metric, alpha):
+    """GLOSH with all merges at one distance taken at once (Campello et al. 2013), so ties need no order."""
+    n = len(x)
+    raw = cdist(x, x, metric)
+    core = np.sort(raw, 1)[:, samples]
+    reach = np.maximum(raw / alpha, np.maximum(core[:, None], core[None]))
+    np.fill_diagonal(reach, 0)
+    tree = minimum_spanning_tree(np.where(reach == 0, 1e-300, reach)).toarray()
+    exits, cluster_of, parents, deaths = np.zeros(n), np.zeros(n, int), [None], [np.inf]
+    todo = [(np.arange(n), 0)]
+    while todo:
+        members, cluster = todo.pop()
+        inner = tree[np.ix_(members, members)]
+        distance = inner.max()
+        count, part = connected_components(np.where(inner < distance, inner, 0), directed=False)
+        groups = [members[part == p] for p in range(count)]
+        big = [g for g in groups if len(g) >= k]
+        deaths[cluster] = min(deaths[cluster], distance)
+        for g in groups:
+            if len(g) < k:
+                exits[g], cluster_of[g] = distance, cluster
+            elif len(big) == 1:
+                todo.append((g, cluster))
+            else:
+                parents.append(cluster)
+                deaths.append(np.inf)
+                todo.append((g, len(parents) - 1))
+    for c in range(len(parents) - 1, 0, -1):
+        deaths[parents[c]] = min(deaths[parents[c]], deaths[c])
+    deaths = np.array(deaths)[cluster_of]
+    rows = cdist(q, x, metric)
+    joined = np.maximum(rows / alpha, np.maximum(core, np.sort(rows, 1)[:, [samples]]))
+    near = np.array([np.lexsort((r, j))[0] for r, j in zip(rows, joined)])
+    lowest = joined[np.arange(len(q)), near]
+    new = np.ones(len(q)) if len(parents) == 1 else np.clip(1 - deaths[near] / lowest, 0, 1)
+    return 1 - deaths / exits, new
+
+
+def cluster_cases(data):
+    cases = []
+
+    def add(detector, name, train, query, k, option="", metric="Euclidean", threshold=None):
+        cut = float(np.percentile(train, 100 * (1 - CONTAMINATION)) if threshold is None else threshold)
+        cases.append({"detector": detector, "data": name, "k": k, "option": option, "metric": metric, "threshold": cut,
+                      "trainFlagged": int((train > cut).sum()), "trainScores": numbers(train),
+                      "queryScores": numbers(query), "queryLabels": labels(query > cut)})
+
+    for name, k in (("groups", 5), ("blobs", 3), ("plain", 2), ("constant", 2), ("duplicates", 3), ("wide", 2)):
+        x, q = data[name]
+        # Many starts that run to the end: the best of them is the same clustering for every seed
+        runs = [KMeans(k, n_init=100, tol=0, random_state=s).fit(x) for s in range(3)]
+        assert all(abs(r.inertia_ - runs[0].inertia_) <= 1e-9 * r.inertia_ for r in runs), name
+        means, sizes = runs[0], np.bincount(runs[0].labels_)
+        kept = means.cluster_centers_[sizes >= 2]
+        add("KMeansDetector", name, cdist(x, kept).min(1), cdist(q, kept).min(1), k)
+
+        large = large_clusters(sizes, 0.9, 5)
+        dx, dq = means.transform(x), means.transform(q)
+        average = np.array([dx[means.labels_ == c, c].mean() for c in range(k)])
+        average[average < 1e-12 * np.abs(x).max()] = 1  # all rows on their center: AiDotNet reports the plain distance
+
+        def measured(d):
+            own = d.argmin(1)
+            return own, np.array([c if c in large else large[r[large].argmin()] for c, r in zip(own, d)])
+
+        for weighted in (True, False):
+            scores = [d[np.arange(len(d)), to] * (sizes[own] if weighted else 1) for d in (dx, dq) for own, to in [measured(d)]]
+            add("CBLOFDetector", name, *scores, k, "paper" if weighted else "unweighted")
+            if name == "blobs":  # three equal clusters: PyOD finds no boundary and gives up
+                continue
+            library = CBLOF(k, contamination=CONTAMINATION, use_weights=weighted,
+                            clustering_estimator=KMeans(k, n_init=100, tol=0, random_state=0)).fit(x)
+            add("CBLOFDetector", name, library.decision_scores_, library.decision_function(q), k,
+                "pyod-weighted" if weighted else "pyod")
+        add("LDCOFDetector", name, *[d[np.arange(len(d)), to] / average[to] for d in (dx, dq) for _, to in [measured(d)]], k)
+
+    # k holds minPts, option epsilon; the labels are scikit-learn's
+    for name, points, eps in (("plain", 5, 0.5), ("plain", 6, 1.25), ("groups", 5, 0.5), ("groups", 4, 2.0),
+                              ("duplicates", 5, 0.5), ("constant", 5, 1.0), ("wide", 3, 8.0), ("wide", 5, 1.0),
+                              ("plain", 1, 0.5)):
+        x, q = data[name]
+        fitted = DBSCAN(eps=eps, min_samples=points).fit(x)
+        core = fitted.core_sample_indices_
+        if len(core):
+            train, query = cdist(x, x[core]).min(1) / eps, cdist(q, x[core]).min(1) / eps
+        else:
+            train, query = (np.maximum(np.sort(cdist(a, x), 1)[:, points - 1] / eps, 1 + 2.0 ** -52) for a in (x, q))
+        assert np.array_equal(train > 1, fitted.labels_ == -1), (name, eps)
+        add("DBSCANDetector", name, train, query, points, str(eps), threshold=1.0)
+
+    # k holds min_cluster_size, option min_samples and alpha; ties make the tree ambiguous on duplicates
+    for name, metric, k, samples, alpha in (("plain", "euclidean", 5, None, 1.0), ("plain", "euclidean", 8, 3, 1.0),
+                                            ("plain", "cityblock", 5, 4, 1.0), ("groups", "euclidean", 5, None, 1.0),
+                                            ("blobs", "euclidean", 10, None, 1.0), ("plain", "euclidean", 5, 4, 1.5)):
+        x, q = data[name]
+        train, query = glosh(x, q, k, samples or k, metric, alpha)
+        # hdbscan breaks ties in the order of a sort, so its scores can depend on the order of the rows. Wherever they
+        # do not, they are the scores above
+        orders = [np.arange(len(x))] + [np.random.default_rng(s).permutation(len(x)) for s in range(20)]
+        runs = []
+        for order in orders:
+            fitted = hdbscan.HDBSCAN(k, min_samples=samples, alpha=alpha, metric=metric, algorithm="prims_kdtree",
+                                     prediction_data=True).fit(x[order])
+            runs.append((fitted.outlier_scores_[np.argsort(order)],
+                         np.clip(hdbscan.prediction.approximate_predict_scores(fitted, q), 0, 1)))
+        for ours, theirs in ((train, np.array([r[0] for r in runs])), (query, np.array([r[1] for r in runs]))):
+            steady = np.ptp(theirs, axis=0) < 1e-9
+            if ours is query and alpha != 1:  # hdbscan leaves alpha out of the distances of new rows
+                continue
+            print(name, metric, k, samples, alpha, "steady", steady.sum(), "of", len(ours), file=sys.stderr)
+            assert np.allclose(ours[steady], theirs[0][steady], rtol=0, atol=1e-9), (name, k, samples, alpha)
+        add("HDBSCANDetector", name, train, query, k, f"{samples or 0}/{alpha}",
+            "Manhattan" if metric == "cityblock" else "Euclidean")
+    return cases
 
 
 def neighbour_cases(data):
@@ -398,6 +533,7 @@ def build():
                       "threshold": float(np.sqrt(-m.offset_)), "trainFlagged": int((m.predict(x) == -1).sum()),
                       "queryScores": numbers(np.sqrt(m.mahalanobis(q))), "queryLabels": [int(v) for v in m.predict(q)]})
     cases += neighbour_cases(data)
+    cases += cluster_cases(data)
     for case in cases:
         case.setdefault("option", "mean" if case["detector"] == "KNNDetector" else "")
         case.setdefault("metric", "Euclidean")

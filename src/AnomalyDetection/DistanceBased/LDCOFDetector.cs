@@ -22,7 +22,7 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// </para>
 /// <para>
 /// The algorithm works by:
-/// 1. Cluster the data using k-means
+/// 1. Cluster the data using k-means, keeping the best of several starts
 /// 2. Split the clusters into large and small (He et al. 2003): sorted by size, the large
 ///    clusters are the first b, where b is the first boundary at which the large clusters hold
 ///    at least alpha of the points or the size drops by a factor of at least beta
@@ -59,6 +59,7 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
     private readonly int _numClusters;
     private readonly double _alpha;
     private readonly double _beta;
+    private readonly int _nInit;
     [AiDotNet.Attributes.FittedParameter]
     private Matrix<T>? _clusterCenters;
     // 1 for a large cluster, 0 for a small one.
@@ -88,10 +89,15 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
     public double Beta => _beta;
 
     /// <summary>
+    /// Gets the number of k-means++ starts, of which the one with the smallest sum of squared distances is kept.
+    /// </summary>
+    public int NInit => _nInit;
+
+    /// <summary>
     /// Creates a new LDCOF anomaly detector.
     /// </summary>
     /// <param name="options">
-    /// The detector settings (clusters, the large/small split's alpha and beta, contamination and seed); null uses
+    /// The detector settings (clusters, the large/small split's alpha and beta, contamination and seed, k-means starts); null uses
     /// the defaults (8 clusters, alpha 0.9, beta 5, contamination 0.1, seed 42).
     /// </param>
     /// <exception cref="ArgumentOutOfRangeException">A setting is out of range (see <see cref="LDCOFDetectorOptions.Validate"/>).</exception>
@@ -107,6 +113,7 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         _numClusters = options.NumClusters;
         _alpha = options.Alpha;
         _beta = options.Beta;
+        _nInit = options.NInit;
     }
 
     private static LDCOFDetectorOptions Validated(LDCOFDetectorOptions options)
@@ -120,147 +127,33 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        int n = X.Rows;
-        var engine = Engine;
-        var points = AnomalyTensorOps.ToTensor(X);
-
-        // Run k-means clustering, then assign every point to its nearest final center (first on ties), the
-        // same rule ScoreAnomalies uses for new points.
-        int k = Math.Min(_numClusters, n);
-        var (centers, _) = KMeansClustering(X, k);
-        var centerTensor = AnomalyTensorOps.ToTensor(centers);
-        var distances = AnomalyTensorOps.PairwiseDistances(points, centerTensor);
-        var assignments = AnomalyTensorOps.FirstArgMinRows(distances).ToArray();
-
-        var sizes = new int[k];
-        foreach (int c in assignments)
+        int k = Math.Min(_numClusters, X.Rows);
+        var rows = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var (centers, _, sizes) = ClusterCenters.Fit(rows, X.Rows, X.Columns, k, _nInit, 100,
+            RandomHelper.CreateSeededRandom(_randomSeed));
+        var isLarge = ClusterCenters.Large(sizes, _alpha, _beta, true);
+        var totals = new double[k];
+        var counts = new int[k];
+        for (int i = 0; i < X.Rows; i++)
         {
-            sizes[c]++;
+            int c = ClusterCenters.Nearest(rows, i * X.Columns, centers, k, X.Columns, null, out double distance);
+            totals[c] += distance;
+            counts[c]++;
         }
 
-        var isLarge = LargeClusters(sizes, n);
-
-        // Average distance of each cluster's members to its center
-        var membership = ClusterMembership(assignments, k);
-        var nearestDistance = engine.TensorAmin(distances, new[] { 1 }, false);
-        var totals = engine.Reshape(engine.TensorMatMul(membership, engine.Reshape(nearestDistance, new[] { n, 1 })),
-            new[] { k });
-        var counts = Tensor<int>.FromVector(Vector<int>.Wrap(sizes), new[] { k }).Cast<T>();
-        var average = engine.TensorDivide(totals, engine.TensorMax(counts, NumOps.One));
-        var largeMask = Tensor<int>.FromVector(Vector<int>.Wrap(isLarge), new[] { k }).Cast<T>();
-
-        // A large cluster whose members all sit on its center has average 0; use 1 so the ratio stays finite
-        // (its members then score their plain distance, 0).
-        var usable = engine.TensorGreaterThan(engine.TensorMultiply(average, largeMask), NumOps.Zero);
-        _averageDistances = engine.TensorWhere(usable, average, Tensor<T>.CreateOnes(new[] { k })).ToVector();
-        _isLargeCluster = largeMask.ToVector();
-        _clusterCenters = centers;
+        // A large cluster whose members all sit on its center has average 0, up to the rounding of that center; use 1 so
+        // the ratio stays finite (its members then score their plain distance, 0).
+        double rounding = 1e-12 * rows.Max(v => Math.Abs(v));
+        _averageDistances = RowDistances.ToVector<T>(Enumerable.Range(0, k)
+            .Select(c => isLarge[c] && totals[c] > rounding * counts[c] ? totals[c] / counts[c] : 1.0).ToArray());
+        _isLargeCluster = RowDistances.ToVector<T>(isLarge.Select(l => l ? 1.0 : 0.0).ToArray());
+        _clusterCenters = ClusterCenters.ToMatrix<T>(centers, Enumerable.Range(0, k).ToArray(), X.Columns);
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
-    }
-
-    // He et al. (2003) large/small split: with clusters sorted by size, |C_1| >= ... >= |C_k|, the large
-    // clusters are C_1..C_b for the first b with |C_1| + ... + |C_b| >= alpha * n or |C_b| / |C_(b+1)| >= beta
-    // (all clusters when no boundary qualifies). Returns 1 for large, 0 for small, by cluster index.
-    private int[] LargeClusters(int[] sizes, int n)
-    {
-        int k = sizes.Length;
-        var order = Enumerable.Range(0, k).OrderByDescending(c => sizes[c]).ThenBy(c => c).ToArray();
-        int boundary = k;
-        long cumulative = 0;
-        for (int b = 0; b < k - 1; b++)
-        {
-            int current = sizes[order[b]];
-            int next = sizes[order[b + 1]];
-            cumulative += current;
-            if (cumulative >= _alpha * n || (double)current >= _beta * next)
-            {
-                boundary = b + 1;
-                break;
-            }
-        }
-
-        var isLarge = new int[k];
-        for (int b = 0; b < boundary; b++)
-        {
-            isLarge[order[b]] = 1;
-        }
-
-        return isLarge;
-    }
-
-    private (Matrix<T> centers, int[] assignments) KMeansClustering(Matrix<T> data, int k)
-    {
-        int n = data.Rows;
-        var random = RandomHelper.CreateSeededRandom(_randomSeed);
-        var engine = Engine;
-        var points = AnomalyTensorOps.ToTensor(data);
-
-        // Initialize centers randomly
-        var indices = Enumerable.Range(0, n).OrderBy(_ => random.NextDouble()).Take(k).ToArray();
-        var centers = AnomalyTensorOps.SelectRows(points, indices);
-
-        var assignments = new int[n];
-        int maxIterations = 100;
-
-        for (int iter = 0; iter < maxIterations; iter++)
-        {
-            // Assign points to nearest center (first on ties)
-            var nearest = AnomalyTensorOps.FirstArgMinRows(AnomalyTensorOps.PairwiseDistances(points, centers)).ToArray();
-            bool changed = false;
-            for (int i = 0; i < n; i++)
-            {
-                if (assignments[i] != nearest[i])
-                {
-                    assignments[i] = nearest[i];
-                    changed = true;
-                }
-            }
-
-            if (!changed) break;
-
-            // Update centers: cluster means, empty clusters re-initialized from a random point
-            var counts = new int[k];
-            foreach (int c in assignments)
-            {
-                counts[c]++;
-            }
-
-            var replacement = new int[k];
-            var empty = new int[k];
-            for (int c = 0; c < k; c++)
-            {
-                if (counts[c] == 0)
-                {
-                    replacement[c] = random.Next(n);
-                    empty[c] = 1;
-                }
-            }
-
-            var membership = ClusterMembership(assignments, k);
-            var means = AnomalyTensorOps.DivideColumn(engine.TensorMatMul(membership, points),
-                engine.TensorMax(engine.ReduceSum(membership, new[] { 1 }, false), NumOps.One));
-            var emptyMask = AnomalyTensorOps.BroadcastColumn(
-                Tensor<int>.FromVector(Vector<int>.Wrap(empty), new[] { k }).Cast<T>(), data.Columns);
-            centers = engine.TensorWhere(emptyMask, AnomalyTensorOps.SelectRows(points, replacement), means);
-        }
-
-        return (centers.ToMatrix(), assignments);
-    }
-
-    // [k, n] 0/1 membership of point i in cluster c.
-    private Tensor<T> ClusterMembership(int[] assignments, int k)
-    {
-        var engine = Engine;
-        int n = assignments.Length;
-        var labels = Tensor<int>.FromVector(Vector<int>.Wrap(assignments), new[] { n }).Cast<T>();
-        return engine.TensorEquals(
-            AnomalyTensorOps.BroadcastColumn(engine.TensorArange<T>(0, k, 1), n),
-            AnomalyTensorOps.BroadcastRow(labels, k));
     }
 
     /// <inheritdoc/>
@@ -282,25 +175,8 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var engine = Engine;
-        int rows = X.Rows;
-        int k = clusterCenters.Rows;
-        var distances = AnomalyTensorOps.PairwiseDistances(AnomalyTensorOps.ToTensor(X),
-            AnomalyTensorOps.ToTensor(clusterCenters));
-        var large = isLargeCluster.AsTensor();
-
-        // Nearest cluster, and nearest large cluster (first on ties)
-        var nearestCluster = AnomalyTensorOps.FirstArgMinRows(distances);
-        var smallColumns = engine.TensorEqScalar(AnomalyTensorOps.BroadcastRow(large, rows), NumOps.Zero);
-        var nearestLarge = AnomalyTensorOps.FirstArgMinRows(
-            engine.TensorMaskedFill(distances, smallColumns, NumOps.MaxValue));
-
-        // The reference cluster is the nearest cluster when it is large, else the nearest large cluster
-        var reference = engine.TensorWhere(engine.TensorGather(large, nearestCluster, 0),
-            nearestCluster.Cast<T>(), nearestLarge.Cast<T>()).Cast<int>();
-        var referenceDistance = engine.Reshape(engine.TensorTakeAlongDim(distances,
-            engine.Reshape(reference, new[] { rows, 1 }), 1), new[] { rows });
-        return engine.TensorDivide(referenceDistance,
-            engine.TensorGather(averageDistances.AsTensor(), reference, 0)).ToVector();
+        var averages = averageDistances.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+        var large = isLargeCluster.ToArray().Select(v => NumOps.ToDouble(v) > 0).ToArray();
+        return ClusterCenters.Score(X, clusterCenters, large, (_, measured, distance) => distance / averages[measured]);
     }
 }

@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.Models.Options;
+using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.Probabilistic;
@@ -98,7 +100,8 @@ public class AnomalyDetectorLibraryReferenceTests
             Compare(expected[i], scores[i], $"{name} score {i}");
         }
 
-        Assert.Equal(c.GetProperty("queryLabels").EnumerateArray().Select(v => v.GetDouble()), detector.Predict(query).ToArray());
+        Assert.Equal(c.GetProperty("queryLabels").EnumerateArray().Select(v => v.GetDouble()),
+            detector.Predict(query).ToArray().Take(expected.Length));
     }
 
     [Theory(Timeout = 120000)]
@@ -431,7 +434,9 @@ public class AnomalyDetectorLibraryReferenceTests
 
     public static IEnumerable<object[]> NeighbourDetectors()
         => Configured().Where(d => d.Value() is COFDetector<double> or INFLODetector<double> or LoOPDetector<double>
-            or SOSDetector<double> or LOCIDetector<double> or ABODDetector<double> or FastABODDetector<double>)
+            or SOSDetector<double> or LOCIDetector<double> or ABODDetector<double> or FastABODDetector<double>
+            or KMeansDetector<double> or CBLOFDetector<double> or LDCOFDetector<double> or DBSCANDetector<double>
+            or HDBSCANDetector<double>)
             .Select(d => new object[] { d.Key });
 
     /// <summary>
@@ -456,7 +461,17 @@ public class AnomalyDetectorLibraryReferenceTests
 
         Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(new Matrix<double>(new double[2, 5])));
         Assert.Throws<ArgumentException>(() => detector.Fit(Data<double>("missing").Train));
-        Assert.Throws<ArgumentException>(() => detector.Fit(new Matrix<double>(new double[1, 3])));
+        var single = new Matrix<double>(new double[1, 3]);
+        if (detector is LDCOFDetector<double> or DBSCANDetector<double> or HDBSCANDetector<double>)
+        {
+            // One row is a cluster or noise, so these accept it
+            detector.Fit(single);
+            Assert.InRange(detector.ScoreAnomalies(single)[0], 0.0, 2.0);
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() => detector.Fit(single));
+        }
     }
 
     /// <summary>
@@ -501,6 +516,68 @@ public class AnomalyDetectorLibraryReferenceTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new LOCIDetector<double>(deviations: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new LOCIDetector<double>(minNeighbors: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new FastABODDetector<double>(k: 1));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ClusterDetectors_RefuseOptionsOutOfRange()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KMeansDetector<double>(nInit: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CBLOFDetector<double>(nInit: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CBLOFDetector<double>(beta: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new CBLOFDetector<double>(alpha: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LDCOFDetector<double>(new LDCOFDetectorOptions { NInit = 0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DBSCANDetector<double>(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HDBSCANDetector<double>(alpha: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HDBSCANDetector<double>(metric: (DistanceMetricType)99));
+    }
+
+    /// <summary>
+    /// More clusters than distinct rows leaves clusters empty; more starts never end in a worse clustering.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task KMeans_HandlesFewDistinctRows_AndKeepsTheBestStart()
+    {
+        await Task.Yield();
+        var few = Rows(Enumerable.Range(0, 20).Select(i => (double)(i % 3)).ToArray());
+        foreach (AnomalyDetectorBase<double> detector in new AnomalyDetectorBase<double>[]
+        {
+            new KMeansDetector<double>(8), new CBLOFDetector<double>(8), new LDCOFDetector<double>(),
+        })
+        {
+            detector.Fit(few);
+            Assert.All(detector.ScoreAnomalies(few).ToArray(), score => Assert.Equal(0.0, score, 12));
+        }
+
+        var (train, _) = Data<double>("plain");
+        double Inertia(int seed, int starts)
+        {
+            var detector = new KMeansDetector<double>(3, randomSeed: seed, nInit: starts);
+            detector.Fit(train);
+            return detector.ScoreAnomalies(train).ToArray().Sum(d => d * d);
+        }
+
+        for (int seed = 0; seed < 5; seed++) Assert.True(Inertia(seed, 20) <= Inertia(seed, 1) + 1e-9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Dbscan_EstimatesEpsilon_AndAShareOfTheRowsReplacesItsNoiseRule()
+    {
+        await Task.Yield();
+        var (train, _) = Data<double>("plain");
+        var detector = new DBSCANDetector<double>();
+        detector.Fit(train);
+        Assert.Equal(6, detector.MinPts);
+        var sixth = Enumerable.Range(0, train.Rows).Select(i => Enumerable.Range(0, train.Rows)
+            .Select(j => Math.Sqrt(Enumerable.Range(0, 3).Sum(c => Math.Pow(train[i, c] - train[j, c], 2))))
+            .OrderBy(d => d).ElementAt(6)).OrderBy(d => d).ToArray();
+        Assert.Equal(sixth[108], detector.Epsilon, 12);
+        Assert.Equal(1.0, detector.Threshold);
+
+        var share = new DBSCANDetector<double>(contamination: 0.05);
+        share.Fit(train);
+        Assert.Equal(6, (share.TrainingLabels ?? throw new InvalidOperationException()).ToArray().Count(l => l == -1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DBSCANDetector<double>().Fit(Rows(new double[] { 1, 2 })));
     }
 
     [Fact(Timeout = 120000)]
@@ -585,6 +662,11 @@ public class AnomalyDetectorLibraryReferenceTests
         ["LOCIDetector"] = () => new LOCIDetector<double>(0.4, 15, deviations: 2.5, allRadii: false),
         ["ABODDetector"] = () => new ABODDetector<double>(distanceWeighted: true),
         ["FastABODDetector"] = () => new FastABODDetector<double>(8, distanceWeighted: true),
+        ["KMeansDetector"] = () => new KMeansDetector<double>(3, 50, nInit: 2),
+        ["CBLOFDetector"] = () => new CBLOFDetector<double>(4, 0.8, 3, useWeights: false, nInit: 2, firstBoundary: false),
+        ["LDCOFDetector"] = () => new LDCOFDetector<double>(new LDCOFDetectorOptions { NumClusters = 4, Alpha = 0.8, Beta = 3, NInit = 2 }),
+        ["DBSCANDetector"] = () => new DBSCANDetector<double>(1.5, 4),
+        ["HDBSCANDetector"] = () => new HDBSCANDetector<double>(6, 3, metric: DistanceMetricType.Manhattan, alpha: 1.5),
         ["COPODDetector"] = () => new COPODDetector<double>(),
         ["ECODDetector"] = () => new ECODDetector<double>(),
         ["ZScoreDetector"] = () => new ZScoreDetector<double>(2.5),
@@ -645,6 +727,15 @@ public class AnomalyDetectorLibraryReferenceTests
             },
             "ABODDetector" => new ABODDetector<T>(distanceWeighted: option == "weighted"),
             "FastABODDetector" => new FastABODDetector<T>(k, distanceWeighted: option == "weighted"),
+            // As many starts as it takes to end in the best clustering
+            "KMeansDetector" => new KMeansDetector<T>(k, nInit: 50),
+            "CBLOFDetector" => new CBLOFDetector<T>(k, nInit: 50, useWeights: option is "paper" or "pyod-weighted",
+                firstBoundary: !option.StartsWith("pyod", StringComparison.Ordinal)),
+            "LDCOFDetector" => new LDCOFDetector<T>(new LDCOFDetectorOptions { NumClusters = k, NInit = 50 }),
+            "DBSCANDetector" => new DBSCANDetector<T>(double.Parse(option, CultureInfo.InvariantCulture), k),
+            // min_samples / alpha, 0 for the default
+            "HDBSCANDetector" => new HDBSCANDetector<T>(k, option.StartsWith("0/", StringComparison.Ordinal) ? null : option[0] - '0',
+                metric: metric, alpha: double.Parse(option.Substring(2), CultureInfo.InvariantCulture)),
             "COPODDetector" => new COPODDetector<T>(),
             "ECODDetector" => new ECODDetector<T>(),
             "HBOSDetector" => new HBOSDetector<T>(option == "auto" ? null : int.Parse(option)),
