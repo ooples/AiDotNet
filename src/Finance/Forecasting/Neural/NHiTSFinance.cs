@@ -711,24 +711,6 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the NHiTSFinance model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the NHiTSFinance architecture.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the NHiTSFinance model, Evaluate performs a supporting step in the workflow. It keeps the NHiTSFinance architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the NHiTSFinance model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the NHiTSFinance architecture pipeline consistent.
     /// </para>
     /// </remarks>
@@ -956,108 +938,6 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
             b = Engine.Reshape(b, a._shape);
 
         return Engine.TensorAdd(a, b);
-    }
-
-    /// <summary>
-    /// Shifts input by incorporating recent predictions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the NHiTSFinance model, ShiftInputWithPredictions produces predictions from input data. This is the main inference step of the NHiTSFinance architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> prediction, int stepsUsed)
-    {
-        int batchSize = input.Shape[0];
-        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
-        int steps = Math.Min(stepsUsed, seqLen);
-
-        var shifted = new Tensor<T>(input._shape);
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            for (int t = 0; t < seqLen - steps; t++)
-            {
-                int srcIdx = b * seqLen + t + steps;
-                int dstIdx = b * seqLen + t;
-                if (srcIdx < input.Length && dstIdx < shifted.Length)
-                    shifted.Data.Span[dstIdx] = input.Data.Span[srcIdx];
-            }
-
-            for (int t = seqLen - steps; t < seqLen; t++)
-            {
-                int predIdx = b * steps + (t - (seqLen - steps));
-                int dstIdx = b * seqLen + t;
-                if (predIdx < prediction.Length && dstIdx < shifted.Length)
-                    shifted.Data.Span[dstIdx] = prediction.Data.Span[predIdx];
-            }
-        }
-
-        return shifted;
-    }
-
-    /// <summary>
-    /// Concatenates multiple predictions into a single tensor.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the NHiTSFinance model, ConcatenatePredictions produces predictions from input data. This is the main inference step of the NHiTSFinance architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        if (predictions.Count == 0)
-            return new Tensor<T>(new[] { 1, totalSteps });
-
-        int batchSize = predictions[0].Shape[0];
-        if (batchSize > 0 && totalSteps > 0 && predictions.TrueForAll(p => (p.Shape.Length > 1 ? p.Shape[1] : p.Length / batchSize) * batchSize <= p.Length))
-        {
-            // Row b takes the leading steps of each prediction's row b (rows are (p.Shape.Length > 1 ? p.Shape[1] : p.Length / batchSize) long), then zeros (detached).
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var parts = new List<Tensor<T>>();
-            int filled = 0;
-            foreach (var p in predictions)
-            {
-                int rowLength = (p.Shape.Length > 1 ? p.Shape[1] : p.Length / batchSize);
-                int take = Math.Min(rowLength, totalSteps - filled);
-                if (take <= 0)
-                    continue;
-                var rows = Engine.Reshape(
-                    Engine.TensorNarrow(Engine.Reshape(p.Contiguous(), new[] { p.Length }), 0, 0, batchSize * rowLength).Contiguous(),
-                    new[] { batchSize, rowLength });
-                parts.Add(Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { batchSize, take }));
-                filled += take;
-            }
-            if (filled < totalSteps)
-                parts.Add(new Tensor<T>(new[] { batchSize, totalSteps - filled }));
-            return parts.Count == 1 ? parts[0].Contiguous() : Engine.TensorConcatenate(parts.ToArray(), 1);
-        }
-
-        var result = new Tensor<T>(new[] { batchSize, totalSteps });
-        int currentStep = 0;
-
-        foreach (var pred in predictions)
-        {
-            int predSteps = pred.Shape.Length > 1 ? pred.Shape[1] : pred.Length / batchSize;
-            int stepsToCopy = Math.Min(predSteps, totalSteps - currentStep);
-
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int t = 0; t < stepsToCopy; t++)
-                {
-                    int srcIdx = b * predSteps + t;
-                    int dstIdx = b * totalSteps + currentStep + t;
-                    if (srcIdx < pred.Length && dstIdx < result.Length)
-                        result.Data.Span[dstIdx] = pred.Data.Span[srcIdx];
-                }
-            }
-
-            currentStep += stepsToCopy;
-            if (currentStep >= totalSteps)
-                break;
-        }
-
-        return result;
     }
 
     #endregion

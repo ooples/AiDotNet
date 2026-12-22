@@ -685,57 +685,6 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Generates multi-step forecasts iteratively (autoregressive forecasting).
-    /// </summary>
-    /// <param name="input">Initial input tensor.</param>
-    /// <param name="steps">Number of future steps to predict.</param>
-    /// <returns>Tensor containing predictions for all requested steps.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When you need to predict further than the model's native
-    /// prediction horizon, autoregressive forecasting helps by:
-    /// </para>
-    /// <para>
-    /// <list type="number">
-    /// <item>Predict the next N steps (where N is the prediction horizon)</item>
-    /// <item>Add those predictions to the input</item>
-    /// <item>Predict the next N steps using the updated input</item>
-    /// <item>Repeat until reaching the desired number of steps</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// Note: Accuracy decreases for distant predictions because errors compound.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <summary>
-    /// Evaluates the model's forecasting performance on test data.
-    /// </summary>
-    /// <param name="inputs">Test input sequences.</param>
-    /// <param name="targets">Actual target values.</param>
-    /// <returns>Dictionary containing forecasting metrics (MAE, MSE, RMSE).</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Evaluation measures how well your trained model performs
-    /// on data it hasn't seen before. The metrics returned are:
-    /// </para>
-    /// <para>
-    /// <list type="bullet">
-    /// <item><b>MAE:</b> Average absolute error - easy to interpret</item>
-    /// <item><b>MSE:</b> Average squared error - penalizes large errors more</item>
-    /// <item><b>RMSE:</b> Square root of MSE - same units as your data</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// Lower values are better for all metrics.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-        => ScoreForecast(inputs, targets);
-
-    /// <summary>
     /// Applies instance normalization (RevIN) during inference for distribution shift handling.
     /// </summary>
     /// <param name="input">Input tensor to normalize.</param>
@@ -995,78 +944,6 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
 
     /// <summary>Added to each feature's variance before the square root (the RevIN reference's eps).</summary>
     private const double RevINEpsilon = 1e-5;
-
-    /// <summary>
-    /// Shifts the input window forward in time by incorporating new predictions.
-    /// </summary>
-    /// <param name="input">Original input tensor.</param>
-    /// <param name="predictions">New predictions to append.</param>
-    /// <param name="stepsToShift">Number of time steps to shift.</param>
-    /// <returns>New input tensor with predictions incorporated.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Used for autoregressive forecasting. Shifts the input window
-    /// forward by dropping old data and adding predictions as new data.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
-    {
-        var newData = new T[input.Length];
-        int shiftAmount = stepsToShift * _numFeatures;
-
-        // Both operands may be SLICED VIEWS, whose backing memory is not contiguous; reading .Data
-        // off one throws "Cannot get contiguous Memory from a non-contiguous tensor view". Same
-        // guard TimeMachine uses in this folder.
-        var sourceInput = input.IsContiguous ? input : input.Contiguous();
-        var sourcePredictions = predictions.IsContiguous ? predictions : predictions.Contiguous();
-
-        Array.Copy(sourceInput.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(sourcePredictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
-
-        return new Tensor<T>(input._shape, new Vector<T>(newData));
-    }
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors into a single long forecast.
-    /// </summary>
-    /// <param name="predictions">List of prediction tensors from autoregressive steps.</param>
-    /// <param name="totalSteps">Total number of steps requested in the forecast.</param>
-    /// <returns>Combined forecast tensor with all requested steps.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Combines multiple shorter predictions into one long forecast.
-    /// Used when autoregressive forecasting produces multiple chunks of predictions.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        var outputData = new T[totalSteps * _numFeatures];
-        int currentIdx = 0;
-
-        foreach (var prediction in predictions)
-        {
-            // A prediction produced by slicing the model output is a VIEW, and reading .Data off a
-            // non-contiguous view throws. Materialise first, as TimeMachine does in this folder.
-            var pred = prediction.IsContiguous ? prediction : prediction.Contiguous();
-
-            int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
-            int elementsToCopy = stepsToCopy * _numFeatures;
-
-            // The final chunk can be shorter than the horizon, and a prediction can be shorter
-            // than the horizon when the model is configured with a small PredictionHorizon.
-            elementsToCopy = Math.Min(elementsToCopy, pred.Length);
-            if (elementsToCopy <= 0)
-                break;
-
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
-            currentIdx += elementsToCopy;
-
-            if (currentIdx >= totalSteps * _numFeatures)
-                break;
-        }
-
-        return new Tensor<T>(new[] { totalSteps, _numFeatures }, new Vector<T>(outputData));
-    }
 
     #endregion
 

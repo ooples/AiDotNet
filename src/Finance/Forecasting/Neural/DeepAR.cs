@@ -380,10 +380,6 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         }, x.Shape[0], steps, x.Shape[2]);
     }
 
-    /// <inheritdoc/>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
     /// <inheritdoc />
     /// <remarks>Each series divided by the paper's scale ν of its own values (§3.3), as the network sees it.</remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)

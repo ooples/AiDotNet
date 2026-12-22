@@ -519,35 +519,6 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         => throw QuantilesNotSupported();
 
     /// <summary>
-    /// Performs autoregressive forecasting step by step.
-    /// </summary>
-    /// <param name="input">Initial input tensor.</param>
-    /// <param name="steps">Number of autoregressive steps to perform.</param>
-    /// <returns>Forecast tensor containing all predicted steps.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Autoregressive forecasting predicts one step,
-    /// then uses that prediction as input for the next step. TimeMachine's residual
-    /// branch structure helps maintain coherent predictions across multiple steps.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <summary>
-    /// Evaluates forecast quality against actual values.
-    /// </summary>
-    /// <param name="predictions">Predicted values.</param>
-    /// <param name="actuals">Actual observed values.</param>
-    /// <returns>Dictionary of evaluation metrics (MSE, MAE, RMSE, etc.).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Compares predictions to actual values using
-    /// standard forecasting metrics to measure how well the model performed.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <summary>
     /// Applies instance normalization to the input.
     /// </summary>
     /// <param name="input">Input tensor to normalize.</param>
@@ -1018,12 +989,6 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         return flattened;
     }
 
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors into a single tensor.
-    /// </summary>
-    protected Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions)
-        => ConcatenateFlatPredictions(predictions);
 
     #endregion
 

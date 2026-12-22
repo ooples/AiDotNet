@@ -378,14 +378,6 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
     }
 
     /// <inheritdoc/>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
         // RevIN forward (Kim et al. 2022) over each instance: every non-batch element of a row is
         // normalized together. Delegates to the shared tape-tracked helper -- the previous hand-rolled
@@ -616,31 +608,6 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
 
     #region Model-Specific Processing
 
-
-    /// <inheritdoc/>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
-    {
-        var result = new Tensor<T>(input._shape);
-        for (int i = 0; i < _contextLength - stepsUsed; i++)
-            result.Data.Span[i] = input.Data.Span[i + stepsUsed];
-        for (int i = 0; i < stepsUsed && i < predictions.Length; i++)
-            result.Data.Span[_contextLength - stepsUsed + i] = predictions.Data.Span[i];
-        return result;
-    }
-
-    /// <inheritdoc/>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        var result = new Tensor<T>(new[] { 1, totalSteps, 1 });
-        int position = 0;
-        foreach (var pred in predictions)
-        {
-            int toCopy = Math.Min(pred.Length, totalSteps - position);
-            for (int i = 0; i < toCopy; i++) result.Data.Span[position + i] = pred.Data.Span[i];
-            position += toCopy;
-        }
-        return result;
-    }
 
     #endregion
 

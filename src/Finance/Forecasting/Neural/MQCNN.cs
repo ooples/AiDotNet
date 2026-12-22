@@ -756,33 +756,33 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// <b>For Beginners:</b> In the MQCNN model, Evaluate performs a supporting step in the workflow. It keeps the MQCNN architecture pipeline consistent.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
     {
-        if (predictions is null) throw new ArgumentNullException(nameof(predictions));
-        if (actuals is null) throw new ArgumentNullException(nameof(actuals));
-        var forecast = Forecast(predictions).Contiguous();
-        actuals = actuals.Contiguous();
-        if (forecast.Length != actuals.Length * _quantiles.Length)
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        var forecast = Forecast(inputs).Contiguous();
+        targets = targets.Contiguous();
+        if (forecast.Length != targets.Length * _quantiles.Length)
             throw new ArgumentException(
-                $"MQCNN forecast {forecast.Length / _quantiles.Length} values but got {actuals.Length} targets: pass one for " +
-                "each forecast step of each row.", nameof(actuals));
+                $"MQCNN forecast {forecast.Length / _quantiles.Length} values but got {targets.Length} targets: pass one for " +
+                "each forecast step of each row.", nameof(targets));
 
         var metrics = new Dictionary<string, T>();
 
         // Calculate overall quantile loss
-        T totalQuantileLoss = CalculateQuantileLoss(forecast, actuals);
+        T totalQuantileLoss = CalculateQuantileLoss(forecast, targets);
         metrics["QuantileLoss"] = totalQuantileLoss;
 
         // Calculate MSE and MAE for median prediction
         var medianPred = ExtractQuantilePrediction(forecast, 0.5);
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(medianPred, actuals);
+        var (mse, mae, count) = MeanSquaredAndAbsoluteError(medianPred, targets);
 
         metrics["MSE"] = mse;
         metrics["MAE"] = mae;
         metrics["RMSE"] = NumOps.Sqrt(mse);
 
-        // Calculate coverage (percentage of actuals within P10-P90)
-        metrics["Coverage"] = CalculateCoverage(forecast, actuals, 0.1, 0.9);
+        // Calculate coverage (percentage of targets within P10-P90)
+        metrics["Coverage"] = CalculateCoverage(forecast, targets, 0.1, 0.9);
 
         return metrics;
     }
@@ -1179,76 +1179,6 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     #endregion
 
     #region Helper Methods
-
-    /// <summary>
-    /// Shifts input tensor by incorporating predictions for autoregressive forecasting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> For multi-step forecasting, we slide the input window forward
-    /// and add our predictions as new "history" for the next forecast.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
-    {
-        int totalElements = _lookbackWindow * _numFeatures;
-        var newInput = new Tensor<T>(input._shape);
-
-        // Shift old values left
-        int shift = stepsUsed * _numFeatures;
-        for (int i = 0; i < totalElements - shift; i++)
-        {
-            newInput.Data.Span[i] = input.Data.Span[i + shift];
-        }
-
-        // Add predictions at the end
-        for (int i = 0; i < stepsUsed && i < predictions.Length; i++)
-        {
-            int targetIdx = totalElements - shift + i * _numFeatures;
-            if (targetIdx < totalElements)
-            {
-                newInput.Data.Span[targetIdx] = predictions[i];
-            }
-        }
-
-        return newInput;
-    }
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors for extended horizons.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When forecasting beyond the model's horizon,
-    /// we combine multiple prediction batches into one result.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        int totalOutputSize = totalSteps * _quantiles.Length;
-        var result = new Tensor<T>(new[] { totalOutputSize });
-
-        int resultIdx = 0;
-        int stepsAdded = 0;
-
-        foreach (var pred in predictions)
-        {
-            int stepsToAdd = Math.Min(_forecastHorizon, totalSteps - stepsAdded);
-            int elementsToAdd = stepsToAdd * _quantiles.Length;
-
-            for (int i = 0; i < elementsToAdd && resultIdx < totalOutputSize; i++)
-            {
-                if (i < pred.Length)
-                    result.Data.Span[resultIdx++] = pred[i];
-            }
-
-            stepsAdded += stepsToAdd;
-            if (stepsAdded >= totalSteps)
-                break;
-        }
-
-        return result;
-    }
 
     #endregion
 

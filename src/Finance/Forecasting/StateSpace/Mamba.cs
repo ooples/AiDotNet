@@ -520,24 +520,6 @@ public partial class Mamba<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the Mamba model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the Mamba architecture.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Mamba model, Evaluate performs a supporting step in the workflow. It keeps the Mamba architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the Mamba model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the Mamba architecture pipeline consistent.
     /// </para>
     /// </remarks>
@@ -737,64 +719,6 @@ public partial class Mamba<T> : ForecastingModelBase<T>
 
     #region Model-Specific Processing
 
-
-    /// <summary>
-    /// Shifts input tensor by appending predictions.
-    /// </summary>
-    /// <param name="input">Original input tensor.</param>
-    /// <param name="predictions">Predictions to append.</param>
-    /// <param name="stepsUsed">Number of prediction steps to use.</param>
-    /// <returns>Shifted input tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For multi-step forecasting, we update the input
-    /// with predictions to forecast further into the future.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
-    {
-        var result = new Tensor<T>(input._shape);
-        int contextLen = _contextLength;
-
-        for (int i = 0; i < contextLen - stepsUsed; i++)
-        {
-            result.Data.Span[i] = input.Data.Span[i + stepsUsed];
-        }
-
-        for (int i = 0; i < stepsUsed && i < predictions.Length; i++)
-        {
-            result.Data.Span[contextLen - stepsUsed + i] = predictions.Data.Span[i];
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors into a single tensor.
-    /// </summary>
-    /// <param name="predictions">List of prediction tensors.</param>
-    /// <param name="totalSteps">Total number of steps to include.</param>
-    /// <returns>Concatenated predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Combines chunked forecasts into a single result.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        var result = new Tensor<T>(new[] { 1, totalSteps, 1 });
-        int position = 0;
-
-        foreach (var pred in predictions)
-        {
-            int toCopy = Math.Min(pred.Length, totalSteps - position);
-            if (toCopy > 0)
-            {
-                pred.Data.Span.Slice(0, toCopy).CopyTo(result.Data.Span.Slice(position, toCopy));
-            }
-            position += toCopy;
-        }
-
-        return result;
-    }
 
     #endregion
 

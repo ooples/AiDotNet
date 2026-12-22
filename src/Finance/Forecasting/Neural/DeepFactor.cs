@@ -632,25 +632,6 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> For forecasting beyond the horizon, DeepFactor uses
-    /// its predictions as new history and continues generating forecasts.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the DeepFactor model, Evaluate performs a supporting step in the workflow. It keeps the DeepFactor architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the DeepFactor model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the DeepFactor architecture pipeline consistent.
     /// </para>
     /// </remarks>
@@ -886,88 +867,6 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     #endregion
 
     #region Helper Methods
-
-    /// <summary>
-    /// Shifts input tensor by incorporating predictions for autoregressive forecasting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> For multi-step forecasting, we slide the input window forward
-    /// and add our predictions as new "history".
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
-    {
-        int totalElements = _lookbackWindow * _numFeatures;
-        var newInput = new Tensor<T>(input._shape);
-
-        int shift = stepsUsed * _numFeatures;
-        for (int i = 0; i < totalElements - shift; i++)
-        {
-            newInput.Data.Span[i] = input.Data.Span[i + shift];
-        }
-
-        // Copy all features for each time step from predictions
-        for (int step = 0; step < stepsUsed; step++)
-        {
-            for (int f = 0; f < _numFeatures; f++)
-            {
-                int predIdx = step * _numFeatures + f;
-                int targetIdx = totalElements - shift + step * _numFeatures + f;
-                if (predIdx < predictions.Length && targetIdx >= 0 && targetIdx < totalElements)
-                {
-                    newInput.Data.Span[targetIdx] = predictions.Data.Span[predIdx];
-                }
-            }
-        }
-
-        return newInput;
-    }
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors for extended horizons.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When forecasting beyond the model's horizon,
-    /// we combine multiple prediction batches into one result.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        // Account for multivariate outputs
-        int features = _numFeatures > 0 ? _numFeatures : 1;
-        var result = new Tensor<T>(new[] { totalSteps, features });
-
-        int stepsAdded = 0;
-
-        foreach (var pred in predictions)
-        {
-            int stepsToAdd = Math.Min(_forecastHorizon, totalSteps - stepsAdded);
-            // For 1D tensors, derive feature count from length/steps to preserve multivariate outputs
-            int predFeatures = pred.Shape.Length > 1
-                ? pred.Shape[^1]
-                : (stepsToAdd > 0 ? Math.Max(1, pred.Length / stepsToAdd) : 1);
-            int featuresToCopy = Math.Min(features, predFeatures);
-
-            for (int i = 0; i < stepsToAdd; i++)
-            {
-                for (int f = 0; f < featuresToCopy; f++)
-                {
-                    int srcIdx = i * predFeatures + f;
-                    int dstIdx = (stepsAdded + i) * features + f;
-                    if (srcIdx < pred.Length && dstIdx < result.Length)
-                        result.Data.Span[dstIdx] = pred.Data.Span[srcIdx];
-                }
-            }
-
-            stepsAdded += stepsToAdd;
-            if (stepsAdded >= totalSteps)
-                break;
-        }
-
-        return result;
-    }
 
     #endregion
 

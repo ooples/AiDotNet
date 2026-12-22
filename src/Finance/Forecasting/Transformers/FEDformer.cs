@@ -601,24 +601,6 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the FEDformer architecture.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, Evaluate performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-        => ScoreForecast(inputs, targets);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the FEDformer model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
     /// </para>
     /// </remarks>
@@ -944,53 +926,6 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             ? tail
             : Engine.TensorConcatenate(new[] { tail, new Tensor<T>(new[] { _numFeatures - tail.Length }) }, 0);
         return Engine.TensorAdd(totals, padded);
-    }
-
-    /// <summary>
-    /// Shifts input with predictions for autoregressive forecasting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, ShiftInputWithPredictions produces predictions from input data. This is the main inference step of the FEDformer architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
-    {
-        var newData = new T[input.Length];
-        int shiftAmount = stepsToShift * _numFeatures;
-
-        Array.Copy(input.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(predictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
-
-        return new Tensor<T>(input._shape, new Vector<T>(newData));
-    }
-
-    /// <summary>
-    /// Concatenates multiple predictions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, ConcatenatePredictions produces predictions from input data. This is the main inference step of the FEDformer architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        var outputData = new T[totalSteps * _numFeatures];
-        int currentIdx = 0;
-
-        foreach (var pred in predictions)
-        {
-            int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
-            int elementsToCopy = stepsToCopy * _numFeatures;
-
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
-            currentIdx += elementsToCopy;
-
-            if (currentIdx >= totalSteps * _numFeatures)
-                break;
-        }
-
-        return new Tensor<T>(new[] { totalSteps, _numFeatures }, new Vector<T>(outputData));
     }
 
     #endregion

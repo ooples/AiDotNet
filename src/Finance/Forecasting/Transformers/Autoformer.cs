@@ -265,14 +265,6 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         return _useNativeMode ? ForecastNative(input, quantiles) : ForecastOnnx(input);
     }
 
-    /// <inheritdoc/>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
-        => ScoreForecast(inputs, targets);
-
     /// <inheritdoc />
     /// <remarks>Autoformer normalizes nothing per instance: the reference standardizes the whole dataset with training
     /// statistics before the model sees it, so the input is returned unchanged.</remarks>
@@ -337,14 +329,6 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
     #endregion
 
     #region Helper Methods
-
-    /// <inheritdoc/>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, input.Shape[1], steps);
-
-    /// <inheritdoc/>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-        => ForecastWindowOps.ConcatenateLeadingSteps(predictions, totalSteps, _numFeatures);
 
     #endregion
 

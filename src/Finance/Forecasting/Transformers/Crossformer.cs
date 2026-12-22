@@ -633,24 +633,6 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the Crossformer model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the Crossformer architecture.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Crossformer model, Evaluate performs a supporting step in the workflow. It keeps the Crossformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
-        => ScoreForecast(predictions, actuals);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the Crossformer model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the Crossformer architecture pipeline consistent.
     /// </para>
     /// </remarks>
@@ -1058,38 +1040,6 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     #endregion
 
     #region Helper Methods
-
-    /// <summary>
-    /// Shifts input and appends predictions for autoregressive forecasting.
-    /// </summary>
-    /// <param name="input">Current input tensor.</param>
-    /// <param name="predictions">Predictions to append.</param>
-    /// <param name="steps">Number of steps to shift.</param>
-    /// <returns>Shifted input tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> For forecasting beyond the prediction horizon,
-    /// we need to "roll" the input window forward, using our predictions
-    /// as the new historical data.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, _sequenceLength, steps);
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors.
-    /// </summary>
-    /// <param name="predictions">List of prediction tensors.</param>
-    /// <param name="totalSteps">Total number of steps to include.</param>
-    /// <returns>Concatenated predictions tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> When forecasting multiple horizons autoregressively,
-    /// we accumulate predictions and combine them into a single output.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-        => ForecastWindowOps.ConcatenateLeadingSteps(predictions, totalSteps, _numFeatures);
 
     #endregion
 

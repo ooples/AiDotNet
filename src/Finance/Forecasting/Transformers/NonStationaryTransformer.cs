@@ -699,37 +699,6 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Generates multi-step forecasts using autoregressive prediction.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="steps">Number of steps to predict.</param>
-    /// <returns>Autoregressive forecast tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Autoregressive forecasting makes predictions step by step,
-    /// feeding each prediction back as input for the next. This can be more accurate
-    /// for long horizons but is slower.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <summary>
-    /// Evaluates the model on a test dataset.
-    /// </summary>
-    /// <param name="testData">Test input data.</param>
-    /// <param name="testLabels">Test target labels.</param>
-    /// <returns>Dictionary of evaluation metrics.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Evaluation tells you how well your model performs on data
-    /// it hasn't seen before. Common metrics include MSE (mean squared error) and MAE (mean absolute error).
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> testData, Tensor<T> testLabels)
-        => ScoreForecast(testData, testLabels);
-
-    /// <summary>
     /// Applies instance normalization (RevIN) to the input.
     /// </summary>
     /// <param name="input">Input tensor to normalize.</param>

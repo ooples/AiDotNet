@@ -98,7 +98,7 @@ public interface IForecastingModel<T> : IFinancialModel<T>
     /// </summary>
     /// <param name="inputs">Test input sequences.</param>
     /// <param name="targets">Actual target values.</param>
-    /// <returns>Dictionary containing forecasting metrics (MAE, RMSE, MAPE, etc.).</returns>
+    /// <returns>Dictionary containing forecasting metrics: MSE, MAE and RMSE, plus any the model adds.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> After training a model, you need to know how well it performs
@@ -110,8 +110,6 @@ public interface IForecastingModel<T> : IFinancialModel<T>
     /// predictions and actual values. Easy to interpret - it's in the same units as your data.</item>
     /// <item><b>RMSE</b>: Root Mean Squared Error - emphasizes larger errors more than MAE.
     /// Also in the same units as your data.</item>
-    /// <item><b>MAPE</b>: Mean Absolute Percentage Error - error expressed as a percentage,
-    /// useful for comparing across different scales.</item>
     /// </list>
     /// </para>
     /// <para>

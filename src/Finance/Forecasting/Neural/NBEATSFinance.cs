@@ -867,31 +867,22 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the NBEATSFinance model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the NBEATSFinance architecture.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
-        => RollForecast(input, steps);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
     /// <b>For Beginners:</b> In the NBEATSFinance model, Evaluate performs a supporting step in the workflow. It keeps the NBEATSFinance architecture pipeline consistent.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
     {
         var metrics = new Dictionary<string, T>();
 
-        var forecast = ForecastForScoring(predictions, actuals);
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(forecast, actuals.Contiguous());
+        var forecast = ForecastForScoring(inputs, targets);
+        var (mse, mae, count) = MeanSquaredAndAbsoluteError(forecast, targets.Contiguous());
         T smape = NumOps.Zero;
         if (count > 0)
         {
             // sMAPE terms |p - a| / (|p| + |a|), counted only where the denominator is positive.
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var p = FlattenPrefix(forecast, count);
-            var a = FlattenPrefix(actuals.Contiguous(), count);
+            var a = FlattenPrefix(targets.Contiguous(), count);
             var absSum = Engine.TensorAdd(Engine.TensorAbs(p), Engine.TensorAbs(a));
             var positive = Engine.TensorGreaterThan(absSum, NumOps.Zero);
             var safeSum = Engine.TensorWhere(positive, absSum, Engine.TensorFullLike(absSum, NumOps.One));
@@ -1187,98 +1178,6 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         }
 
         return Engine.TensorAdd(a, b);
-    }
-
-    /// <summary>
-    /// Shifts input by incorporating recent predictions.
-    /// </summary>
-    /// <param name="input">Current input tensor.</param>
-    /// <param name="prediction">Recent prediction tensor.</param>
-    /// <param name="stepsUsed">Number of prediction steps to incorporate.</param>
-    /// <returns>Shifted input tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the NBEATSFinance model, ShiftInputWithPredictions produces predictions from input data. This is the main inference step of the NBEATSFinance architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> prediction, int stepsUsed)
-    {
-        int batchSize = input.Shape[0];
-        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
-        int steps = Math.Min(stepsUsed, seqLen);
-
-        var shifted = new Tensor<T>(input._shape);
-
-        for (int b = 0; b < batchSize; b++)
-        {
-            // Shift old values
-            for (int t = 0; t < seqLen - steps; t++)
-            {
-                int srcIdx = b * seqLen + t + steps;
-                int dstIdx = b * seqLen + t;
-                if (srcIdx < input.Length && dstIdx < shifted.Length)
-                    shifted.Data.Span[dstIdx] = input.Data.Span[srcIdx];
-            }
-
-            // Add new predictions
-            for (int t = seqLen - steps; t < seqLen; t++)
-            {
-                int predIdx = b * steps + (t - (seqLen - steps));
-                int dstIdx = b * seqLen + t;
-                if (predIdx < prediction.Length && dstIdx < shifted.Length)
-                    shifted.Data.Span[dstIdx] = prediction.Data.Span[predIdx];
-            }
-        }
-
-        return shifted;
-    }
-
-    /// <summary>
-    /// Concatenates multiple predictions into a single tensor.
-    /// </summary>
-    /// <param name="predictions">List of prediction tensors.</param>
-    /// <param name="totalSteps">Total number of steps to include.</param>
-    /// <returns>Concatenated prediction tensor.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the NBEATSFinance model, ConcatenatePredictions produces predictions from input data. This is the main inference step of the NBEATSFinance architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        if (predictions.Count == 0)
-        {
-            throw new ArgumentException(
-                "Cannot concatenate empty predictions list. " +
-                "This likely indicates a logic error in the forecasting pipeline.");
-        }
-
-        int batchSize = predictions[0].Shape[0];
-        var result = new Tensor<T>(new[] { batchSize, totalSteps });
-        int currentStep = 0;
-
-        foreach (var pred in predictions)
-        {
-            int predSteps = pred.Shape.Length > 1 ? pred.Shape[1] : pred.Length / batchSize;
-            int stepsToCopy = Math.Min(predSteps, totalSteps - currentStep);
-
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int t = 0; t < stepsToCopy; t++)
-                {
-                    int srcIdx = b * predSteps + t;
-                    int dstIdx = b * totalSteps + currentStep + t;
-                    if (srcIdx < pred.Length && dstIdx < result.Length)
-                        result.Data.Span[dstIdx] = pred.Data.Span[srcIdx];
-                }
-            }
-
-            currentStep += stepsToCopy;
-            if (currentStep >= totalSteps)
-                break;
-        }
-
-        return result;
     }
 
     #endregion

@@ -197,7 +197,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// by feeding its own predictions back as new input.
     /// </para>
     /// </remarks>
-    public abstract Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps);
+    public virtual Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps) => RollForecast(input, steps);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -206,7 +206,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// so you can see how accurate the forecasts are.
     /// </para>
     /// </remarks>
-    public abstract Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets);
+    public virtual Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets) => ScoreForecast(inputs, targets);
 
     /// <inheritdoc/>
     /// <remarks>
