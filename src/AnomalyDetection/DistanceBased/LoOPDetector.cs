@@ -47,6 +47,9 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("LoOP: Local Outlier Probabilities", "https://doi.org/10.1145/1645953.1646195")]
 public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: scores of duplicated rows changed.
+    private protected override int ScoringVersion => 1;
+
     private readonly int _k;
     private readonly double _lambda;
     [Buffer]
@@ -105,7 +108,8 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
 
         // Compute probabilistic distances for training data
         _probabilisticDistances = ComputeProbabilisticDistances(X);
@@ -155,13 +159,19 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
     private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T> pdTraining, T nplof)
     {
         var engine = Engine;
-        // Neighbourhood of every point: the k nearest training points at a positive distance. Distances
-        // sort ascending, so after the zero distances the next (at most) k entries are the neighbours.
+        // Neighbourhood of every point: its k nearest training points. The first training row equal to it is left out,
+        // so a training row passed back in gets the neighbourhood and score it had in training; further duplicates
+        // are neighbours at distance 0.
         var (sortedSq, order) = AnomalyTensorOps.StableSortRows(
             AnomalyTensorOps.PairwiseSquaredDistances(query, training), descending: false);
-        var positive = engine.TensorGreaterThan(sortedSq, NumOps.Zero);
-        var neighborMask = engine.TensorMultiply(positive,
-            engine.TensorLessThan(engine.TensorCumSum(positive, 1), NumOps.FromDouble(_k + 0.5)));
+        int m = query.Shape[0];
+        int n = training.Shape[0];
+        var skipped = engine.TensorEquals(engine.TensorSliceAxis(sortedSq, 1, 0), NumOps.Zero);
+        var rank = engine.TensorSubtract(AnomalyTensorOps.BroadcastRow(AnomalyTensorOps.Range(n).Cast<T>(), m),
+            AnomalyTensorOps.BroadcastColumn(skipped, n));
+        var neighborMask = engine.TensorMultiply(
+            engine.TensorGreaterThan(rank, NumOps.FromDouble(-0.5)),
+            engine.TensorLessThan(rank, NumOps.FromDouble(_k - 0.5)));
         var count = engine.ReduceSum(neighborMask, new[] { 1 }, false);
 
         // Probabilistic distance sqrt(sum(d^2) / |S|) and its expected value over the neighbours

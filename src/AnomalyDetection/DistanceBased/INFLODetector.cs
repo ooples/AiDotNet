@@ -47,6 +47,9 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("Mining Top-n Local Outliers in Large Databases", "https://doi.org/10.1145/1150402.1150438", Year = 2006, Authors = "Wen Jin, Anthony K. H. Tung, Jiawei Han, Wei Wang")]
 public partial class INFLODetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: scores of duplicated rows changed.
+    private protected override int ScoringVersion => 1;
+
     private readonly int _k;
     [Buffer]
     private Matrix<T>? _trainingData;
@@ -91,7 +94,8 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
         _nFeatures = X.Columns;
 
         // k-distance of every training point, itself excluded by index
@@ -172,21 +176,12 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
             engine.TensorMatMul(membership, engine.Reshape(densities, new[] { nTraining, 1 })), new[] { m });
         var average = engine.TensorDivide(influenceSum, influenceCount);
 
-        // INFLO = average influence density * k-distance(q); 1 when k-distance(q) is 0 (k duplicates of q)
-        return engine.TensorWhere(
-            engine.TensorGreaterThan(kDistance, NumOps.Zero),
-            engine.TensorMultiply(average, kDistance),
-            Tensor<T>.CreateOnes(new[] { m }));
+        // INFLO = average influence density / den(q)
+        return engine.TensorDivide(average, Densities(kDistance));
     }
 
-    // den(o) = 1 / k-distance(o), MaxValue when the k-distance is 0.
+    // den(o) = 1 / k-distance(o). A point with k duplicates has k-distance 0; the floor of 1e-10 (the constant
+    // scikit-learn's LOF uses) keeps its density finite, so a point next to duplicates scores very high, not infinite.
     private Tensor<T> Densities(Tensor<T> kDistances)
-    {
-        var engine = Engine;
-        int m = kDistances.Length;
-        var positive = engine.TensorGreaterThan(kDistances, NumOps.Zero);
-        return engine.TensorWhere(positive,
-            engine.TensorReciprocal(engine.TensorWhere(positive, kDistances, Tensor<T>.CreateOnes(new[] { m }))),
-            engine.Fill(m, NumOps.MaxValue).AsTensor());
-    }
+        => Engine.TensorReciprocal(Engine.TensorMax(kDistances, NumOps.FromDouble(1e-10)));
 }

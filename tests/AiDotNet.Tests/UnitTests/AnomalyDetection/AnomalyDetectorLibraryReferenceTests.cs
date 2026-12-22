@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
@@ -283,6 +284,84 @@ public class AnomalyDetectorLibraryReferenceTests
         Assert.Throws<ArgumentException>(() => new GMMDetector<double>().Fit(missing));
         Assert.Throws<ArgumentException>(() => new HBOSDetector<double>().Fit(missing));
         Assert.Throws<ArgumentException>(() => new GESDDetector<double>().Fit(missing));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MadAndGesd_ReportWhatTheyFitted()
+    {
+        await Task.Yield();
+        var data = Rows(new[] { 1.0, 2, 3, 4, 10 }, new[] { 5.0, 5, 6, 9, 5 });
+        var mad = new MADDetector<double>();
+        mad.Fit(data);
+        Assert.Equal(new[] { 3.0, 5.0 }, (mad.Medians ?? throw new InvalidOperationException()).ToArray());
+        // |x - 3| = 2, 1, 0, 1, 7 and |x - 5| = 0, 0, 1, 4, 0: the MADs carry no scale factor
+        Assert.Equal(new[] { 1.0, 0.0 }, (mad.MADs ?? throw new InvalidOperationException()).ToArray());
+
+        // An automatic maximum is a tenth of the rows, at least 1
+        foreach (var (rows, limit) in new[] { (30, 3), (20, 2), (5, 1) })
+        {
+            var x = Rows(Enumerable.Range(0, rows).Select(i => i < 3 ? 1000.0 * (i + 1) : i % 4).ToArray());
+            var automatic = new GESDDetector<double>(maxOutliers: null);
+            Assert.Null(automatic.MaxOutliersCount);
+            Assert.Equal(0.0, automatic.CriticalValue);
+            automatic.Fit(x);
+            var given = new GESDDetector<double>(maxOutliers: limit);
+            given.Fit(x);
+            Assert.Equal(given.ScoreAnomalies(x).ToArray(), automatic.ScoreAnomalies(x).ToArray());
+            Assert.Equal(given.CriticalValue, automatic.CriticalValue);
+        }
+
+        // Grubbs' published two-sided 5% critical value for 10 observations
+        var ten = new GESDDetector<double>(maxOutliers: null);
+        ten.Fit(Rows(Enumerable.Range(0, 10).Select(i => (double)i).ToArray()));
+        Assert.Equal(2.290, ten.CriticalValue, 0.001);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new GESDDetector<double>(maxOutliers: 0));
+    }
+
+    /// <summary>
+    /// Three equal rows at 0 and k = 2 or 3, computed from the definitions of Jin et al. (2006) and Kriegel et al.
+    /// (2009) with every row left out of its own neighbourhood and its duplicates kept. INFLO's density of a row
+    /// with k duplicates is 1 / 1e-10; it used to overflow to infinity and leave no usable threshold.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task InfloAndLoop_ScoreDuplicatedRowsByTheirDefinition()
+    {
+        await Task.Yield();
+        var data = Rows(new[] { 0.0, 0, 0, 1, 2, 4, 10 });
+        var cases = new (AnomalyDetectorBase<double> Detector, double[] Expected)[]
+        {
+            (new INFLODetector<double>(k: 2), new[] { 0.5000000000375, 0.5000000000375, 0.5000000000375,
+                6000000000.166666, 10000000000.48611, 1.625, 3.333333333333333 }),
+            (new INFLODetector<double>(k: 3), new[] { 0.75, 0.75, 0.75, 0.6435185185185185, 1.4537037037037035,
+                3.074074074074074, 5.25 }),
+            (new LoOPDetector<double>(k: 3), new[] { 0, 0, 0, 0.13288878725290998, 0.253035326370607,
+                0.32233618646489415, 0.5055745330749846 }),
+        };
+        foreach (var (detector, expected) in cases)
+        {
+            detector.Fit(data);
+            var scores = detector.ScoreAnomalies(data);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                // The engine's erf is accurate to about 1e-7
+                AssertClose(expected[i], scores[i], detector is LoOPDetector<double> ? 1e-6 : 1e-9, $"{detector.GetType().Name} row {i}");
+            }
+
+            Assert.False(double.IsNaN(detector.Threshold) || double.IsInfinity(detector.Threshold));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Lscp_FitsFewerRowsThanItsLargestNeighbourhood()
+    {
+        await Task.Yield();
+        var data = Rows(Enumerable.Range(0, 15).Select(i => i == 14 ? 50.0 : i % 5 + 0.1 * i).ToArray(),
+            Enumerable.Range(0, 15).Select(i => (double)(i % 4)).ToArray());
+        var detector = new LSCPDetector<double>();
+        detector.Fit(data);
+        var scores = detector.ScoreAnomalies(data).ToArray();
+        Assert.All(scores, score => Assert.False(double.IsNaN(score) || double.IsInfinity(score)));
+        Assert.Equal(14, Array.IndexOf(scores, scores.Max()));
     }
 
     public static IEnumerable<object[]> ConfiguredDetectors() => Configured().Keys.Select(name => new object[] { name });

@@ -103,7 +103,8 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
 
         int n = X.Rows;
 
-        _trainingData = X;
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
 
         // Create diverse base detectors
         _baseDetectors = new List<IAnomalyDetector<T>>();
@@ -114,19 +115,20 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
         for (int e = 0; e < _nEstimators; e++)
         {
             IAnomalyDetector<T> detector;
+            int neighbors = Math.Min(Math.Max(1, k + e - 1), n - 1);
 
             // Create diverse detector types
             switch (e % 3)
             {
                 case 0:
                     detector = new DistanceBased.LocalOutlierFactor<T>(
-                        numNeighbors: Math.Max(1, k + e - 1),
+                        numNeighbors: neighbors,
                         contamination: _contamination,
                         randomSeed: _randomSeed + e);
                     break;
                 case 1:
                     detector = new DistanceBased.KNNDetector<T>(
-                        k: Math.Max(1, k + e - 1),
+                        k: neighbors,
                         contamination: _contamination,
                         randomSeed: _randomSeed + e);
                     break;
