@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -105,7 +107,8 @@ public class DistillationOptionTechniqueTests
     /// </summary>
     private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
-        bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null)
+        bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null,
+        string? checkpoints = null, long? maxSteps = null, bool resume = false)
     {
         var row = sample ?? Row;
         var shape = sampleShape ?? new[] { row.Length };
@@ -129,6 +132,13 @@ public class DistillationOptionTechniqueTests
                 }))
             .ConfigureKnowledgeDistillation(kd);
 
+        if (checkpoints is not null)
+        {
+            var manager = new CheckpointManager<double, Tensor<double>, Tensor<double>>(checkpoints);
+            manager.ConfigureAutoCheckpointing(saveFrequency: 1000, keepLast: 3, saveOnImprovement: false);
+            builder.ConfigureCheckpointManager(manager);
+        }
+
         if (streaming)
         {
             await builder
@@ -136,6 +146,9 @@ public class DistillationOptionTechniqueTests
                 {
                     ValidationLoader = validate ? Loader(label, row, shape) : null,
                     ValidateEveryNSteps = validate ? 1 : 0,
+                    Seed = checkpoints is null ? null : 5,
+                    MaxSteps = maxSteps,
+                    ResumeFromLatestCheckpoint = resume,
                 })
                 .BuildAsync();
         }
@@ -370,12 +383,15 @@ public class DistillationOptionTechniqueTests
         var student = Convolutional(channels: 4, seed: 8);
         var wanted = AttentionMap(teacher);
         double before = MapDistance(AttentionMap(student), wanted);
+        const double beta = 1000.0;
 
-        var run = await Distill(streaming, AttentionOptions(teacher, ConvolutionName, weight: 1.0), OneHot,
-            given: student, sample: Image, sampleShape: ImageShape);
+        async Task<double> FirstLoss(NeuralNetworkBase<double> network, double weight)
+            => (await Distill(streaming, AttentionOptions(teacher, ConvolutionName, weight), OneHot,
+                given: network, sample: Image, sampleShape: ImageShape)).Losses[0];
 
-        // With all the weight on the attention maps, the first step's loss is their distance.
-        Assert.Equal(before, run.Losses[0], 6);
+        // The authors' objective: the main loss plus beta times the mean squared difference of the maps.
+        double main = await FirstLoss(Convolutional(channels: 4, seed: 8), weight: 0.0);
+        Assert.Equal(main + beta * before / (Side * Side), await FirstLoss(student, beta), 6);
         double after = MapDistance(AttentionMap(student), wanted);
         Assert.True(after < 0.9 * before, $"The attention-map distance went from {before} to {after}.");
     }
@@ -471,5 +487,65 @@ public class DistillationOptionTechniqueTests
 
         // No loss improves by that much, so each generation runs its first epoch and then its patience out.
         Assert.Equal(2 * (1 + patience), (await Distill(streaming, kd, OneHot)).Losses.Count);
+    }
+
+    // Stops inside the first generation, at the end of it, and inside the second.
+    [Theory(Timeout = 180000)]
+    [InlineData(3)]
+    [InlineData(Epochs)]
+    [InlineData(Epochs + 2)]
+    public async Task ResumedRun_ContinuesTheAverageAndTheGeneration(int stopAt)
+    {
+        await Task.Yield();
+        string root = Path.Combine(Path.GetTempPath(), "kd-resume-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Run(string folder, long steps, bool resume)
+            {
+                var kd = Options(alpha: 0.5);
+                kd.Teacher = new ConstantTeacher(FirstLogits);
+                kd.SelfDistillationGenerations = 2;
+                kd.UseEMA = true;
+                kd.EMADecay = 0.6;
+                return Distill(streaming: true, kd, OneHot, checkpoints: Path.Combine(root, folder), maxSteps: steps, resume: resume);
+            }
+
+            var straight = await Run("straight", 2 * Epochs, resume: false);
+            var stopped = await Run("resumed", stopAt, resume: false);
+            Assert.True(stopped.Final.Zip(straight.Final, (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+            var resumed = await Run("resumed", 2 * Epochs, resume: true);
+
+            AssertTrainAlike(straight.Losses.Skip(stopAt).ToArray(), resumed.Losses.ToArray());
+            AssertTrainAlike(straight.Final, resumed.Final);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task ResumedRun_RefusesACheckpointWithoutTheAverage()
+    {
+        await Task.Yield();
+        string root = Path.Combine(Path.GetTempPath(), "kd-resume-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Task Run(bool average, long steps, bool resume)
+            {
+                var kd = Options(alpha: 0.5);
+                kd.Teacher = new ConstantTeacher(FirstLogits);
+                kd.UseEMA = average;
+                return Distill(streaming: true, kd, OneHot, checkpoints: root, maxSteps: steps, resume: resume);
+            }
+
+            await Run(average: false, 2, resume: false);
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(average: true, 4, resume: true));
+            Assert.Contains("UseEMA", refused.Message);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 }

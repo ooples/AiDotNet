@@ -152,6 +152,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + $"neural-network student over Tensor<T>; got '{student.GetType().Name}'.");
         }
 
+        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>)
+        {
+            throw new NotSupportedException(
+                "SelfDistillationGenerations above 1 is not supported with structured pruning: a generation's newly drawn "
+                + "weights would undo the pruning, whose schedule runs once.");
+        }
+
         if (_loraConfiguration is not null)
         {
             throw new NotSupportedException(
@@ -173,6 +180,126 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         student.ReinitializeParameters(sampleInput, generation);
         optimizer?.Reset();
         return teacher;
+    }
+
+    /// <summary>The checkpoint this streaming run resumed from (rank 0 only when distributed), or null.</summary>
+    private string? _resumedCheckpointId;
+
+    /// <summary>The generation a streaming run trains, its teacher, and one input row, when it trains several.</summary>
+    private int _distillationGeneration;
+    private IFullModel<T, TInput, TOutput>? _generationTeacher;
+    private Tensor<T>? _generationSample;
+
+    private const int DistillationStateVersion = 1;
+
+    /// <summary>What a streaming distillation checkpoint holds beyond the student and its optimizer.</summary>
+    private sealed class DistillationRunState
+    {
+        internal Vector<T>[]? Average { get; set; }
+        internal long AverageUpdates { get; set; }
+        internal int? Generation { get; set; }
+        internal Tensor<T>? Sample { get; set; }
+        internal Vector<T>? Teacher { get; set; }
+    }
+
+    /// <summary>Writes the averaged weights, their step count, and the current generation with its teacher.</summary>
+    private void WriteDistillationState(Stream stream, bool generations)
+    {
+        using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(DistillationStateVersion);
+        var average = _studentWeightAverage;
+        writer.Write(average is not null);
+        if (average is not null)
+        {
+            writer.Write(average.Updates);
+            writer.Write(average.Parameters.Count);
+            foreach (var group in average.Parameters) SerializationHelper<T>.SerializeVector(writer, group);
+        }
+
+        writer.Write(generations);
+        if (!generations) return;
+        writer.Write(_distillationGeneration);
+        writer.Write(_generationSample is not null);
+        if (_generationSample is { } sample)
+        {
+            writer.Write(sample.Rank);
+            foreach (int dimension in sample.Shape.ToArray()) writer.Write(dimension);
+            SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
+        }
+
+        writer.Write(_generationTeacher is not null);
+        if (_generationTeacher is { } teacher)
+            SerializationHelper<T>.SerializeVector(writer, InterfaceGuard.Parameterizable(teacher).GetParameters());
+    }
+
+    /// <summary>Reads what <see cref="WriteDistillationState"/> wrote with the resumed checkpoint.</summary>
+    private DistillationRunState ReadDistillationState(bool needsAverage, bool needsGeneration)
+    {
+        string checkpoint = _resumedCheckpointId ?? throw new InvalidOperationException("No checkpoint was resumed.");
+        using var stream = (_checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>)?.OpenTrainingState(checkpoint);
+        var state = new DistillationRunState();
+        if (stream is not null)
+        {
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8);
+            int version = reader.ReadInt32();
+            if (version != DistillationStateVersion)
+                throw new InvalidOperationException(
+                    $"Checkpoint '{checkpoint}' holds distillation state version {version}; this build reads version {DistillationStateVersion} only.");
+            if (reader.ReadBoolean())
+            {
+                state.AverageUpdates = reader.ReadInt64();
+                state.Average = new Vector<T>[reader.ReadInt32()];
+                for (int i = 0; i < state.Average.Length; i++) state.Average[i] = SerializationHelper<T>.DeserializeVector(reader);
+            }
+
+            if (reader.ReadBoolean())
+            {
+                state.Generation = reader.ReadInt32();
+                if (reader.ReadBoolean())
+                {
+                    var shape = new int[reader.ReadInt32()];
+                    for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
+                    state.Sample = new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
+                }
+
+                if (reader.ReadBoolean()) state.Teacher = SerializationHelper<T>.DeserializeVector(reader);
+            }
+        }
+
+        if (needsAverage && state.Average is not { Length: > 0 })
+            throw new InvalidOperationException(
+                $"Cannot resume from checkpoint '{checkpoint}' with UseEMA: it holds no averaged student weights. It was "
+                + "written without UseEMA, or by a version that did not save them. Restart the run, or turn UseEMA off.");
+        if (needsGeneration && (state.Generation is not { } generation || state.Sample is null || (generation > 0 && state.Teacher is null)))
+            throw new InvalidOperationException(
+                $"Cannot resume from checkpoint '{checkpoint}' with SelfDistillationGenerations above 1: it does not hold the "
+                + "generation in progress and its teacher. It was written by a run with one generation, or by a version that "
+                + "did not save them. Restart the run.");
+        return state;
+    }
+
+    /// <summary>
+    /// Gives a resumed run's average the values rank 0 read from the checkpoint; the other ranks receive them from it.
+    /// </summary>
+    private void RestoreStudentWeightAverage(DistillationRunState? state, DistributedTraining.ICommunicationBackend<T>? backend)
+    {
+        if (_studentWeightAverage is not { } average) return;
+        if (backend is not { WorldSize: > 1 })
+        {
+            if (state?.Average is { } saved) average.Load(saved, state.AverageUpdates);
+            return;
+        }
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var updates = new Vector<T>(10);
+        if (state is not null) WriteLongAsU7Chunks(numOps, updates.AsWritableSpan(), 0, state.AverageUpdates);
+        updates = backend.Broadcast(updates, root: 0);
+        // The builder averages the student as one parameter group.
+        var values = state?.Average is { Length: > 0 } root
+            ? root[0]
+            : new Vector<T>(InterfaceGuard.Parameterizable(
+                _model ?? throw new InvalidOperationException("Streaming training requires a configured model.")).GetParameters().Length);
+        average.Load(new[] { backend.Broadcast(values, root: 0) }, ReadLongFromU7Chunks(numOps, updates.AsSpan(), 0));
     }
 
     /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>

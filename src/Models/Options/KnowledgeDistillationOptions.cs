@@ -371,8 +371,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// <remarks>
     /// <para>
     /// A layer's attention map is where it is active: the mean of its squared activations over the channels, one value per
-    /// position, scaled to unit length. Each step adds the squared distance between the student's and the teacher's maps,
-    /// averaged over the batch and the layers. This compares layer outputs, not a transformer's attention weights.
+    /// position, scaled to unit length. Each step adds the mean squared difference between the student's and the teacher's
+    /// maps, summed over the layers and multiplied by <see cref="AttentionWeight"/>. This compares layer outputs, not a transformer's attention weights.
     /// </para>
     /// <para>
     /// Name a layer as in <see cref="FeatureLayerPairs"/>: one name for both models, or <c>"teacher:student"</c> when they
@@ -386,11 +386,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public Vector<string>? AttentionLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets the weight of the attention loss when <see cref="AttentionLayers"/> is set, in [0, 1] (default 0.3).
+    /// Gets or sets the factor β of the attention loss when <see cref="AttentionLayers"/> is set (default 0.3).
     /// </summary>
     /// <remarks>
-    /// <para>The step's loss is <c>(1 − AttentionWeight) · strategy loss + AttentionWeight · attention loss</c>, so 1 trains on
-    /// the attention maps alone.</para>
+    /// <para>The step's loss is <c>main loss + AttentionWeight · Σ attention loss</c>, summed over the layers. Any finite value
+    /// from 0 up is allowed. <b>The paper uses 1000</b>: the maps have unit length, so their mean squared difference is small
+    /// (at most 2 divided by the number of positions), and a factor near 1 has almost no effect.</para>
     /// </remarks>
     public double AttentionWeight { get; set; } = 0.3;
 
@@ -407,8 +408,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// evaluations", "building an evaluation model"). The reported training loss is the plain weights'.
     /// </para>
     /// <para>
-    /// Checkpoints saved while training hold the plain weights, not the average, so a streaming run that uses this
-    /// option cannot be resumed. It is not supported with a privileged teacher.
+    /// A checkpoint holds the plain weights, and a streaming run's checkpoint also the average and its step count, so a
+    /// resumed run continues both. This option is not supported with a privileged teacher.
     /// </para>
     /// <para><b>For Beginners:</b> Weights jitter from step to step. Their running average is steadier and often predicts
     /// better, at no cost when the model is used.</para>
@@ -443,7 +444,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// </para>
     /// <para>
     /// More than one generation needs a neural-network student without LoRA. It is not supported with a privileged teacher,
-    /// nor with a streaming run that is distributed, resumed, pruned or quantization-aware.
+    /// with structured pruning, or with a streaming run that is distributed or quantization-aware. A streaming run's
+    /// checkpoints hold the current teacher, so it can be resumed in any generation.
     /// </para>
     /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
     /// three generations are typical; each one costs a full training run.</para>
@@ -675,8 +677,8 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException("LearningRate must be positive", nameof(LearningRate));
         if (FeatureWeight < 0 || FeatureWeight > 1)
             throw new ArgumentException("FeatureWeight must be between 0 and 1", nameof(FeatureWeight));
-        if (AttentionWeight < 0 || AttentionWeight > 1)
-            throw new ArgumentException("AttentionWeight must be between 0 and 1", nameof(AttentionWeight));
+        if (double.IsNaN(AttentionWeight) || double.IsInfinity(AttentionWeight) || AttentionWeight < 0)
+            throw new ArgumentException("AttentionWeight must be finite and not negative", nameof(AttentionWeight));
         if (EMADecay < 0 || EMADecay > 1)
             throw new ArgumentException("EMADecay must be between 0 and 1", nameof(EMADecay));
         if (LabelSmoothingFactor < 0 || LabelSmoothingFactor > 1)

@@ -48,6 +48,29 @@ internal sealed class EmaTeacher<T>
     /// <summary>The teacher's parameters, one vector per layer or parameter group (empty before the teacher is taken).</summary>
     internal IReadOnlyList<Vector<T>> Parameters => _teacher ?? Array.Empty<Vector<T>>();
 
+    /// <summary>How many times <see cref="Update"/> has moved the teacher.</summary>
+    public long Updates { get; private set; }
+
+    /// <summary>Continues a teacher saved from <see cref="Parameters"/> after <paramref name="updates"/> updates.</summary>
+    /// <exception cref="InvalidOperationException">The saved teacher does not fit the student's parameters.</exception>
+    public void Load(IReadOnlyList<Vector<T>> parameters, long updates)
+    {
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
+        if (parameters.Count != _student.Count)
+            throw new InvalidOperationException(
+                $"The saved average has {parameters.Count} parameter groups; this student has {_student.Count}.");
+        for (int i = 0; i < _student.Count; i++)
+        {
+            int length = _student[i].Read().Length;
+            if (parameters[i].Length != length)
+                throw new InvalidOperationException(
+                    $"The saved average has {parameters[i].Length} values in parameter group {i}; this student has {length}.");
+        }
+
+        _teacher = parameters.Select(Copy).ToArray();
+        Updates = updates;
+    }
+
     /// <summary>Moves the teacher toward the student: <c>θ_t ← m·θ_t + (1 − m)·θ_s</c>; the first call copies the student.</summary>
     public void Update()
     {
@@ -56,6 +79,7 @@ internal sealed class EmaTeacher<T>
         // The teacher outlives the step: copy each result out of the engine, whose buffers may be per-step arena scratch.
         for (int i = 0; i < _student.Count; i++)
             teacher[i] = Copy(_engine.Lerp(teacher[i], _student[i].Read(), rate));
+        Updates++;
     }
 
     /// <summary>Runs <paramref name="forward"/> with the teacher's parameters and no gradient recording.</summary>
