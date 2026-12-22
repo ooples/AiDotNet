@@ -1548,6 +1548,94 @@ public class SegmentationTransUNetDiagnosticTests
         model.SetTrainingMode(false);
     }
 
+    // Static state of every type a TransUNet build touches: the model's type chain, each layer's type chain, the engine's
+    // and the seed scope. A field's entry is its value for primitives and strings, its count for collections, and its
+    // object identity otherwise, so a static cache, a lazily created default or a pool shows as a changed entry.
+    private static Dictionary<string, string> StaticState(TransUNet<double>? model)
+    {
+        var types = new HashSet<Type>();
+        void AddChain(Type? t)
+        {
+            for (; t is not null && t != typeof(object); t = t.BaseType)
+                if (!types.Add(t)) break;
+        }
+        AddChain(typeof(TransUNet<double>));
+        AddChain(typeof(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope));
+        AddChain(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.GetType());
+        AddChain(typeof(AiDotNet.Models.CloneEngine));
+        if (model is not null)
+            foreach (var layer in model.LayersIncludingComponents()) AddChain(layer.GetType());
+
+        var state = new Dictionary<string, string>();
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        foreach (var type in types)
+        {
+            if (type.ContainsGenericParameters) continue;
+            foreach (var field in type.GetFields(Flags))
+            {
+                if (field.IsLiteral) continue;
+                string entry;
+                try
+                {
+                    var value = field.GetValue(null);
+                    entry = value switch
+                    {
+                        null => "null",
+                        string text => "\"" + text + "\"",
+                        System.Collections.ICollection collection => $"{value.GetType().Name}[count {collection.Count}]",
+                        _ when value.GetType().IsPrimitive || value.GetType().IsEnum => value.ToString() ?? "?",
+                        _ => $"{value.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value)}",
+                    };
+                }
+                catch (Exception ex)
+                {
+                    entry = "unreadable " + ex.GetType().Name;
+                }
+                bool threadStatic = field.GetCustomAttributes(typeof(ThreadStaticAttribute), false).Length > 0;
+                state[$"{type.Name}.{field.Name}{(threadStatic ? " [ThreadStatic]" : string.Empty)}"] = entry;
+            }
+        }
+        return state;
+    }
+
+    private void ReportStaticChanges(string step, Dictionary<string, string> before, Dictionary<string, string> after)
+    {
+        var changed = after.Where(kv => !before.TryGetValue(kv.Key, out var old) || old != kv.Value)
+            .Select(kv => $"{kv.Key}: {(before.TryGetValue(kv.Key, out var old) ? old : "(not seen)")} -> {kv.Value}").ToList();
+        Log($"{step}: {changed.Count} static field(s) changed" + (changed.Count > 0 ? ":" : string.Empty));
+        foreach (var line in changed.Take(60)) Log("    " + line);
+    }
+
+    // Builds 1, 2 and 3 of one test, each a seeded clone-plan rebuild as the option probe makes them, with the static
+    // state each build touched. xUnit cannot guarantee this is the process's first TransUNet build; the log states the
+    // static state found at the start so an earlier build shows.
+    [Fact]
+    public void Diag_TransUNet_FirstBuildAgainstLaterBuilds()
+    {
+        var random = new Random(42);
+        var input = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < input.Length; i++) input[i] = random.NextDouble();
+
+        var start = StaticState(null);
+        Log($"first-build test start: {State()} | {start.Count} static fields; non-null: "
+            + string.Join(", ", start.Where(kv => kv.Value != "null").Select(kv => kv.Key + "=" + kv.Value).Take(40)));
+
+        var observations = new List<Observation>();
+        var previous = start;
+        for (int build = 1; build <= 3; build++)
+        {
+            using var model = Rebuild();
+            var observed = Observe(model, input);
+            observations.Add(observed);
+            Report($"build {build}", observed, build == 1 ? null : observations[0]);
+            if (build == 3) Report("build 3 vs build 2", observed, observations[1]);
+            var now = StaticState(model);
+            ReportStaticChanges($"build {build} static changes", previous, now);
+            previous = now;
+        }
+    }
+
     [Fact]
     public void Diag_TransUNet_OptionProbeBuildSequence()
     {
