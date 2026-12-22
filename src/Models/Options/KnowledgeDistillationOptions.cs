@@ -28,6 +28,8 @@ namespace AiDotNet.Models.Options;
 /// };
 /// </code>
 /// </para>
+/// <para>To save checkpoints while distilling, use the builder's <c>ConfigureCheckpointManager</c> and
+/// <c>ConfigureAutoCheckpointing</c>.</para>
 /// </remarks>
 public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
 {
@@ -446,40 +448,6 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     }
 
     private double _earlyStoppingMinDelta = 0.001;
-
-    /// <summary>
-    /// Gets or sets whether to save checkpoints during training.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Production:</b> Saves best model automatically.
-    /// Essential for long-running training and recovery from failures.</para>
-    /// </remarks>
-    public bool SaveCheckpoints { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets checkpoint directory path (if checkpoints are enabled).
-    /// </summary>
-    /// <remarks>
-    /// <para>If null, uses "./checkpoints" by default.</para>
-    /// </remarks>
-    public string? CheckpointDirectory { get; set; }
-
-    /// <summary>
-    /// Gets or sets checkpoint frequency (save every N epochs).
-    /// </summary>
-    /// <remarks>
-    /// <para>Set to 1 to save after every epoch. Higher values save less frequently.</para>
-    /// </remarks>
-    public int CheckpointFrequency { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets whether to only save the best model checkpoint.
-    /// </summary>
-    /// <remarks>
-    /// <para>If true, only keeps the checkpoint with best validation loss.
-    /// If false, keeps all checkpoints.</para>
-    /// </remarks>
-    public bool SaveOnlyBestCheckpoint { get; set; } = true;
 
     /// <summary>
     /// Gets or sets output dimension for models (if not inferrable from teacher).
