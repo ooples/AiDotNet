@@ -1506,6 +1506,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         cancellationToken.ThrowIfCancellationRequested();
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
+        ResetTrainingReport();
         ResetPerBuildRobustnessState();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
@@ -2351,25 +2352,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_quantizer != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-            try
-            {
-                int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
-                var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
-                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
-                    optimizationResult.BestSolution,
-                    _quantizer,
-                    calibrationData);
+            int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
+            var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
+            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+                optimizationResult.BestSolution,
+                _quantizer,
+                calibrationData);
 
-                if (quantizedModel != null && quantizationInfoResult != null)
-                {
-                    optimizationResult.BestSolution = quantizedModel;
-                    quantizationInfo = quantizationInfoResult;
-                    quantizationRetentionReport = retentionReportResult;
-                }
-            }
-            catch (Exception ex)
+            if (quantizedModel != null && quantizationInfoResult != null)
             {
-                System.Diagnostics.Trace.TraceWarning($"Warning: Quantization failed: {ex}. Model will use original precision.");
+                optimizationResult.BestSolution = quantizedModel;
+                quantizationInfo = quantizationInfoResult;
+                quantizationRetentionReport = retentionReportResult;
             }
         }
 

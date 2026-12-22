@@ -30288,3 +30288,4 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.Restore
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
