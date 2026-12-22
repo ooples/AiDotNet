@@ -152,6 +152,10 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private int _numFeatures;
     private double _maskRatio;
 
+    /// <summary>How many random masks were drawn.</summary>
+    [Scratch]
+    private int _maskDraws;
+
     #endregion
 
     #region Properties
@@ -728,6 +732,89 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
             : RunHead(_reconstructionHead ?? throw new NotSupportedException(
                 "Reconstruction needs the default layers, or Task set to Imputation or AnomalyDetection."), encoded);
         return RowsToSeries(DenormalizeInstance(output, mean, std), _numFeatures);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The imputation task learns by hiding (Goswami et al. 2024): each step hides a random MaskRatio of every series'
+    /// patches, and the loss covers the hidden values only. The other tasks take the standard step.
+    /// </remarks>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(
+        Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        // As in the published masking, the visible count is rounded down; one patch always stays visible.
+        int hiddenPatches = NumPatches - Math.Max(1, (int)(NumPatches * (1 - _maskRatio)));
+        if (!HidesPatches || hiddenPatches < 1 || expectedOutput.Length != input.Length)
+            return base.DefineTrainingObjectives(input, expectedOutput);
+
+        // Everything the step draws or measures travels in its data, so a compiled step replays its own mask.
+        var values = SeparateMissing(AsSeriesBatch(input, _contextLength, _numFeatures), out var observed);
+        var target = SeparateMissing(AsSeriesBatch(expectedOutput, _contextLength, _numFeatures), out var known);
+        var rows = SeriesToRows(values);
+        var hidden = DrawHiddenPatches(rows.Shape[0], hiddenPatches, out var visible);
+        if (observed is not null) visible = Engine.TensorMultiply(visible, SeriesToRows(observed));
+        var normalized = NormalizeObservedRows(rows, visible, out var mean, out var std);
+        var scored = RowsToSeries(hidden, _numFeatures);
+        if (known is not null) scored = Engine.TensorMultiply(scored, known);
+
+        var statistics = new[] { rows.Shape[0], 1 };
+        var loss = LossFunction;
+        var perHiddenValue = NumOps.FromDouble((double)NumPatches / hiddenPatches);
+        var shape = (int[])input._shape.Clone();
+        return new[]
+        {
+            new AiDotNet.Training.TrainingObjective<T>(
+                new[]
+                {
+                    normalized, new Tensor<T>(statistics, mean), new Tensor<T>(statistics, std), scored,
+                    Engine.TensorMultiply(target, scored),
+                },
+                data =>
+                {
+                    var output = RunLayerSpan(Encode(data[0]), EncoderLayerCount, Layers.Count);
+                    output = Engine.TensorAdd(Engine.TensorMultiply(output, data[2]), data[1]);
+                    var series = RowsToSeries(output, _numFeatures);
+                    RequireArchitectureAgreesWithOutput(Engine.Reshape(series, shape));
+                    // The loss averages over the whole window, of which only the hidden share is not zero.
+                    return Engine.TensorMultiplyScalar(
+                        loss.ComputeTapeLoss(Engine.TensorMultiply(series, data[3]), data[4]), perHiddenValue);
+                })
+            {
+                Parameters = () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers),
+            },
+        };
+    }
+
+    private bool HidesPatches => _useNativeMode && _currentTask == TimeSeriesFoundationModelTask.Imputation;
+
+    /// <summary>The masked objective is a mean over the batch, so accumulated micro-batches train it too.</summary>
+    private protected override bool AccumulatesDeclaredObjective
+        => HidesPatches && NumPatches > Math.Max(1, (int)(NumPatches * (1 - _maskRatio)));
+
+    /// <summary>Hides <paramref name="count"/> random patches of each row: 1 at the hidden steps, and the complement.</summary>
+    private Tensor<T> DrawHiddenPatches(int rows, int count, out Tensor<T> visible)
+    {
+        // With a seed the masks are reproducible but still differ from step to step.
+        var random = _options.Seed is int seed
+            ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
+            : RandomHelper.CreateSecureRandom();
+        var hidden = new Tensor<T>(new[] { rows, _contextLength });
+        visible = new Tensor<T>(new[] { rows, _contextLength });
+        var patches = new int[NumPatches];
+        for (int row = 0; row < rows; row++)
+        {
+            for (int i = 0; i < patches.Length; i++) patches[i] = i;
+            for (int i = 0; i < patches.Length; i++)
+            {
+                int pick = random.Next(i, patches.Length);
+                (patches[i], patches[pick]) = (patches[pick], patches[i]);
+                var mask = i < count ? hidden : visible;
+                int start = row * _contextLength + patches[i] * _patchLength;
+                for (int step = 0; step < _patchLength; step++) mask.SetFlat(start + step, NumOps.One);
+            }
+        }
+
+        return hidden;
     }
 
     private static Tensor<T> RunHead(List<ILayer<T>> head, Tensor<T> encoded)

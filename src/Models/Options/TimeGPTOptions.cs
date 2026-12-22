@@ -176,6 +176,7 @@ public class TimeGPTOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>The number of fine-tuning steps, defaulting to 0 (no fine-tuning).</value>
     /// <remarks>
+    /// <para>The steps <c>TimeGPT.FineTune</c> takes, each on one random example of the data it is given.</para>
     /// <para><b>For Beginners:</b> While TimeGPT works well zero-shot, you can optionally
     /// fine-tune it on your specific data for better performance. A few hundred steps
     /// is usually sufficient.
@@ -188,6 +189,7 @@ public class TimeGPTOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>The fine-tuning learning rate, defaulting to 1e-5.</value>
     /// <remarks>
+    /// <para><c>TimeGPT.FineTune</c> steps at this rate with a fresh optimizer; ordinary training is unaffected.</para>
     /// <para><b>For Beginners:</b> When fine-tuning, use a small learning rate to
     /// preserve the pre-trained knowledge while adapting to your domain.
     /// </para>

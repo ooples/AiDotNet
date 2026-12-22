@@ -126,9 +126,10 @@ public class HybridSequenceModelCorrectnessIssue3003Tests
     public void InferenceOptimizer_KeepsSlidingWindowLayer()
     {
         var model = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
-            inputType: InputType.ThreeDimensional,
+            inputType: InputType.TwoDimensional,
             taskType: NeuralNetworkTaskType.SequenceToSequence,
-            inputSize: 8,
+            inputHeight: 6,
+            inputWidth: 8,
             outputSize: 8,
             layers: new List<AiDotNet.Interfaces.ILayer<double>> { CopiedWeightsMqa(3) }));
         var input = ReferenceInput();

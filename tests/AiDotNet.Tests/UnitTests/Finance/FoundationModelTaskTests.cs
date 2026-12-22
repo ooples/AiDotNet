@@ -157,6 +157,114 @@ public class FoundationModelTaskTests
         Assert.Equal(expected, restored.Predict(input).ToArray());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void MomentImputation_LearnsFromHiddenPatches(int features)
+    {
+        double[] Train(double maskRatio, out double before, out double after)
+        {
+            var model = new MOMENT<double>(Arch(), new MOMENTOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1,
+                NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3, NumFeatures = features,
+                Task = TimeSeriesFoundationModelTask.Imputation, MaskRatio = maskRatio,
+            });
+            var series = Series(2, features);
+            var mask = new Tensor<double>(series.Shape.ToArray(), new Vector<double>(
+                Enumerable.Range(0, series.Length).Select(i => i / features % Context / 4 == 1 ? 0.0 : 1.0).ToArray()));
+            double Error() => model.Impute(series, mask).ToArray()
+                .Zip(series.ToArray(), (filled, truth) => (filled - truth) * (filled - truth)).Sum();
+            before = Error();
+            for (int step = 0; step < 60; step++) model.Train(series, series);
+            after = Error();
+            return model.Predict(series).ToArray();
+        }
+
+        var hidden = Train(0.5, out double untrained, out double trained);
+        Assert.True(trained < untrained, $"The imputation error rose from {untrained} to {trained}.");
+        Assert.NotEqual(hidden, Train(0, out _, out _));
+        Assert.Equal(hidden, Train(0.5, out _, out _));
+    }
+
+    [Fact]
+    public void TimesFM_ReadsOnlyTheLastMaxContextLengthSteps()
+    {
+        TimesFM<double> Build(int context, int limit) => new(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: context),
+            new TimesFMOptions<double>
+            {
+                ContextLength = context, MaxContextLength = limit, ForecastHorizon = 6, PatchLength = 4, OutputPatchLength = 4,
+                HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3,
+            });
+
+        var values = Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray();
+        var older = values.Select((value, i) => i < Context / 2 ? 100 - 3 * value : value).ToArray();
+        Tensor<double> Row(double[] row) => new(new[] { 1, row.Length }, new Vector<double>(row));
+
+        var limited = Build(Context, Context / 2);
+        Assert.Equal(2, limited.NumPatches);
+        Assert.Equal(limited.Predict(Row(values)).ToArray(), limited.Predict(Row(older)).ToArray());
+        Assert.Equal(Build(Context / 2, 16384).Predict(Row(values.Skip(Context / 2).ToArray())).ToArray(),
+            limited.Predict(Row(values)).ToArray());
+        limited.Train(Row(values), new Tensor<double>(new[] { 1, 6 }, new Vector<double>(new double[6])));
+
+        var full = Build(Context, 16384);
+        Assert.NotEqual(full.Predict(Row(values)).ToArray(), full.Predict(Row(older)).ToArray());
+        Assert.Throws<ArgumentException>(() => Build(Context, 6));
+    }
+
+    [Fact]
+    public void TinyTimeMixers_AdaptivePatchingMixesAtThreePatchSizes()
+    {
+        TinyTimeMixers<double> Build(bool? adaptive, int hidden = 32) => new(Arch(), new TinyTimeMixersOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = hidden, NumMixerLayers = 1,
+            DropoutRate = 0, Seed = 3, UseAdaptivePatching = adaptive,
+        });
+
+        Assert.Single(Build(null).Layers.OfType<MLPMixerBlockLayer<double>>());
+        var model = Build(true);
+        Assert.Equal(3, model.Layers.OfType<MLPMixerBlockLayer<double>>().Count());
+        Assert.Throws<ArgumentException>(() => Build(true, hidden: 30));
+
+        var input = new Tensor<double>(new[] { 1, Context }, new Vector<double>(
+            Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray()));
+        var target = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 5.5, 4.5 }));
+        double Error() => model.Predict(input).ToArray().Zip(target.ToArray(), (p, t) => (p - t) * (p - t)).Sum();
+        double before = Error();
+        for (int step = 0; step < 30; step++) model.Train(input, target);
+        Assert.True(Error() < before, "Training with adaptive patching did not lower the error.");
+        Assert.Equal(model.Predict(input).ToArray(), model.DeepCopy().Predict(input).ToArray());
+    }
+
+    [Fact]
+    public void TimeGPT_FineTunesAtItsOwnLearningRate()
+    {
+        var input = new Tensor<double>(new[] { 1, Context, 1 }, new Vector<double>(
+            Enumerable.Range(0, Context).Select(i => 5 + Math.Sin(0.4 * i)).ToArray()));
+
+        double Change(int steps, double rate)
+        {
+            var model = new TimeGPT<double>(Arch(), new TimeGPTOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+                DropoutRate = 0, Seed = 3, FineTuningSteps = steps, FineTuningLearningRate = rate,
+            });
+            var before = model.Predict(input);
+            var goal = new Tensor<double>(before.Shape.ToArray());
+            model.FineTune(new List<Tensor<double>> { input }, new List<Tensor<double>> { goal });
+            double change = model.Predict(input).ToArray().Zip(before.ToArray(), (a, b) => Math.Abs(a - b)).Sum();
+            // Ordinary training still works afterwards, with the model's own optimizer.
+            model.Train(input, goal);
+            return change;
+        }
+
+        Assert.Equal(0, Change(0, 1e-3));
+        double slow = Change(3, 1e-6), fast = Change(3, 1e-3);
+        Assert.True(slow > 0 && slow < fast, $"Fine-tuning moved the forecast by {slow} at 1e-6 and {fast} at 1e-3.");
+    }
+
     [Fact]
     public void Moment_KeepsTheHeadsOfItsOtherTasks()
     {

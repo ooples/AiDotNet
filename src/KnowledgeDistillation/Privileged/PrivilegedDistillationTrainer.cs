@@ -83,13 +83,15 @@ internal class PrivilegedDistillationTrainer<T>
     /// <param name="privileged">The privileged inputs, <c>[rows, PrivilegedInputSize]</c>, read by the teacher only.</param>
     /// <param name="taskTargets">The fallback task loss's targets, <c>[rows, outputs]</c>, or null for none.</param>
     /// <param name="optimizer">The student's optimizer; null uses the student's own.</param>
+    /// <param name="shouldStop">Given each student epoch and its mean batch loss, whether to stop there; null never stops.</param>
     /// <returns>The mean batch loss of the last pass.</returns>
     public double DistillStudent(
         NeuralNetworkBase<T> student,
         Tensor<T> observable,
         Tensor<T> privileged,
         Tensor<T>? taskTargets = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
+        Func<int, double, bool>? shouldStop = null)
     {
         if (student is null) throw new ArgumentNullException(nameof(student));
         int rows = RowCount(observable, privileged, taskTargets);
@@ -120,9 +122,35 @@ internal class PrivilegedDistillationTrainer<T>
                 return student.TrainWithCustomLoss(
                     x, prediction => Strategy.ComputeWeightedLoss(prediction, teacher, x, targets), optimizer);
             });
+            if (shouldStop is not null && shouldStop(epoch, last)) break;
         }
 
         return last;
+    }
+
+    /// <summary>
+    /// The student's mean weighted loss over held-out rows, in inference mode. Nothing is trained.
+    /// </summary>
+    public double EvaluateStudent(
+        NeuralNetworkBase<T> student, Tensor<T> observable, Tensor<T> privileged, Tensor<T> taskTargets)
+    {
+        int rows = RowCount(observable, privileged, taskTargets);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        double sum = 0.0;
+        for (int start = 0; start < rows; start += Options.BatchSize)
+        {
+            int count = Math.Min(Options.BatchSize, rows - start);
+            var x = Engine.TensorNarrow(observable, 0, start, count).Contiguous();
+            var loss = Strategy.ComputeWeightedLoss(
+                student.Predict(x),
+                Teacher.GetPrivilegedLogits(x, Engine.TensorNarrow(privileged, 0, start, count).Contiguous()),
+                x,
+                Engine.TensorNarrow(taskTargets, 0, start, count).Contiguous());
+            sum += numOps.ToDouble(loss.GetFlat(0)) * count;
+        }
+
+        return sum / rows;
     }
 
     /// <summary>
