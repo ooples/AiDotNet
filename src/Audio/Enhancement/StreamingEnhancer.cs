@@ -15,8 +15,8 @@ internal sealed class StreamingEnhancer<T>
 {
     private readonly Func<Tensor<T>, Tensor<T>> _enhance;
     private readonly int _context;
-    // Samples the enhancement needs, and how many of them already came out.
-    private T[] _kept = [];
+    // Every channel's samples that the enhancement needs, and how many of them already came out.
+    private T[][] _kept = [];
     private int _done;
 
     /// <summary>Initializes the stream.</summary>
@@ -35,25 +35,28 @@ internal sealed class StreamingEnhancer<T>
     /// <summary>How many samples the result lags behind.</summary>
     internal int Latency { get; }
 
-    /// <summary>Takes the next samples and returns those that are finished, which can be none.</summary>
+    /// <summary>Takes the next <c>[samples]</c> or <c>[channels, samples]</c> and returns those that are finished, which can be none.</summary>
     internal Tensor<T> Process(Tensor<T> chunk)
     {
         if (chunk is null) throw new ArgumentNullException(nameof(chunk));
-        var kept = _kept.Concat(chunk.ToArray()).ToArray();
-        int ready = kept.Length - Latency;
-        if (ready <= _done)
-        {
-            _kept = kept;
-            return new Tensor<T>([0]);
-        }
+        if (chunk.Rank is not (1 or 2)) throw new ArgumentException($"Expected [samples] or [channels, samples], got {chunk.Rank} axes.", nameof(chunk));
+        int channels = chunk.Rank == 1 ? 1 : chunk.Shape[0], size = chunk.Shape[chunk.Rank - 1];
+        if (_kept.Length > 0 && _kept.Length != channels)
+            throw new ArgumentException($"The recording has {_kept.Length} channels so far, but this chunk has {channels}.", nameof(chunk));
+        Tensor<T> Joined(IEnumerable<T[]> rows, int samples) => new(rows.SelectMany(row => row).ToArray(), chunk.Rank == 1 ? [samples] : [channels, samples]);
 
-        var clean = _enhance(new Tensor<T>(kept, [kept.Length])).ToArray();
-        if (clean.Length != kept.Length) throw new InvalidOperationException($"The enhancement returned {clean.Length} samples for {kept.Length}.");
-        var finished = clean.Skip(_done).Take(ready - _done).ToArray();
+        var values = chunk.ToArray();
+        _kept = Enumerable.Range(0, channels)
+            .Select(c => (_kept.Length > 0 ? _kept[c] : []).Concat(values.Skip(c * size).Take(size)).ToArray()).ToArray();
+        int length = _kept.Length > 0 ? _kept[0].Length : 0, ready = length - Latency, from = _done;
+        if (ready <= from) return Joined([], 0);
+
+        var clean = _enhance(Joined(_kept, length)).ToArray();
+        if (clean.Length != channels * length) throw new InvalidOperationException($"The enhancement returned {clean.Length} samples for {channels} x {length}.");
         int old = Math.Max(0, ready - _context);
-        _kept = kept.Skip(old).ToArray();
+        _kept = _kept.Select(row => row.Skip(old).ToArray()).ToArray();
         _done = ready - old;
-        return new Tensor<T>(finished, [finished.Length]);
+        return Joined(Enumerable.Range(0, channels).Select(c => clean.Skip((c * length) + from).Take(ready - from).ToArray()), ready - from);
     }
 
     /// <summary>Forgets the recording so far.</summary>

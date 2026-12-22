@@ -129,6 +129,14 @@ public class DemucsNoisePaperTests
     {
         using var model = Create();
         SpectrumEnhancerSizes.AssertStreams(model, BandSplitRNNReference.Recording(1200));
+
+        using var stereo = Create(("NumChannels", 2));
+        var recording = new Tensor<double>(new[] { 2, 1200 });
+        for (int t = 0; t < 1200; t++) (recording[0, t], recording[1, t]) = (Math.Sin(0.05 * t), Math.Cos(0.3 * t));
+        var chunk = stereo.ProcessChunk(recording);
+        Assert.Equal(new[] { 2, 1200 - stereo.LatencySamples }, chunk.Shape.ToArray());
+        var whole = stereo.Enhance(recording);
+        for (int t = 0; t < chunk.Shape[1]; t += 7) Assert.Equal(whole[1, t], chunk[1, t], 9);
     }
 
     [Fact]

@@ -252,6 +252,14 @@ public class SCNetPaperTests
         var mix = model.Remix(result, new Dictionary<string, double> { ["a"] = 0.5 });
         Assert.Equal(new[] { 2, 300 }, mix.Shape.ToArray());
         for (int t = 0; t < 300; t += 17) Assert.Equal((0.5 * result.GetSource("a")[1, t]) + result.GetSource("b")[1, t], mix[1, t], 9);
+
+        // Sources of other shapes add what fits.
+        var odd = new AiDotNet.Interfaces.SourceSeparationResult<double>
+        {
+            Sources = new Dictionary<string, Tensor<double>> { ["a"] = new(new[] { 2, 300 }), ["b"] = new(new[] { 3, 200 }) },
+            OriginalMix = Recording(300), SampleRate = 100, Duration = 3,
+        };
+        Assert.Equal(new[] { 2, 300 }, model.Remix(odd, new Dictionary<string, double>()).Shape.ToArray());
     }
 
     [Fact]

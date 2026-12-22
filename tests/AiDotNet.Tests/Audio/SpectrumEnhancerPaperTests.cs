@@ -426,6 +426,7 @@ internal static class SpectrumEnhancerSizes
         var output = model.PredictWithGradients(input);
         var loss = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorSquare(output), null);
         var gradient = tape.ComputeGradients(loss, new[] { input })[input];
+        Assert.All(gradient.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.Contains(gradient.ToArray(), v => v != 0);
     }
 
@@ -472,6 +473,40 @@ public class StreamingEnhancerTests
         Assert.Equal(Filtered(new Tensor<double>(all, new[] { 60 })).ToArray().Take(59), joined);
         // The past does not pile up.
         Assert.True(longest <= 2 + 1 + 5);
+    }
+
+    [Fact]
+    public void Channels_StayApart()
+    {
+        // Each channel gets its own factor.
+        var stream = new StreamingEnhancer<double>(x =>
+        {
+            Assert.Equal(2, x.Shape[0]);
+            int n = x.Shape[1];
+            return new Tensor<double>(x.ToArray().Select((v, i) => v * (i < n ? 2 : 3)).ToArray(), new[] { 2, n });
+        }, context: 3, latency: 2);
+        double[] left = new double[12], right = new double[12];
+        for (int k = 0; k < 3; k++)
+        {
+            var chunk = new Tensor<double>(new[] { 2, 4 });
+            for (int i = 0; i < 4; i++) (chunk[0, i], chunk[1, i]) = ((4 * k) + i + 1, -((4 * k) + i + 1));
+            var ready = stream.Process(chunk);
+            int at = k == 0 ? 0 : (4 * k) - 2;
+            Assert.Equal(new[] { 2, k == 0 ? 2 : 4 }, ready.Shape.ToArray());
+            for (int i = 0; i < ready.Shape[1]; i++) (left[at + i], right[at + i]) = (ready[0, i], ready[1, i]);
+        }
+
+        for (int i = 0; i < 10; i++) Assert.Equal((2.0 * (i + 1), -3.0 * (i + 1)), (left[i], right[i]));
+        Assert.Throws<ArgumentException>(() => stream.Process(new Tensor<double>(new[] { 4 })));
+    }
+
+    [Fact]
+    public void FramesFarApart_ReachTheEnd()
+    {
+        // 425 samples end 41 after a multiple of 48, more than the half frame of 32 that a frame there reads.
+        var recording = BandSplitRNNReference.Recording(425);
+        var clean = new SpectrumEnhancement<double>(64, 48, int.MaxValue, 1, phase: false, plain: true).Enhance(recording, x => x, null);
+        for (int t = 416; t < 425; t++) Assert.InRange(clean[t] - recording[t], -1e-6, 1e-6);
     }
 
     [Fact]

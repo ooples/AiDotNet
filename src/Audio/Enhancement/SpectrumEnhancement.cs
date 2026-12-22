@@ -142,10 +142,15 @@ internal sealed class SpectrumEnhancement<T>
 
     private Tensor<T> Scaled(Tensor<T> x, double by) => Engine.TensorMultiplyScalar(x, _ops.FromDouble(by));
 
-    // Uncentered frames end on the last sample, so silence fills the last one.
+    // Uncentered frames end on the last sample, so silence fills the last one. Centered ones miss the end only if they are far apart.
     private Tensor<T> Filled(Tensor<T> x)
     {
-        if (!_framed) return x;
+        if (!_framed)
+        {
+            int rest = x.Length % _hop;
+            return (_plain || _phase) && rest > _fft / 2 ? Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { _hop - rest }) }, 0) : x;
+        }
+
         int over = Math.Max(0, x.Length - _fft), missing = _fft + ((over + _hop - 1) / _hop * _hop) - x.Length;
         return missing == 0 ? x : Engine.TensorConcatenate(new[] { x, new Tensor<T>(new[] { missing }) }, 0);
     }
