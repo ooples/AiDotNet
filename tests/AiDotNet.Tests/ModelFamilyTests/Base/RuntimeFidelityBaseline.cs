@@ -1177,8 +1177,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::ContextLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TOTO`1::TotalTrainingSteps", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.TS2Vec`1::InstanceContrastiveWeight", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.TS2Vec`1::TemporalContrastiveWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TSDiff`1::UseObservationGuidance", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TSDiff`1::UseSelfGuidance", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TimeBridge`1::UseStationarityGating", OptionSensitivityOutcome.Insensitive },

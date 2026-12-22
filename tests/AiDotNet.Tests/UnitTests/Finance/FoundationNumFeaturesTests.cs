@@ -11,14 +11,14 @@ using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
 
-/// <summary>TimeMAE, TimeDiff and TimeGrad forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
+/// <summary>TimeMAE, TimeDiff, TimeGrad and TS2Vec forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
 public class FoundationNumFeaturesTests
 {
     private const int Context = 16;
     private const int Horizon = 4;
     private const int Features = 3;
 
-    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad" }.Select(name => new object[] { name });
+    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad", "TS2Vec" }.Select(name => new object[] { name });
 
     private static NeuralNetworkArchitecture<double> Arch(int steps = Context) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: steps);
@@ -36,8 +36,15 @@ public class FoundationNumFeaturesTests
             TrainingBatchSize = 4, DropoutRate = 0, NumFeatures = features, Seed = 3,
         }),
         "TimeGrad" => TimeGradWith(features),
+        "TS2Vec" => TS2VecWith(0.5, 0.5, features),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    private static TS2Vec<double> TS2VecWith(double temporal, double instance, int features = Features) => new(Arch(), new TS2VecOptions<double>
+    {
+        ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 6, OutputDimension = 8, NumLayers = 2,
+        TemporalContrastiveWeight = temporal, InstanceContrastiveWeight = instance, DropoutRate = 0.1, NumFeatures = features, Seed = 3,
+    });
 
     private static TimeGrad<double> TimeGradWith(int features, params int[] lags) => new(Arch(Context + lags.DefaultIfEmpty(1).Max() - 1), new TimeGradOptions<double>
     {
@@ -130,6 +137,56 @@ public class FoundationNumFeaturesTests
     {
         using var model = Create("TimeDiff");
         Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, Features), new[] { 0.1, 0.9 }));
+    }
+
+    // The projection, the encoder's convolutions (all layers but the last) and the head of a model trained for 3 steps,
+    // next to the same model untrained.
+    private static (bool EncoderMoved, bool HeadMoved, double[] Encoder) TrainTS2Vec(double temporal, double instance, int batch)
+    {
+        using var model = TS2VecWith(temporal, instance);
+        model.Predict(Series(1, Context, Features));
+        double[] Encoder() => model.Layers.Take(model.Layers.Count - 1).SelectMany(layer => layer.GetParameters().ToArray()).ToArray();
+        double[] Head() => model.Layers[model.Layers.Count - 1].GetParameters().ToArray();
+        var encoder = Encoder();
+        var head = Head();
+        for (int step = 0; step < 3; step++) model.Train(Series(batch, Context, Features), Series(batch, Horizon, Features));
+        var trained = Encoder();
+        return (!encoder.SequenceEqual(trained), !head.SequenceEqual(Head()), trained);
+    }
+
+    [Theory]
+    [InlineData(0.5, 0.5, 2, true)]
+    [InlineData(0.5, 0.0, 1, true)]
+    [InlineData(0.0, 0.5, 2, true)]
+    [InlineData(0.0, 0.5, 1, false)] // one series has no other series to contrast with
+    [InlineData(0.0, 0.0, 2, false)]
+    public void TS2Vec_OnlyTheContrastiveLossesTrainTheEncoder(double temporal, double instance, int batch, bool encoderMoves)
+    {
+        var (encoderMoved, headMoved, _) = TrainTS2Vec(temporal, instance, batch);
+        Assert.Equal(encoderMoves, encoderMoved);
+        Assert.True(headMoved);
+    }
+
+    [Fact]
+    public void TS2Vec_EachContrastTrainsADifferentEncoder()
+    {
+        var temporal = TrainTS2Vec(0.5, 0, 2).Encoder;
+        var instance = TrainTS2Vec(0, 0.5, 2).Encoder;
+        var both = TrainTS2Vec(0.5, 0.5, 2).Encoder;
+        Assert.NotEqual(temporal, instance);
+        Assert.NotEqual(temporal, both);
+        Assert.NotEqual(instance, both);
+    }
+
+    [Fact]
+    public void TS2Vec_KeepsTheUnivariateShapes_AndRejectsQuantilesAndNegativeWeights()
+    {
+        using var model = TS2VecWith(0.5, 0.5, features: 1);
+        Assert.Equal(new[] { Horizon }, model.Predict(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
+        Assert.Equal(new[] { 2, Horizon }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
+        Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TS2VecWith(-0.1, 0.5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TS2VecWith(0.5, -0.1));
     }
 
     [Fact]

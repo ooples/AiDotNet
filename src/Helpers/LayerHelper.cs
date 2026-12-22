@@ -33895,33 +33895,41 @@ public static partial class LayerHelper<T>
         int embeddingLayers = 2, double mlpRatio = 1.0, double attentionDropout = 0.1)
         => CreateDefaultCCDMLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, hiddenDimension: hiddenDimension, numLayers: numLayers, numHeads: numHeads, dropout: dropout, embeddingLayers: embeddingLayers, mlpRatio: mlpRatio, attentionDropout: attentionDropout);
 
+    /// <summary>The most hidden blocks a TS2Vec encoder can have: block i is dilated by 2^i.</summary>
+    internal const int MaxTS2VecBlocks = 25;
+
     /// <summary>
-    /// Creates default layers for the TS2Vec contrastive learning model.
+    /// Creates the layers of TS2Vec (Yue et al. 2022): the projection of each time step, a dilated convolution encoder,
+    /// the dropout on its representation and a linear forecast head.
     /// </summary>
+    /// <remarks>
+    /// The layers are not a plain chain: the model adds each block's residual, applies GELU before each convolution and
+    /// gives the head the last step's representation. Each of the <paramref name="numLayers"/> hidden blocks is two
+    /// convolutions of width 3 dilated by 2^i; the output block adds a third, of width 1, for its residual.
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTS2VecLayers(
         int contextLength = 200, int forecastHorizon = 96, int hiddenDimension = 64,
         int outputDimension = 320, int numLayers = 10, double dropout = 0.1)
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (numLayers < 0 || numLayers > MaxTS2VecBlocks) throw new ArgumentOutOfRangeException(nameof(numLayers));
 
-        // Input projection
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
+        yield return new DenseLayer<T>(outputSize: hiddenDimension, activationFunction: null);
 
-        // Dilated CNN encoder blocks
-        for (int layer = 0; layer < numLayers; layer++)
+        for (int block = 0; block < numLayers; block++)
         {
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new ReLUActivation<T>());
-            yield return new BatchNormalizationLayer<T>();
-            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-            yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
+            yield return new Conv1DLayer<T>(inputChannels: hiddenDimension, outputChannels: hiddenDimension, kernelSize: 3, dilation: 1 << block);
+            yield return new Conv1DLayer<T>(inputChannels: hiddenDimension, outputChannels: hiddenDimension, kernelSize: 3, dilation: 1 << block);
         }
 
-        // Output projection to representation space
-        yield return new DenseLayer<T>( outputSize: outputDimension, activationFunction: null);
+        yield return new Conv1DLayer<T>(inputChannels: hiddenDimension, outputChannels: outputDimension, kernelSize: 3, dilation: 1 << numLayers);
+        yield return new Conv1DLayer<T>(inputChannels: outputDimension, outputChannels: outputDimension, kernelSize: 3, dilation: 1 << numLayers);
+        yield return new Conv1DLayer<T>(inputChannels: hiddenDimension, outputChannels: outputDimension, kernelSize: 1);
 
-        // Forecast head
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        if (dropout > 0) yield return new DropoutLayer<T>(dropout);
+
+        yield return new DenseLayer<T>(outputSize: forecastHorizon, activationFunction: null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

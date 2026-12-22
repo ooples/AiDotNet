@@ -36,6 +36,7 @@ public class TS2VecOptions<T> : TimeSeriesFoundationModelOptions
         NumLayers = other.NumLayers;
         TemporalContrastiveWeight = other.TemporalContrastiveWeight;
         InstanceContrastiveWeight = other.InstanceContrastiveWeight;
+        NumFeatures = other.NumFeatures;
     }
 
     /// <summary>Number of past time steps the model reads as context.</summary>
@@ -46,10 +47,34 @@ public class TS2VecOptions<T> : TimeSeriesFoundationModelOptions
     public int HiddenDimension { get; set; } = 64;
     /// <summary>Size of each time step's output representation.</summary>
     public int OutputDimension { get; set; } = 320;
-    /// <summary>Number of dilated convolution blocks of the encoder.</summary>
+    /// <summary>Number of hidden dilated convolution blocks of the encoder.</summary>
+    /// <remarks>
+    /// Block i looks 2^i steps apart. One more block follows and maps the hidden width to
+    /// <see cref="OutputDimension"/>. At most 25.
+    /// </remarks>
     public int NumLayers { get; set; } = 10;
-    /// <summary>Weight of the temporal contrastive loss.</summary>
+    /// <summary>Weight of the temporal contrastive loss: a time step against the other steps of its series.</summary>
+    /// <value>Defaults to 0.5, the published balance. 0 turns it off; negative values are refused.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Teaches the model to tell moments of one series apart. Raise it when what matters is
+    /// how a series changes over time.</para>
+    /// </remarks>
     public double TemporalContrastiveWeight { get; set; } = 0.5;
-    /// <summary>Weight of the instance-wise contrastive loss.</summary>
+    /// <summary>Weight of the instance-wise contrastive loss: a series against the other series of the batch.</summary>
+    /// <value>Defaults to 0.5, the published balance. 0 turns it off; negative values are refused.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Teaches the model to tell series apart. It needs at least two series in a training
+    /// batch; with one it adds nothing. When both weights are 0 the encoder keeps its random start and only the forecast
+    /// head learns.</para>
+    /// </remarks>
     public double InstanceContrastiveWeight { get; set; } = 0.5;
+
+    /// <summary>Gets or sets how many variables each time step has.</summary>
+    /// <value>Defaults to 1. With more, series are [batch, time steps, variables] and so are the forecasts.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. The model reads all of them at each step and forecasts all of them.</para>
+    /// <para>The input projection of the paper reads every variable of a time step (Yue et al. 2022, Sec. 3.1).</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 }

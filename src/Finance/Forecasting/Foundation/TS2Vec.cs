@@ -10,7 +10,10 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.TimeSeries;
+using AiDotNet.Validation;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -23,9 +26,14 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// TS2Vec learns universal time series representations via hierarchical contrastive learning
-/// across augmented context views, producing contextual representations at arbitrary granularities.
-/// It uses a dilated CNN encoder with temporal and instance contrastive losses.
+/// TS2Vec projects each time step (all variables together), masks random steps of that projection while training,
+/// and encodes it with a stack of dilated convolutions. Two overlapping crops of every series are encoded; at each
+/// time scale, the same step in both crops is pulled together, and pushed away from the other steps of the series
+/// (temporal contrast) and from the same step of the other series in the batch (instance contrast).
+/// </para>
+/// <para>
+/// A forecast is a linear map of the last time step's representation. As in the paper, only the contrastive losses
+/// train the encoder and only the forecast error trains the linear map; here both happen in the same training step.
 /// </para>
 /// <para><b>For Beginners:</b> TS2Vec creates a universal "fingerprint" for time series data
 /// at any time scale. It works by showing the model two different views of the same data
@@ -67,33 +75,19 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     #region Fields
 
     private readonly bool _useNativeMode;
-    private ILayer<T>? _inputProjection;
-    private readonly List<ILayer<T>> _encoderLayers = [];
-    private ILayer<T>? _outputProjection;
-    private ILayer<T>? _forecastHead;
-
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly ILossFunction<T> _lossFunction;
     private readonly TS2VecOptions<T> _options;
 
     private int _contextLength;
     private int _forecastHorizon;
+    private int _numFeatures = 1;
     private int _hiddenDimension;
     private int _outputDimension;
     private int _numLayers;
     private double _dropout;
     private double _temporalContrastiveWeight;
     private double _instanceContrastiveWeight;
-
-    // Per-instance RevIN statistics (Kim et al. 2022, "Reversible Instance
-    // Normalization"). ApplyInstanceNormalization removes each series' mean/std;
-    // the forecast head output must be denormalized with the same stats so the
-    // forecast tracks the input's level. Without the reverse step, level-shifted
-    // (e.g. constant) inputs collapse to an identical normalized forecast.
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
 
     #endregion
 
@@ -104,13 +98,13 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
     /// <inheritdoc/>
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
     /// <inheritdoc/>
     public override int PatchSize => 1;
     /// <inheritdoc/>
     public override int Stride => 1;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => true;
+    public override bool IsChannelIndependent => _numFeatures == 1;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
@@ -146,7 +140,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -170,7 +164,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -179,7 +173,16 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
 
     private void CopyOptionsToFields(TS2VecOptions<T> options)
     {
+        Guard.Positive(options.ContextLength, nameof(options.ContextLength));
+        Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
+        Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
+        Guard.Positive(options.OutputDimension, nameof(options.OutputDimension));
+        Guard.InRange(options.NumLayers, 0, LayerHelper<T>.MaxTS2VecBlocks, nameof(options.NumLayers));
+        Guard.NonNegative(options.TemporalContrastiveWeight, nameof(options.TemporalContrastiveWeight));
+        Guard.NonNegative(options.InstanceContrastiveWeight, nameof(options.InstanceContrastiveWeight));
         _contextLength = options.ContextLength;
+        _numFeatures = options.NumFeatures;
         _forecastHorizon = options.ForecastHorizon;
         _hiddenDimension = options.HiddenDimension;
         _outputDimension = options.OutputDimension;
@@ -188,6 +191,12 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         _temporalContrastiveWeight = options.TemporalContrastiveWeight;
         _instanceContrastiveWeight = options.InstanceContrastiveWeight;
     }
+
+    // The official training: AdamW with a learning rate of 1e-3 and its default weight decay of 0.01.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+        => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+            this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-3, WeightDecay = 0.01 });
 
     #endregion
 
@@ -198,40 +207,43 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     {
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
+            int expected = HeadIndex + 1;
+            if (Architecture.Layers.Count != expected)
+                throw new ArgumentException(
+                    $"TS2Vec with {_numLayers} hidden blocks needs {expected} layers (the step projection, two convolutions per "
+                    + $"block and three for the output block, the dropout when DropoutRate is above 0, and the forecast head) but got {Architecture.Layers.Count}.");
             Layers.AddRange(Architecture.Layers);
-            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultTS2VecLayers(
-                _contextLength, _forecastHorizon, _hiddenDimension,
+                _contextLength, _forecastHorizon * _numFeatures, _hiddenDimension,
                 _outputDimension, _numLayers, _dropout));
-            ExtractLayerReferences();
         }
     }
 
-    private void ExtractLayerReferences()
+    // Layers holds, in order: the step projection, two convolutions per hidden block, the output block's two
+    // convolutions and its residual projection, the dropout (when there is one) and the forecast head.
+    private int DropoutIndex => 1 + 2 * _numLayers + 3;
+
+    private int HeadIndex => DropoutIndex + (_dropout > 0 ? 1 : 0);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The convolutions are sized when they are built. The step projection reads one time step and the head one
+    /// representation, neither of which the walk over the architecture's input shape would give them.
+    /// </remarks>
+    protected override void ResolveLazyLayerShapes()
     {
-        int idx = 0;
-
-        if (idx < Layers.Count)
-            _inputProjection = Layers[idx++];
-
-        _encoderLayers.Clear();
-        for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
-        {
-            // Each dilated CNN block: dense + activation + dropout (optional) + residual dense
-            int layersPerBlock = _dropout > 0 ? 4 : 3;
-            for (int j = 0; j < layersPerBlock && idx < Layers.Count; j++)
-                _encoderLayers.Add(Layers[idx++]);
-        }
-
-        if (idx < Layers.Count)
-            _outputProjection = Layers[idx++];
-
-        if (idx < Layers.Count)
-            _forecastHead = Layers[idx++];
+        if (!_useNativeMode || LayerShapesResolved || Layers.Count == 0) return;
+        (Layers[0] as LayerBase<T>)?.ResolveShapesOnly(new[] { _numFeatures });
+        (Layers[HeadIndex] as LayerBase<T>)?.ResolveShapesOnly(new[] { _outputDimension });
+        MarkLayerShapesResolved();
     }
+
+    /// <inheritdoc/>
+    /// <remarks>TS2Vec adds residuals between its layers and swaps the time and channel axes around them.</remarks>
+    private protected override bool ForwardIsLayerChain => false;
 
     #endregion
 
@@ -239,6 +251,9 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc/>
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
 
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
@@ -258,6 +273,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
                 { "NetworkType", "TS2Vec" },
                 { "ContextLength", _contextLength },
                 { "ForecastHorizon", _forecastHorizon },
+                { "NumFeatures", _numFeatures },
                 { "HiddenDimension", _hiddenDimension },
                 { "OutputDimension", _outputDimension },
                 { "NumLayers", _numLayers },
@@ -268,12 +284,6 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         };
     }
 
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
-
     #endregion
 
     #region IForecastingModel Implementation
@@ -281,6 +291,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
 
@@ -288,7 +299,7 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
         var predictions = new List<Tensor<T>>();
-        var currentInput = input;
+        var currentInput = _numFeatures > 1 ? AsSeriesBatch(input, _contextLength, _numFeatures) : input;
         int stepsRemaining = steps;
 
         while (stepsRemaining > 0)
@@ -319,39 +330,8 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step: restores each instance's mean/std to the forecast so it
-    /// is expressed on the input's original scale (Kim et al. 2022). The forecast
-    /// rows align with the instances normalized in <see cref="ApplyInstanceNormalization"/>.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch)
-            return forecast;
-
-        // Build per-instance scale/shift as [batch, 1] constants that broadcast
-        // over the forecast's trailing dimension. The multiply/add go through the
-        // Engine so the forecast stays on the autodiff tape (a manual element fill
-        // would detach it and starve the forecast head of gradients).
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
-
-        bool reshaped = forecast.Rank < 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
-    }
+        => NormalizePerInstanceFeatureOnTape(
+            AsSeriesBatch(input, _contextLength, _numFeatures), _numFeatures, DefaultRevInEpsilon, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -374,38 +354,234 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
 
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var normalized = ApplyInstanceNormalization(SqueezeUnivariateFeatureAxis(input));
-        var current = normalized;
+        var forecast = ForecastFromSeries(AsSeriesBatch(input, _contextLength, _numFeatures), trainEncoder: true);
+        if (_numFeatures > 1) return forecast;
+        return Engine.Reshape(
+            forecast, input.Rank == 1 ? new[] { _forecastHorizon } : new[] { forecast.Shape[0], _forecastHorizon });
+    }
 
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
+    /// <summary>[batch, steps, features] to its [batch, horizon, features] forecast on the input's scale.</summary>
+    /// <param name="series">The context windows.</param>
+    /// <param name="trainEncoder">False to stop the forecast error at the linear head, as the paper trains it.</param>
+    private Tensor<T> ForecastFromSeries(Tensor<T> series, bool trainEncoder)
+    {
+        var normalized = NormalizePerInstanceFeatureOnTape(series, _numFeatures, DefaultRevInEpsilon, out var mean, out var std);
+        // The last step's representation sees nothing after it, so it summarizes the whole context (Sec. 4.2).
+        var last = LastTimeStep(Encode(normalized, stepMask: null));
+        var forecast = Layers[HeadIndex].Forward(trainEncoder ? last : Engine.StopGradient(last));
+        return DenormalizePerInstanceFeature(
+            Engine.Reshape(forecast, new[] { series.Shape[0], _forecastHorizon, _numFeatures }), mean, std);
+    }
+
+    /// <summary>
+    /// The encoder: [batch, steps, features] to [batch, steps, OutputDimension], one representation per time step.
+    /// </summary>
+    /// <param name="series">The normalized series, of any length.</param>
+    /// <param name="stepMask">[batch, steps, 1] with 0 for the steps whose projection is hidden, or null for none. The
+    /// contrastive views pass one; they also get the dropout on the representation.</param>
+    private Tensor<T> Encode(Tensor<T> series, Tensor<T>? stepMask)
+    {
+        var latent = Layers[0].Forward(series);
+        if (stepMask is not null) latent = Engine.TensorMultiply(latent, stepMask);
+        var hidden = Engine.TensorPermute(latent, new[] { 0, 2, 1 }).Contiguous();
+
+        // Block i: GELU, convolution, GELU, convolution, both dilated by 2^i, plus the residual. Only the output block
+        // changes the width, so only it projects its residual.
+        for (int block = 0; block <= _numLayers; block++)
         {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
+            int first = 1 + 2 * block;
+            var residual = block == _numLayers ? Layers[first + 2].Forward(hidden) : hidden;
+            var convolved = Layers[first].Forward(Engine.GELU(hidden));
+            convolved = Layers[first + 1].Forward(Engine.GELU(convolved));
+            hidden = Engine.TensorAdd(convolved, residual);
         }
 
-        if (_inputProjection is not null)
-            current = _inputProjection.Forward(current);
-
-        foreach (var layer in _encoderLayers)
-            current = layer.Forward(current);
-
-        if (_outputProjection is not null)
-            current = _outputProjection.Forward(current);
-
-        if (_forecastHead is not null)
-            current = _forecastHead.Forward(current);
-
-        // RevIN reverse: put the forecast back on the input's scale so distinct
-        // input levels yield distinct forecasts (the encoder sees only the
-        // mean/std-normalized series).
-        current = DenormalizeForecast(current);
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
+        if (stepMask is not null && _dropout > 0) hidden = Layers[DropoutIndex].Forward(hidden);
+        return Engine.TensorPermute(hidden, new[] { 0, 2, 1 }).Contiguous();
     }
+
+    #endregion
+
+    #region Training
+
+    // One stream of crops and masks for the model's life: seeded from the options when a seed is set.
+    private Random TrainingRandom => _trainingRandom ??= _options.Seed.HasValue
+        ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+        : RandomHelper.CreateSecureRandom();
+
+    private Random? _trainingRandom;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The hierarchical contrastive loss trains the encoder and the caller's loss on the forecast trains the head. The
+    /// crops and masks are drawn here and travel as the step's data, so a compiled plan replays each step's own draws.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        var series = AsSeriesBatch(input, _contextLength, _numFeatures);
+        int batch = series.Shape[0];
+        int horizonWidth = _forecastHorizon * _numFeatures;
+        if (target.Length != batch * horizonWidth)
+            throw new ArgumentException(
+                $"TS2Vec forecasts {_forecastHorizon} steps of {_numFeatures} features for each of the {batch} series, but the "
+                + $"target is [{string.Join(", ", target._shape)}].", nameof(target));
+
+        var data = new List<Tensor<T>> { series, Engine.Reshape(target.Contiguous(), new[] { batch, horizonWidth }) };
+
+        // One series alone has no other series to contrast with, and one step no other step.
+        bool contrast = _contextLength > 1
+            && (_temporalContrastiveWeight > 0 || (_instanceContrastiveWeight > 0 && batch > 1));
+        if (contrast) AddContrastiveViews(series, data);
+
+        Tensor<T> Loss(IReadOnlyList<Tensor<T>> step)
+        {
+            var forecast = Engine.Reshape(ForecastFromSeries(step[0], trainEncoder: false), new[] { batch, horizonWidth });
+            var forecastLoss = LossFunction.ComputeTapeLoss(forecast, step[1]);
+            if (!contrast) return forecastLoss;
+
+            int overlap = step[6].Shape[0];
+            var first = Encode(step[2], step[3]);
+            var second = Encode(step[4], step[5]);
+            var contrastive = HierarchicalContrastiveLoss(
+                Engine.TensorNarrow(first, 1, first.Shape[1] - overlap, overlap).Contiguous(),
+                Engine.TensorNarrow(second, 1, 0, overlap).Contiguous());
+            return Engine.TensorAdd(forecastLoss, Engine.Reshape(contrastive, forecastLoss._shape));
+        }
+
+        return new[]
+        {
+            new Training.TrainingObjective<T>(data, Loss)
+            {
+                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(
+                    contrast ? Layers : new List<ILayer<T>> { Layers[HeadIndex] }),
+            },
+        };
+    }
+
+    /// <summary>
+    /// Draws the two overlapping crops of every series and their step masks (Sec. 3.2) and adds them to the step's data:
+    /// first crop, its mask, second crop, its mask, and a vector as long as the overlap. The first crop ends where the
+    /// overlap ends and the second starts where it starts.
+    /// </summary>
+    private void AddContrastiveViews(Tensor<T> windows, List<Tensor<T>> data)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var random = TrainingRandom;
+        int batch = windows.Shape[0], steps = _contextLength;
+        var series = NormalizePerInstanceFeatureOnTape(windows, _numFeatures, DefaultRevInEpsilon, out _, out _).Contiguous();
+
+        int overlap = random.Next(2, steps + 1);
+        int left = random.Next(steps - overlap + 1);
+        int right = left + overlap;
+        int outerLeft = random.Next(left + 1);
+        int outerRight = random.Next(right, steps + 1);
+
+        // Each series is read at its own shift of the same crops.
+        var shifts = new int[batch];
+        for (int b = 0; b < batch; b++) shifts[b] = random.Next(-outerLeft, steps - outerRight + 1);
+
+        data.Add(CropEachSeries(series, shifts, outerLeft, right - outerLeft));
+        data.Add(RandomStepMask(random, batch, right - outerLeft));
+        data.Add(CropEachSeries(series, shifts, left, outerRight - left));
+        data.Add(RandomStepMask(random, batch, outerRight - left));
+        // The overlap decides how many scales the loss has. As a shape in the data it is part of the compiled plan's key.
+        data.Add(new Tensor<T>(new[] { overlap }));
+    }
+
+    private Tensor<T> CropEachSeries(Tensor<T> series, int[] shifts, int start, int length)
+    {
+        int batch = series.Shape[0], steps = series.Shape[1], features = series.Shape[2];
+        var crops = new Tensor<T>(new[] { batch, length, features });
+        for (int b = 0; b < batch; b++)
+            series.AsSpan().Slice((b * steps + shifts[b] + start) * features, length * features)
+                .CopyTo(crops.Data.Span.Slice(b * length * features, length * features));
+        return crops;
+    }
+
+    // Each step is kept with probability one half.
+    private static Tensor<T> RandomStepMask(Random random, int batch, int steps)
+    {
+        var keep = new double[batch * steps];
+        for (int i = 0; i < keep.Length; i++) keep[i] = random.Next(2);
+        return new Tensor<T>(new[] { batch, steps, 1 }, ArimaEstimation.ToVector<T>(keep));
+    }
+
+    /// <summary>
+    /// The hierarchical contrastive loss of two views' representations of the same steps, [batch, steps, width] (Sec.
+    /// 3.3, Algorithm 1): both contrasts at every time scale, max-pooling two steps into one in between, averaged over
+    /// the scales.
+    /// </summary>
+    private Tensor<T> HierarchicalContrastiveLoss(Tensor<T> first, Tensor<T> second)
+    {
+        int batch = first.Shape[0];
+        var terms = new List<Tensor<T>>();
+        int scales = 0;
+        T instanceWeight = NumOps.FromDouble(_instanceContrastiveWeight);
+        T temporalWeight = NumOps.FromDouble(_temporalContrastiveWeight);
+        while (true)
+        {
+            int steps = first.Shape[1];
+            if (_instanceContrastiveWeight > 0 && batch > 1)
+            {
+                var perStep = Engine.TensorPermute(
+                    Engine.TensorConcatenate(new[] { first, second }, 0), new[] { 1, 0, 2 }).Contiguous();
+                terms.Add(Engine.TensorMultiplyScalar(ContrastPairs(perStep), instanceWeight));
+            }
+
+            if (_temporalContrastiveWeight > 0 && steps > 1)
+            {
+                var perSeries = Engine.TensorConcatenate(new[] { first, second }, 1);
+                terms.Add(Engine.TensorMultiplyScalar(ContrastPairs(perSeries), temporalWeight));
+            }
+
+            scales++;
+            if (steps == 1) break;
+            first = HalveSteps(first);
+            second = HalveSteps(second);
+        }
+
+        var total = terms[0];
+        for (int i = 1; i < terms.Count; i++) total = Engine.TensorAdd(total, terms[i]);
+        return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / scales));
+    }
+
+    // Max pooling of width and stride 2 over the steps; an odd last step is dropped.
+    private Tensor<T> HalveSteps(Tensor<T> representations)
+    {
+        int batch = representations.Shape[0], half = representations.Shape[1] / 2, width = representations.Shape[2];
+        var pairs = Engine.Reshape(
+            Engine.TensorNarrow(representations, 1, 0, 2 * half).Contiguous(), new[] { batch, half, 2, width });
+        return Engine.ReduceMax(pairs, new[] { 2 }, keepDims: false);
+    }
+
+    /// <summary>
+    /// [groups, 2n, width], where rows i and i + n are the two views of the same thing: the mean cross-entropy of picking
+    /// a row's other view among all the other rows of its group, by dot product.
+    /// </summary>
+    private Tensor<T> ContrastPairs(Tensor<T> rows)
+    {
+        int groups = rows.Shape[0], count = rows.Shape[1], pairs = count / 2;
+        var itself = new double[count * count];
+        var otherView = new double[count * count];
+        for (int i = 0; i < count; i++)
+        {
+            itself[i * count + i] = -1e9;
+            otherView[i * count + (i + pairs) % count] = -1.0 / ((double)groups * count);
+        }
+
+        var similarity = Engine.TensorBatchMatMul(rows, Engine.TensorPermute(rows, new[] { 0, 2, 1 }).Contiguous());
+        var withoutItself = Engine.TensorAdd(
+            similarity, new Tensor<T>(new[] { 1, count, count }, ArimaEstimation.ToVector<T>(itself)));
+        return Engine.ReduceSum(
+            Engine.TensorMultiply(
+                Engine.TensorLogSoftmax(withoutItself, axis: 2),
+                new Tensor<T>(new[] { 1, count, count }, ArimaEstimation.ToVector<T>(otherView))),
+            new[] { 0, 1, 2 }, keepDims: false);
+    }
+
+    #endregion
+
+    #region ONNX
 
     /// <inheritdoc />
     protected override Tensor<T> ForecastOnnx(Tensor<T> input)
@@ -441,20 +617,6 @@ public partial class TS2Vec<T> : TimeSeriesFoundationModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length)));
 
         return output;
-    }
-
-    #endregion
-
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        long total = (long)_contextLength * _hiddenDimension + _hiddenDimension;
-        long perLayer = 2L * _hiddenDimension * _hiddenDimension + 2 * _hiddenDimension;
-        total += perLayer * _numLayers;
-        total += (long)_hiddenDimension * _outputDimension + _outputDimension;
-        total += (long)_outputDimension * _forecastHorizon + _forecastHorizon;
-        return (int)Math.Min(total, int.MaxValue);
     }
 
     #endregion
