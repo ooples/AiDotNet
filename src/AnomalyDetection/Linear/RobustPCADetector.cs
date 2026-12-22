@@ -54,11 +54,15 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     private readonly double? _lambda;
     private readonly int _maxIterations;
     private readonly double _tolerance;
+    private readonly bool _centered;
     // The row space of the low-rank part: orthonormal axes ([rank, features]) and the singular values along them
     [Buffer]
     private Matrix<T>? _axes;
     [Buffer]
     private Vector<T>? _singularValues;
+    // What is subtracted from every row: the training means, or zeros without centring
+    [Buffer]
+    private Vector<T>? _center;
     private double _penalty;
     private int _nFeatures;
 
@@ -77,6 +81,9 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     /// <summary>Gets the relative error at which the iterations stop.</summary>
     public double Tolerance => _tolerance;
 
+    /// <summary>Gets whether the training mean of every column is subtracted first.</summary>
+    public bool Center => _centered;
+
     /// <summary>
     /// Creates a new Robust PCA anomaly detector.
     /// </summary>
@@ -91,8 +98,13 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Not used by the method, which has no randomness. Default is 42.</param>
+    /// <param name="center">
+    /// Whether to subtract the training mean of every column first, also from new rows. False (the default) splits the data
+    /// as given, as the paper does. The paper's guarantee needs a low-rank part of small rank compared with the number of
+    /// columns, so with few columns an outlier may not stand out; centring often helps there.
+    /// </param>
     public RobustPCADetector(double? lambda = null, int maxIterations = 1000, double tolerance = 1e-7,
-        double contamination = 0.1, int randomSeed = 42)
+        double contamination = 0.1, int randomSeed = 42, bool center = false)
         : base(contamination, randomSeed)
     {
         if (maxIterations < 1)
@@ -115,6 +127,7 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         _lambda = lambda;
         _maxIterations = maxIterations;
         _tolerance = tolerance;
+        _centered = center;
     }
 
     /// <inheritdoc/>
@@ -126,6 +139,10 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         int d = X.Columns;
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         _nFeatures = d;
+        var center = new double[d];
+        for (int j = 0; _centered && j < d; j++) center[j] = ColumnMean(values, j);
+        _center = RowDistances.ToVector<T>(center);
+        Subtract(values, center);
         _penalty = _lambda ?? 1.0 / Math.Sqrt(Math.Max(n, d));
         var (axes, singular) = RowSpace(AnomalyTensorOps.FromDoubles<double>(values, n, d), values.Sum(v => Math.Abs(v)));
         _axes = axes;
@@ -133,6 +150,20 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
 
         SetThresholdFromContamination(Score(values, n));
         _isFitted = true;
+    }
+
+    // The mean of a column; a constant column gives exactly its value, so that centring leaves no rounding behind
+    private double ColumnMean(double[] values, int column)
+    {
+        double first = values[column];
+        double sum = 0.0;
+        for (int i = column; i < values.Length; i += _nFeatures) sum += values[i] - first;
+        return first + sum / (values.Length / _nFeatures);
+    }
+
+    private static void Subtract(double[] rows, double[] center)
+    {
+        for (int i = 0; i < rows.Length; i++) rows[i] -= center[i % center.Length];
     }
 
     // Principal Component Pursuit (Candes et al. 2011, Algorithm 1): min ||L||_* + lambda ||S||_1 with L + S = M, by
@@ -198,7 +229,10 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        return Score(AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), X.Rows);
+        if (_center is not { } center) throw new InvalidOperationException("Model not properly fitted.");
+        var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        Subtract(values, AnomalyTensorOps.ToDoubles(center.AsTensor()));
+        return Score(values, X.Rows);
     }
 
     private Vector<T> Score(double[] rows, int n)
@@ -219,8 +253,8 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     }
 
     // The length of one row's sparse part, from the dual of its problem: min y'Qy / 2 - y'x over |y_j| <= lambda, for which
-    // the sparse part is x - Qy. Coordinate descent settles which y_j are at the limit, and a linear system for the others
-    // then gives the exact answer.
+    // the sparse part is x - Qy. Coordinate descent finds roughly which y_j are at the limit, and an active set method then
+    // gives the exact answer.
     private double SparseLength(double[] rows, int offset, double[] curvature)
     {
         int d = _nFeatures;
@@ -262,34 +296,104 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         return Math.Sqrt(squares);
     }
 
-    // Fixes the entries at the limit and solves for the others, whose sparse part is 0. Null when that is not the solution.
-    private double? SolveFree(double[] row, double[] dual, double[] curvature)
+    // An active set method from the dual found so far: solves for the entries inside the limit, whose sparse part is 0, stops
+    // at the first that reaches the limit, and releases an entry at the limit whose sparse part has the wrong sign. Null when
+    // rounding keeps it from finishing.
+    private double? SolveFree(double[] row, double[] start, double[] curvature)
     {
         int d = row.Length;
-        var free = Enumerable.Range(0, d).Where(j => Math.Abs(dual[j]) < _penalty && curvature[j * d + j] > 0.0).ToArray();
-        int m = free.Length;
-        var fixedPart = (double[])row.Clone();
-        for (int j = 0; j < d; j++)
+        double rounding = 1e-10 * row.Max(v => Math.Abs(v));
+        var dual = (double[])start.Clone();
+        var atLimit = dual.Select(v => Math.Abs(v) >= _penalty).ToArray();
+        for (int step = 0; step < 20 * (d + 1); step++)
         {
-            if (Math.Abs(dual[j]) < _penalty) continue;
-            for (int k = 0; k < d; k++) fixedPart[k] -= dual[j] * curvature[j * d + k];
+            var sparse = (double[])row.Clone();
+            for (int j = 0; j < d; j++)
+            {
+                if (dual[j] == 0.0) continue;
+                for (int k = 0; k < d; k++) sparse[k] -= dual[j] * curvature[j * d + k];
+            }
+
+            var free = Enumerable.Range(0, d).Where(j => !atLimit[j] && curvature[j * d + j] > 0.0).ToArray();
+            if (free.Any(j => Math.Abs(sparse[j]) > rounding))
+            {
+                var change = SolveSystem(free, sparse, curvature);
+                double share = FlatDirection(free, sparse, curvature, change, rounding) ? double.PositiveInfinity : 1.0;
+                int first = -1;
+                for (int i = 0; i < free.Length; i++)
+                {
+                    if (change[i] == 0.0) continue;
+                    double room = (Math.Sign(change[i]) * _penalty - dual[free[i]]) / change[i];
+                    if (room < share) (share, first) = (room, i);
+                }
+
+                if (double.IsInfinity(share)) return null;
+                for (int i = 0; i < free.Length; i++) dual[free[i]] += share * change[i];
+                if (first < 0) continue;
+                dual[free[first]] = Math.Sign(change[first]) * _penalty;
+                atLimit[free[first]] = true;
+                continue;
+            }
+
+            int worst = -1;
+            double lowest = -rounding;
+            double squares = 0.0;
+            for (int j = 0; j < d; j++)
+            {
+                double outward = sparse[j] * Math.Sign(dual[j]);
+                if (atLimit[j] && outward < lowest) (lowest, worst) = (outward, j);
+                if (atLimit[j] || !(curvature[j * d + j] > 0.0)) squares += sparse[j] * sparse[j];
+            }
+
+            if (worst < 0) return Math.Sqrt(squares);
+            atLimit[worst] = false;
         }
 
-        // Cholesky; the axes have rank below d, so a dependent entry gets no weight of its own
+        return null;
+    }
+
+    // When the system has no solution, replaces the change by a direction that lowers the objective without end, along which
+    // the entries move until one reaches the limit.
+    private static bool FlatDirection(int[] free, double[] sparse, double[] curvature, double[] change, double rounding)
+    {
+        int d = sparse.Length;
+        int most = -1;
+        double rest = 0.0;
+        for (int i = 0; i < free.Length; i++)
+        {
+            double left = sparse[free[i]];
+            for (int k = 0; k < free.Length; k++) left -= curvature[free[i] * d + free[k]] * change[k];
+            if (Math.Abs(left) > Math.Max(rounding, Math.Abs(rest))) (rest, most) = (left, i);
+        }
+
+        if (most < 0) return false;
+        var right = new double[d];
+        for (int k = 0; k < d; k++) right[k] = -rest * curvature[free[most] * d + k];
+        var others = free.Where((_, i) => i != most).ToArray();
+        var solution = SolveSystem(others, right, curvature);
+        for (int i = 0; i < free.Length; i++) change[i] = i == most ? rest : solution[i < most ? i : i - 1];
+        return true;
+    }
+
+    // Solves for the given entries by Cholesky. The axes have rank below d, so a dependent entry stays at 0.
+    private static double[] SolveSystem(int[] entries, double[] right, double[] curvature)
+    {
+        int d = right.Length;
+        int m = entries.Length;
         var factor = new double[m * m];
         var solution = new double[m];
         for (int i = 0; i < m; i++)
         {
+            double value = right[entries[i]];
             for (int j = 0; j <= i; j++)
             {
-                double sum = curvature[free[i] * d + free[j]];
+                double sum = curvature[entries[i] * d + entries[j]];
                 for (int k = 0; k < j; k++) sum -= factor[i * m + k] * factor[j * m + k];
                 double pivot = factor[j * m + j];
                 factor[i * m + j] = i > j ? (pivot > 0.0 ? sum / pivot : 0.0)
-                    : sum > 1e-12 * curvature[free[i] * d + free[i]] ? Math.Sqrt(sum) : 0.0;
+                    : sum > 1e-12 * curvature[entries[i] * d + entries[i]] ? Math.Sqrt(sum) : 0.0;
             }
 
-            double value = fixedPart[free[i]];
             for (int k = 0; k < i; k++) value -= factor[i * m + k] * solution[k];
             solution[i] = factor[i * m + i] > 0.0 ? value / factor[i * m + i] : 0.0;
         }
@@ -299,33 +403,8 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
             double value = solution[i];
             for (int k = i + 1; k < m; k++) value -= factor[k * m + i] * solution[k];
             solution[i] = factor[i * m + i] > 0.0 ? value / factor[i * m + i] : 0.0;
-            if (Math.Abs(solution[i]) > _penalty * (1.0 + 1e-9)) return null;
         }
 
-        for (int i = 0; i < m; i++)
-        {
-            for (int k = 0; k < d; k++) fixedPart[k] -= solution[i] * curvature[free[i] * d + k];
-        }
-
-        double rounding = 1e-10 * row.Max(v => Math.Abs(v));
-        double squares = 0.0;
-        for (int j = 0; j < d; j++)
-        {
-            if (Math.Abs(dual[j]) >= _penalty)
-            {
-                if (fixedPart[j] * Math.Sign(dual[j]) < -rounding) return null;
-                squares += fixedPart[j] * fixedPart[j];
-            }
-            else if (curvature[j * d + j] > 0.0)
-            {
-                if (Math.Abs(fixedPart[j]) > rounding) return null;
-            }
-            else
-            {
-                squares += fixedPart[j] * fixedPart[j];
-            }
-        }
-
-        return Math.Sqrt(squares);
+        return solution;
     }
 }

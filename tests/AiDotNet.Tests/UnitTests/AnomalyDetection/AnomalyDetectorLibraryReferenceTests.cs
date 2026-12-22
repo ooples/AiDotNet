@@ -818,7 +818,7 @@ public class AnomalyDetectorLibraryReferenceTests
         ["HDBSCANDetector"] = () => new HDBSCANDetector<double>(6, 3, metric: DistanceMetricType.Manhattan, alpha: 1.5),
         ["PCADetector"] = () => new PCADetector<double>(3, 2, standardize: false, projectionDistance: false),
         ["KernelPCADetector"] = () => new KernelPCADetector<double>(null, KernelType.Polynomial, 0.2, degree: 2, coef0: 0.5, explainedVariance: 0.8),
-        ["RobustPCADetector"] = () => new RobustPCADetector<double>(0.2, 200, 1e-6),
+        ["RobustPCADetector"] = () => new RobustPCADetector<double>(0.2, 200, 1e-6, center: true),
         ["BayesianDetector"] = () => PriorDetector<double>(3),
         ["COPODDetector"] = () => new COPODDetector<double>(),
         ["ECODDetector"] = () => new ECODDetector<double>(),
@@ -896,7 +896,8 @@ public class AnomalyDetectorLibraryReferenceTests
                 ? new KernelPCADetector<T>(k, KernelType.Polynomial, 0.2, degree: 2, coef0: 0.5)
                 : new KernelPCADetector<T>(k > 0 ? k : null, (KernelType)Enum.Parse(typeof(KernelType), option)),
             "RobustPCADetector" => new RobustPCADetector<T>(
-                option == "default" ? null : double.Parse(option, CultureInfo.InvariantCulture), 20000, 1e-12),
+                option is "default" or "center" ? null : double.Parse(option, CultureInfo.InvariantCulture), 20000, 1e-12,
+                center: option == "center"),
             "BayesianDetector" => option switch
             {
                 "default" => new BayesianDetector<T>(),

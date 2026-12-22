@@ -45,7 +45,7 @@ public class AnomalyDetectorReferenceTests
         // Reference: the optimum of Principal Component Pursuit (Candes et al. 2011) on the data as given, solved in numpy
         // to 1e-14 and checked against its optimality conditions (pursuit in anomaly_detectors.py). The score is the
         // length of the row's sparse part. With three columns that part is not sparse, so the off-line row does not stand
-        // out here: the method is made for many columns. See RobustPCA_FindsCorruptedRowsOfLowRankData.
+        // out here unless the columns are centred: the method is made for many columns.
         var x = LineWithOffLineRow();
         var detector = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12);
         detector.Fit(x);
@@ -61,6 +61,21 @@ public class AnomalyDetectorReferenceTests
         {
             Assert.Equal(scores[i] > detector.Threshold ? -1.0 : 1.0, labels[i]);
         }
+
+        // Centred, the off-line row stands out, wherever the data lie
+        var centered = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12, center: true);
+        Assert.True(centered.Center);
+        Assert.False(detector.Center);
+        centered.Fit(x);
+        var centeredScores = centered.ScoreAnomalies(x);
+        for (int i = 0; i < x.Rows - 1; i++) Assert.True(centeredScores[i] < 0.5 * centeredScores[x.Rows - 1]);
+
+        var moved = x.Clone();
+        for (int i = 0; i < x.Rows; i++) moved[i, 1] += 100.0;
+        var shifted = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12, center: true);
+        shifted.Fit(moved);
+        var shiftedScores = shifted.ScoreAnomalies(moved);
+        for (int i = 0; i < x.Rows; i++) Assert.Equal(centeredScores[i], shiftedScores[i], 1e-8);
     }
 
     /// <summary>The paper's own setting: a low-rank matrix with a few corrupted entries, which the sparse part recovers.</summary>

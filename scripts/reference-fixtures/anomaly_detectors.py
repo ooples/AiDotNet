@@ -478,21 +478,35 @@ def split(row, axes, singular, lam):
     """The sparse part of one row: min sum a^2 / (2 singular) + lam ||row - a axes||_1.
 
     Solved through its dual, min y'Qy / 2 - y'row over |y| <= lam with Q = axes' diag(singular) axes: the sparse part is
-    row - Qy. Coordinate descent finds which |y| are at the limit, a linear system then gives the exact answer.
+    row - Qy. An active set method: solve for the entries inside the limit, stop at the first that reaches it, and
+    release an entry at the limit whose sparse part has the wrong sign.
     """
     q = axes.T * singular @ axes
-    y, small = np.zeros_like(row), 1e-11 * np.abs(row).max()
-    for sweep in range(100000):
-        for j in np.flatnonzero(np.diag(q) > 0):
-            y[j] = np.clip(y[j] + (row[j] - q[j] @ y) / q[j, j], -lam, lam)
-        if sweep % 20 == 19:
-            free = (np.abs(y) < lam) & (np.diag(q) > 0)
-            exact = np.where(free, 0, y)
-            exact[free] = np.linalg.lstsq(q[np.ix_(free, free)], (row - q @ exact)[free], rcond=1e-13)[0]
-            sparse = np.where(free, 0, row - q @ exact)
-            if (np.abs(exact) <= lam * (1 + 1e-12)).all() and (sparse * np.sign(exact) >= -small).all() \
-                    and np.allclose((q @ exact + sparse), row, rtol=0, atol=small):
-                return sparse
+    small = 1e-11 * np.abs(row).max()
+    y, free = np.zeros_like(row), np.diag(q) > 0
+    for _ in range(100 * len(row)):
+        inside = np.flatnonzero(free)
+        change = np.zeros_like(row)
+        rest = (row - q @ y)[inside]
+        change[inside] = np.linalg.lstsq(q[np.ix_(inside, inside)], rest, rcond=1e-13)[0]
+        rest = rest - q[np.ix_(inside, inside)] @ change[inside]
+        longest = 1
+        if np.abs(rest).max(initial=0) > small:  # no y inside the limits solves it: follow the flat direction to a limit
+            change[inside], longest = rest, np.inf
+        room = np.full(len(row), np.inf)
+        moving = change != 0
+        room[moving] = (lam * np.sign(change[moving]) - y[moving]) / change[moving]
+        first = int(np.argmin(room))
+        y = y + min(longest, room[first]) * change
+        if room[first] < longest:
+            y[first], free[first] = lam * np.sign(change[first]), False
+            continue
+        sparse = row - q @ y
+        wrong = np.where(free, 0, sparse * np.sign(y))
+        if wrong.min() >= -small:
+            assert np.abs(sparse[free]).max(initial=0) <= small and np.abs(y).max() <= lam * (1 + 1e-12)
+            return np.where(free, 0, sparse)
+        free[int(np.argmin(wrong))] = True
     raise AssertionError("not solved")
 
 
@@ -560,11 +574,15 @@ def decomposition_cases(data):
 
     for name in ("plain", "constant", "duplicates", "wide"):
         x, q = data[name]
-        for option, lam in (("default", 1 / np.sqrt(max(x.shape))), ("0.2", 0.2)):
+        paper = 1 / np.sqrt(max(x.shape))
+        for option, lam in (("default", paper), ("0.2", 0.2), ("center", paper)):
+            if option == "center":
+                x, q = x - x.mean(0), q - x.mean(0)
+                x[:, np.ptp(x, axis=0) < 1e-12] = 0
             axes, singular, sparse = pursuit(x, lam)
             train = np.linalg.norm(sparse, axis=1)
             again = np.array([np.linalg.norm(split(r, axes, singular, lam)) if r.any() else 0 for r in x])
-            assert np.allclose(train, again, atol=1e-6), (name, lam)
+            assert np.allclose(train, again, atol=1e-11), (name, option)
             query = np.array([np.linalg.norm(split(r, axes, singular, lam)) if r.any() else 0 for r in q])
             add("RobustPCADetector", name, again, query, 0, option)
 
