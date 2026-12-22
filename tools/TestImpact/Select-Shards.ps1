@@ -201,7 +201,7 @@ $script:IndependentToolPaths = @(
 #     into it (push to master, nightly, manual dispatch; no pull-request trigger, no workflow_call, only
 #     third-party actions). Listed ahead of time, as read on that branch, so the two changes can merge in either
 #     order; a listed path with no file is allowed.
-#   - cancel and report helpers: cancel-on-pr-close and cancel-superseded-merged-runs only cancel runs;
+#   - cancel and report helpers: cancel-on-pr-close, cancel-outdated-runs and cancel-superseded-merged-runs only cancel runs;
 #     cancellation-report runs after a cancelled run and explains it. None can make a shard pass or be skipped.
 #   - separate checks with their own jobs and triggers: layer-factory-architecture, recurrent-foundations,
 #     tts-paper-contracts, test-attribution-canary, self-hosted-routing-check (manual dispatch), and
@@ -215,6 +215,7 @@ $script:NonRuntimeWorkflowPaths = @(
     '.github/workflows/automated-release.yml.disabled',
     '.github/workflows/azure-functions-deploy.yml',
     '.github/workflows/cancel-on-pr-close.yml',
+    '.github/workflows/cancel-outdated-runs.yml',
     '.github/workflows/cancel-superseded-merged-runs.yml',
     '.github/workflows/cancellation-report.yml',
     '.github/workflows/ci-website.yml',

@@ -59,11 +59,15 @@ concurrency:
   # Coverage-map runs are deliberately isolated from ordinary master activity. The nightly
   # schedule and a master push must not cancel the full matrix that feeds the next map.
   # Isolate push retries: concurrency cancellation happens before the resolver can recheck the tip.
-  group: build-${{ inputs.collect_coverage_everywhere && 'coverage-map' || github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt > 1 && format('push-retry-{0}', github.run_id)) || (github.event_name == 'schedule' && 'nightly-full') || github.ref }}
+  # A draft pull request's runs have a group of their own; see cancel-in-progress.
+  group: build-${{ inputs.collect_coverage_everywhere && 'coverage-map' || (github.event.pull_request.draft == true && format('{0}-draft', github.event.pull_request.number)) || github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt > 1 && format('push-retry-{0}', github.run_id)) || (github.event_name == 'schedule' && 'nightly-full') || github.ref }}
   # A synchronize event captured while a PR was still a draft can be delivered after the
   # ready_for_review run has started. Its job-level draft gates intentionally skip validation,
   # so it must never cancel the real ready run and replace it with an all-skipped check suite.
-  cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
+  # In a shared group without cancel-in-progress it did not, but then a push to a pull request converted back to
+  # draft waited behind the full run of the commit it replaced (#3175, 2026-12-22). In its own group it neither
+  # cancels nor waits, and cancel-outdated-runs.yml ends the replaced commit's run by comparing commits.
+  cancel-in-progress: true
 
 env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
@@ -978,6 +982,7 @@ jobs:
       ledger_matrix: ${{ steps.select.outputs.ledger_matrix }}
       parameter_matrix: ${{ steps.select.outputs.parameter_matrix }}
       shape_matrix: ${{ steps.select.outputs.shape_matrix }}
+      test_parallel: ${{ steps.select.outputs.test_parallel }}
       self_hosted_shards: ${{ steps.select.outputs.self_hosted_shards }}
       self_hosted_label: ${{ steps.select.outputs.self_hosted_label }}
       self_hosted_heavy_shards: ${{ steps.select.outputs.self_hosted_heavy_shards }}
@@ -1214,6 +1219,8 @@ jobs:
           # arms (a build failure, an eviction by a newer run, and neither) are proved here.
           ./tools/TestImpact/Report-CancelledRun.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Report-CancelledRun self-test failed' }
+          ./tools/TestImpact/Stop-OutdatedRuns.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw 'Stop-OutdatedRuns self-test failed' }
           ./.github/scripts/Set-ShardEnvironment.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Set-ShardEnvironment self-test failed' }
           ./.github/scripts/New-CoverageRunSettings.ps1 -SelfTest
@@ -1641,6 +1648,10 @@ jobs:
           "self_hosted_heavy_label=$($plan.HeavyLabel)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $tests = @(Set-CiShardRunners -Shards @($workloads.Tests) -Count $plan.Count -Label $plan.Label `
               -HeavyCount $plan.HeavyCount -HeavyLabel $plan.HeavyLabel -HeavyNames (Get-CanonicalHeavyShardNames))
+          # A matrix job queued for a runner holds a max-parallel slot. Self-hosted shards get slots of their own on top
+          # of the hosted twenty, or shards waiting for the hosted pool keep them from an idle runner.
+          "test_parallel=$(20 + @($tests | Where-Object { $_.PSObject.Properties['runner'] }).Count)" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $json = ConvertTo-Json -InputObject $tests -Depth 5 -Compress
           "matrix=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "ledger_matrix=$(ConvertTo-Json -InputObject @($ledgerShards) -Depth 5 -Compress)" |
@@ -1951,7 +1962,7 @@ jobs:
     if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release')) }}"
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.collect_coverage_everywhere && 12 || 20 }}
+      max-parallel: ${{ inputs.collect_coverage_everywhere && 12 || fromJSON(needs.select-shards.outputs.test_parallel || '20') }}
       matrix:
         # The shard list lives in .github/test-shards.yml. It cannot also be a literal here: the
         # selection job filters it down to the shards a change can actually affect, and a matrix
