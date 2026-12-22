@@ -161,7 +161,7 @@ internal sealed class BinnedData
             }
         });
 
-        // Checked in feature order, so the message does not depend on which thread came first.
+        // Checked here because an exception inside the loop would arrive wrapped in an AggregateException.
         for (int f = 0; f < columns.Length; f++)
         {
             if (categoryCounts[f] > maxBins)
@@ -172,23 +172,6 @@ internal sealed class BinnedData
         }
 
         return new BinnedData(features, narrow, wide, rows, spreads);
-    }
-
-    /// <summary>
-    /// The bin numbers of up to four byte columns side by side, one number per row with the first column in its lowest
-    /// byte. A node's rows lie scattered, so reading a row's bins together saves most of the trips to main memory.
-    /// </summary>
-    public uint[] Pack(byte[][] columns)
-    {
-        var packed = new uint[Rows];
-        for (int c = 0; c < columns.Length; c++)
-        {
-            byte[] column = columns[c];
-            int shift = 8 * c;
-            for (int i = 0; i < packed.Length; i++) packed[i] |= (uint)column[i] << shift;
-        }
-
-        return packed;
     }
 
     private static int[] DrawRows(int rows, double[]? weights, Random random)

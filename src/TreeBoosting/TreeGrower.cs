@@ -38,24 +38,6 @@ internal sealed class TreeGrowthSettings
     public int[][]? InteractionGroups { get; set; }
 }
 
-/// <summary>Features searched together: up to four byte columns, or a single wide one.</summary>
-internal sealed class SearchPiece
-{
-    public SearchPiece(int[] positions) => Positions = positions;
-
-    /// <summary>The places of the features in the order the grower tries them.</summary>
-    public int[] Positions { get; }
-
-    /// <summary>The bin numbers side by side; null for a wide column.</summary>
-    public uint[]? Packed { get; private set; }
-
-    public void Pack(BinnedData data, int[] features)
-    {
-        byte[][] columns = Positions.Select(p => data.Narrow[features[p]]).OfType<byte[]>().ToArray();
-        if (columns.Length == Positions.Length) Packed = data.Pack(columns);
-    }
-}
-
 /// <summary>
 /// Grows one tree at a time on histograms, best split first, with scikit-learn's split, tie and missing-value rules.
 /// Buffers are reused between trees.
@@ -82,9 +64,6 @@ internal sealed class TreeGrower
     private readonly ParallelOptions _parallel;
     private readonly int[] _offsets;
     private readonly int _histogramLength;
-
-    // The search shares out these pieces when a node may use every feature: four byte columns each, or one wide column.
-    private readonly SearchPiece[] _pieces;
     private readonly int[] _allFeatures;
     private readonly HashSet<int>[]? _groups;
     private readonly int[] _rows;
@@ -129,8 +108,6 @@ internal sealed class TreeGrower
         _histogramLength = bins * _stride;
         // Equal gains go to the first feature; scikit-learn moves the categorical features to the front.
         _allFeatures = Enumerable.Range(0, features).OrderBy(f => data.Features[f].IsCategorical ? 0 : 1).ToArray();
-        _pieces = Pieces();
-        WorkSharing.For(_pieces.Length, parallel, p => _pieces[p].Pack(data, _allFeatures));
         _groups = settings.InteractionGroups?.Select(group => new HashSet<int>(group)).ToArray();
         _rows = new int[data.Rows];
         _leftRows = new int[data.Rows];
@@ -387,7 +364,7 @@ internal sealed class TreeGrower
         return _allFeatures.Where(f => groups.Any(g => all[g].Contains(f))).ToArray();
     }
 
-    private double[] RentHistogram() => _freeHistograms.Count > 0 ? _freeHistograms.Pop() : new double[_histogramLength + _stride];
+    private double[] RentHistogram() => _freeHistograms.Count > 0 ? _freeHistograms.Pop() : new double[_histogramLength];
 
     private void ReleaseHistogram(GrowingNode node)
     {
@@ -434,23 +411,10 @@ internal sealed class TreeGrower
 
         int[] features = summed.Features;
 
-        void SearchGroup(int piece)
-        {
-            SearchPiece group = _pieces[piece];
-            if (group.Packed is { } packed) Accumulate(packed, group.Positions, summed, everyRow, rowGradients, histogram);
-            else Accumulate(_allFeatures[group.Positions[0]], summed, everyRow, rowGradients, histogram);
-            foreach (int position in group.Positions) Finish(position);
-        }
-
-        void SearchFeature(int position)
-        {
-            Accumulate(features[position], summed, everyRow, rowGradients, histogram);
-            Finish(position);
-        }
-
-        void Finish(int position)
+        void Search(int position)
         {
             int f = features[position];
+            Accumulate(f, summed, everyRow, rowGradients, histogram);
             if (restHistogram is not null)
             {
                 int length = _data.Features[f].TotalBins * _stride;
@@ -466,12 +430,8 @@ internal sealed class TreeGrower
         }
 
         // A small node costs a pass over the bins rather than over its rows.
-        bool small = (long)summed.RowCount * features.Length + _histogramLength < ParallelValues;
-        bool everyFeature = ReferenceEquals(features, _allFeatures);
-        int pieces = everyFeature ? _pieces.Length : features.Length;
-        Action<int> search = everyFeature ? SearchGroup : SearchFeature;
-        if (small) for (int i = 0; i < pieces; i++) search(i);
-        else WorkSharing.For(pieces, _parallel, search);
+        if ((long)summed.RowCount * features.Length + _histogramLength < ParallelValues) for (int i = 0; i < features.Length; i++) Search(i);
+        else WorkSharing.For(features.Length, _parallel, Search);
 
         summed.Split = Best(_leftSplits, features.Length);
         if (rest is not null) rest.Split = Best(_rightSplits, features.Length);
@@ -536,61 +496,6 @@ internal sealed class TreeGrower
         }
 #endif
         for (; i < from.Length; i++) from[i] -= values[i];
-    }
-
-    private SearchPiece[] Pieces()
-    {
-        int[] narrow = Enumerable.Range(0, _allFeatures.Length).Where(p => _data.Narrow[_allFeatures[p]] is not null).ToArray();
-        return narrow.Select((position, i) => (position, i)).GroupBy(pair => pair.i / 4, pair => pair.position)
-            .Select(group => new SearchPiece(group.ToArray()))
-            .Concat(Enumerable.Range(0, _allFeatures.Length).Except(narrow).Select(position => new SearchPiece(new[] { position })))
-            .ToArray();
-    }
-
-    private void Accumulate(uint[] packed, int[] positions, GrowingNode node, bool everyRow, float[] gradients, double[] histogram)
-    {
-        // A piece of fewer than four columns adds its empty bytes to the spare cell behind the last bin.
-        Span<int> offsets = stackalloc int[4];
-        offsets.Fill(_histogramLength);
-        for (int c = 0; c < positions.Length; c++)
-        {
-            int f = _allFeatures[positions[c]];
-            offsets[c] = _offsets[f];
-            histogram.AsSpan(_offsets[f], _data.Features[f].TotalBins * _stride).Clear();
-        }
-
-        ReadOnlySpan<int> rows = everyRow ? default : _rows.AsSpan(node.Start, node.RowCount);
-        ReadOnlySpan<float> values = gradients.AsSpan(0, node.RowCount * (_unitHessian ? 1 : 2));
-        ref double first = ref histogram[0];
-        ref double cells0 = ref Unsafe.Add(ref first, offsets[0]);
-        ref double cells1 = ref Unsafe.Add(ref first, offsets[1]);
-        ref double cells2 = ref Unsafe.Add(ref first, offsets[2]);
-        ref double cells3 = ref Unsafe.Add(ref first, offsets[3]);
-        int count = node.RowCount;
-        if (_unitHessian)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                uint bins = packed[everyRow ? i : rows[i]];
-                float gradient = values[i];
-                Add(ref Unsafe.Add(ref cells0, (int)(bins & 255) * 2), gradient);
-                Add(ref Unsafe.Add(ref cells1, (int)(bins >> 8 & 255) * 2), gradient);
-                Add(ref Unsafe.Add(ref cells2, (int)(bins >> 16 & 255) * 2), gradient);
-                Add(ref Unsafe.Add(ref cells3, (int)(bins >> 24) * 2), gradient);
-            }
-
-            return;
-        }
-
-        for (int i = 0; i < count; i++)
-        {
-            uint bins = packed[everyRow ? i : rows[i]];
-            ReadOnlySpan<float> pair = values.Slice(2 * i, 2);
-            AddPair(ref Unsafe.Add(ref cells0, (int)(bins & 255) * 4), pair);
-            AddPair(ref Unsafe.Add(ref cells1, (int)(bins >> 8 & 255) * 4), pair);
-            AddPair(ref Unsafe.Add(ref cells2, (int)(bins >> 16 & 255) * 4), pair);
-            AddPair(ref Unsafe.Add(ref cells3, (int)(bins >> 24) * 4), pair);
-        }
     }
 
     private void Accumulate(int feature, GrowingNode node, bool everyRow, float[] gradients, double[] histogram)
