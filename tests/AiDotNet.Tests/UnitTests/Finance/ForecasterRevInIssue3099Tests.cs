@@ -26,7 +26,7 @@ public class ForecasterRevInIssue3099Tests
         yield return new object[] { "GPT4TS", new Func<ForecastingModelBase<double>>(() => new GPT4TS<double>(Arch(), new GPT4TSOptions<double>
             { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "Sundial", new Func<ForecastingModelBase<double>>(() => new Sundial<double>(Arch(), new SundialOptions<double>
-            { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
+            { ContextLength = 16, ForecastHorizon = 2, PredictionLength = 4, NumSamples = 5, NumSamplingSteps = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "YingLong", new Func<ForecastingModelBase<double>>(() => new YingLong<double>(Arch(), new YingLongOptions<double>
             { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "TimeBridge", new Func<ForecastingModelBase<double>>(() => new TimeBridge<double>(Arch(), new TimeBridgeOptions<double>

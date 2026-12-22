@@ -184,8 +184,10 @@ public sealed class FinanceRoundFiveRegressionTests
             { ContextLength = 64, ForecastHorizon = 8, PatchLength = 16, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, NumExperts = 2, NumActiveExperts = 1, Seed = seed }), History(64, 1)),
         "TOTO" => (new TOTO<double>(SeqArch(64, 1), new TOTOOptions<double>
             { ContextLength = 64, ForecastHorizon = 8, PatchLength = 16, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, Seed = seed }), History(64, 1)),
-        "Kronos" => (new Kronos<double>(SeqArch(64, 5), new KronosOptions<double>
-            { ContextLength = 64, ForecastHorizon = 8, PatchLength = 16, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, Seed = seed }), History(64, 5)),
+        "Kronos" => (new Kronos<double>(SeqArch(16, 6), new KronosOptions<double>
+            { ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, CoarseBits = 4, FineBits = 4,
+              TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1, TokenizerDecoderLayers = 1,
+              NumSamples = 2, Seed = seed }), History(16, 6)),
         "LLMTime" => (new LLMTime<double>(SeqArch(16, 1), new LLMTimeOptions<double>
             { ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, Seed = seed }), History(16, 1)),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model."),

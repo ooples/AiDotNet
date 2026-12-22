@@ -366,17 +366,34 @@ public class FinanceForecasterReferenceTests
         return values;
     }
 
+    // (x - mean) / (std + 1e-5) per series and feature, the released Kronos normalization, computed in Python.
+    private static readonly double[] KronosRow0 =
+    {
+        -0.10955442505044685, 1.186132987518682, 0.7966524233138147, 1.3889127883286325,
+        1.2766560310197623, 0.9620024060143367, 1.104703201100026, 0.10618446403693982,
+        0.36166603630294025, -0.7760364869673685, -0.6029934744914591, -1.2697381486586443,
+        -1.3355808901359183, -1.14272491524222, -1.4915489020587187, -0.45473309503035797,
+    };
+
+    private static readonly double[] KronosRow1 =
+    {
+        1.1621129377359944, 1.6746286856668693, 1.0773140333032571, 1.166890275682773,
+        0.8304921535856257, 0.6146790265222363, 0.44369516200068443, 0.06732232444888318,
+        -0.048525518171870945, -0.42628608650677396, -0.6022012795291014, -0.8220536370839403,
+        -1.1678739152944144, -1.0846275906847553, -1.6950135736301748, -1.190552998045213,
+    };
+
     [Fact]
     public void Kronos_revin_normalizes_each_instance_by_its_own_statistics()
     {
         var model = new Kronos<double>(Arch(16, 4), new KronosOptions<double>
         {
-            ContextLength = 8, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+            ContextLength = 8, ForecastHorizon = 2, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             IntermediateSize = 8, NumCandlestickFeatures = 2,
         });
         var batch = T(new[] { 2, 8, 2 }, Window(2, false).Concat(Window(2, true)).ToArray());
         var normalized = model.ApplyInstanceNormalization(batch).ToArray();
-        AssertClose(RevInRow0.Concat(RevInRow1).ToArray(), normalized, 1e-9);
+        AssertClose(KronosRow0.Concat(KronosRow1).ToArray(), normalized, 1e-9);
     }
 
     [Fact]

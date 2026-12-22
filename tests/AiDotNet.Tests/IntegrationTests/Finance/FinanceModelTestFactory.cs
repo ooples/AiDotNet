@@ -278,7 +278,7 @@ internal static class FinanceModelTestFactory
                 if (includeQuantileForecast)
                 {
                     // Foundation forecasters whose original papers prescribe a
-                    // point output head (e.g. GPT4TS, Kronos, FlowState, TimeGrad,
+                    // point output head (e.g. GPT4TS, FlowState, TimeGrad,
                     // VisionTS, TimeMAE, TOTEM, TOTO, TFC, TEST, YingLong, CCDM,
                     // CSDI's reverse-diffusion sampler, etc.) throw a documented
                     // NotSupportedException for quantile requests rather than
@@ -1228,6 +1228,8 @@ internal static class FinanceModelTestFactory
         SetInt(options, "LabelLength", 4);
         SetInt(options, "SegmentLength", 4);
         SetInt(options, "NumPrototypes", 4);
+        // The fixture takes one step and forecasts: with the default, Kronos would still be training its tokenizer.
+        SetInt(options, "TokenizerTrainingSteps", 0);
 
         SetDouble(options, "Dropout", 0.0);
         SetDouble(options, "DropoutRate", 0.0);
