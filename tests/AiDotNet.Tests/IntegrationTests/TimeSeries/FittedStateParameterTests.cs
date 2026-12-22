@@ -167,6 +167,54 @@ public class FittedStateParameterTests
         Assert.Equal(expected, Forecast(name, reloaded));
     }
 
+    /// <summary>
+    /// Rewrites a checkpoint as versions before parameter names wrote it: no version marker, no layout, and the fitted
+    /// statistics among the parameter values.
+    /// </summary>
+    private static byte[] BeforeParameterNames(byte[] checkpoint, int statistics)
+    {
+        using var source = new MemoryStream(checkpoint);
+        using var reader = new BinaryReader(source);
+        using var target = new MemoryStream();
+        using var writer = new BinaryWriter(target);
+        reader.ReadInt32(); // marker
+        Assert.Equal(2, reader.ReadInt32());
+        writer.Write(reader.ReadBytes((3 * sizeof(int)) + 2)); // lag order, trend, seasonal period, correction, model type
+        writer.Write(reader.ReadBoolean()); // trained
+        Assert.True(reader.ReadBoolean()); // has parameters
+        int count = reader.ReadInt32();
+        writer.Write(count + statistics);
+        for (int i = 0; i < statistics; i++) writer.Write(100.0 + i);
+        writer.Write(reader.ReadBytes(count * sizeof(double)));
+
+        int slots = reader.ReadInt32();
+        for (int i = 0; i < slots; i++)
+        {
+            reader.ReadString();
+            reader.ReadBytes(sizeof(int) + (2 * sizeof(long)));
+            int rank = reader.ReadInt32();
+            if (rank > 0) reader.ReadBytes(rank * sizeof(int));
+        }
+
+        writer.Write(reader.ReadBytes((int)(source.Length - source.Position)));
+        writer.Flush();
+        return target.ToArray();
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Models))]
+    public async Task CheckpointWithUnnamedStatistics_IsRefusedNamingTheModelAndTheReason(string name)
+    {
+        await Task.Yield();
+        byte[] checkpoint = BeforeParameterNames(Trained(name).Serialize(), statistics: Length);
+
+        var loaded = Create(name);
+        var error = Assert.Throws<InvalidOperationException>(() => loaded.Deserialize(checkpoint));
+        Assert.Contains(loaded.GetType().Name, error.Message, StringComparison.Ordinal);
+        Assert.Contains("unnamed parameter values", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Retrain the model", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact(Timeout = 120000)]
     public async Task DynamicRegression_ReplacedSlope_ForecastsFromItsOwnResiduals()
     {
