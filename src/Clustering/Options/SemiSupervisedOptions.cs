@@ -25,7 +25,7 @@ namespace AiDotNet.Clustering.Options;
 /// This is "semi-supervised" because you have some labels but not all.
 /// </para>
 /// </remarks>
-public class COPKMeansOptions<T> : ClusteringOptions<T>
+public class COPKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes COPKMeansOptions with appropriate defaults.
@@ -87,7 +87,7 @@ public class COPKMeansOptions<T> : ClusteringOptions<T>
 /// This often produces better results than random initialization.
 /// </para>
 /// </remarks>
-public class SeededKMeansOptions<T> : ClusteringOptions<T>
+public class SeededKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes SeededKMeansOptions with appropriate defaults.

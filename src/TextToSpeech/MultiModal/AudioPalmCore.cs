@@ -208,7 +208,7 @@ internal sealed class AudioPalmCore<T>
                 for (int i = 0; i < d; i++) flat[row * d + i] = r[t, i];
         var data = new Matrix<T>(frames, d);
         ConversionsHelper.FromDoubles<T>(flat, data.AsWritableSpan());
-        var clusters = new KMeans<T>(new KMeansOptions<T> { NumClusters = _o.AudioTokens, Seed = _o.TrainingSeed });
+        var clusters = new KMeans<T>(new KMeansOptions<T> { NumClusters = _o.AudioTokens, NumInitializations = 10, Seed = _o.TrainingSeed });
         clusters.Train(data, new Vector<T>(data.Rows));
         var centers = clusters.ClusterCenters ?? throw new InvalidOperationException("k-means produced no centers.");
         var codebook = new double[centers.Rows, centers.Columns];

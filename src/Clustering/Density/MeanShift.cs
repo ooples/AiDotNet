@@ -116,7 +116,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
 
         // Flat-kernel mean shift (Comaniciu and Meer 2002, as scikit-learn runs it): each seed moves to the mean of
         // the points within one bandwidth until it moves less than Tolerance * bandwidth
-        double stop = Options.Tolerance * bandwidth;
+        double stop = _options.Tolerance * bandwidth;
         var modes = new List<(double[] Center, int Intensity)>();
         for (int s = 0; s < seeds.Rows; s++)
         {
@@ -132,7 +132,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
                 var previous = mean;
                 mean = ClusteringTensorOps.ColumnMeans(ClusteringTensorOps.SelectRows(x, members));
                 double moved = NumOps.ToDouble(metric.Compute(mean, previous));
-                if (moved <= stop || iter + 1 >= Options.MaxIterations) break;
+                if (moved <= stop || iter + 1 >= _options.MaxIterations) break;
             }
 
             if (within > 0)

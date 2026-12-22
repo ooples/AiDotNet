@@ -254,7 +254,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Clustering.Options.CLIQUEOptions<T>.UseAprioriPruning",
             "AiDotNet.Clustering.Options.CUREOptions<T>.NumPartitions",
             "AiDotNet.Clustering.Options.CUREOptions<T>.UsePartitioning",
-            "AiDotNet.Clustering.Options.ClusteringOptions<T>.Verbose",
             "AiDotNet.Clustering.Options.DBSCANOptions<T>.NumJobs",
             "AiDotNet.Clustering.Options.DBSCANOptions<T>.P",
             "AiDotNet.Clustering.Options.GMMOptions<T>.WeightConcentrationPrior",

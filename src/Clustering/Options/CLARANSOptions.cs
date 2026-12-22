@@ -33,14 +33,6 @@ namespace AiDotNet.Clustering.Options;
 public class CLARANSOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
-    /// Initializes CLARANSOptions with appropriate defaults.
-    /// </summary>
-    public CLARANSOptions()
-    {
-        MaxIterations = 2; // Number of restarts
-    }
-
-    /// <summary>
     /// Gets or sets the number of clusters.
     /// </summary>
     /// <value>Number of clusters. Default is 5.</value>

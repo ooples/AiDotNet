@@ -178,7 +178,7 @@ public class GapStatistic<T>
             NumClusters = k,
             MaxIterations = 100,
             NumInitializations = 3,
-            Seed = _randomState
+            Seed = _randomState ?? 42
         });
 
         try

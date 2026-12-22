@@ -30059,3 +30059,19 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.MaxIterations.get -> int
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.MaxIterations.set -> void
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.NumInitializations.get -> int
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.NumInitializations.set -> void
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Tolerance.get -> double
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Tolerance.set -> void
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Verbose.get -> int
+*REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Verbose.set -> void
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.IterativeClusteringOptions() -> void
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.MaxIterations.get -> int
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.MaxIterations.set -> void
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.get -> int?
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.set -> void
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.get -> double
+AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.set -> void

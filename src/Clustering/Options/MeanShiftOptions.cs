@@ -29,7 +29,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Large bandwidth: Few large clusters
 /// </para>
 /// </remarks>
-public class MeanShiftOptions<T> : ClusteringOptions<T>
+public class MeanShiftOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the bandwidth parameter.

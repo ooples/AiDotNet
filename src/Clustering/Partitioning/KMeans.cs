@@ -29,7 +29,7 @@ namespace AiDotNet.Clustering.Partitioning;
 /// <para>
 /// Convergence follows scikit-learn's Lloyd iteration: it stops when an assignment leaves every label unchanged, or
 /// when the sum over clusters of each center's squared shift is at most
-/// <see cref="Clustering.Options.ClusteringOptions{T}.Tolerance"/> times the mean per-feature variance of the data (so
+/// <see cref="Clustering.Options.IterativeClusteringOptions{T}.Tolerance"/> times the mean per-feature variance of the data (so
 /// the default 1e-4 means what it means in scikit-learn). Unless the labels were already unchanged, a final assignment
 /// makes the labels those of the returned centers. <see cref="NumIterations"/> counts the update steps run.
 /// </para>
@@ -118,7 +118,7 @@ public partial class KMeans<T> : ClusteringBase<T>
         var data = new KMeansData(x, UsesEuclideanDistance, AbsoluteTolerance(x));
 
         // Run multiple initializations and keep the best (the first one with the lowest inertia)
-        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : _options.NumInitializations;
+        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : (_options.NumInitializations ?? 10);
         var runs = new List<(Matrix<T> Centers, Vector<T> Labels, T Inertia, int Iterations)>(numInits);
         for (int init = 0; init < numInits; init++)
         {

@@ -28,7 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Data might have overlapping clusters
 /// </para>
 /// </remarks>
-public class GMMOptions<T> : ClusteringOptions<T>
+public class GMMOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes a new instance of GMMOptions with GMM-appropriate defaults.

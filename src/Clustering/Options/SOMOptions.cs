@@ -29,7 +29,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Finding natural groupings in data
 /// </para>
 /// </remarks>
-public class SOMOptions<T> : ClusteringOptions<T>
+public class SOMOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes SOMOptions with appropriate defaults.

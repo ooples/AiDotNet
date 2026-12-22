@@ -222,7 +222,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         var next = KernelPass(current, data, out densities);
         var active = Engine.Fill(start.Rows, NumOps.One).AsTensor();
 
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             var step = Engine.TensorWhere(
                 Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { start.Rows, 1 }), new[] { start.Rows, start.Columns }),

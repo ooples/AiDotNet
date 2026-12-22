@@ -297,8 +297,9 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
             var kmeans = new KMeans<T>(new KMeansOptions<T>
             {
                 NumClusters = k,
-                MaxIterations = Options.MaxIterations,
-                Seed = Options.Seed
+                MaxIterations = _options.MaxIterations,
+                NumInitializations = 10,
+                Seed = Options.Seed ?? 42
             });
             kmeans.Train(embedding);
             return kmeans.Labels ?? new Vector<T>(0);

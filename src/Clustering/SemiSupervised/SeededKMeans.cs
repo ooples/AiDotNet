@@ -120,7 +120,7 @@ public partial class SeededKMeans<T> : ClusteringBase<T>
         bool changed = true;
         int iterations = 0;
 
-        while (changed && iterations < Options.MaxIterations)
+        while (changed && iterations < _options.MaxIterations)
         {
             changed = false;
             iterations++;

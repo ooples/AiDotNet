@@ -139,7 +139,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         Matrix<T>? bestResponsibilities = null;
 
         // Run multiple initializations
-        for (int init = 0; init < _options.NumInitializations; init++)
+        for (int init = 0; init < (_options.NumInitializations ?? 1); init++)
         {
             // Initialize parameters
             InitializeParameters(x, n, d, k);
@@ -241,7 +241,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         {
             NumClusters = k,
             MaxIterations = 10,
-            Seed = _options.Seed
+            NumInitializations = 10,
+            Seed = _options.Seed ?? 42
         });
         kmeans.Train(data);
 

@@ -123,13 +123,13 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         Matrix<T>? bestMemberships = null;
         var centers = new Matrix<T>(k, d);
         double bestObjective = double.PositiveInfinity;
-        int starts = Math.Max(1, Options.NumInitializations);
+        int starts = Math.Max(1, _options.NumInitializations ?? 10);
         for (int start = 0; start < starts; start++)
         {
             _membershipMatrix = new Matrix<T>(n, k);
             InitializeMembership(n, k, rand);
             var startCenters = new Matrix<T>(k, d);
-            for (int iter = 0; iter < Options.MaxIterations; iter++)
+            for (int iter = 0; iter < _options.MaxIterations; iter++)
             {
                 startCenters = UpdateCenters(x, m);
                 T maxChange = UpdateMemberships(x, startCenters, m, metric);
@@ -169,7 +169,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     }
 
     /// <summary>True when the largest membership change is below the tolerance.</summary>
-    private bool IsBelowTolerance(T maxChange) => NumOps.LessThan(maxChange, NumOps.FromDouble(Options.Tolerance));
+    private bool IsBelowTolerance(T maxChange) => NumOps.LessThan(maxChange, NumOps.FromDouble(_options.Tolerance));
 
     private void InitializeMembership(int n, int k, Random rand)
     {

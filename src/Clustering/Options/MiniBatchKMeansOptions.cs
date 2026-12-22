@@ -23,7 +23,7 @@ namespace AiDotNet.Clustering.Options;
 /// - You're doing online/streaming clustering
 /// </para>
 /// </remarks>
-public class MiniBatchKMeansOptions<T> : ClusteringOptions<T>
+public class MiniBatchKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of clusters to find.

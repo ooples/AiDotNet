@@ -25,7 +25,7 @@ namespace AiDotNet.Clustering.Options;
 /// The learning rate controls how much new data affects existing clusters.
 /// </para>
 /// </remarks>
-public class OnlineKMeansOptions<T> : ClusteringOptions<T>
+public class OnlineKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes OnlineKMeansOptions with appropriate defaults.

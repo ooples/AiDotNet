@@ -810,8 +810,7 @@ public class HierarchicalClusteringIntegrationTests
         {
             NumClusters = 2,
             NumRepresentatives = 2,
-            Seed = 42,
-            MaxIterations = 10
+            Seed = 42
         };
 
         var cure = new CURE<double>(options);

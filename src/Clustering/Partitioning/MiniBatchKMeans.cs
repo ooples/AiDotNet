@@ -147,11 +147,11 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         initSize = Math.Min(initSize, n);
 
         var data = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
-        double tolerance = Options.Tolerance > 0 ? Options.Tolerance * MeanFeatureVariance(data, n, d) : 0.0;
+        double tolerance = _options.Tolerance > 0 ? _options.Tolerance * MeanFeatureVariance(data, n, d) : 0.0;
 
         // Candidate initializations, scored on one validation draw
         var validation = ClusteringTensorOps.SelectRows(x, DrawWithReplacement(n, initSize));
-        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : Math.Max(1, _options.NumInitializations);
+        int numInits = _options.InitMethod == KMeansInitMethod.Custom ? 1 : Math.Max(1, _options.NumInitializations ?? 10);
         Matrix<T>? initial = null;
         double bestInertia = double.PositiveInfinity;
         for (int init = 0; init < numInits; init++)

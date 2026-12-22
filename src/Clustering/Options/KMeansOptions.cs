@@ -21,7 +21,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Number of runs: How many times to try different starting points
 /// </para>
 /// </remarks>
-public class KMeansOptions<T> : ClusteringOptions<T>
+public class KMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of clusters to find.

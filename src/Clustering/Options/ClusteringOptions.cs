@@ -17,56 +17,15 @@ namespace AiDotNet.Clustering.Options;
 /// how the clustering algorithm works.
 ///
 /// Common options include:
-/// - How many iterations to run
-/// - When to stop (convergence threshold)
 /// - Random seed for reproducibility (inherited Seed property)
 /// - Which distance metric to use
+///
+/// Algorithms that repeat steps until they settle add how often and how long to repeat them: see
+/// <see cref="IterativeClusteringOptions{T}"/>.
 /// </para>
 /// </remarks>
 public class ClusteringOptions<T> : ModelOptions
 {
-    /// <summary>
-    /// Gets or sets the maximum number of iterations.
-    /// </summary>
-    /// <value>The maximum iterations. Default is 300.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Clustering algorithms iterate (repeat steps) until they
-    /// find a good solution or reach this limit. Higher values allow more refinement
-    /// but take longer to run.
-    /// </para>
-    /// </remarks>
-    public int MaxIterations { get; set; } = 300;
-
-    /// <summary>
-    /// Gets or sets the convergence tolerance.
-    /// </summary>
-    /// <value>The tolerance for declaring convergence. Default is 1e-4.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When changes between iterations become smaller than
-    /// this value, the algorithm stops. Smaller values mean more precise results
-    /// but potentially more iterations.
-    /// </para>
-    /// </remarks>
-    public double Tolerance { get; set; } = 1e-4;
-
-    /// <summary>
-    /// Gets or sets the number of times to run with different random initializations.
-    /// </summary>
-    /// <value>Number of initializations. Default is 10.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Since random starting points can lead to different
-    /// results, running multiple times and keeping the best result helps find
-    /// a better solution. Higher values improve quality but take longer.
-    /// </para>
-    /// </remarks>
-    public int NumInitializations { get; set; } = 10;
-
-    /// <summary>
-    /// Gets or sets the verbosity level for logging.
-    /// </summary>
-    /// <value>0 for silent, 1 for progress, 2 for detailed. Default is 0.</value>
-    public int Verbose { get; set; } = 0;
-
     /// <summary>
     /// Gets or sets the distance metric to use.
     /// </summary>

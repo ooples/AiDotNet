@@ -137,9 +137,9 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
 
         // SOM_PAK's schedules on the shared map.
         var map = new NeuralNetworks.SelfOrganizingMapCore<T>(new NeuralNetworks.SelfOrganizingMapConfiguration(
-            width, height, d, Options.MaxIterations, _options.InitialLearningRate, _options.InitialNeighborhoodRadius,
+            width, height, d, _options.MaxIterations, _options.InitialLearningRate, _options.InitialNeighborhoodRadius,
             _options.Topology, _options.NeighborhoodType), initialCodebook);
-        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
             // A random training sample each step (SOM_PAK's -rand order).
             int sampleIdx = rand.Next(n);

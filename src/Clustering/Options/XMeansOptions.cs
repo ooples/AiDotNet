@@ -27,7 +27,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Model complexity (penalizes too many clusters)
 /// </para>
 /// </remarks>
-public class XMeansOptions<T> : ClusteringOptions<T>
+public class XMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Initializes XMeansOptions with appropriate defaults.

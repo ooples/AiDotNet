@@ -140,7 +140,8 @@ public class ClusteringAutoML<T> : UnsupervisedAutoMLBase<T>
                 {
                     NumClusters = k,
                     MaxIterations = _options.MaxIterationsPerTrial,
-                    Seed = _options.RandomSeed
+                    NumInitializations = 10,
+                    Seed = _options.RandomSeed ?? 42
                 };
 
                 var kmeans = new KMeans<T>(options);
