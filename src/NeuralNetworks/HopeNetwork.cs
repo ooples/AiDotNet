@@ -160,7 +160,8 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateHopeNetworkLayers(
                 _hiddenDim, _numCMSLevels, _numRecurrentLayers, _inContextLearningLevels,
-                Architecture.CalculatedInputSize));
+                // An architecture without a declared input width (CalculatedInputSize 0) keeps the hidden width.
+                Architecture.CalculatedInputSize > 0 ? Architecture.CalculatedInputSize : _hiddenDim));
         }
 
         // Distribute layers to internal arrays

@@ -122,6 +122,9 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     private const int CASCADE_LATENT_CHANNELS = 16;
     private const int CASCADE_STAGE_B_LATENT_CHANNELS = 4;
 
+    // Earlier versions sampled a 24-channel Stage C; DecodeFromLatent names that layout rather than handing it to the VAE.
+    private const int LEGACY_CASCADE_LATENT_CHANNELS = 24;
+
     /// <summary>
     /// Denoising steps of the Stage B decoder (diffusers' <c>StableCascadeDecoderPipeline</c> default).
     /// </summary>
@@ -405,7 +408,10 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     /// Stage B decoder, whose 4-channel latent the Stage A VAE decodes; a Stage B latent (4 channels) goes to
     /// the VAE directly.
     /// </summary>
-    /// <param name="latent">A Stage C latent [batch, 24, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <param name="latent">A Stage C latent [batch, 16, h, w] or a Stage B latent [batch, 4, h, w].</param>
+    /// <exception cref="ArgumentException">
+    /// A [batch, 24, h, w] latent: earlier versions' 24-channel Stage C, which the 16-channel prior no longer produces.
+    /// </exception>
     /// <returns>The decoded image.</returns>
     /// <remarks>
     /// The image size is the one the running <see cref="GenerateFromText"/> call asked for; otherwise it is the
@@ -419,6 +425,15 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
         if (latent is null) throw new ArgumentNullException(nameof(latent));
+        if (latent.Rank == 4 && latent.Shape[1] == LEGACY_CASCADE_LATENT_CHANNELS)
+        {
+            throw new ArgumentException(
+                $"A {LEGACY_CASCADE_LATENT_CHANNELS}-channel latent is the Stage C layout of earlier versions; Stage C is "
+                + $"{CASCADE_LATENT_CHANNELS} channels, as stabilityai/stable-cascade-prior. Regenerate the latent with "
+                + "this version, or pass a 4-channel Stage B latent.",
+                nameof(latent));
+        }
+
         if (latent.Rank != 4 || latent.Shape[1] != CASCADE_LATENT_CHANNELS)
             return base.DecodeFromLatent(latent);
 

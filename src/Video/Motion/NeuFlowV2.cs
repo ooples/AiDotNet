@@ -73,7 +73,7 @@ public partial class NeuFlowV2<T> : OpticalFlowBase<T>
     private readonly int _frameChannels;
 
     private readonly NeuFlowConvBlock<T> _block8a, _block8b, _blockCat8, _block16a, _block8To16, _blockCat16;
-    private readonly List<MatchingTransformerLayer<T>> _crossAttention = [];
+    private readonly LayerAliasOwnerList<MatchingTransformerLayer<T>, T> _crossAttention = new();
     private readonly BatchNormalizationLayer<T> _attentionNorm;
     private readonly ConvolutionalLayer<T> _mergeS8a, _mergeS8b;
     private readonly BatchNormalizationLayer<T> _mergeS8Norm;
@@ -340,8 +340,15 @@ public partial class NeuFlowV2<T> : OpticalFlowBase<T>
 }
 
 /// <summary>NeuFlow v2's backbone <c>ConvBlock</c>: conv (no bias), BatchNorm, LeakyReLU(0.1), 3x3 conv, BatchNorm, LeakyReLU.</summary>
-internal sealed class NeuFlowConvBlock<T>
+internal sealed class NeuFlowConvBlock<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static IEngine Engine => AiDotNetEngine.Current;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
@@ -381,8 +388,15 @@ internal sealed class NeuFlowConvBlock<T>
 /// <c>num_layers</c> more, then a 3x3 conv whose first two channels are the flow update and the rest, through
 /// Hardtanh(-4, 4), the next iteration context.
 /// </summary>
-internal sealed class NeuFlowRefine<T>
+internal sealed class NeuFlowRefine<T> : ILayerAliasOwner<T>
 {
+    /// <summary>
+    /// Repoints this helper's layer references at a deserialize's or clone's replacement layers, so the restored model
+    /// runs its trained layers rather than the constructor's.
+    /// </summary>
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static IEngine Engine => AiDotNetEngine.Current;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 

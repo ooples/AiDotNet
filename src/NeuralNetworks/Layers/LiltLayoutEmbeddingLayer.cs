@@ -83,6 +83,9 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
             throw new ArgumentException($"hiddenDim ({hiddenDim}) must be divisible by channelShrinkRatio ({channelShrinkRatio}).", nameof(channelShrinkRatio));
         if (maxSequenceLength <= 0) throw new ArgumentOutOfRangeException(nameof(maxSequenceLength));
         if (maxPosition2D <= 0) throw new ArgumentOutOfRangeException(nameof(maxPosition2D));
+        if (!(layerNormEpsilon > 0) || double.IsInfinity(layerNormEpsilon))
+            throw new ArgumentOutOfRangeException(nameof(layerNormEpsilon), layerNormEpsilon,
+                "The layer norm epsilon must be a positive finite number.");
 
         _hiddenDim = hiddenDim;
         _maxSequenceLength = maxSequenceLength;

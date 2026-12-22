@@ -203,7 +203,7 @@ public class VideoUNetPredictorIntegrationTests
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task PredictNoise_ConditionedBatchOfTwo_EqualsEachClipAlone()
     {
-        await System.Threading.Tasks.Task.CompletedTask;
+        await System.Threading.Tasks.Task.Yield();
         static Tensor<double> Wave(int[] shape, int phase, int offset = 0)
         {
             var t = new Tensor<double>(shape);

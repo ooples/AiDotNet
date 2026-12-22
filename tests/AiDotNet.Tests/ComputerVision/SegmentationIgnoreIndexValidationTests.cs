@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.ComputerVision.Segmentation.Referring;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
@@ -44,10 +43,6 @@ public class SegmentationIgnoreIndexValidationTests
             ("ViTCoMer ONNX", () => new ViTCoMer<double>(Arch(), MissingOnnx, new ViTCoMerOptions { IgnoreIndex = 255 })),
             ("UniVS", () => new UniVS<double>(Arch(), options: new UniVSOptions { IgnoreIndex = 255 })),
             ("UniVS ONNX", () => new UniVS<double>(Arch(), MissingOnnx, new UniVSOptions { IgnoreIndex = 255 })),
-            ("SAN", () => new SAN<double>(Arch(), textEncoder: null!, options: new SANOptions { IgnoreIndex = 255 })),
-            ("SAN ONNX", () => new SAN<double>(Arch(), MissingOnnx, null!, new SANOptions { IgnoreIndex = 255 })),
-            ("SED", () => new SED<double>(Arch(), textEncoder: null!, options: new SEDOptions { IgnoreIndex = 255 })),
-            ("SED ONNX", () => new SED<double>(Arch(), MissingOnnx, null!, new SEDOptions { IgnoreIndex = 255 })),
             ("LISA", () => new LISA<double>(Arch(), textEncoder: null!, options: new LISAOptions { IgnoreIndex = 255 })),
             ("LISA ONNX", () => new LISA<double>(Arch(), MissingOnnx, null!, new LISAOptions { IgnoreIndex = 255 })),
             ("VideoLISA", () => new VideoLISA<double>(Arch(), textEncoder: null!, options: new VideoLISAOptions { IgnoreIndex = 255 })),

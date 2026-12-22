@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -80,6 +86,15 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         // Identify distinct class labels
         var labels = target.Select(NumOps.ToDouble).Distinct().OrderBy(x => x).ToArray();
@@ -223,19 +238,19 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
             return 1 - bt * BetaCF(1 - x, b, a) / b;
     }
 
+    private static readonly double[] LanczosCoefficients =
+    {
+        76.18009172947146,
+        -86.50532032941677,
+        24.01409824083091,
+        -1.231739572450155,
+        0.1208650973866179e-2,
+        -0.5395239384953e-5
+    };
+
     private static double LogGamma(double x)
     {
         // Lanczos approximation for log(Gamma(x))
-        double[] coefficients =
-        [
-            76.18009172947146,
-            -86.50532032941677,
-            24.01409824083091,
-            -1.231739572450155,
-            0.1208650973866179e-2,
-            -0.5395239384953e-5
-        ];
-
         double y = x;
         double tmp = x + 5.5;
         tmp -= (x + 0.5) * Math.Log(tmp);
@@ -244,7 +259,7 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         for (int j = 0; j < 6; j++)
         {
             y += 1;
-            ser += coefficients[j] / y;
+            ser += LanczosCoefficients[j] / y;
         }
 
         return -tmp + Math.Log(2.5066282746310005 * ser / x);
@@ -300,7 +315,258 @@ public class VolcanoPlotSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
         if (_selectedIndices is null)
             throw new InvalidOperationException("VolcanoPlotSelector has not been fitted.");
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return SelectColumnsCpuFast(data, _selectedIndices);
+        }
+
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
+    }
+
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        if (n == 0)
+            throw new ArgumentException("VolcanoPlotSelector requires exactly two distinct class labels.");
+
+        bool isDouble = typeof(T) == typeof(double);
+        ReadOnlySpan<double> ySpanD = isDouble ? Unsafe.As<Vector<double>>(target).AsSpan() : default;
+        ReadOnlySpan<float> ySpanF = !isDouble ? Unsafe.As<Vector<float>>(target).AsSpan() : default;
+
+        double c0 = isDouble ? ySpanD[0] : ySpanF[0];
+        bool hasSecond = false;
+        double c1 = 0.0;
+        for (int i = 1; i < n; i++)
+        {
+            double yv = isDouble ? ySpanD[i] : ySpanF[i];
+            if (yv == c0) continue;
+            if (!hasSecond)
+            {
+                c1 = yv;
+                hasSecond = true;
+            }
+            else if (yv != c1)
+            {
+                throw new ArgumentException("VolcanoPlotSelector requires exactly two distinct class labels.");
+            }
+        }
+
+        if (!hasSecond)
+            throw new ArgumentException("VolcanoPlotSelector requires exactly two distinct class labels.");
+
+        double label0 = c0 < c1 ? c0 : c1;
+        bool[] isClass0 = ArrayPool<bool>.Shared.Rent(n);
+        double[] mean0Arr = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        double[] mean1Arr = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        double[] var0Arr = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        double[] var1Arr = ArrayPool<double>.Shared.Rent(Math.Max(1, p));
+        int[] order = ArrayPool<int>.Shared.Rent(Math.Max(1, p));
+        try
+        {
+            int n0 = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double yv = isDouble ? ySpanD[i] : ySpanF[i];
+                bool isC0 = yv == label0;
+                isClass0[i] = isC0;
+                if (isC0) n0++;
+            }
+            int n1 = n - n0;
+            if (n0 < 2 || n1 < 2)
+                throw new ArgumentException("Both classes must have at least 2 samples for t-test.");
+
+            Array.Clear(mean0Arr, 0, p);
+            Array.Clear(mean1Arr, 0, p);
+            Array.Clear(var0Arr, 0, p);
+            Array.Clear(var1Arr, 0, p);
+
+            if (isDouble)
+            {
+                ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
+                ref double srcRef = ref MemoryMarshal.GetReference(src);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double[] targetMeans = isClass0[i] ? mean0Arr : mean1Arr;
+                    for (int j = 0; j < p; j++)
+                        targetMeans[j] += Unsafe.Add(ref srcRef, row + j);
+                }
+                double invN0 = 1.0 / n0;
+                double invN1 = 1.0 / n1;
+                for (int j = 0; j < p; j++)
+                {
+                    mean0Arr[j] *= invN0;
+                    mean1Arr[j] *= invN1;
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    bool c0Flag = isClass0[i];
+                    double[] means = c0Flag ? mean0Arr : mean1Arr;
+                    double[] vars = c0Flag ? var0Arr : var1Arr;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref srcRef, row + j) - means[j];
+                        vars[j] += d * d;
+                    }
+                }
+            }
+            else
+            {
+                ReadOnlySpan<float> src = Unsafe.As<Matrix<float>>(data).AsSpan();
+                ref float srcRef = ref MemoryMarshal.GetReference(src);
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    double[] targetMeans = isClass0[i] ? mean0Arr : mean1Arr;
+                    for (int j = 0; j < p; j++)
+                        targetMeans[j] += Unsafe.Add(ref srcRef, row + j);
+                }
+                double invN0 = 1.0 / n0;
+                double invN1 = 1.0 / n1;
+                for (int j = 0; j < p; j++)
+                {
+                    mean0Arr[j] *= invN0;
+                    mean1Arr[j] *= invN1;
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    int row = i * p;
+                    bool c0Flag = isClass0[i];
+                    double[] means = c0Flag ? mean0Arr : mean1Arr;
+                    double[] vars = c0Flag ? var0Arr : var1Arr;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref srcRef, row + j) - means[j];
+                        vars[j] += d * d;
+                    }
+                }
+            }
+
+            var log2FC = new double[p];
+            var pVals = new double[p];
+            var vScores = new double[p];
+            double invN0m1 = 1.0 / (n0 - 1);
+            double invN1m1 = 1.0 / (n1 - 1);
+            double invLog2 = 1.0 / Math.Log(2.0);
+            const double Eps = 1e-10;
+            double log2Threshold = Math.Log(_minFoldChange) * invLog2;
+
+            int candCount = 0;
+            for (int j = 0; j < p; j++)
+            {
+                double mean0 = mean0Arr[j];
+                double mean1 = mean1Arr[j];
+                double var0 = var0Arr[j] * invN0m1;
+                double var1 = var1Arr[j] * invN1m1;
+
+                double absMean0 = Math.Abs(mean0) + Eps;
+                double absMean1 = Math.Abs(mean1) + Eps;
+                double lfc = Math.Log(absMean1 / absMean0) * invLog2;
+                if (mean1 - mean0 < 0.0)
+                    lfc = -Math.Abs(lfc);
+                log2FC[j] = lfc;
+
+                double se = Math.Sqrt(var0 / n0 + var1 / n1 + Eps);
+                double tStat = (mean1 - mean0) / se;
+                double df = ApproxWelchDF(var0, var1, n0, n1);
+                double pVal = TwoTailedTTest(Math.Abs(tStat), df);
+                pVals[j] = pVal;
+
+                double vScore = Math.Abs(lfc) * (-Math.Log10(pVal + Eps));
+                vScores[j] = vScore;
+
+                if (Math.Abs(lfc) >= log2Threshold && pVal <= _pValueThreshold)
+                    order[candCount++] = j;
+            }
+
+            int[] selected;
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (candCount >= _nFeaturesToSelect)
+            {
+                Array.Sort(order, 0, candCount, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = vScores[i2].CompareTo(vScores[i1]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+                selected = new int[numToSelect];
+                for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+                Array.Sort(selected);
+            }
+            else
+            {
+                for (int j = 0; j < p; j++) order[j] = j;
+                Array.Sort(order, 0, p, Comparer<int>.Create((i1, i2) =>
+                {
+                    int cmp = vScores[i2].CompareTo(vScores[i1]);
+                    return cmp != 0 ? cmp : i1.CompareTo(i2);
+                }));
+                selected = new int[numToSelect];
+                for (int k = 0; k < numToSelect; k++) selected[k] = order[k];
+                Array.Sort(selected);
+            }
+
+            _log2FoldChanges = log2FC;
+            _pValues = pVals;
+            _volcanoScores = vScores;
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(isClass0);
+            ArrayPool<double>.Shared.Return(mean0Arr);
+            ArrayPool<double>.Shared.Return(mean1Arr);
+            ArrayPool<double>.Shared.Return(var0Arr);
+            ArrayPool<double>.Shared.Return(var1Arr);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
+    private static Matrix<T> SelectColumnsCpuFast(Matrix<T> data, int[] selectedIndices)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = selectedIndices.Length;
+        var result = new Matrix<T>(n, k);
+        if (k == 0)
+            return result;
+
+        int[] indices = ArrayPool<int>.Shared.Rent(k);
+        try
+        {
+            for (int c = 0; c < k; c++)
+            {
+                int column = selectedIndices[c];
+                if ((uint)column >= (uint)p)
+                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+                indices[c] = column;
+            }
+
+            if (n == 0)
+                return result;
+
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcRow = r * p;
+                int dstRow = r * k;
+                for (int c = 0; c < k; c++)
+                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
+            }
+
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(indices);
+        }
     }
 
     /// <inheritdoc />

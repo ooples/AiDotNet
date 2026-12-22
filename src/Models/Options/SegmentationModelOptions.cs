@@ -97,6 +97,12 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
     /// receives the prediction and the one-hot target zeroed at the ignored pixels (MONAI's <c>MaskedLoss</c>). Every
     /// other segmentation model rejects a non-null value in <c>Validate()</c>, since its targets are not class labels.
     /// </para>
+    /// <para>
+    /// The open-vocabulary models CAT-Seg, SED and SAN also read it, but follow their official training code rather than
+    /// the averaging above: CAT-Seg and SED give an ignored pixel an all-zero one-hot target in their per-class binary
+    /// cross-entropy, still averaged over every pixel, and SAN (like Mask2Former's semantic dataset mapper) drops the
+    /// ignored label from the ground-truth segments, so its pixels belong to no segment mask.
+    /// </para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("The ignored label only changes training on targets that contain it, which the generated class-label fixtures do not; models whose losses do not read class labels reject a non-null value. The label-loss reference tests cover it.")]
     public int? IgnoreIndex { get; set; }
