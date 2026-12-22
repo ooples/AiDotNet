@@ -138,7 +138,8 @@ public class RoughSetSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         var min = engine.Reshape(PreprocessingTensorOps.ColumnMin(x), new[] { 1, p });
         var range = engine.TensorSubtract(engine.Reshape(PreprocessingTensorOps.ColumnMax(x), new[] { 1, p }), min);
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), range), NumOps.FromDouble(_nBins - 1));
-        var bins = engine.TensorMin(engine.TensorFloor(scaled), NumOps.FromDouble(_nBins - 1));
+        // Not below 0: an engine that rounds the column minimum (GPU, single precision) can put it above the smallest value.
+        var bins = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), NumOps.FromDouble(_nBins - 1)), NumOps.Zero);
         var varying = engine.TensorBroadcastTo(engine.TensorGreaterThan(range, NumOps.FromDouble(1e-10)), new[] { n, p });
         return SelectorTensorOps.ZeroUnless(varying, bins);
     }
