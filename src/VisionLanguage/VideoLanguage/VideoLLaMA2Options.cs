@@ -1,3 +1,6 @@
+using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Tokenization.Interfaces;
+
 namespace AiDotNet.VisionLanguage.VideoLanguage;
 
 /// <summary>
@@ -52,6 +55,8 @@ public class VideoLLaMA2Options : VideoLanguageOptions
         STCPadding = other.STCPadding;
         STCStageDepth = other.STCStageDepth;
         STCMlpDepth = other.STCMlpDepth;
+        Pretrained = other.Pretrained;
+        Tokenizer = other.Tokenizer;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -70,7 +75,10 @@ public class VideoLLaMA2Options : VideoLanguageOptions
         ImageSize = 336;
         PatchSize = 14;
         VocabSize = 32000;
-        MaxSequenceLength = 2048;
+        // Mistral-7B-Instruct-v0.2's max_position_embeddings, and the authors' max_new_tokens.
+        MaxSequenceLength = 32768;
+        MaxGenerationLength = 2048;
+        SystemPrompt = PublishedSystemPrompt;
         DropoutRate = 0.0;
         LanguageModelName = "Mistral-7B-Instruct-v0.2";
         VisionEncoderName = "openai/clip-vit-large-patch14-336";
@@ -121,4 +129,24 @@ public class VideoLLaMA2Options : VideoLanguageOptions
 
     /// <summary>Gets or sets the number of linear layers in the STC readout MLP.</summary>
     public int STCMlpDepth { get; set; } = 2;
+
+    /// <summary>
+    /// The published model to load, such as <c>PretrainedSource.HuggingFace("DAMO-NLP-SG/VideoLLaMA2-7B")</c> or a local copy: the
+    /// vision tower, the connector, the language model and the tokenizer. Default: null, random weights.
+    /// </summary>
+    /// <remarks>These options must describe the published network; the default ones do.</remarks>
+    public PretrainedSource? Pretrained { get; set; }
+
+    /// <summary>
+    /// The language model's tokenizer, used instead of the published one. Default: null, the tokenizer of
+    /// <see cref="Pretrained"/>. Answering needs one of the two; training on token ids does not.
+    /// </summary>
+    public ITokenizer? Tokenizer { get; set; }
+
+    /// <summary>The published prompt's system message; <see cref="VideoLanguageOptions.SystemPrompt"/> replaces it.</summary>
+    internal const string PublishedSystemPrompt = "<<SYS>>\nYou are a helpful, respectful and honest assistant. Always answer as helpfully as "
+        + "possible, while being safe.  Your answers should not include any harmful, unethical, racist, sexist, toxic, dangerous, or "
+        + "illegal content. Please ensure that your responses are socially unbiased and positive in nature.\nIf a question does not make "
+        + "any sense, or is not factually coherent, explain why instead of answering something not correct. If you don't know the answer "
+        + "to a question, please don't share false information.\n<</SYS>>";
 }

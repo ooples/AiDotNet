@@ -11964,8 +11964,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "VideoLLaMA2" && model.TypeParameterCount == 1)
             {
-                // VideoLLaMA2 (arXiv:2406.07476): residual ViT -> STC (Spatial-Temporal Conv) connector
-                // -> projection -> residual LLM. Foundation-scale defaults OOM; CI-smoke shrink +
+                // VideoLLaMA2 (arXiv:2406.07476): CLIP tower -> STC (Spatial-Temporal Conv) connector -> Mistral with its
+                // language-model head, scoring the first token of a caption. Foundation-scale defaults OOM; CI-smoke shrink +
                 // [4,3,56,56] temporal-video input. The 14px CLIP patch size yields a 4x4 patch grid,
                 // preserving the paper's ViT-L/14 and complete RegStage -> Conv3D -> RegStage -> MLP
                 // connector at CI scale. Only widths/layer counts and STC stage depth are reduced;
@@ -11973,9 +11973,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.FourDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 56, inputWidth: 56, inputDepth: 3, inputFrames: 4, outputSize: 4), " +
+                    "inputHeight: 56, inputWidth: 56, inputDepth: 3, inputFrames: 4, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options { VisionDim = 32, " +
-                    "DecoderDim = 32, NumVisionLayers = 2, NumDecoderLayers = 2, NumHeads = 4, " +
+                    "DecoderDim = 32, NumVisionLayers = 2, NumDecoderLayers = 2, MaxFrames = 4, " +
                     "VisionNumHeads = 4, DecoderNumHeads = 4, DecoderNumKeyValueHeads = 2, " +
                     "VisionFfnDim = 128, DecoderFfnDim = 96, ImageSize = 56, PatchSize = 14, " +
                     "MaxSequenceLength = 64, STCStageDepth = 1, VocabSize = 32, DropoutRate = 0.0, " +
@@ -15230,7 +15230,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // The CI constructor uses CLIP's 14px patch size at 56px, yielding a 4x4 patch grid.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 4, 3, 56, 56 };");
-                sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
             }
             else if (model.ClassName == "RealESRGANVideo")
             {

@@ -30,11 +30,12 @@ internal sealed class TextEncoderReference : IDisposable
     private const double Tolerance = 1e-10;
     private static readonly Lazy<JObject> Cases = new(() => JObject.Parse(File.ReadAllText(FixturePath("text_conditioner_reference.json"))));
     private static readonly Lazy<JObject> DecoderCases = new(() => JObject.Parse(File.ReadAllText(FixturePath("language_decoder_reference.json"))));
+    private static readonly Lazy<JObject> VideoCases = new(() => JObject.Parse(File.ReadAllText(FixturePath("videollama2_reference.json"))));
     private readonly string _root = Path.Combine(Path.GetTempPath(), "aidn_text_encoder_" + Guid.NewGuid().ToString("N"));
 
     public TextEncoderReference(string name)
     {
-        Case = DecoderCases.Value[name] as JObject ?? Required<JObject>(Cases.Value, name);
+        Case = DecoderCases.Value[name] as JObject ?? VideoCases.Value[name] as JObject ?? Required<JObject>(Cases.Value, name);
         var shape = Values(Case, "shape").Select(v => (int)v).ToArray();
         Ids = new Tensor<double>(shape, new Vector<double>(Values(Case, "ids")));
         Mask = new Tensor<double>(shape, new Vector<double>(Values(Case, "mask")));

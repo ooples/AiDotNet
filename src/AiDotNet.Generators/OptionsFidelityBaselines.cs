@@ -1946,7 +1946,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.VideoLanguage.PLLaVAOptions",
             "AiDotNet.VisionLanguage.VideoLanguage.SlowFastLLaVAOptions",
             "AiDotNet.VisionLanguage.VideoLanguage.VideoChat2Options",
-            "AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options",
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA3Options",
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVAOptions",
         };

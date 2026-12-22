@@ -30601,3 +30601,16 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.get -> AiD
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options() -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVideoSTCVLMLayers(int visionDim = 1024, int decoderDim = 4096, int numVisionLayers = 24, int numDecoderLayers = 32, int visionNumHeads = 16, int decoderNumHeads = 32, int decoderNumKeyValueHeads = 8, int visionFfnDim = 4096, int decoderFfnDim = 14336, double dropoutRate = 0, int imageHeight = 336, int imageWidth = 336, int imageChannels = 3, int patchSize = 14, int maxSequenceLength = 2048, double ropeTheta = 10000, bool enableSpatialTemporalConv = true, int stcKernelSize = 2, int stcStride = 2, int stcPadding = 1, int stcStageDepth = 4, int stcMlpDepth = 2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options.Pretrained.set -> void
+AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2Options.Tokenizer.set -> void
+AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! frames, string! prompt) -> string!
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
