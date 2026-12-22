@@ -968,7 +968,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     // A broadcasting one-element tensor: TensorMultiplyScalar does not pass a gradient to its input.
-    private static Tensor<T> Constant(double value) => new(new[] { NumOps.FromDouble(value) }, new[] { 1 });
+    private Tensor<T> Constant(double value) => new(new[] { NumOps.FromDouble(value) }, new[] { 1 });
 
     // Rotates each row's real tokens by their count of real tokens before them. Padding is at position 0, where the
     // rotation is the identity.
