@@ -17,7 +17,7 @@ namespace AiDotNet.Diffusion.Conditioning;
 public class SigLIP2TextConditionerOptions : TextConditionerOptions, IClipTextOptions
 {
     /// <summary>
-    /// Gets or sets which published size of the model to build. Default: <c>SigLIP2Variant.Base</c>.
+    /// Gets or sets which published size of the model to build. Default: <c>SigLIP2Variant.So400M</c>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -27,8 +27,8 @@ public class SigLIP2TextConditionerOptions : TextConditionerOptions, IClipTextOp
     /// gets built, not merely how it is labelled.
     /// </para>
     /// </remarks>
-    [PaperDefault(SigLIP2Variant.Base, Source = "google-research/big_vision, README_siglip2.md: the smallest text encoder released. Neither the paper nor the release names a default.")]
-    public SigLIP2Variant Variant { get; set; } = SigLIP2Variant.Base;
+    [PaperDefault(SigLIP2Variant.So400M, Source = "google-research/big_vision, configs/proj/image_text/SigLIP2_demo.ipynb: the selected model is So400m/16. The paper names no default.")]
+    public SigLIP2Variant Variant { get; set; } = SigLIP2Variant.So400M;
 
     /// <summary>
     /// The published encoder to load: its configuration, weights and, unless the constructor gets one, tokenizer. Null, the
