@@ -34,12 +34,19 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>Generated options factory for a bounded positive fixture; normal defaults stay unchanged.</summary>
     protected abstract ObjectDetectorBase<T> CreatePositiveObjectDetector(ObjectDetectionOptions<T> options);
 
+    /// <summary>Whether the detector takes its dimensions from <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
+    protected virtual bool ReadsDetrOptions => false;
+
+    private ObjectDetectionOptions<T> PositiveOptions() => ReadsDetrOptions
+        ? ObjectDetectionPositiveFixture<T>.CreateDetrOptions()
+        : ObjectDetectionPositiveFixture<T>.CreateOptions();
+
     /// <summary>Used only by generated models that implement the real typed training capability.</summary>
     protected void VerifySemanticDetectionTraining()
     {
         foreach (bool emptyTargets in new[] { false, true })
         {
-            using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+            using var detector = CreatePositiveObjectDetector(PositiveOptions());
             switch (detector)
             {
                 case AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.DETR<T>:
@@ -482,8 +489,9 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         const double learningRate = 1e-4, weightDecay = 1e-4, adamEpsilon = 1e-8;
         static double AdamWFirstStep(double p0, double g) => p0 - learningRate * g / (Math.Abs(g) + adamEpsilon) - learningRate * weightDecay * p0;
         double denominator = emptyTargets ? 5 : 1 + 49 * 0.1;
-        double expectedLoss = Math.Log(3) + (emptyTargets ? 0 : IndependentDetrBoxObjective(
-            Enumerable.Repeat(boxCoordinate, 4).ToArray(), targetBox));
+        // Every decoder layer adds the same loss, because the zeroed layers all give the same outputs.
+        double expectedLoss = ObjectDetectionPositiveFixture<T>.DetrLayers * (Math.Log(3) + (emptyTargets ? 0 : IndependentDetrBoxObjective(
+            Enumerable.Repeat(boxCoordinate, 4).ToArray(), targetBox)));
         double tolerance = typeof(T) == typeof(float) ? 2e-5 : 2e-8;
         Assert.InRange(Math.Abs(expectedLoss - ops.ToDouble(detector.GetLastLoss())), 0, tolerance);
         double parameterTolerance = typeof(T) == typeof(float) ? 2e-7 : 2e-8;
@@ -552,24 +560,27 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // No TensorArena: an arena returns nothing until it is disposed, so one held across a hundred training steps
         // keeps every step's tensors. Measured on Cascade R-CNN: 1.2 GB more live heap per step inside an arena (26 GB
         // by step 20, then OutOfMemory), against a flat ~3.9 GB without one.
-        using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+        using var detector = CreatePositiveObjectDetector(PositiveOptions());
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
         const int size = 64;
 
         // Two solid rectangles on a dark background, each in a colour of its own, so the class is visible in the
         // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58). Detect reads [0, 255] pixels
-        // and normalizes them; TrainDetections reads network input, the same image in [0, 1].
+        // and normalizes them; TrainDetections reads network input, the same image after the detector's own preprocessing.
         var objects = new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
         var pixels = new Tensor<T>(new[] { 1, 3, size, size });
-        var network = new Tensor<T>(new[] { 1, 3, size, size });
         foreach (var o in objects)
             for (int y = o.Top; y < o.Bottom; y++)
                 for (int x = o.Left; x < o.Right; x++)
                 {
                     pixels[0, o.Class, y, x] = ops.FromDouble(255);
-                    network[0, o.Class, y, x] = ops.One;
                 }
+        var preprocess = typeof(ObjectDetectorBase<T>).GetMethod("Preprocess",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(Tensor<T>) }, null)
+            ?? throw new MissingMethodException("Preprocess");
+        var network = Assert.IsType<Tensor<T>>(preprocess.Invoke(detector, new object[] { pixels }));
+        Assert.Equal(new[] { 1, 3, size, size }, network.Shape.ToArray());
 
         var batch = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(new[]
         {
@@ -619,7 +630,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     {
         await Task.Yield();
         using var arena = TensorArena.Create();
-        using var detector = CreatePositiveObjectDetector(ObjectDetectionPositiveFixture<T>.CreateOptions());
+        using var detector = CreatePositiveObjectDetector(PositiveOptions());
         ObjectDetectionPositiveFixture<T>.Verify(detector);
     }
 
