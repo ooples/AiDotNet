@@ -214,25 +214,24 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     public int MaxContextLength { get; set; } = 16384;
 
     /// <summary>
-    /// Gets or sets the number of quantiles for TimesFM 2.5 continuous quantile forecasting.
+    /// Gets or sets how many quantile levels the model is trained on.
     /// </summary>
-    /// <value>Defaults to 9.</value>
+    /// <value>Defaults to 9: the levels 0.1, 0.2, ..., 0.9 of TimesFM 2.5. 0 builds a point forecaster.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> TimesFM 2.5 adds a quantile forecasting head that directly
-    /// outputs quantile estimates for uncertainty quantification. More quantiles give finer
-    /// uncertainty estimation.
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. The levels are evenly spaced, k / (NumQuantiles + 1), and only these levels can
+    /// be requested from <c>Forecast</c>. An odd number includes the median, as published.
     /// </para>
     /// </remarks>
     public int NumQuantiles { get; set; } = 9;
 
     /// <summary>
-    /// Gets or sets the hidden dimension for the quantile forecasting head.
+    /// Gets or sets the hidden width of the quantile head.
     /// </summary>
-    /// <value>Defaults to 256.</value>
+    /// <value>Defaults to 256, this model's hidden width. TimesFM 2.5 uses 1280, also its hidden width.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The internal dimension of the MLP that produces quantile
-    /// predictions. A larger dimension provides more capacity for learning complex
-    /// quantile functions.
+    /// <para><b>For Beginners:</b> The quantile head is a small network that turns the model's last token into the
+    /// quantiles of every forecast step. A larger width gives it more capacity.
     /// </para>
     /// </remarks>
     public int QuantileHeadDimension { get; set; } = 256;

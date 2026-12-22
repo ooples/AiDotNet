@@ -1201,8 +1201,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Foundation.Timer`1::MaskRatio", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.Timer`1::UseAutoregressiveDecoding", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TimesFM`1::MaxContextLength", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.TimesFM`1::NumQuantiles", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.TimesFM`1::QuantileHeadDimension", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TimesFM`1::UsePretrainedWeights", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers`1::UseAdaptivePatching", OptionSensitivityOutcome.Insensitive },
