@@ -30295,3 +30295,11 @@ override AiDotNet.VisionLanguage.Encoders.SAM<T>.GetLearningRateDepthGroups() ->
 override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 override AiDotNet.Finance.NLP.FinBERT<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 override AiDotNet.Video.Enhancement.MIAVSR<T>.SupportsFusedCompiledTraining.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.LearningRate.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Generative.GenerativeVLMOptions.WeightDecay.get -> double?

@@ -103,12 +103,19 @@ internal static class PaperOptimizerFactory
         double? layerwiseLearningRateDecayOverride = null)
     {
         if (model is null) return null;
-        learningRateOverride ??= _flowLearningRate.Value;
+        var defaults = TrainingDefaultsOf(model);
+        learningRateOverride ??= Valid(defaults?.LearningRate, nameof(IModelTrainingDefaults.LearningRate), positive: true)
+            ?? _flowLearningRate.Value;
+        weightDecayOverride ??= Valid(defaults?.WeightDecay, nameof(IModelTrainingDefaults.WeightDecay), positive: false);
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))
             throw new ArgumentOutOfRangeException(
                 nameof(learningRateOverride), rate, "A learning-rate override must be finite and positive.");
 
         var recipe = Find(model, component, phase);
+        // A recipe without a rate trains at the one the model's options document. Noam computes its own.
+        if (recipe is not null && defaults is not null && !learningRateOverride.HasValue
+            && double.IsNaN(recipe.LearningRate) && recipe.Schedule != LearningRateSchedulerType.Noam)
+            learningRateOverride = defaults.DefaultLearningRate;
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
@@ -161,6 +168,63 @@ internal static class PaperOptimizerFactory
         });
 
         return optimizer;
+    }
+
+    /// <summary>
+    /// The options of an Adam or AdamW optimizer <paramref name="model"/> was given none for: the learning rate and weight
+    /// decay of the model's own options when it documents any, instead of the optimizer's.
+    /// </summary>
+    internal static TOptions DefaultOptionsFor<T, TInput, TOutput, TOptions>(
+        IFullModel<T, TInput, TOutput>? model, TOptions options)
+        where TOptions : GradientBasedOptimizerOptions<T, TInput, TOutput>
+    {
+        if (model is null || TrainingDefaultsOf(model) is not { } defaults) return options;
+        options.InitialLearningRate = LearningRateFor(model, defaults);
+        if (options is AdamWOptimizerOptions<T, TInput, TOutput> adamW) adamW.WeightDecay = WeightDecayFor(model, defaults);
+        return options;
+    }
+
+    /// <summary>
+    /// The learning rate of the Adam or AdamW optimizer <paramref name="model"/> builds for itself: the one set in its
+    /// options, else its paper's, else the one its options document.
+    /// </summary>
+    internal static double LearningRateFor(object model, IModelTrainingDefaults defaults)
+        => Valid(defaults.LearningRate, nameof(defaults.LearningRate), positive: true)
+            ?? _flowLearningRate.Value
+            ?? PaperValue(model, static recipe => recipe.LearningRate)
+            ?? defaults.DefaultLearningRate;
+
+    /// <summary>The weight decay of that optimizer, chosen the same way.</summary>
+    internal static double WeightDecayFor(object model, IModelTrainingDefaults defaults)
+        => Valid(defaults.WeightDecay, nameof(defaults.WeightDecay), positive: false)
+            ?? PaperValue(model, static recipe => recipe.WeightDecay)
+            ?? defaults.DefaultWeightDecay;
+
+    private static IModelTrainingDefaults? TrainingDefaultsOf<T, TInput, TOutput>(IFullModel<T, TInput, TOutput> model)
+        => (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions() as IModelTrainingDefaults;
+
+    // What the paper states for the Adam family. Find skips a declaration that names no optimizer, but its rate still counts.
+    private static double? PaperValue(object model, Func<PaperOptimizerAttribute, double> value)
+    {
+        var recipe = Find(model) ?? model.GetType()
+            .GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: true)
+            .Cast<PaperOptimizerAttribute>()
+            .FirstOrDefault(static declared => declared.Optimizer == OptimizerKind.Unspecified
+                && declared.Phase == TrainingPhase.PreTraining
+                && declared.Component.Length == 0 && declared.Variant.Length == 0);
+        if (recipe is null
+            || recipe.Optimizer is not (OptimizerKind.Unspecified or OptimizerKind.Adam or OptimizerKind.AdamW or OptimizerKind.Adam8Bit))
+            return null;
+        double stated = value(recipe);
+        return double.IsNaN(stated) ? null : stated;
+    }
+
+    private static double? Valid(double? value, string name, bool positive)
+    {
+        if (value is { } set && (double.IsNaN(set) || double.IsInfinity(set) || set < 0.0 || (positive && set == 0.0)))
+            throw new ArgumentOutOfRangeException(
+                name, set, $"The model's {name} must be finite and {(positive ? "positive" : "non-negative")}.");
+        return value;
     }
 
     /// <summary>

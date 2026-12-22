@@ -120,7 +120,7 @@ public partial class RegionCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVis
                 this,
                 new StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
                     UseAdaptiveLearningRate = false,
                 }));
         base.ImageSize = _options.ImageSize;

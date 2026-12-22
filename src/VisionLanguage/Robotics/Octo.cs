@@ -112,14 +112,14 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
         _options = options ?? new OctoOptions();
         Options = _options;
         _useNativeMode = true;
-        // Honor the configured (paper-aligned) learning rate. OctoOptions.LearningRate defaults to 1e-4
+        // Honor the configured (paper-aligned) learning rate. OctoOptions falls back to 1e-4
         // — the AdamW rate Octo (Octo Model Team 2024) and VLA transformers train at — but the optimizer
         // previously ignored it and used AdamW's built-in default (~1e-3), which overshoots and DIVERGES
         // on the smaller-scale configurations (MoreData_ShouldNotDegrade: 200-iter loss > 50-iter loss).
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate });
+            this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options) });
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;

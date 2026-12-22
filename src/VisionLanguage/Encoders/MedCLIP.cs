@@ -136,11 +136,11 @@ public partial class MedCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVision
                     this,
                     new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                     {
-                        InitialLearningRate = _options.LearningRate,
+                        InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
                         Beta1 = 0.9,
                         Beta2 = 0.999,
                         Epsilon = 1e-8,
-                        WeightDecay = _options.WeightDecay,
+                        WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                     }
                 ));
         base.ImageSize = _options.ImageSize;
