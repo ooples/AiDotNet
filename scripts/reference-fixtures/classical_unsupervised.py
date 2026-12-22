@@ -1,4 +1,4 @@
-"""scikit-learn's exact results for KMeans, MiniBatchKMeans, DBSCAN and PCA, option by option.
+"""scikit-learn's exact results for KMeans, MiniBatchKMeans, DBSCAN, PCA and GaussianMixture, option by option.
 
 Writes tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json. The
 data is in the file, rounded so that both libraries read the same doubles.
@@ -19,6 +19,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 import numpy as np
 from sklearn.cluster import DBSCAN, KMeans, MiniBatchKMeans
 from sklearn.decomposition import PCA
+from sklearn.mixture import GaussianMixture
 from threadpoolctl import threadpool_limits
 
 warnings.filterwarnings("ignore")
@@ -224,6 +225,86 @@ def pca_cases(rng):
     return cases
 
 
+def gaussian_mixture_cases(rng):
+    """Everything but the drawn starts is deterministic, so the cases give all three starting values."""
+    mix = np.array([[1.0, 0.0, 0.0], [0.7, 0.6, 0.0], [-0.4, 0.3, 0.9]])
+    x = np.round(np.vstack([
+        rng.normal(size=(60, 3)) @ mix, rng.normal(size=(45, 3)) * [0.5, 1.4, 0.8] + [4, 1, 0],
+        rng.normal(size=(35, 3)) @ mix.T * 0.7 + [0, 4, 3]]), 4)
+    x = x[rng.permutation(len(x))]
+    new = np.round(rng.uniform(-3, 6, size=(12, 3)), 4)
+    start = np.array([[0.5, 0.5, 0.5], [3.0, 1.5, 0.0], [0.5, 3.0, 2.0]])
+    cases = []
+
+    def precisions(kind, k, d):
+        base = np.eye(d) * 0.8 + 0.1
+        return {"full": np.stack([base * (c + 1) for c in range(k)]), "tied": base,
+                "diag": np.linspace(0.5, 1.5, k * d).reshape(k, d), "spherical": np.linspace(0.6, 1.2, k)}[kind]
+
+    def run(name, kind, data=x, new=new, means=start, precise=True, weights=None, **options):
+        k, d = means.shape
+        given = precisions(kind, k, d) if precise else None
+        weights = np.linspace(1, 2, k) / np.linspace(1, 2, k).sum() if weights is None else np.asarray(weights)
+        model = GaussianMixture(k, covariance_type=kind, weights_init=weights, means_init=means,
+                                precisions_init=given, random_state=0, **options).fit(data)
+        # In every shape the covariance type has, repeated per component.
+        full = {"full": lambda c: c, "tied": lambda c: np.stack([c] * k), "diag": lambda c: np.stack([np.diag(v) for v in c]),
+                "spherical": lambda c: np.stack([np.eye(d) * v for v in c])}[kind]
+        cases.append({
+            "name": name, "covariance": kind, "data": plain(data), "new": plain(new), "initialWeights": plain(weights),
+            "initialMeans": plain(means), "initialPrecisions": None if given is None else plain(given.ravel()),
+            "initialPrecisionsShape": None if given is None else list(given.shape),
+            "maxIterations": options.get("max_iter", 100), "tolerance": options.get("tol", 1e-3),
+            "regularization": options.get("reg_covar", 1e-6),
+            "weights": plain(model.weights_), "means": plain(model.means_),
+            "covariances": plain(full(model.covariances_).ravel()), "precisions": plain(full(model.precisions_).ravel()),
+            "lowerBound": float(model.lower_bound_), "labels": plain(model.predict(data)),
+            "predicted": plain(model.predict(new)), "probabilities": plain(model.predict_proba(new)),
+            "scoreSamples": plain(model.score_samples(new)), "score": float(model.score(data)),
+            "bic": float(model.bic(data)), "aic": float(model.aic(data)),
+        })
+
+    for kind in ("full", "tied", "diag", "spherical"):
+        run(kind, kind)
+        run(f"{kind}-three-iterations", kind, max_iter=3)
+        run(f"{kind}-converged", kind, tol=1e-9, max_iter=2000)
+        run(f"{kind}-strong-regularization", kind, reg_covar=0.3)
+        run(f"{kind}-one-component", kind, means=start[:1])
+    duplicates = np.vstack([x[:50], x[:50], x[:10]])
+    run("duplicates", "full", data=duplicates)
+    constant = np.c_[x[:, :2], np.full(len(x), 7.0)]
+    constant_start = np.c_[start[:, :2], np.full(3, 7.0)]
+    constant_new = np.c_[new[:, :2], np.full(len(new), 7.0)]
+    for kind in ("full", "tied", "diag"):
+        run(f"{kind}-constant-feature", kind, data=constant, new=constant_new, means=constant_start, reg_covar=1e-3)
+    wide = np.round(np.vstack([rng.normal(0, 1, (12, 20)), rng.normal(3, 1, (12, 20))]), 4)
+    for kind in ("full", "tied", "diag", "spherical"):
+        run(f"{kind}-wide", kind, data=wide, new=np.round(wide[::4] + 0.1, 4), means=np.round(wide[[2, 15]], 1), reg_covar=0.05)
+
+    # The groups lie far apart, so every seed finds the same mixture, up to the order of its components.
+    apart = np.round(np.vstack([rng.normal(center, 0.6, size=(40, 2)) for center in ((0, 0), (12, 0), (0, 12))]), 4)
+    fitted = GaussianMixture(3, random_state=0, tol=1e-8).fit(apart)
+    order = np.lexsort(np.round(fitted.means_, 3).T)
+    default = GaussianMixture().fit(apart)
+
+    # Overlapping groups, where the start decides which optimum is found.
+    hard = np.round(np.vstack([rng.normal(center, 0.9, size=(25, 2)) for center in rng.uniform(0, 7, size=(6, 2))]), 4)
+    seeds = []
+    for name, options in (("kmeans", {}), ("k-means++", {}), ("random", {}), ("random_from_data", {}),
+                          ("three-runs", {"init_params": "k-means++", "n_init": 3})):
+        options = {"init_params": name, **options}
+        if name == "three-runs":
+            options["init_params"] = "k-means++"
+        with threadpool_limits(1):
+            bounds = [GaussianMixture(5, covariance_type="diag", reg_covar=1e-2, max_iter=300, random_state=seed, **options)
+                      .fit(hard).lower_bound_ for seed in range(SEEDS)]
+        seeds.append({"name": name, "bounds": sorted(round(float(bound), 7) for bound in bounds)})
+    return {"cases": cases, "seedData": plain(hard), "seeds": seeds,
+            "apart": {"data": plain(apart), "means": plain(fitted.means_[order]), "weights": plain(fitted.weights_[order])},
+            "defaults": {"means": plain(default.means_), "covariances": plain(default.covariances_.ravel()),
+                         "lowerBound": float(default.lower_bound_)}}
+
+
 def main():
     versions = check_versions()
     document = {
@@ -232,6 +313,7 @@ def main():
         "miniBatchKMeans": mini_batch_cases(np.random.default_rng(14)),
         "dbscan": dbscan_cases(np.random.default_rng(12)),
         "pca": pca_cases(np.random.default_rng(13)),
+        "gaussianMixture": gaussian_mixture_cases(np.random.default_rng(15)),
     }
     with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(document, handle, separators=(",", ":"))
@@ -248,6 +330,11 @@ def main():
         print(case["name"], values[0], values[len(values) // 2], values[-1], case["iterations"][len(values) // 2])
     for case in document["pca"]:
         print(case["name"], len(case["axes"]), case["noise"], "scores" in case)
+    for case in document["gaussianMixture"]["cases"]:
+        print(case["name"], round(case["lowerBound"], 5), np.bincount(case["labels"]))
+    for case in document["gaussianMixture"]["seeds"]:
+        values = case["bounds"]
+        print(case["name"], values[0], values[len(values) // 2], values[-1], len(set(np.round(values, 3))))
 
 
 if __name__ == "__main__":
