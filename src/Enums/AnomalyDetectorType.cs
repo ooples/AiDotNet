@@ -33,18 +33,11 @@ public enum AnomalyDetectorType
     ZScore,
 
     /// <summary>
-    /// Modified Z-Score using Median Absolute Deviation (MAD).
-    /// More robust than Z-Score for non-normal or heavily contaminated data.
-    /// Industry standard threshold: 3.5 (Iglewicz and Hoaglin).
-    /// </summary>
-    ModifiedZScore,
-
-    /// <summary>
     /// Interquartile Range (IQR) method.
     /// Robust, non-parametric. Same method used in box plots.
     /// Industry standard multiplier: 1.5 (mild outliers) or 3.0 (extreme).
     /// </summary>
-    IQR,
+    IQR = 2,
 
     /// <summary>
     /// Grubbs' test for detecting a single outlier.
@@ -59,16 +52,10 @@ public enum AnomalyDetectorType
     DixonQTest,
 
     /// <summary>
-    /// Extreme Studentized Deviate (ESD) test.
-    /// Iteratively identifies outliers. Good for multiple outliers.
+    /// Generalized extreme Studentized deviate (ESD) test for detecting up to k outliers.
+    /// Removes the most extreme value step by step, so several outliers cannot hide each other.
     /// </summary>
-    ESD,
-
-    /// <summary>
-    /// Generalized ESD test for detecting up to k outliers.
-    /// Extension of ESD for a known maximum number of outliers.
-    /// </summary>
-    GESD,
+    GESD = 6,
 
     /// <summary>
     /// Chi-Square based detection for multivariate data.
@@ -240,13 +227,6 @@ public enum AnomalyDetectorType
     /// </summary>
     KernelPCA,
 
-    /// <summary>
-    /// Minimum Covariance Determinant (MCD) based detection.
-    /// Robust estimation of covariance matrix for outlier detection.
-    /// Effective when data contains outliers that affect standard covariance.
-    /// </summary>
-    MCD,
-
     // ==========================================
     // Neural Network-based Methods
     // ==========================================
@@ -255,7 +235,7 @@ public enum AnomalyDetectorType
     /// Autoencoder-based detection using reconstruction error.
     /// Anomalies have high reconstruction error.
     /// </summary>
-    Autoencoder,
+    Autoencoder = 33,
 
     /// <summary>
     /// Variational Autoencoder (VAE) for anomaly detection.
@@ -414,11 +394,17 @@ public enum AnomalyDetectorType
     GMM,
 
     /// <summary>
+    /// Histogram-Based Outlier Score (HBOS).
+    /// Builds one histogram per feature; values in rare bins raise the score. Very fast.
+    /// </summary>
+    HBOS = 62,
+
+    /// <summary>
     /// Copula-based Outlier Detection (COPOD).
     /// Uses copula to model dependencies between features.
     /// Fast, parameter-free method.
     /// </summary>
-    COPOD,
+    COPOD = 57,
 
     /// <summary>
     /// Empirical CDF Outlier Detection (ECOD).

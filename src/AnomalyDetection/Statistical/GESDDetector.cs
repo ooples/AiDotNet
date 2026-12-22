@@ -53,7 +53,7 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 1;
 
     private readonly double _alpha;
-    private readonly int _maxOutliers;
+    private readonly int? _maxOutliers;
     [Buffer]
     private Vector<T>? _means;
     [Buffer]
@@ -68,9 +68,18 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     public double Alpha => _alpha;
 
     /// <summary>
-    /// Gets the maximum number of outliers to detect.
+    /// Gets the maximum number of outliers to detect, or null when it follows from the number of training rows.
     /// </summary>
-    public int MaxOutliersCount => _maxOutliers;
+    public int? MaxOutliersCount => _maxOutliers;
+
+    /// <summary>
+    /// Gets the critical value of the first step of the test, for all training rows, or 0 before fitting.
+    /// </summary>
+    /// <remarks>
+    /// It applies to the statistic |x - mean| / std of the whole sample. ScoreAnomalies is already divided by the
+    /// test's cut-off, so compare its scores with 1.
+    /// </remarks>
+    public T CriticalValue => _criticalValues is null ? NumOps.Zero : _criticalValues[0];
 
     /// <summary>The Rosner critical values lambda_1..lambda_r (set by Fit).</summary>
     internal Vector<T>? CriticalValues => _criticalValues;
@@ -79,8 +88,8 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     /// Creates a new GESD anomaly detector.
     /// </summary>
     /// <param name="maxOutliers">
-    /// Maximum number of outliers to detect. Default is 10.
-    /// Should be set based on your expected contamination rate.
+    /// Maximum number of outliers to detect. Default is 10. Null takes the contamination share of the training rows
+    /// (10% when no contamination is given), at least 1.
     /// </param>
     /// <param name="alpha">
     /// The significance level for the test. Default is 0.05 (5%).
@@ -91,10 +100,10 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
     /// <param name="randomSeed">
     /// Random seed for reproducibility. Default is 42.
     /// </param>
-    public GESDDetector(int maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42)
+    public GESDDetector(int? maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        if (maxOutliers < 1)
+        if (maxOutliers is < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxOutliers),
                 "Maximum outliers must be at least 1.");
@@ -122,16 +131,17 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
 
         int n = X.Rows;
         int d = X.Columns;
+        int maxOutliers = _maxOutliers ?? Math.Max(1, (int)(n * _contamination));
         // lambda_r needs t on n - r - 1 >= 1 degrees of freedom, so two samples must remain after r removals
-        if (n - _maxOutliers < 2)
+        if (n - maxOutliers < 2)
         {
             throw new ArgumentException(
-                $"Number of samples ({n}) must exceed maximum outliers ({_maxOutliers}) by at least two.",
+                $"Number of samples ({n}) must exceed maximum outliers ({maxOutliers}) by at least two.",
                 nameof(X));
         }
 
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
-        var critical = new double[_maxOutliers];
+        var critical = new double[maxOutliers];
         for (int i = 0; i < critical.Length; i++)
         {
             critical[i] = GrubbsCriticalValue(n - i);

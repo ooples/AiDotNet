@@ -30121,7 +30121,7 @@ AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.SupportFraction.get
 AiDotNet.AnomalyDetection.Linear.EllipticEnvelopeDetector<T>.AssumeCentered.get -> bool
 AiDotNet.AnomalyDetection.Statistical.ChiSquareDetector<T>.ChiSquareDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Statistical.DixonQTestDetector<T>.DixonQTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
-AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.GESDDetector(int? maxOutliers = 10, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Statistical.GrubbsTestDetector<T>.GrubbsTestDetector(double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Statistical.HampelDetector<T>.HampelDetector(int windowSize = 7, double threshold = 3, double scaleFactor = 1.4826, double? contamination = null, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Statistical.IQRDetector<T>.IQRDetector(double multiplier = 1.5, double? contamination = null, int randomSeed = 42) -> void
@@ -30141,3 +30141,12 @@ AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Tolerance.get -> double
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.Fit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> void
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.AnomalyDetection.Probabilistic.HBOSDetector<T>.ScoreAnomalies(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.ESD = 5 -> AiDotNet.Enums.AnomalyDetectorType
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.MCD = 32 -> AiDotNet.Enums.AnomalyDetectorType
+*REMOVED*AiDotNet.Enums.AnomalyDetectorType.ModifiedZScore = 1 -> AiDotNet.Enums.AnomalyDetectorType
+AiDotNet.Enums.AnomalyDetectorType.HBOS = 62 -> AiDotNet.Enums.AnomalyDetectorType
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.Medians.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADs.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.CriticalValue.get -> T
+*REMOVED*AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int
+AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int?

@@ -53,6 +53,9 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     // A row is an anomaly when its scaled deviation from the median exceeds the configured threshold.
     private protected override double OwnThreshold => _madThreshold;
 
+    // Version 1: the state holds the MADs without the scale factor.
+    private protected override int ScoringVersion => 1;
+
     private readonly double _madThreshold;
     private readonly double _scaleFactor;
     [Buffer]
@@ -64,6 +67,16 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     /// Gets the MAD threshold for anomaly detection.
     /// </summary>
     public double MADThreshold => _madThreshold;
+
+    /// <summary>
+    /// Gets the fitted median of each feature, or null before fitting.
+    /// </summary>
+    public Vector<T>? Medians => _medians;
+
+    /// <summary>
+    /// Gets the fitted median absolute deviation of each feature, without the scale factor, or null before fitting.
+    /// </summary>
+    public Vector<T>? MADs => _mads;
 
     /// <summary>
     /// Creates a new MAD anomaly detector.
@@ -103,15 +116,11 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        T scaleT = NumOps.FromDouble(_scaleFactor);
-
-        // Per-feature median and scaled MAD
-        var engine = Engine;
+        // Per-feature median and MAD
         var data = AnomalyTensorOps.ToTensor(X);
         var medians = AnomalyTensorOps.ColumnMedians(data);
         _medians = medians.ToVector();
-        var mads = engine.TensorMultiplyScalar(AnomalyTensorOps.ColumnMads(data, medians), scaleT);
-        _mads = mads.ToVector();
+        _mads = AnomalyTensorOps.ColumnMads(data, medians).ToVector();
 
         // Calculate scores for training data to set threshold
         var trainingScores = ScoreAnomaliesInternal(X);
@@ -139,7 +148,8 @@ public partial class MADDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        // Largest |x - median| / MAD across features
-        return AnomalyTensorOps.MaxStandardizedDeviation(X, medians, mads);
+        // Largest |x - median| / (scaleFactor * MAD) across features
+        var scaled = Engine.TensorMultiplyScalar(mads.AsTensor(), NumOps.FromDouble(_scaleFactor)).ToVector();
+        return AnomalyTensorOps.MaxStandardizedDeviation(X, medians, scaled);
     }
 }
