@@ -16160,6 +16160,22 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     }
 
     /// <summary>
+    /// Whether training is still in a phase that prepares a later one, such as a tokenizer trained before the forecaster
+    /// that reads its tokens. A training loop does not select the best model or stop early in this phase, because the
+    /// part that makes the predictions has not started to train.
+    /// </summary>
+    internal virtual bool IsInPreparatoryTrainingPhase => false;
+
+    /// <summary>
+    /// Runs before a builder's training loop with the number of optimizer steps it plans. A model that trains in phases
+    /// throws here when the plan ends before its last phase starts.
+    /// </summary>
+    /// <param name="plannedSteps">The most optimizer steps the run can take.</param>
+    internal virtual void RequireEnoughTrainingSteps(long plannedSteps)
+    {
+    }
+
+    /// <summary>
     /// Runs once before every optimizer step, on every training path: each step of <see cref="Train(Tensor{T}, Tensor{T})"/>,
     /// and each accumulated step (<see cref="TrainWithGradientAccumulation"/> and the streaming builder's gradient
     /// accumulation, which update the parameters once for several micro-batches without calling

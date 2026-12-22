@@ -1377,6 +1377,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "TimeDiff",
                 new WarmupIterationOverride(memorization: 200, deterministicMemorizationLoss: true)
             },
+            // Sundial's step draws new noise and times, and Kronos' step new conditioning codes. Both declare their
+            // objective over fixed draws, so the probe reads the quantity training descends.
+            {
+                "Sundial",
+                new WarmupIterationOverride(memorization: 200, deterministicMemorizationLoss: true)
+            },
+            {
+                "Kronos",
+                new WarmupIterationOverride(memorization: 200, deterministicMemorizationLoss: true)
+            },
             // TOTO (arXiv 2407.07874) trains with dropout, so GetLastLoss() is one draw per step. On PR #2269
             // its 20-step probe read 1.086666 -> 1.077703. A local replay of the same fixture measured the
             // training draws wandering 1.12, 0.72, 0.89, 0.97, 1.13 ... 0.70 while the evaluation loss at
@@ -9739,20 +9749,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Sundial" && model.TypeParameterCount == 1)
             {
-                // Sundial retains its paper-scale 2,048-step context, 1,024-wide,
-                // 24-layer decoder and 4,096-wide feed-forward blocks in production.
-                // Serializing that model for even the metadata invariant exceeds the
-                // int-sized MemoryStream limit on a 16 GB runner. Exercise the same
-                // patch embedding -> causal decoder -> forecast-head topology through
-                // its public options surface at a bounded generated-test scale.
+                // The published sizes start at 32 million parameters. This is the same network, flow loss and sampler at a
+                // size the generated tests can train, with few paths and sampling steps.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 8), " +
                     "new AiDotNet.Models.Options.SundialOptions<double> { ContextLength = 64, " +
-                    "ForecastHorizon = 8, PatchLength = 8, HiddenDimension = 32, " +
-                    "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, " +
-                    "NumQuantiles = 3, DropoutRate = 0.0 })";
+                    "ForecastHorizon = 8, PredictionLength = 8, PatchLength = 8, HiddenDimension = 32, " +
+                    "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, FlowLossDepth = 1, " +
+                    "NumSamples = 3, NumSamplingSteps = 2, DropoutRate = 0.0, Seed = 42 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
@@ -12326,30 +12332,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Kronos" && model.TypeParameterCount == 1)
             {
-                // Kronos (financial OHLCV decoder-only foundation model) defaults to a paper-scale
-                // config (ContextLength=1024, HiddenDimension=768, NumLayers=12). Built via the generic
-                // forecasting path it (a) reports ParameterCount=0 — the base ResolveLazyLayerShapes
-                // can't propagate a shape through its Reshape->lazy-Dense chain without an explicit
-                // architecture, so every lazy layer declares 0 params — and (b) diverges on the 1-vs-2
-                // iter MoreData probe at that width. Build the SAME architecture (Reshape patch-embed ->
-                // N transformer blocks -> flatten -> forecast head) at CI-smoke scale with an explicit
-                // matching architecture, mirroring the MOMENT/TimeMoE reductions: the architecture's
-                // [64,5] input resolves the lazy Dense so ParameterCount>0, and the small stable model
-                // trains monotonically. ContextLength=64 / ForecastHorizon=16 x 5 OHLCV features stay in
-                // lockstep with the InputShape (64,5) and OutputShape (80) the forecasting family emits.
-                // inputSize is the FLAT element count of the [ContextLength, NumCandlestickFeatures] =
-                // [64, 5] input (320), NOT the context length: the model's first layer is a
-                // ReshapeLayer([numPatches, patchLength*features]) = [4, 80] that needs 320 elements, so
-                // the lazy-shape probe must carry 320 or ResolveLazyLayerShapes fails at the reshape and
-                // the downstream Dense declares 0 params (ParameterCount == 0).
+                // The released sizes have millions of parameters. This is the same tokenizer and forecaster at a size the
+                // generated tests can train. TokenizerTrainingSteps = null trains both parts in every step: the default
+                // trains the tokenizer alone for 1,000 steps, and the forecaster these tests measure would not move.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 320, outputSize: 80), " +
+                    "inputSize: 192, outputSize: 24), " +
                     "new AiDotNet.Models.Options.KronosOptions<double> { " +
-                    "ContextLength = 64, ForecastHorizon = 16, PatchLength = 16, " +
-                    "HiddenDimension = 32, NumLayers = 2, NumHeads = 2, IntermediateSize = 64, " +
-                    "NumCandlestickFeatures = 5 })";
+                    "ContextLength = 32, ForecastHorizon = 4, " +
+                    "HiddenDimension = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, " +
+                    "CoarseBits = 4, FineBits = 4, TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, " +
+                    "TokenizerNumHeads = 2, TokenizerEncoderLayers = 1, TokenizerDecoderLayers = 1, " +
+                    "NumSamples = 3, TokenizerTrainingSteps = null, DropoutRate = 0.0, Seed = 42 })";
             }
             else if (model.ClassName == "BESTRQ" && model.TypeParameterCount == 1)
             {
@@ -22790,8 +22785,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// <remarks>
     /// Values sourced from each model's Options class default for ContextLength:
     /// <list type="bullet">
-    /// <item><description>TimeMoE, Sundial: 2048</description></item>
-    /// <item><description>Kairos, Kronos, YingLong: 1024</description></item>
+    /// <item><description>TimeMoE: 2048</description></item>
+    /// <item><description>Sundial: 2880</description></item>
+    /// <item><description>Kairos, YingLong: 1024</description></item>
     /// <item><description>LagLlama: 96 (paper default)</description></item>
     /// <item><description>Chronos, ChronosBolt, TimesFM, MOMENT, VisionTS, GPT4TS, LLMTime, TimeBridge, TEST, TimeMAE, SimMTM, MOIRAI, TimeLLM, UniTS, Timer, TimeGPT, TOTO, FlowState, TinyTimeMixers: 512</description></item>
     /// <item><description>TimeGrad: 168 (hourly-electricity default)</description></item>
@@ -23192,13 +23188,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TOTEM is built at CI-smoke scale for the same OOM reason as MOMENT (see its
             // constructor special-case), so its context must match that reduced ContextLength.
             "TOTEM" => 64,
-            "Sundial" => 2048,
+            "Sundial" => 2880,
             "Kairos" => 1024,
             "LagLlama" => 96,   // LagLlama paper default
-            // Kronos is built at CI-smoke scale (ContextLength=64) via its constructor special-case
+            // Kronos is built at CI-smoke scale (ContextLength=32) via its constructor special-case
             // (see EmitGeneratedTestClass) to fix ParameterCount lazy-resolution + MoreData stability;
             // keep the InputShape context in lockstep with that reduced ContextLength.
-            "Kronos" => 64,
+            "Kronos" => 32,
             // Timer is built with generated test-scale options (FoundationScaleForecastingModels), which bound its
             // 512-step paper context to 32; the architecture's input size has to state the same length.
             "Timer" => 32,
@@ -23276,11 +23272,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // (student-t mu, sigma, nu). ForecastHorizon=24.
             "LagLlama" => "24, 3",
 
-            // Kronos emits forecastHorizon * numCandlestickFeatures (OHLCV=5).
-            // ForecastHorizon=96, numFeatures=5 → flat 480.
-            // Kronos forecast head emits forecastHorizon * numCandlestickFeatures; at CI-smoke scale
-            // that is 16 * 5 = 80 (paper default 96 * 5 = 480), in lockstep with the reduced ctor.
-            "Kronos" => "80",
+            // Kronos forecasts whole candles, [ForecastHorizon, NumCandlestickFeatures].
+            "Kronos" => "4, 6",
 
             // Reconstruction-chained heads (TimeMAE, SimMTM) output contextLength
             // through the reconstruction path before the forecast Dense, then
@@ -23400,11 +23393,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // channels on one step, which the per-channel RevIN rejects.
             "TSMixer" => "1, 96, 7",
 
-            // Kronos (financial OHLCV decoder): paper-faithful multi-feature
-            // candlestick input. KronosOptions.NumCandlestickFeatures = 5
-            // (open/high/low/close/volume). The first ReshapeLayer expects
-            // contextLength * numCandlestickFeatures elements.
-            "Kronos" => $"{ctx}, 5",
+            // Kronos reads candles of open, high, low, close, volume and amount.
+            "Kronos" => $"{ctx}, 6",
 
             // DeepAR (Salinas et al. 2020) strictly validates rank-3
             // [batch, context, features] with context == SequenceLength (96 from

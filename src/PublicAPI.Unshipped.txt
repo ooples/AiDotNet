@@ -30459,3 +30459,82 @@ override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Impute(AiDotNet.Tenso
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SupportedTasks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.TimeSeriesFoundationModelTask>!
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Models.Options.SundialOptions<T>.PredictionLength.get -> int
+AiDotNet.Models.Options.SundialOptions<T>.PredictionLength.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.FlowLossDepth.get -> int
+AiDotNet.Models.Options.SundialOptions<T>.FlowLossDepth.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.FlowLossDimension.get -> int?
+AiDotNet.Models.Options.SundialOptions<T>.FlowLossDimension.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.NumSamples.get -> int
+AiDotNet.Models.Options.SundialOptions<T>.NumSamples.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.NumSamplingSteps.get -> int
+AiDotNet.Models.Options.SundialOptions<T>.NumSamplingSteps.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.FlowBatchMultiplier.get -> int
+AiDotNet.Models.Options.SundialOptions<T>.FlowBatchMultiplier.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.FlowPrediction.get -> AiDotNet.Enums.FlowPredictionTarget
+AiDotNet.Models.Options.SundialOptions<T>.FlowPrediction.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.UseStepWeights.get -> bool
+AiDotNet.Models.Options.SundialOptions<T>.UseStepWeights.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.NumSamples.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.NumSamples.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.Temperature.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.Temperature.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TopP.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.TopP.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TopK.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TopK.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.InputClip.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.InputClip.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.CoarseBits.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.CoarseBits.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.FineBits.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.FineBits.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerHiddenDimension.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerHiddenDimension.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerIntermediateSize.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerIntermediateSize.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerNumHeads.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerNumHeads.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerEncoderLayers.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerEncoderLayers.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerDecoderLayers.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerDecoderLayers.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.CommitmentWeight.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.CommitmentWeight.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.SampleEntropyWeight.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.SampleEntropyWeight.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.CodebookEntropyWeight.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.CodebookEntropyWeight.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.EntropyScale.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.EntropyScale.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.AttentionDropoutRate.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.AttentionDropoutRate.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenDropoutRate.get -> double
+AiDotNet.Models.Options.KronosOptions<T>.TokenDropoutRate.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.UseTimeFeatures.get -> bool
+AiDotNet.Models.Options.KronosOptions<T>.UseTimeFeatures.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerTrainingSteps.get -> int?
+AiDotNet.Models.Options.KronosOptions<T>.TokenizerTrainingSteps.set -> void
+AiDotNet.Enums.FlowPredictionTarget
+AiDotNet.Enums.FlowPredictionTarget.Sample = 0 -> AiDotNet.Enums.FlowPredictionTarget
+AiDotNet.Enums.FlowPredictionTarget.Velocity = 1 -> AiDotNet.Enums.FlowPredictionTarget
+static AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.CalendarFeatures(System.Collections.Generic.IReadOnlyList<System.DateTime>! times) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Models.Options.KronosOptions<T>.Validate() -> void
+override AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Models.Options.SundialOptions<T>.Validate() -> void
+override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*AiDotNet.Models.Options.KronosOptions<T>.PatchLength.get -> int
+*REMOVED*AiDotNet.Models.Options.KronosOptions<T>.PatchLength.set -> void
+*REMOVED*AiDotNet.Models.Options.SundialOptions<T>.NumQuantiles.get -> int
+*REMOVED*AiDotNet.Models.Options.SundialOptions<T>.NumQuantiles.set -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.ForecastOnnx(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Sundial<T>.ForecastOnnx(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultKronosLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 1024, int forecastHorizon = 96, int patchLength = 32, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, int intermediateSize = 3072, int numCandlestickFeatures = 5, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultKronosLayers(int contextLength = 1024, int forecastHorizon = 96, int patchLength = 32, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, int intermediateSize = 3072, int numCandlestickFeatures = 5, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSundialLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 2048, int forecastHorizon = 96, int patchLength = 32, int hiddenDim = 1024, int numLayers = 24, int numHeads = 12, int intermediateSize = 4096, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

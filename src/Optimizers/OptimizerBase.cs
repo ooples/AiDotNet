@@ -680,6 +680,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var nnGuard = solution as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         bool wasTrainingGuard = nnGuard?.IsTrainingMode ?? false;
         nnGuard?.SetTrainingMode(false);
+        using var preparatory = nnGuard is { IsInPreparatoryTrainingPhase: true }
+            ? AiDotNet.Training.PreparatoryTrainingPhase.AllowForecasts()
+            : null;
         try
         {
             return PrepareAndEvaluateSolutionCore(solution, inputData);
@@ -1790,11 +1793,17 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         RestartRefusedNonFiniteCandidate = false;
     }
 
+    /// <summary>Whether the step's model was still in a preparatory training phase, whose fitness means nothing yet.</summary>
+    private protected static bool IsPreparatory(OptimizationStepData<T, TInput, TOutput> stepData)
+        => stepData.Solution is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> { IsInPreparatoryTrainingPhase: true };
+
     protected void UpdateBestSolution(OptimizationStepData<T, TInput, TOutput> currentStepData, ref OptimizationStepData<T, TInput, TOutput> bestStepData)
     {
         try
         {
             UpdateBestSolutionCore(currentStepData, ref bestStepData);
+            // A step from a preparatory phase is recorded so there is always a solution, but any later step replaces it.
+            if (IsPreparatory(currentStepData)) _restartBestSolution = true;
         }
         finally
         {
@@ -2145,6 +2154,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (double.IsNaN(liveFitnessMagnitude) || double.IsInfinity(liveFitnessMagnitude))
         {
             return true; // stop before NaNs corrupt the model
+        }
+
+        // A preparatory phase cannot improve the fitness, so its epochs do not count towards early stopping.
+        if (IsPreparatory(stepData))
+        {
+            _earlyStopHistoryFloor = IterationHistoryList.Count;
+            return false;
         }
 
         // Check for early stopping — coordinated with ReduceLROnPlateau when enabled.

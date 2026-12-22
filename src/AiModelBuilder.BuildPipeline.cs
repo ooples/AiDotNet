@@ -3453,6 +3453,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 startEpoch,
                 cursorSamplesInEpoch,
                 globalStep);
+            // As on the in-memory path: a run that ends before a phased model's last phase fails here. A distributed run
+            // splits the samples between ranks, so its step count is not known from the loader.
+            if (distBackend is null && _model is NeuralNetworks.NeuralNetworkBase<T> phasedNetwork
+                && rawLoader.SampleCount > 0 && rawLoader.BatchSize > 0)
+            {
+                long microBatches = ((long)rawLoader.SampleCount + rawLoader.BatchSize - 1) / rawLoader.BatchSize;
+                long accumulation = Math.Max(1, gradientAccumulationSteps);
+                long plannedSteps = (long)Math.Max(0, epochs - startEpoch) * ((microBatches + accumulation - 1) / accumulation);
+                if (streamingOptions?.MaxSteps is long plannedLimit)
+                    plannedSteps = Math.Min(plannedSteps, Math.Max(0L, plannedLimit - globalStep));
+                phasedNetwork.RequireEnoughTrainingSteps(plannedSteps);
+            }
+
+            using var preparatoryForecasts = AiDotNet.Training.PreparatoryTrainingPhase.AllowForecasts();
             TrainingMonitoring.StreamingStepMonitorReporter<T>? stepReporter = null;
             Action? restoreGradNormFlag = null;
             bool callbacksBegun = false;
@@ -4497,6 +4511,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the streaming path trains. `Train` handles a [B, …] batch natively via NormalizeBatchDim.
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
+        // A model that trains in phases refuses a run that ends before its last phase, and may be evaluated before it.
+        (neuralNetwork as NeuralNetworks.NeuralNetworkBase<T>)?.RequireEnoughTrainingSteps(
+            epochs * (((long)rows + batchSize - 1) / batchSize));
+        using var preparatoryForecasts = AiDotNet.Training.PreparatoryTrainingPhase.AllowForecasts();
         int iterations = 0;
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
@@ -6411,6 +6429,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     trainingDispatchCompleted = true;
                     goto knowledgeDistillationHandled;
+                }
+
+                // A model that trains in phases refuses a run that ends before its last phase, before any step is taken.
+                // The direct path below plans its own steps, with its own batch size.
+                if (model is NeuralNetworks.NeuralNetworkBase<T> phasedNetwork
+                    && !ShouldUseDirectSupervisedNeuralTraining(model)
+                    && finalOptimizer.GetOptions() is GradientBasedOptimizerOptions<T, TInput, TOutput> plannedOptions)
+                {
+                    long plannedRows = Math.Max(1, InputHelper<T, TInput>.GetBatchSize(XTrain));
+                    // Each concrete options class declares its own BatchSize; one that has none, or is not positive, uses every row.
+                    long plannedBatch = plannedOptions.GetType().GetProperty("BatchSize")?.GetValue(plannedOptions) is int stated && stated > 0
+                        ? stated
+                        : plannedRows;
+                    phasedNetwork.RequireEnoughTrainingSteps(
+                        plannedOptions.MaxIterations * ((plannedRows + plannedBatch - 1) / plannedBatch));
                 }
 
                 // Ensure the optimizer has the model configured before optimization

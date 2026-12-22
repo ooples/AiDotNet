@@ -1415,7 +1415,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         OptimizationStepData<T, TInput, TOutput> previous,
         double tolerance)
     {
-        if (epoch <= 0) return false;
+        if (epoch <= 0 || IsPreparatory(previous) || IsPreparatory(current)) return false;
         return NumOps.LessThan(
             NumOps.Abs(NumOps.Subtract(previous.FitnessScore, current.FitnessScore)),
             NumOps.FromDouble(tolerance));

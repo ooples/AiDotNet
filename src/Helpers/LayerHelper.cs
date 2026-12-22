@@ -32928,45 +32928,6 @@ public static partial class LayerHelper<T>
         => CreateDefaultTinyTimeMixersLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, numFeatures: numFeatures, patchLength: patchLength, hiddenDim: hiddenDim, numMixerLayers: numMixerLayers, expansionFactor: expansionFactor, dropout: dropout);
 
     /// <summary>
-    /// Creates the default layers for Sundial (decoder-only foundation model).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultSundialLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int contextLength = 2048, int forecastHorizon = 96, int patchLength = 32,
-        int hiddenDim = 1024, int numLayers = 24, int numHeads = 12,
-        int intermediateSize = 4096, double dropout = 0.1)
-    {
-        if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
-        if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
-        if (patchLength < 1) throw new ArgumentOutOfRangeException(nameof(patchLength));
-        if (hiddenDim < 1) throw new ArgumentOutOfRangeException(nameof(hiddenDim));
-
-        int numPatches = contextLength / patchLength;
-
-        // Sundial (Liu et al., 2024) is a decoder-only transformer foundation
-        // model for time series. Patches are SEQUENCE POSITIONS, not features.
-        // The old helper sized every projection at [numPatches · hiddenDim,
-        // numPatches · hiddenDim] and the FFN at numPatches · intermediate
-        // over that flattened dim. Rewritten to the paper architecture:
-        // per-patch Reshape + Dense patch embed + N × TransformerEncoderLayer
-        // (self-attention + FFN + norms + residuals; the model's forward
-        // path applies a causal mask for the decoder-only semantics) +
-        // Flatten + Dense forecast head.
-
-        yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDim, activationFunction: null);
-
-        for (int layer = 0; layer < numLayers; layer++)
-        {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
-            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-        }
-
-        yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
-    }
-
-    /// <summary>
     /// Creates the default layers for Time-MoE (Mixture of Experts foundation model).
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultTimeMoELayers(
@@ -33283,57 +33244,6 @@ public static partial class LayerHelper<T>
         int numEncoderLayers = 6, int numDecoderLayers = 6, int numHeads = 8,
         int numQuantiles = 9, double dropout = 0.1)
         => CreateDefaultChronosBoltLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, patchLength: patchLength, encoderHiddenDim: encoderHiddenDim, decoderHiddenDim: decoderHiddenDim, numEncoderLayers: numEncoderLayers, numDecoderLayers: numDecoderLayers, numHeads: numHeads, numQuantiles: numQuantiles, dropout: dropout);
-
-    /// <summary>
-    /// Creates default layers for the Kronos financial market foundation model.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultKronosLayers(
-        int contextLength = 1024, int forecastHorizon = 96, int patchLength = 32,
-        int hiddenDimension = 768, int numLayers = 12, int numHeads = 12,
-        int intermediateSize = 3072, int numCandlestickFeatures = 5, double dropout = 0.1)
-    {
-        if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
-        if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
-
-        int numPatches = contextLength / patchLength;
-        int patchInputSize = patchLength * numCandlestickFeatures;
-
-        // Kronos (financial market decoder-only foundation model) tokenizes
-        // multi-feature (OHLCV) candlestick patches. Patches are SEQUENCE
-        // POSITIONS, not features — attention runs across the numPatches
-        // axis. The old helper sized every DenseLayer at
-        // [numPatches · hiddenDim, numPatches · hiddenDim] (attention) and
-        // numPatches · intermediate (FFN), producing weights quadratic in
-        // numPatches · hiddenDim at paper defaults.
-        //
-        // Rewritten to the paper shape: Reshape + Dense patch embed + N ×
-        // TransformerEncoderLayer + Flatten + Dense forecast head. Causal
-        // masking for the decoder-only semantics is applied by the
-        // attention block's own mask config.
-
-        yield return new ReshapeLayer<T>(
-            new[] { numPatches, patchInputSize });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-
-        for (int layer = 0; layer < numLayers; layer++)
-        {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
-            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
-        }
-
-        yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: forecastHorizon * numCandlestickFeatures, activationFunction: null);
-    }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultKronosLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int contextLength = 1024, int forecastHorizon = 96, int patchLength = 32,
-        int hiddenDimension = 768, int numLayers = 12, int numHeads = 12,
-        int intermediateSize = 3072, int numCandlestickFeatures = 5, double dropout = 0.1)
-        => CreateDefaultKronosLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, patchLength: patchLength, hiddenDimension: hiddenDimension, numLayers: numLayers, numHeads: numHeads, intermediateSize: intermediateSize, numCandlestickFeatures: numCandlestickFeatures, dropout: dropout);
 
     /// <summary>
     /// Creates default layers for the TOTO observability foundation model.
