@@ -83,10 +83,13 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     private int _numFeatures = 1;
     private int _patchLength;
     private int _hiddenDimension;
-    private int _numLayers;
+    private int _integratedLayers;
+    private int _patchSamplingLayers;
+    private int _cointegratedLayers;
     private int _numHeads;
     private int _intermediateSize;
     private double _dropout;
+    private double _attentionDropout;
     private int _sampledPatches;
     private bool _useStationarityGating;
 
@@ -108,7 +111,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override int Stride => _patchLength;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => CointegratedLayers == 0;
+    public override bool IsChannelIndependent => _numFeatures == 1 || _cointegratedLayers == 0;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
@@ -129,7 +132,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         TimeBridgeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -145,7 +148,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = LossFunction;
 
         CopyOptionsToFields(options);
     }
@@ -158,7 +161,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         TimeBridgeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 1.0)
     {
         options ??= new TimeBridgeOptions<T>();
         _options = options;
@@ -169,10 +172,20 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = LossFunction;
 
         CopyOptionsToFields(options);
         InitializeLayers();
+    }
+
+    // The published loss. A loss given to the constructor takes its place entirely.
+    private static ILossFunction<T> CreateDefaultLoss(TimeBridgeOptions<T>? options)
+    {
+        options ??= new TimeBridgeOptions<T>();
+        Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
+        Guard.InRange(options.FrequencyLossWeight, 0.0, 1.0, nameof(options.FrequencyLossWeight));
+        return new TimeFrequencyLoss<T>(options.ForecastHorizon, options.NumFeatures, options.FrequencyLossWeight);
     }
 
     private void CopyOptionsToFields(TimeBridgeOptions<T> options)
@@ -182,7 +195,13 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
         Guard.Positive(options.PatchLength, nameof(options.PatchLength));
         Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
-        Guard.NonNegative(options.NumLayers, nameof(options.NumLayers));
+        Guard.NonNegative(options.IntegratedAttentionLayers, nameof(options.IntegratedAttentionLayers));
+        Guard.NonNegative(options.PatchSamplingLayers, nameof(options.PatchSamplingLayers));
+        Guard.NonNegative(options.CointegratedAttentionLayers, nameof(options.CointegratedAttentionLayers));
+        Guard.InRange(options.FrequencyLossWeight, 0.0, 1.0, nameof(options.FrequencyLossWeight));
+        if (!(options.AttentionDropoutRate >= 0 && options.AttentionDropoutRate < 1))
+            throw new ArgumentOutOfRangeException(
+                nameof(options), options.AttentionDropoutRate, "AttentionDropoutRate must be in [0, 1).");
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
         Guard.Positive(options.IntermediateSize, nameof(options.IntermediateSize));
         Guard.Positive(options.BridgeDimension, nameof(options.BridgeDimension));
@@ -197,10 +216,13 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
         _hiddenDimension = options.HiddenDimension;
-        _numLayers = options.NumLayers;
+        _integratedLayers = options.IntegratedAttentionLayers;
+        _patchSamplingLayers = options.PatchSamplingLayers;
+        _cointegratedLayers = options.CointegratedAttentionLayers;
         _numHeads = options.NumHeads;
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
+        _attentionDropout = options.AttentionDropoutRate;
         _sampledPatches = options.BridgeDimension;
         _useStationarityGating = options.UseStationarityGating;
     }
@@ -223,13 +245,10 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
 
     #region Initialization
 
-    // NumLayers counts the attention layers around the patch sampling. Cointegrated Attention relates variables, so it
-    // gets half of them (rounded down) when there are several and none when there is one.
-    private int CointegratedLayers => _numFeatures > 1 ? _numLayers / 2 : 0;
-
-    private int IntegratedLayers => _numLayers - CointegratedLayers;
-
     private int NumPatches => _contextLength / _patchLength;
+
+    // Patches per variable after the patch sampling: all of them when there is none.
+    private int FinalPatches => _patchSamplingLayers > 0 ? _sampledPatches : NumPatches;
 
     /// <inheritdoc/>
     protected override void InitializeLayers()
@@ -246,8 +265,8 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateTimeBridgeLayers(
-                _forecastHorizon, _hiddenDimension, IntegratedLayers, CointegratedLayers,
-                _intermediateSize, _sampledPatches, _dropout));
+                _forecastHorizon, _hiddenDimension, _integratedLayers, _patchSamplingLayers, _cointegratedLayers,
+                _intermediateSize, _sampledPatches, _dropout, _attentionDropout));
         }
     }
 
@@ -260,10 +279,12 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
 
         var widths = new List<int> { _patchLength };
         if (_dropout > 0) widths.Add(h);
-        for (int i = 0; i < IntegratedLayers; i++) widths.AddRange(attention.Concat(feedForward));
-        widths.AddRange(new[] { NumPatches, _sampledPatches + 1 }.Concat(attention).Concat(feedForward));
-        for (int i = 0; i < CointegratedLayers; i++) widths.AddRange(attention.Concat(attention).Concat(feedForward));
-        widths.Add(_sampledPatches * h);
+        if (_attentionDropout > 0) widths.Add(h);
+        for (int i = 0; i < _integratedLayers; i++) widths.AddRange(attention.Concat(feedForward));
+        for (int i = 0; i < _patchSamplingLayers; i++)
+            widths.AddRange(new[] { i == 0 ? NumPatches : _sampledPatches, _sampledPatches + 1 }.Concat(attention).Concat(feedForward));
+        for (int i = 0; i < _cointegratedLayers; i++) widths.AddRange(attention.Concat(attention).Concat(feedForward));
+        widths.Add(FinalPatches * h);
         return widths;
     }
 
@@ -313,7 +334,9 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
                 { "NumFeatures", _numFeatures },
                 { "PatchLength", _patchLength },
                 { "HiddenDimension", _hiddenDimension },
-                { "NumLayers", _numLayers },
+                { "IntegratedAttentionLayers", _integratedLayers },
+                { "PatchSamplingLayers", _patchSamplingLayers },
+                { "CointegratedAttentionLayers", _cointegratedLayers },
                 { "NumHeads", _numHeads },
                 { "BridgeDimension", _sampledPatches },
                 { "UseStationarityGating", _useStationarityGating },
@@ -401,6 +424,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         int next = 0;
         var embed = Layers[next++];
         var dropout = _dropout > 0 ? Layers[next++] : null;
+        var attentionDropout = _attentionDropout > 0 ? Layers[next++] : null;
         ILayer<T>[] Take(int count)
         {
             var taken = Layers.GetRange(next, count).ToArray();
@@ -409,6 +433,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         }
 
         Tensor<T> Drop(Tensor<T> x) => dropout is null ? x : dropout.Forward(x);
+        Tensor<T> DropScores(Tensor<T> x) => attentionDropout is null ? x : attentionDropout.Forward(x);
 
         // Every variable is cut into patches of its own: [batch * features, patches, hidden].
         var hidden = Drop(embed.Forward(Engine.Reshape(
@@ -416,33 +441,36 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
 
         // Integrated Attention, over the patches of each variable (Sec. 3.3).
         var smoothing = _useStationarityGating ? SmoothingMatrix() : null;
-        for (int i = 0; i < IntegratedLayers; i++)
+        for (int i = 0; i < _integratedLayers; i++)
         {
             var queries = smoothing is null ? hidden : WithoutTrend(hidden, smoothing);
-            var attended = Attend(Take(4), queries, queries, hidden, Drop);
+            var attended = Attend(Take(4), queries, queries, hidden, DropScores);
             hidden = FeedForward(Take(4), Engine.TensorAdd(hidden, Drop(attended)), Drop);
         }
 
-        // Patch sampling: fewer patches, each attending to all of the original ones.
-        var sampling = Take(2);
-        var positionsLast = Engine.TensorPermute(hidden, new[] { 0, 2, 1 }).Contiguous();
-        var sampled = sampling[0].Forward(positionsLast);
-        var withMean = Engine.TensorConcatenate(
-            new[] { sampled, Engine.ReduceMean(positionsLast, new[] { 2 }, keepDims: true) }, 2);
-        sampled = Engine.TensorPermute(
-            Engine.TensorAdd(sampling[1].Forward(withMean), sampled), new[] { 0, 2, 1 }).Contiguous();
-        var condensed = Attend(Take(4), sampled, hidden, hidden, Drop);
-        hidden = FeedForward(Take(4), Engine.TensorAdd(condensed, Drop(sampled)), Drop);
+        // Patch sampling: fewer patches, each attending to all of those before.
+        for (int i = 0; i < _patchSamplingLayers; i++)
+        {
+            var sampling = Take(2);
+            var positionsLast = Engine.TensorPermute(hidden, new[] { 0, 2, 1 }).Contiguous();
+            var sampled = sampling[0].Forward(positionsLast);
+            var withMean = Engine.TensorConcatenate(
+                new[] { sampled, Engine.ReduceMean(positionsLast, new[] { 2 }, keepDims: true) }, 2);
+            sampled = Engine.TensorPermute(
+                Engine.TensorAdd(sampling[1].Forward(withMean), sampled), new[] { 0, 2, 1 }).Contiguous();
+            var condensed = Attend(Take(4), sampled, hidden, hidden, DropScores);
+            hidden = FeedForward(Take(4), Engine.TensorAdd(condensed, Drop(sampled)), Drop);
+        }
 
         // Cointegrated Attention, over the variables at each patch (Sec. 3.4).
-        for (int i = 0; i < CointegratedLayers; i++)
+        for (int i = 0; i < _cointegratedLayers; i++)
         {
-            var attended = AttendAcrossVariables(Take(4), Take(4), hidden, batch, Drop);
+            var attended = AttendAcrossVariables(Take(4), Take(4), hidden, batch, DropScores);
             hidden = FeedForward(Take(4), Engine.TensorAdd(hidden, Drop(attended)), Drop);
         }
 
         var rows = Layers[next].Forward(Engine.Reshape(
-            hidden, new[] { batch * _numFeatures, _sampledPatches * _hiddenDimension }));
+            hidden, new[] { batch * _numFeatures, FinalPatches * _hiddenDimension }));
         var forecast = DenormalizePerInstanceFeature(RowsToSeries(rows, _numFeatures), mean, std);
         if (_numFeatures > 1) return forecast;
         return Engine.Reshape(forecast, input.Rank == 1 ? new[] { _forecastHorizon } : new[] { batch, _forecastHorizon });

@@ -30,7 +30,7 @@ public class ForecasterRevInIssue3099Tests
         yield return new object[] { "YingLong", new Func<ForecastingModelBase<double>>(() => new YingLong<double>(Arch(), new YingLongOptions<double>
             { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "TimeBridge", new Func<ForecastingModelBase<double>>(() => new TimeBridge<double>(Arch(), new TimeBridgeOptions<double>
-            { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
+            { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumHeads = 2, IntermediateSize = 16, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "TEST", new Func<ForecastingModelBase<double>>(() => new TEST<double>(Arch(), new TESTOptions<double>
             { ContextLength = 16, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2, DropoutRate = 0, Seed = 3 })) };
         yield return new object[] { "TinyTimeMixers", new Func<ForecastingModelBase<double>>(() => new TinyTimeMixers<double>(Arch(), new TinyTimeMixersOptions<double>

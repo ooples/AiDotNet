@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
+using AiDotNet.Finance.Forecasting;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -41,12 +44,15 @@ public class FoundationNumFeaturesTests
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
-    private static TimeBridge<double> TimeBridgeWith(int features, int layers = 2, bool stationary = true, int sampled = 3, int patch = 4) =>
+    private static TimeBridge<double> TimeBridgeWith(int features, int cointegrated = 1, bool stationary = true, int sampled = 3, int patch = 4,
+        int samplingLayers = 1, ILossFunction<double>? loss = null, double frequencyWeight = 0.2) =>
         new(Arch(), new TimeBridgeOptions<double>
         {
-            ContextLength = Context, ForecastHorizon = Horizon, PatchLength = patch, HiddenDimension = 8, NumLayers = layers, NumHeads = 2,
-            IntermediateSize = 12, BridgeDimension = sampled, UseStationarityGating = stationary, DropoutRate = 0, NumFeatures = features, Seed = 3,
-        });
+            ContextLength = Context, ForecastHorizon = Horizon, PatchLength = patch, HiddenDimension = 8, NumHeads = 2,
+            IntegratedAttentionLayers = 1, PatchSamplingLayers = samplingLayers, CointegratedAttentionLayers = cointegrated,
+            IntermediateSize = 12, BridgeDimension = sampled, UseStationarityGating = stationary, AttentionDropoutRate = 0,
+            FrequencyLossWeight = frequencyWeight, NumFeatures = features, Seed = 3,
+        }, lossFunction: loss);
 
     private static TS2Vec<double> TS2VecWith(double temporal, double instance, int features = Features) => new(Arch(), new TS2VecOptions<double>
     {
@@ -198,9 +204,9 @@ public class FoundationNumFeaturesTests
     }
 
     [Fact]
-    public void TimeBridge_OneAttentionLayer_ForecastsEachFeatureAlone()
+    public void TimeBridge_WithoutCointegratedAttention_ForecastsEachFeatureAlone()
     {
-        using var model = TimeBridgeWith(Features, layers: 1);
+        using var model = TimeBridgeWith(Features, cointegrated: 0);
         Assert.True(model.IsChannelIndependent);
         var input = Series(1, Context, Features);
         var changed = input.Clone();
@@ -232,6 +238,66 @@ public class FoundationNumFeaturesTests
         using var model = TimeBridgeWith(5, sampled: sampled);
         TrainBriefly(model, 2, Context, 5);
         Assert.Equal(new[] { 2, Horizon, 5 }, model.Predict(Series(2, Context, 5)).Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void TimeBridge_RunsWithNoneOrSeveralSamplingLayers(int samplingLayers)
+    {
+        using var model = TimeBridgeWith(Features, samplingLayers: samplingLayers);
+        TrainBriefly(model, 2, Context, Features);
+        var input = Series(2, Context, Features);
+        using var copy = (TimeBridge<double>)model.Clone();
+        Assert.Equal(model.Predict(input).ToArray(), copy.Predict(input).ToArray());
+    }
+
+    [Fact]
+    public void TimeBridge_Defaults_AreTheOfficialOnes()
+    {
+        var options = new TimeBridgeOptions<double>();
+        Assert.Equal((1, 1, 0), (options.IntegratedAttentionLayers, options.PatchSamplingLayers, options.CointegratedAttentionLayers));
+        Assert.Equal((0.0, 0.15, 0.2), (options.DropoutRate, options.AttentionDropoutRate, options.FrequencyLossWeight));
+    }
+
+    [Fact]
+    public void TimeFrequencyLoss_MatchesAHandComputedValue()
+    {
+        // Errors 1, -2, 3, 0 over 4 steps: F0 = 2, F1 = (1 - 3) + 2i, F2 = 1 + 2 + 3 = 6.
+        // Magnitudes 2, sqrt(8), 6; mean absolute error 1.5.
+        double frequency = (2 + Math.Sqrt(8) + 6) / 3;
+        var predicted = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(new[] { 2.0, 0, 6, 4 }));
+        var target = new Tensor<double>(new[] { 1, 4 }, new Vector<double>(new[] { 1.0, 2, 3, 4 }));
+        double Loss(double weight) => new TimeFrequencyLoss<double>(4, 1, weight).ComputeTapeLoss(predicted, target).ToVector()[0];
+        Assert.Equal(1.5, Loss(0), 9);
+        Assert.Equal(0.8 * 1.5 + 0.2 * frequency, Loss(0.2), 5);
+        Assert.Equal(frequency, Loss(1), 5);
+        Assert.Equal(0, new TimeFrequencyLoss<double>(4, 1, 0.2).ComputeTapeLoss(target, target).ToVector()[0], 9);
+    }
+
+    [Fact]
+    public void TimeFrequencyLoss_TransformsEachFeatureOverItsSteps()
+    {
+        // The features take turns in memory; only the first is wrong, by 1, -2, 3, 0.
+        var predicted = new Tensor<double>(new[] { 1, 4, 2 }, new Vector<double>(new[] { 1.0, 5, -2, 5, 3, 5, 0, 5 }));
+        var target = new Tensor<double>(new[] { 1, 4, 2 }, new Vector<double>(new[] { 0.0, 5, 0, 5, 0, 5, 0, 5 }));
+        double loss = new TimeFrequencyLoss<double>(4, 2, 1).ComputeTapeLoss(predicted, target).ToVector()[0];
+        Assert.Equal((2 + Math.Sqrt(8) + 6) / 6, loss, 5);
+    }
+
+    [Fact]
+    public void TimeBridge_AGivenLossReplacesThePublishedOne()
+    {
+        double[] Trained(double weight, ILossFunction<double>? loss)
+        {
+            using var model = TimeBridgeWith(Features, frequencyWeight: weight, loss: loss);
+            TrainBriefly(model, 2, Context, Features);
+            return model.GetParameters().ToArray();
+        }
+
+        Assert.NotEqual(Trained(0.1, null), Trained(0.9, null));
+        Assert.Equal(Trained(0.1, new MeanSquaredErrorLoss<double>()), Trained(0.9, new MeanSquaredErrorLoss<double>()));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TimeBridgeWith(Features, frequencyWeight: 1.5));
     }
 
     [Fact]

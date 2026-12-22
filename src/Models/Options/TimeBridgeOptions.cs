@@ -23,7 +23,6 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     public TimeBridgeOptions()
     {
-        DropoutRate = 0.1;
     }
 
     /// <summary>Creates a copy of another options instance.</summary>
@@ -38,6 +37,11 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
+        IntegratedAttentionLayers = other.IntegratedAttentionLayers;
+        PatchSamplingLayers = other.PatchSamplingLayers;
+        CointegratedAttentionLayers = other.CointegratedAttentionLayers;
+        AttentionDropoutRate = other.AttentionDropoutRate;
+        FrequencyLossWeight = other.FrequencyLossWeight;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
         BridgeDimension = other.BridgeDimension;
@@ -54,13 +58,62 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     public int PatchLength { get; set; } = 16;
     /// <summary>Width of the model's hidden representations.</summary>
     public int HiddenDimension { get; set; } = 512;
-    /// <summary>Number of attention layers around the one patch sampling layer.</summary>
-    /// <remarks>
-    /// With one variable all of them are Integrated Attention (between the patches of a variable). With several, half of
-    /// them, rounded down, are Cointegrated Attention (between the variables). The paper picks both numbers per data set;
-    /// this division is AiDotNet's own.
-    /// </remarks>
+    /// <summary>
+    /// Not read by the model: <see cref="IntegratedAttentionLayers"/>, <see cref="PatchSamplingLayers"/> and
+    /// <see cref="CointegratedAttentionLayers"/> set the depth, as in the paper, which has no single layer count.
+    /// </summary>
     public int NumLayers { get; set; } = 6;
+
+    /// <summary>Gets or sets the number of Integrated Attention layers, between the patches of one variable.</summary>
+    /// <value>Defaults to 1, as in the official code. The paper (Liu et al. 2024, Table 8) uses 3 for ETTh1, ETTh2, ETTm1
+    /// and ETTm2, and 1 for Weather, Solar, Electricity and Traffic.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> These layers learn how earlier parts of a series relate to later ones. Use more when
+    /// the data has few variables with strong patterns of their own.</para>
+    /// </remarks>
+    public int IntegratedAttentionLayers { get; set; } = 1;
+
+    /// <summary>Gets or sets the number of patch sampling layers, which condense each variable's patches to
+    /// <see cref="BridgeDimension"/>.</summary>
+    /// <value>Defaults to 1, which the paper's runs use for every data set. 0 keeps all patches, and
+    /// <see cref="BridgeDimension"/> then has no effect.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Leave it at 1 unless the series is so short that nothing should be condensed.</para>
+    /// </remarks>
+    public int PatchSamplingLayers { get; set; } = 1;
+
+    /// <summary>Gets or sets the number of Cointegrated Attention layers, between the variables.</summary>
+    /// <value>Defaults to 0, as in the official code: each variable is then forecast from its own past only. The paper
+    /// (Table 8) uses 0 for ETTh1, ETTh2, ETTm1 and ETTm2, 1 for Weather and Solar, 2 for Electricity and 3 for
+    /// Traffic.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Set it to 1 or more when <see cref="NumFeatures"/> is above 1 and the variables move
+    /// together over time, as related share prices do.</para>
+    /// </remarks>
+    public int CointegratedAttentionLayers { get; set; }
+
+    /// <summary>Gets or sets the dropout on the attention weights, next to
+    /// <see cref="TimeSeriesFoundationModelOptions.DropoutRate"/> everywhere else.</summary>
+    /// <value>Defaults to 0.15, as in the official code, whose other dropout is 0. It uses 0.1 for Electricity and 0.15 for
+    /// the other data sets. Must be in [0, 1).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> While training, a random part of the links between patches is ignored, which keeps the
+    /// model from relying on any single one.</para>
+    /// </remarks>
+    public double AttentionDropoutRate { get; set; } = 0.15;
+
+    /// <summary>Gets or sets the share of the training loss that compares the forecast's frequencies.</summary>
+    /// <value>Defaults to 0.2, as in the official code. The paper (Table 8) uses 0.35 for ETTh1, ETTh2, ETTm1, ETTm2 and
+    /// Traffic, 0.2 for Electricity, 0.1 for Weather and 0.05 for Solar. Must be in [0, 1].</value>
+    /// <remarks>
+    /// <para>The loss is (1 - weight) times the mean absolute error over time plus weight times the mean absolute error of
+    /// the Fourier coefficients (Appendix E). At 0 it is the mean absolute error alone. A loss function given to the
+    /// model's constructor replaces all of it, and this option then has no effect.</para>
+    /// <para><b>For Beginners:</b> A higher value rewards getting the rhythm of the series right (daily or weekly cycles),
+    /// a lower one getting each single value right.</para>
+    /// </remarks>
+    public double FrequencyLossWeight { get; set; } = 0.2;
+
     /// <summary>Number of attention heads.</summary>
     public int NumHeads { get; set; } = 8;
     /// <summary>Width of the feed-forward layer inside each transformer block.</summary>
@@ -69,7 +122,8 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets how many patches the patch sampling layer leaves between the two kinds of attention.
     /// </summary>
-    /// <value>Defaults to 32, the number of patches of the default context.</value>
+    /// <value>Defaults to 32, the number of patches of the default context. The paper (Table 8) condenses 30 patches to 12
+    /// for Weather and Solar, to 4 for Electricity and to 8 for Traffic, and keeps their number for the ETT data sets.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A smaller number condenses the past more, which makes the attention between variables
     /// and the forecast head cheaper.</para>
@@ -90,7 +144,7 @@ public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
     /// <value>Defaults to 1. With more, series are [batch, time steps, variables] and so are the forecasts.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
-    /// 5. With several, and <see cref="NumLayers"/> of at least 2, the forecast of each one uses the others.</para>
+    /// 5. With <see cref="CointegratedAttentionLayers"/> of 1 or more, the forecast of each one uses the others.</para>
     /// </remarks>
     public int NumFeatures { get; set; } = 1;
 

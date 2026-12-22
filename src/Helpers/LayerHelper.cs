@@ -33540,8 +33540,8 @@ public static partial class LayerHelper<T>
     /// blocks, the patch sampling and the forecast head.
     /// </summary>
     /// <remarks>
-    /// <paramref name="numLayers"/> counts the Integrated Attention blocks (with several variables the model turns some of
-    /// them into Cointegrated Attention) and <paramref name="bridgeDimension"/> the patches the sampling leaves. The layers are not a plain chain. After the embedding and its dropout, each Integrated Attention block holds the
+    /// <paramref name="numLayers"/> counts the Integrated Attention blocks and <paramref name="bridgeDimension"/> the
+    /// patches the one sampling layer leaves; <paramref name="dropout"/> is also the attention's own rate. The layers are not a plain chain. After the embedding, the dropout and the attention's dropout, each Integrated Attention block holds the
     /// query, key, value and output projections, a norm, two feed-forward layers and a second norm. The patch sampling
     /// puts two projections over the patch positions in front of the same eight.
     /// </remarks>
@@ -33556,7 +33556,8 @@ public static partial class LayerHelper<T>
         if (numHeads < 1 || hiddenDimension % numHeads != 0) throw new ArgumentOutOfRangeException(nameof(numHeads));
 
         return CreateTimeBridgeLayers(
-            forecastHorizon, hiddenDimension, numLayers, cointegratedLayers: 0, intermediateSize, bridgeDimension, dropout);
+            forecastHorizon, hiddenDimension, numLayers, patchSamplingLayers: 1, cointegratedLayers: 0,
+            intermediateSize, bridgeDimension, dropout, dropout);
     }
 
     /// <summary>
@@ -33565,8 +33566,8 @@ public static partial class LayerHelper<T>
     /// layers and norm.
     /// </summary>
     internal static IEnumerable<ILayer<T>> CreateTimeBridgeLayers(
-        int forecastHorizon, int hiddenDimension, int integratedLayers, int cointegratedLayers,
-        int intermediateSize, int sampledPatches, double dropout)
+        int forecastHorizon, int hiddenDimension, int integratedLayers, int patchSamplingLayers, int cointegratedLayers,
+        int intermediateSize, int sampledPatches, double dropout, double attentionDropout)
     {
         IEnumerable<ILayer<T>> Projections() => Enumerable.Range(0, 4)
             .Select(_ => (ILayer<T>)new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>?)null));
@@ -33583,6 +33584,7 @@ public static partial class LayerHelper<T>
 
         var layers = new List<ILayer<T>> { WithoutBias(hiddenDimension) };
         if (dropout > 0) layers.Add(new DropoutLayer<T>(dropout));
+        if (attentionDropout > 0) layers.Add(new DropoutLayer<T>(attentionDropout));
 
         for (int i = 0; i < integratedLayers; i++)
         {
@@ -33590,10 +33592,13 @@ public static partial class LayerHelper<T>
             layers.AddRange(FeedForward());
         }
 
-        layers.Add(WithoutBias(sampledPatches));
-        layers.Add(WithoutBias(sampledPatches));
-        layers.AddRange(Projections());
-        layers.AddRange(FeedForward());
+        for (int i = 0; i < patchSamplingLayers; i++)
+        {
+            layers.Add(WithoutBias(sampledPatches));
+            layers.Add(WithoutBias(sampledPatches));
+            layers.AddRange(Projections());
+            layers.AddRange(FeedForward());
+        }
 
         for (int i = 0; i < cointegratedLayers; i++)
         {
