@@ -1761,6 +1761,7 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TransformerTrainingPipelineTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ClosureObjectiveRecordedShapeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.NestedFusedStepArenaTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.DefaultNetworkTrainingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.TransformerShapeCompatibilityTests.|
