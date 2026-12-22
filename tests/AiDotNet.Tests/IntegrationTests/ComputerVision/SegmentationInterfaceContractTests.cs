@@ -828,7 +828,8 @@ public class SegmentationInterfaceContractTests : IDisposable
     /// <summary>
     /// Every segmentation options type survives the library's configuration copy (the clone path model clones and the
     /// option probes rebuild through): each settable property, public or not, is set to a value other than its default,
-    /// the options are copied, and every one of those properties must read back equal on the copy. A missed internal
+    /// the options are copied, and every one of those properties must read back equal on the copy; a setting the test
+    /// cannot change fails it, so none is left out silently. A missed internal
     /// setting (a test-scale width, an architecture override, an internal loss weight) made clones rebuild a different
     /// network.
     /// </summary>
@@ -850,7 +851,12 @@ public class SegmentationInterfaceContractTests : IDisposable
             var set = new System.Collections.Generic.List<System.Reflection.PropertyInfo>();
             foreach (var property in SettableProperties(type))
             {
-                if (!TryDistinctValue(property.PropertyType, property.GetValue(source), 0, out var value)) continue;
+                if (!TryDistinctValue(property.PropertyType, property.GetValue(source), 0, out var value))
+                {
+                    failures.Add($"{type.Name}.{property.Name} (no test value for {property.PropertyType.Name}: extend TryDistinctValue)");
+                    continue;
+                }
+
                 try
                 {
                     property.SetValue(source, value);
@@ -858,7 +864,7 @@ public class SegmentationInterfaceContractTests : IDisposable
                 }
                 catch (System.Reflection.TargetInvocationException)
                 {
-                    // A setter that rejects this value; the property is not compared.
+                    failures.Add($"{type.Name}.{property.Name} (its setter rejects the test value {value})");
                 }
             }
 
@@ -868,7 +874,7 @@ public class SegmentationInterfaceContractTests : IDisposable
                     failures.Add($"{type.Name}.{property.Name}");
         }
 
-        Assert.True(failures.Count == 0, "The configuration copy dropped: " + string.Join(", ", failures));
+        Assert.True(failures.Count == 0, "The configuration copy dropped or could not be checked for: " + string.Join(", ", failures));
     }
 
     private static System.Collections.Generic.IEnumerable<System.Reflection.PropertyInfo> SettableProperties(Type type)
@@ -924,6 +930,18 @@ public class SegmentationInterfaceContractTests : IDisposable
             value = array;
             return true;
         }
+        if (type.IsGenericType && type.IsInterface && type.GetGenericArguments().Length == 1
+            && type.IsAssignableFrom(type.GetGenericArguments()[0].MakeArrayType())
+            && current is System.Collections.IEnumerable sequence)
+        {
+            // A collection interface (a set of space-filling curves): the current elements twice, in order.
+            var items = sequence.Cast<object?>().ToList();
+            if (items.Count == 0) return false;
+            var doubled = Array.CreateInstance(type.GetGenericArguments()[0], 2 * items.Count);
+            for (int i = 0; i < doubled.Length; i++) doubled.SetValue(items[i % items.Count], i);
+            value = doubled;
+            return true;
+        }
         if (type.IsInterface || type.IsAbstract || typeof(Delegate).IsAssignableFrom(type) || type == typeof(object) || type == typeof(Type)
             || type.Assembly != typeof(AiDotNet.Models.Options.SegmentationModelOptions).Assembly || current is not null)
             return false;
@@ -960,20 +978,20 @@ public class SegmentationInterfaceContractTests : IDisposable
     private static bool DeepEqual(object? a, object? b, int depth)
     {
         if (ReferenceEquals(a, b)) return true;
-        if (a is null || b is null || a.GetType() != b.GetType()) return false;
+        if (a is null || b is null) return false;
+        if (a is System.Collections.IEnumerable first && b is System.Collections.IEnumerable second && a is not string && b is not string)
+        {
+            // By element: a copy may hold a list where the source holds an array.
+            var x = first.Cast<object?>().ToList();
+            var y = second.Cast<object?>().ToList();
+            return x.Count == y.Count && x.Zip(y, (p, q) => DeepEqual(p, q, depth + 1)).All(equal => equal);
+        }
+        if (a.GetType() != b.GetType()) return false;
         var type = a.GetType();
         // Values outside the library (and a record's EqualityContract) compare by their own equality.
         if (type.IsPrimitive || type.IsEnum || a is string || a is decimal || a is Type
-            || type.Assembly != typeof(AiDotNet.Models.Options.SegmentationModelOptions).Assembly && !type.IsArray)
+            || type.Assembly != typeof(AiDotNet.Models.Options.SegmentationModelOptions).Assembly)
             return a.Equals(b);
-        if (a is Array left)
-        {
-            var right = (Array)b;
-            if (left.Length != right.Length) return false;
-            for (int i = 0; i < left.Length; i++)
-                if (!DeepEqual(left.GetValue(i), right.GetValue(i), depth + 1)) return false;
-            return true;
-        }
         if (depth > 4) return true;
         foreach (var property in type.GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
         {
