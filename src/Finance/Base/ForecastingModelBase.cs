@@ -869,16 +869,19 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </summary>
     private protected void RejectQuantiles(double[]? quantiles)
     {
-        if (quantiles is { Length: > 0 })
-        {
-            string name = GetType().Name;
-            int arity = name.IndexOf('`');
-            throw new NotSupportedException(
-                $"{(arity < 0 ? name : name.Substring(0, arity))} does not support quantile forecasting: the published model "
-                + "gives point forecasts only. Pass null for a point forecast. For an interval of one width around it, build "
-                + "with AiModelBuilder.ConfigureUncertaintyQuantification, the ConformalPrediction method and calibration data, "
-                + "and call AiModelResult.PredictWithUncertainty.");
-        }
+        if (quantiles is { Length: > 0 }) throw QuantilesNotSupported();
+    }
+
+    /// <summary>The error of a model whose published version gives point forecasts only.</summary>
+    private protected NotSupportedException QuantilesNotSupported()
+    {
+        string name = GetType().Name;
+        int arity = name.IndexOf('`');
+        return new NotSupportedException(
+            $"{(arity < 0 ? name : name.Substring(0, arity))} does not support quantile forecasting: the published model "
+            + "gives point forecasts only. Pass null for a point forecast. For an interval of one width around it, build "
+            + "with AiModelBuilder.ConfigureUncertaintyQuantification, the ConformalPrediction method and calibration data, "
+            + "and call AiModelResult.PredictWithUncertainty.");
     }
 
     /// <summary>

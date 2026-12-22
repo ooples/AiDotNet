@@ -258,6 +258,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> input, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         if (input is null)
             throw new ArgumentNullException(nameof(input));
         return _useNativeMode ? ForecastNative(input, quantiles) : ForecastOnnx(input);

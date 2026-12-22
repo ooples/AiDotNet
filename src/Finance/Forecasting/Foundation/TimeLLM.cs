@@ -534,17 +534,8 @@ public partial class TimeLLM<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-
-        // For quantile forecasts, we generate samples through dropout variation
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            if (!_useNativeMode)
-            {
-                return output;
-            }
-            return GenerateQuantilePredictions(historicalData, quantiles);
-        }
 
         return output;
     }
@@ -797,80 +788,6 @@ public partial class TimeLLM<T> : ForecastingModelBase<T>
 
     #region Model-Specific Processing
 
-    /// <summary>
-    /// Generates quantile predictions through Monte Carlo dropout.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Quantile predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For uncertainty estimation, we run the model
-    /// multiple times with dropout enabled, then compute quantiles from the
-    /// distribution of outputs.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateQuantilePredictions(Tensor<T> input, double[] quantiles)
-    {
-        if (!_useNativeMode)
-        {
-            return ForecastOnnx(input);
-        }
-
-        int numSamples = 100;
-        var samples = new List<Tensor<T>>();
-
-        // Enable dropout for MC sampling
-        SetTrainingMode(true);
-        try
-        {
-            for (int s = 0; s < numSamples; s++)
-            {
-                samples.Add(Forward(input));
-            }
-        }
-        finally
-        {
-            SetTrainingMode(false);
-        }
-
-        // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            // Guard against empty values list
-            if (values.Count == 0)
-            {
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    result.Data.Span[t * quantiles.Length + q] = NumOps.Zero;
-                }
-                continue;
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-
-        return result;
-    }
 
     /// <summary>
     /// Shifts input tensor by appending predictions.

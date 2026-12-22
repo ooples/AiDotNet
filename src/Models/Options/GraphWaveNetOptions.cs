@@ -250,11 +250,12 @@ public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     public bool UsePredefinedGraph { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of samples for uncertainty estimation.
+    /// Gets or sets the number of samples for uncertainty estimation. Not used.
     /// </summary>
     /// <value>The number of samples, defaulting to 100.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> For probabilistic forecasting with MC Dropout.
+    /// <para>
+    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
     /// </para>
     /// </remarks>
     public int NumSamples { get; set; } = 100;

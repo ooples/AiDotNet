@@ -596,6 +596,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
 

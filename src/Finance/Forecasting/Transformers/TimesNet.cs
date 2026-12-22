@@ -548,6 +548,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         // The single normalization path: Predict (through Forecast), Forecast and the training forward (through
         // ForecastChecked) all arrive here, so the network always sees RevIN-normalized input and returns, and is
         // trained in, the de-normalized output space (Kim et al. 2022; the reference TimesNet forecast path).

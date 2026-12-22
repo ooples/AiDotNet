@@ -590,6 +590,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> input, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         if (input is null)
             throw new ArgumentNullException(nameof(input));
 

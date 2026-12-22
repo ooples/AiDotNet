@@ -617,6 +617,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         if (_useInstanceNormalization)
             historicalData = ApplyInstanceNormalization(historicalData);
 

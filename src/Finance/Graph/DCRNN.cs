@@ -224,8 +224,13 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     public int DiffusionSteps => _diffusionSteps;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation.
+    /// Gets the number of samples for uncertainty estimation. Not used.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
+    /// </para>
+    /// </remarks>
     public int NumSamples => _numSamples;
 
     #endregion
@@ -759,30 +764,26 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            var samples = GenerateSamples(historicalData, _numSamples);
-            return ComputeQuantiles(samples, quantiles);
-        }
-
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <summary>
-    /// Generates forecasts with prediction intervals.
+    /// Not supported: the published model gives point forecasts only, so it has no prediction intervals.
     /// </summary>
+    /// <param name="input">Input tensor.</param>
+    /// <param name="confidenceLevel">Confidence level (e.g., 0.95).</param>
+    /// <returns>Never returns.</returns>
+    /// <exception cref="NotSupportedException">Always. The message names the conformal prediction alternative.</exception>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the DCRNN model, public performs a supporting step in the workflow. It keeps the DCRNN architecture pipeline consistent.
+    /// <para><b>For Beginners:</b> Use <c>Forecast</c> for the point forecast. For an interval around it, configure
+    /// conformal prediction with calibration data on the <c>AiModelBuilder</c>.
     /// </para>
     /// </remarks>
     public (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ForecastWithIntervals(
         Tensor<T> input,
         double confidenceLevel = 0.95)
-    {
-        var samples = GenerateSamples(input, _numSamples);
-        return ComputePredictionIntervals(samples, confidenceLevel);
-    }
+        => throw QuantilesNotSupported();
 
     /// <summary>
     /// Performs autoregressive forecasting for extended horizons.
@@ -1240,108 +1241,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         return result;
     }
 
-    /// <summary>
-    /// Generates multiple samples using MC dropout.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the DCRNN model, GenerateSamples performs a supporting step in the workflow. It keeps the DCRNN architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private List<Tensor<T>> GenerateSamples(Tensor<T> input, int numSamples)
-    {
-        var samples = new List<Tensor<T>>();
 
-        SetTrainingMode(true); // Enable dropout
-        for (int i = 0; i < numSamples; i++)
-        {
-            samples.Add(Predict(input));
-        }
-        SetTrainingMode(false);
-
-        return samples;
-    }
-
-    /// <summary>
-    /// Computes quantiles from samples.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the DCRNN model, ComputeQuantiles performs a supporting step in the workflow. It keeps the DCRNN architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeQuantiles(List<Tensor<T>> samples, double[] quantiles)
-    {
-        if (samples.Count == 0)
-            return new Tensor<T>(new[] { quantiles.Length });
-
-        int size = samples[0].Data.Length;
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-
-        // One row per sample, sorted down each position; quantile q reads the clamped row (int)(q * (n - 1)).
-        var rows = new Tensor<T>[samples.Count];
-        for (int s = 0; s < samples.Count; s++)
-            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s], new[] { samples[s].Length }), 0, 0, size);
-        var grid = Engine.TensorStack(rows, 0);
-
-        if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
-        {
-            // NaN sorts first under the default double comparer; keep that exact ordering.
-            var result = new Tensor<T>(new[] { quantiles.Length, size });
-            for (int i = 0; i < size; i++)
-            {
-                var values = samples.Select(s => NumOps.ToDouble(s.Data.Span[i])).OrderBy(v => v).ToList();
-
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    int idx = (int)(quantiles[q] * (values.Count - 1));
-                    idx = Math.Max(0, Math.Min(values.Count - 1, idx));
-                    result.Data.Span[q * size + i] = NumOps.FromDouble(values[idx]);
-                }
-            }
-
-            return result;
-        }
-
-        var sorted = Engine.TensorSort(grid, 0, false).Values;
-        var picks = new int[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
-            picks[q] = Math.Max(0, Math.Min(samples.Count - 1, (int)(quantiles[q] * (samples.Count - 1))));
-
-        return Engine.TensorIndexSelect(sorted, new Tensor<int>(new[] { picks.Length }, new Vector<int>(picks)), 0);
-    }
-
-    /// <summary>
-    /// Computes prediction intervals from samples.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the DCRNN model, private performs a supporting step in the workflow. It keeps the DCRNN architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ComputePredictionIntervals(
-        List<Tensor<T>> samples, double confidenceLevel)
-    {
-        if (samples.Count == 0)
-        {
-            var empty = new Tensor<T>(new[] { 1 });
-            return (empty, empty, empty);
-        }
-
-        double alpha = 1 - confidenceLevel;
-        var quantiles = new[] { alpha / 2, 0.5, 1 - alpha / 2 };
-        var quantileTensor = ComputeQuantiles(samples, quantiles);
-
-        int size = samples[0].Data.Length;
-
-        // Rows 0, 1 and 2 of the [quantiles, size] block are the lower, forecast and upper bounds.
-        var flat = Engine.Reshape(quantileTensor, new[] { quantileTensor.Length });
-        var forecast = Engine.TensorNarrow(flat, 0, size, size).Contiguous();
-        var lower = Engine.TensorNarrow(flat, 0, 0, size).Contiguous();
-        var upper = Engine.TensorNarrow(flat, 0, 2 * size, size).Contiguous();
-
-        return (forecast, lower, upper);
-    }
 
     /// <summary>
     /// Shifts input window to include new prediction.

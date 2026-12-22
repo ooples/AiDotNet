@@ -216,12 +216,11 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     public bool UseAdaptiveGraph => _useAdaptiveGraph;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation.
+    /// Gets the number of samples for uncertainty estimation. Not used.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This is how many times the model samples predictions
-    /// to estimate uncertainty around its forecasts.
+    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
     /// </para>
     /// </remarks>
     public int NumSamples => _numSamples;
@@ -600,28 +599,25 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            var samples = GenerateSamples(historicalData, _numSamples);
-            return ComputeQuantiles(samples, quantiles);
-        }
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <summary>
-    /// Generates forecasts with prediction intervals.
+    /// Not supported: the published model gives point forecasts only, so it has no prediction intervals.
     /// </summary>
+    /// <param name="input">Input tensor.</param>
+    /// <param name="confidenceLevel">Confidence level (e.g., 0.95).</param>
+    /// <returns>Never returns.</returns>
+    /// <exception cref="NotSupportedException">Always. The message names the conformal prediction alternative.</exception>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the GraphWaveNet model, public performs a supporting step in the workflow. It keeps the GraphWaveNet architecture pipeline consistent.
+    /// <para><b>For Beginners:</b> Use <c>Forecast</c> for the point forecast. For an interval around it, configure
+    /// conformal prediction with calibration data on the <c>AiModelBuilder</c>.
     /// </para>
     /// </remarks>
     public (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ForecastWithIntervals(
         Tensor<T> input, double confidenceLevel = 0.95)
-    {
-        var samples = GenerateSamples(input, _numSamples);
-        return ComputePredictionIntervals(samples, confidenceLevel);
-    }
+        => throw QuantilesNotSupported();
 
     /// <summary>
     /// Performs autoregressive forecasting.
@@ -867,45 +863,6 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         return new Tensor<T>(new[] { _numNodes * _forecastHorizon }, new Vector<T>(outputData));
     }
 
-    /// <summary>
-    /// Executes GenerateSamples for the GraphWaveNet.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the GraphWaveNet model, GenerateSamples performs a supporting step in the workflow. It keeps the GraphWaveNet architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private List<Tensor<T>> GenerateSamples(Tensor<T> context, int numSamples)
-    {
-        var samples = new List<Tensor<T>>();
-        for (int i = 0; i < numSamples; i++)
-        {
-            var perturbedInput = AddSmallPerturbation(context);
-            samples.Add(InInferenceMode(() => ForecastNative(perturbedInput)));
-        }
-        return samples;
-    }
-
-    /// <summary>
-    /// Executes AddSmallPerturbation for the GraphWaveNet.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the GraphWaveNet model, AddSmallPerturbation performs a supporting step in the workflow. It keeps the GraphWaveNet architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> AddSmallPerturbation(Tensor<T> input)
-    {
-        var inputVec = input.ToVector();
-        var perturbed = new T[inputVec.Length];
-        for (int i = 0; i < inputVec.Length; i++)
-        {
-            double val = NumOps.ToDouble(inputVec[i]);
-            double noise = (_random.NextDouble() - 0.5) * 0.01 * Math.Abs(val + 1e-6);
-            perturbed[i] = NumOps.FromDouble(val + noise);
-        }
-        return new Tensor<T>(input._shape, new Vector<T>(perturbed));
-    }
 
     #endregion
 
@@ -928,81 +885,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     protected Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions)
         => ConcatenateFlatPredictions(predictions);
 
-    /// <summary>
-    /// Executes ComputeQuantiles for the GraphWaveNet.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the GraphWaveNet model, ComputeQuantiles performs a supporting step in the workflow. It keeps the GraphWaveNet architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ComputeQuantiles(List<Tensor<T>> samples, double[] quantiles)
-    {
-        if (samples.Count == 0)
-            return new Tensor<T>(new[] { 0 });
 
-        int len = samples[0].ToVector().Length;
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-
-        // One row per sample, sorted down each position; quantile q reads row (int)(q * (n - 1)).
-        var rows = new Tensor<T>[samples.Count];
-        for (int s = 0; s < samples.Count; s++)
-            rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s], new[] { samples[s].Length }), 0, 0, len);
-        var grid = Engine.TensorStack(rows, 0);
-
-        if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
-        {
-            // NaN sorts first under the default double comparer; keep that exact ordering.
-            var result = new T[len * quantiles.Length];
-            for (int pos = 0; pos < len; pos++)
-            {
-                var values = samples.Select(s => NumOps.ToDouble(s.ToVector()[pos])).OrderBy(v => v).ToList();
-
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    int idx = (int)(quantiles[q] * (values.Count - 1));
-                    result[q * len + pos] = NumOps.FromDouble(values[idx]);
-                }
-            }
-
-            return new Tensor<T>(new[] { quantiles.Length, len }, new Vector<T>(result));
-        }
-
-        var sorted = Engine.TensorSort(grid, 0, false).Values;
-        var picks = new int[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
-            picks[q] = (int)(quantiles[q] * (samples.Count - 1));
-
-        return Engine.TensorIndexSelect(sorted, new Tensor<int>(new[] { picks.Length }, new Vector<int>(picks)), 0);
-    }
-
-    /// <summary>
-    /// Executes private for the GraphWaveNet.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the GraphWaveNet model, private performs a supporting step in the workflow. It keeps the GraphWaveNet architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private (Tensor<T> Forecast, Tensor<T> Lower, Tensor<T> Upper) ComputePredictionIntervals(
-        List<Tensor<T>> samples, double confidenceLevel)
-    {
-        double alpha = 1 - confidenceLevel;
-        double[] quantiles = { alpha / 2, 0.5, 1 - alpha / 2 };
-
-        var quantileResult = ComputeQuantiles(samples, quantiles);
-        var resultVec = quantileResult.ToVector();
-
-        int len = samples[0].ToVector().Length;
-        var flat = Tensor<T>.FromVector(resultVec);
-
-        // Rows 0, 1 and 2 of the [quantiles, len] block are the lower, median and upper bounds.
-        return (
-            Engine.TensorNarrow(flat, 0, len, len).Contiguous(),
-            Engine.TensorNarrow(flat, 0, 0, len).Contiguous(),
-            Engine.TensorNarrow(flat, 0, 2 * len, len).Contiguous()
-        );
-    }
 
     #endregion
 

@@ -284,9 +284,8 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-        if (quantiles is not null && quantiles.Length > 0)
-            return GenerateQuantilePredictions(historicalData, quantiles);
         return output;
     }
 
@@ -479,32 +478,6 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
 
     #region Model-Specific Processing
 
-    private Tensor<T> GenerateQuantilePredictions(Tensor<T> input, double[] quantiles)
-    {
-        int numSamples = 100;
-        var samples = new List<Tensor<T>>();
-        SetTrainingMode(true);
-        for (int s = 0; s < numSamples; s++) samples.Add(Forward(input));
-        SetTrainingMode(false);
-
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-                if (t < sample.Length) values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-            values.Sort();
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * values.Count), values.Count - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
-            }
-        }
-        return result;
-    }
 
     /// <inheritdoc/>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
