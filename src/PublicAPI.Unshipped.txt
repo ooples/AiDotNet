@@ -26419,7 +26419,6 @@ AiDotNet.Clustering.Neural.SelfOrganizingMap<T>.GetUMatrix() -> AiDotNet.Tensors
 AiDotNet.Clustering.Neural.SelfOrganizingMap<T>.Weights.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.SimilarityMatrix.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
 AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.PredictMembership(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
-AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.PredictProba(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Clustering.Spectral.SpectralClustering<T>.AffinityMatrix.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
 AiDotNet.Clustering.Spectral.SpectralClustering<T>.Embedding.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
 virtual AiDotNet.Clustering.DistanceMetrics.DistanceMetricBase<T>.ComputeRowPairs(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! a, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! b) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -30330,12 +30329,82 @@ AiDotNet.Clustering.Options.GMMOptions<T>.InitialMeans.get -> AiDotNet.Tensors.L
 AiDotNet.Clustering.Options.GMMOptions<T>.InitialMeans.set -> void
 AiDotNet.Clustering.Options.GMMOptions<T>.InitialPrecisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Clustering.Options.GMMOptions<T>.InitialPrecisions.set -> void
-AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.get -> bool
-AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.set -> void
-AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Precisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
-AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Bic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Aic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.CovarianceType.get -> AiDotNet.Clustering.Options.CovarianceType
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.CovarianceType.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.InitMethod.get -> AiDotNet.Clustering.Options.GMMInitMethod
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.InitMethod.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.NumComponents.get -> int
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.NumComponents.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.RegularizationCovariance.get -> double
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.RegularizationCovariance.set -> void
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Covariances.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.LowerBound.get -> T
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Means.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Sample(int numSamples) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> T
+*REMOVED*AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Weights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.FitPredict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.CovarianceType.get -> AiDotNet.Clustering.Options.CovarianceType
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.CovarianceType.set -> void
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.InitMethod.get -> AiDotNet.Clustering.Options.GMMInitMethod
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.InitMethod.set -> void
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.NumComponents.get -> int
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.NumComponents.set -> void
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.RegularizationCovariance.get -> double
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.RegularizationCovariance.set -> void
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.WarmStart.get -> bool
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>.WarmStart.set -> void
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Covariances.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.LowerBound.get -> T
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Means.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Precisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.PredictProba(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Sample(int numSamples) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> T
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Weights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.FitPredict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+AiDotNet.Clustering.Probabilistic.GaussianMixtureBase<T>
+AiDotNet.Clustering.Options.GaussianMixtureOptions<T>
+override AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.BayesianGMMOptions() -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.CovariancePrior.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.CovariancePrior.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.DegreesOfFreedomPrior.get -> double?
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.DegreesOfFreedomPrior.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MeanPrecisionPrior.get -> double?
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MeanPrecisionPrior.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MeanPrior.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MeanPrior.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MinimumWeight.get -> double
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.MinimumWeight.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.WeightConcentrationPrior.get -> double?
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.WeightConcentrationPrior.set -> void
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.WeightConcentrationPriorType.get -> AiDotNet.Clustering.Options.WeightConcentrationPriorType
+AiDotNet.Clustering.Options.BayesianGMMOptions<T>.WeightConcentrationPriorType.set -> void
+AiDotNet.Clustering.Options.WeightConcentrationPriorType
+AiDotNet.Clustering.Options.WeightConcentrationPriorType.DirichletDistribution = 1 -> AiDotNet.Clustering.Options.WeightConcentrationPriorType
+AiDotNet.Clustering.Options.WeightConcentrationPriorType.DirichletProcess = 0 -> AiDotNet.Clustering.Options.WeightConcentrationPriorType
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.BayesianGaussianMixtureModel(AiDotNet.Clustering.Options.BayesianGMMOptions<T>? options = null) -> void
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.DegreesOfFreedom.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.MeanPrecision.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.WeightConcentration.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.PredictiveLogDensity(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.Clustering.Probabilistic.BayesianGaussianMixtureModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.get -> bool
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics.set -> void
 AiDotNet.Diagnostics.GroupRetentionAttribution
@@ -30424,3 +30493,10 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+override AiDotNet.Clustering.Density.DBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Density.OPTICS<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Partitioning.AffinityPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Partitioning.KMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Spectral.SpectralClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
