@@ -1157,10 +1157,420 @@ class NBeatsForecaster(nn.Module):
         return forecast_batch(batch_size, 1, device)
 
 
+class InstanceScaling:
+    """RevIN's statistics (Kim et al. 2022): each series' mean and sqrt(population variance + 1e-5) over the window,
+    detached, [B, 1, C]."""
+
+    @staticmethod
+    def of(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x = x.detach()
+        return x.mean(dim=1, keepdim=True), torch.sqrt(x.var(dim=1, keepdim=True, unbiased=False) + 1e-5)
+
+
+class PatchTstEncoderLayer(nn.Module):
+    """yuqinie98/PatchTST layers/PatchTST_backbone.py TSTEncoderLayer: post-norm, BatchNorm, residual attention scores."""
+
+    def __init__(self, d_model: int, heads: int, d_ff: int, dropout: float) -> None:
+        super().__init__()
+        self.heads = heads
+        self.W_Q, self.W_K, self.W_V = (nn.Linear(d_model, d_model) for _ in range(3))
+        self.to_out = nn.Linear(d_model, d_model)
+        self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.GELU(), nn.Dropout(dropout), nn.Linear(d_ff, d_model))
+        self.norm_attn, self.norm_ffn = nn.BatchNorm1d(d_model), nn.BatchNorm1d(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def _split(self, x: torch.Tensor) -> torch.Tensor:
+        return x.view(x.shape[0], x.shape[1], self.heads, -1).transpose(1, 2)                      # [R, H, N, d/H]
+
+    def forward(self, x: torch.Tensor, previous: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
+        r, n, d = x.shape
+        q, k, v = self._split(self.W_Q(x)), self._split(self.W_K(x)), self._split(self.W_V(x))
+        scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(d // self.heads)
+        if previous is not None:
+            scores = scores + previous
+        attended = torch.matmul(torch.softmax(scores, dim=-1), v).transpose(1, 2).reshape(r, n, d)
+        # The output projection has its own dropout and the residual another, as in the official code.
+        x = x + self.dropout(self.dropout(self.to_out(attended)))
+        x = self.norm_attn(x.reshape(r * n, d)).view(r, n, d)
+        x = x + self.dropout(self.ff(x))
+        return self.norm_ffn(x.reshape(r * n, d)).view(r, n, d), scores
+
+
+class PatchTstForecaster(nn.Module):
+    """The "patchtst" row: yuqinie98/PatchTST's supervised PatchTST at AiDotNet's defaults (patches of 16 with stride 8
+    and end padding, 3 layers, d 128, 16 heads, d_ff 256, dropout 0.05, channel-independent, RevIN without a learned
+    scale), trained on mean squared error."""
+
+    regression = True
+    optimizer_settings = {"lr": 1e-4, "weight_decay": 0.0}
+
+    def __init__(self, patch: int = 16, stride: int = 8, layers: int = 3, d_model: int = 128, heads: int = 16,
+                 d_ff: int = 256, dropout: float = 0.05) -> None:
+        super().__init__()
+        self.patch, self.stride = patch, stride
+        patches = (TS_LOOKBACK - patch) // stride + 2
+        self.W_P = nn.Linear(patch, d_model)
+        self.W_pos = nn.Parameter(torch.empty(patches, d_model).uniform_(-0.02, 0.02))
+        self.layers = nn.ModuleList(PatchTstEncoderLayer(d_model, heads, d_ff, dropout) for _ in range(layers))
+        self.head = nn.Linear(patches * d_model, TS_HORIZON)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, _, c = x.shape
+        mean, std = InstanceScaling.of(x)
+        series = ((x - mean) / std).permute(0, 2, 1)                                               # [B, C, L]
+        series = torch.cat([series, series[:, :, -1:].expand(b, c, self.stride)], dim=2)
+        patches = series.unfold(-1, self.patch, self.stride).reshape(b * c, -1, self.patch)
+        h, scores = self.dropout(self.W_P(patches) + self.W_pos), None
+        for layer in self.layers:
+            h, scores = layer(h, scores)
+        return self.head(h.reshape(b * c, -1)).view(b, c, TS_HORIZON).permute(0, 2, 1) * std + mean
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        return forecast_batch(batch_size, TS_CHANNELS, device)
+
+
+class TSMixerForecaster(nn.Module):
+    """The "tsmixer" row: google-research/tsmixer tsmixer_basic (models/tsmixer_rev_in.py) at AiDotNet's defaults (2
+    blocks, feed-forward width 2048, dropout 0.05, batch normalization over time and features together with Keras's
+    settings, RevIN with a learned scale), trained on mean squared error."""
+
+    regression = True
+    optimizer_settings = {"lr": 1e-4, "weight_decay": 0.0}
+
+    def __init__(self, blocks: int = 2, width: int = 2048, dropout: float = 0.05) -> None:
+        super().__init__()
+
+        def norm() -> nn.Module:
+            return nn.BatchNorm1d(TS_LOOKBACK * TS_CHANNELS, eps=1e-3, momentum=0.01)
+
+        self.gain, self.offset = nn.Parameter(torch.ones(TS_CHANNELS)), nn.Parameter(torch.zeros(TS_CHANNELS))
+        self.blocks = nn.ModuleList(nn.ModuleDict({
+            "time_norm": norm(), "time": nn.Linear(TS_LOOKBACK, TS_LOOKBACK),
+            "feature_norm": norm(), "wide": nn.Linear(TS_CHANNELS, width), "narrow": nn.Linear(width, TS_CHANNELS),
+        }) for _ in range(blocks))
+        self.temporal = nn.Linear(TS_LOOKBACK, TS_HORIZON)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        mean, std = InstanceScaling.of(x)
+        h = (x - mean) / std * self.gain + self.offset
+        for block in self.blocks:
+            mixed = block["time_norm"](h.flatten(1)).view_as(h).transpose(1, 2)
+            h = h + self.dropout(F.relu(block["time"](mixed)).transpose(1, 2))
+            mixed = block["feature_norm"](h.flatten(1)).view_as(h)
+            h = h + self.dropout(block["narrow"](self.dropout(F.relu(block["wide"](mixed)))))
+        out = self.temporal(h.transpose(1, 2)).transpose(1, 2)
+        return (out - self.offset) / self.gain * std + mean
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        return forecast_batch(batch_size, TS_CHANNELS, device)
+
+
+class WaveNetForecaster(nn.Module):
+    """The "wavenet" row: van den Oord et al. 2016's network at the sizes GluonTS's WaveNetEstimator uses (24 residual
+    and 32 skip channels, dilations 1 to 64, 256 mu-law classes), as AiDotNet's Finance WaveNet builds it. Each channel
+    is its own series, companded around its window's mean at 10 standard deviations. Training minimizes the
+    cross-entropy of every value's class given the earlier ones over the 96 + 24 window. A forecast is the median of
+    100 sampled paths; every block keeps its past, so each step runs the network on one value."""
+
+    loss_from_forward = True
+    optimizer_settings = {"lr": 1e-2, "weight_decay": 0.0}
+
+    def __init__(self, residual: int = 24, skip: int = 32, depth: int = 7, classes: int = 256, samples: int = 100) -> None:
+        super().__init__()
+        self.classes, self.samples, self.dilations = classes, samples, [2 ** i for i in range(depth)]
+        self.project = nn.Conv1d(1, residual, 1)
+        self.blocks = nn.ModuleList(nn.ModuleDict({
+            "filter": nn.Conv1d(residual, residual, 2, dilation=d), "gate": nn.Conv1d(residual, residual, 2, dilation=d),
+            "skip": nn.Conv1d(residual, skip, 1),
+            **({"residual": nn.Conv1d(residual, residual, 1)} if d != self.dilations[-1] else {}),
+        }) for d in self.dilations)
+        self.out1, self.out2 = nn.Conv1d(skip, skip, 1), nn.Conv1d(skip, classes, 1)
+
+    def _compand(self, amplitude: torch.Tensor) -> torch.Tensor:
+        mu, x = self.classes - 1, amplitude.clamp(-1, 1)
+        return torch.sign(x) * torch.log1p(mu * x.abs()) / math.log(self.classes)
+
+    def _logits(self, previous: torch.Tensor, history: list[torch.Tensor] | None,
+                last_only: bool) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """Logits [R, classes, steps] of [R, 1, steps] companded values, and every block's past for the next call."""
+        h, total, kept = self.project(previous), None, []
+        for i, (block, d) in enumerate(zip(self.blocks, self.dilations)):
+            extended = F.pad(h, (d, 0)) if history is None else torch.cat([history[i], h], dim=2)
+            kept.append(extended[:, :, -d:])
+            out = torch.tanh(block["filter"](extended)) * torch.sigmoid(block["gate"](extended))
+            step = block["skip"](out[:, :, -1:] if last_only else out)
+            total = step if total is None else total + step
+            if "residual" in block:
+                h = h + block["residual"](out)
+        return self.out2(F.relu(self.out1(F.relu(total)))), kept
+
+    def forward(self, x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
+        b, length, c = x.shape
+        rows = x.permute(0, 2, 1).reshape(b * c, length)
+        center = rows.mean(dim=1, keepdim=True)
+        deviation = rows.std(dim=1, keepdim=True, unbiased=False)
+        scale = torch.where(deviation > 1e-12 * rows.abs().amax(dim=1, keepdim=True), 10 * deviation, 1.0)
+        if y is not None:
+            window = torch.cat([rows, y.permute(0, 2, 1).reshape(b * c, -1)], dim=1)
+            companded = self._compand((window - center) / scale)
+            target = torch.floor((companded + 1) / 2 * (self.classes - 1) + 0.5).long()
+            logits, _ = self._logits(F.pad(companded[:, :-1], (1, 0)).unsqueeze(1), None, last_only=False)
+            return F.cross_entropy(logits, target)
+
+        companded = F.pad(self._compand((rows - center) / scale), (1, 0))
+        logits, history = self._logits(companded.unsqueeze(1), None, last_only=True)
+        logits = logits.repeat_interleave(self.samples, dim=0)
+        history = [past.repeat_interleave(self.samples, dim=0) for past in history]
+        draws = []
+        for step in range(TS_HORIZON):
+            cumulative = torch.softmax(logits[:, :, 0], dim=1).cumsum(dim=1)                          # [R*S, classes]
+            uniform = torch.rand(cumulative.shape[0], 1, device=x.device) * cumulative[:, -1:]
+            index = (cumulative <= uniform).sum(dim=1).clamp(max=self.classes - 1)
+            value = 2.0 * index / (self.classes - 1) - 1                                          # the class's companded value
+            draws.append(torch.sign(value) * (torch.pow(float(self.classes), value.abs()) - 1) / (self.classes - 1))
+            if step < TS_HORIZON - 1:
+                logits, history = self._logits(value.view(-1, 1, 1), history, last_only=True)
+        paths = torch.stack(draws, dim=1).view(b * c, self.samples, TS_HORIZON).sort(dim=1)[0]
+        median = 0.5 * (paths[:, (self.samples - 1) // 2] + paths[:, self.samples // 2])              # [R, H]
+        return (center + scale * median).view(b, c, TS_HORIZON).permute(0, 2, 1)
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        return forecast_batch(batch_size, TS_CHANNELS, device)
+
+
+class LstmWeights(nn.Module):
+    """The weights of an nn.LSTM layer under a plain module: Dynamo cannot trace a read of nn.LSTM's own attributes."""
+
+    def __init__(self, lstm: nn.LSTM) -> None:
+        super().__init__()
+        self.input, self.input_bias = lstm.weight_ih_l0, lstm.bias_ih_l0
+        self.state, self.state_bias = lstm.weight_hh_l0, lstm.bias_hh_l0
+
+
+class DeepStateForecaster(nn.Module):
+    """The "deepstate" row: Rangapuram et al. 2018 as GluonTS's DeepStateEstimator and AiDotNet's Finance DeepState build
+    it: 2 residual LSTM layers of 40 over each step's age and season indices, sigmoid-bounded heads, and a Kalman filter
+    over a level plus 24 hourly and 7 daily effects (32 states). Each channel is its own series, divided by its window's
+    mean absolute value. Training minimizes the exact Gaussian likelihood of the 96 + 24 window with zoneout 0.1; a
+    forecast is the exact mean. The filter's covariance update is the Joseph form on both sides.
+
+    Zoneout changes the state between steps, so training writes the LSTM out step by step, which torch.compile compiles
+    whole. Inference has no zoneout and uses the fused nn.LSTM kernel; Dynamo does not trace it, so it stays outside
+    the compiled graphs."""
+
+    loss_from_forward = True
+    optimizer_settings = {"lr": 1e-3, "weight_decay": 0.0}
+
+    def __init__(self, hidden: int = 40, layers: int = 2, zoneout: float = 0.1, seasons: tuple = ((24, 1), (7, 24))) -> None:
+        super().__init__()
+        self.hidden, self.zoneout, self.states = hidden, zoneout, 1 + sum(count for count, _ in seasons)
+        self.rnn = nn.ModuleList(nn.LSTM(len(seasons) + 1 if i == 0 else hidden, hidden, batch_first=True) for i in range(layers))
+        self.cells = nn.ModuleList(LstmWeights(lstm) for lstm in self.rnn)                         # the same parameters
+        self.innovation, self.noise, self.residual = (nn.Linear(hidden, 1) for _ in range(3))
+        self.prior_mean, self.prior_variance = nn.Linear(hidden, self.states), nn.Linear(hidden, self.states)
+
+        steps = torch.arange(TS_LOOKBACK + TS_HORIZON)
+        features = [(steps // step % count) / (count - 1.0) - 0.5 for count, step in seasons]
+        self.register_buffer("features", torch.stack([*features, torch.log10(2.0 + steps)], dim=1), persistent=False)
+        emission = torch.zeros(len(steps), self.states)
+        emission[:, 0] = 1
+        first = 1
+        for count, step in seasons:
+            emission[steps, first + steps // step % count] = 1
+            first += count
+        self.register_buffer("emission", emission, persistent=False)
+        self.register_buffer("transition", torch.eye(self.states), persistent=False)
+
+    @torch.compiler.disable
+    def _fused(self, layer: nn.LSTM, x: torch.Tensor) -> torch.Tensor:
+        return layer(x)[0]
+
+    def _zoneout(self, layer: LstmWeights, x: torch.Tensor) -> torch.Tensor:
+        from_input = F.linear(x, layer.input, layer.input_bias)
+        h = c = torch.zeros(x.shape[0], self.hidden, device=x.device, dtype=x.dtype)
+        outputs = []
+        for t in range(x.shape[1]):
+            i, f, g, o = (from_input[:, t] + F.linear(h, layer.state, layer.state_bias)).chunk(4, dim=1)
+            next_c = torch.sigmoid(f) * c + torch.sigmoid(i) * torch.tanh(g)
+            next_h = torch.sigmoid(o) * torch.tanh(next_c)
+            outputs.append(next_h)
+            h = torch.where(torch.rand_like(h) < self.zoneout, h, next_h)
+            c = torch.where(torch.rand_like(c) < self.zoneout, c, next_c)
+        return torch.stack(outputs, dim=1)
+
+    def _parameters_of(self, rows: int) -> tuple[torch.Tensor, ...]:
+        h = self.features.unsqueeze(0).expand(rows, -1, -1).contiguous()
+        for i in range(len(self.rnn)):
+            out = self._zoneout(self.cells[i], h) if self.training and self.zoneout > 0 else self._fused(self.rnn[i], h)
+            h = out if i == 0 else out + h
+
+        def bounded(raw: torch.Tensor, bound: float) -> torch.Tensor:
+            return torch.sigmoid(raw) * (bound - 1e-6) + 1e-6
+
+        return (bounded(self.innovation(h), 0.01), bounded(self.noise(h), 1.0), self.residual(h),
+                self.prior_mean(h[:, 0]), bounded(self.prior_variance(h[:, 0]), 1.0))
+
+    def _filter(self, z: torch.Tensor, parameters: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, torch.Tensor]:
+        """The summed negative log-likelihood [R, 1] of the observations and the predicted state mean after them."""
+        innovation, noise, residual, mean, variance = parameters
+        p, nll, ft = torch.diag_embed(variance), torch.zeros_like(z[:, :1]), self.transition.t()
+        for t in range(z.shape[1]):
+            a = self.emission[t].unsqueeze(1)                                                       # [d, 1]
+            pa = torch.matmul(p, a)                                                                 # [R, d, 1]
+            r2 = noise[:, t] ** 2
+            v = F.relu(torch.matmul(pa.squeeze(2), a)) + r2
+            error = z[:, t: t + 1] - torch.matmul(mean, a) - residual[:, t]
+            nll = nll + 0.5 * (math.log(2 * math.pi) + torch.log(v) + error * error / v)
+            gain = pa / v.unsqueeze(2)
+            mean = mean + gain.squeeze(2) * error
+            left = p - torch.matmul(gain, pa.transpose(1, 2))
+            joseph = left - torch.matmul(torch.matmul(left, a), gain.transpose(1, 2)) \
+                + torch.matmul(gain * r2.unsqueeze(2), gain.transpose(1, 2))
+            p = 0.5 * (joseph + joseph.transpose(1, 2))
+            g = innovation[:, t] * a.t()                                                            # [R, d]
+            mean = torch.matmul(mean, ft)
+            p = torch.matmul(torch.matmul(p, ft).transpose(1, 2), ft) + g.unsqueeze(2) * g.unsqueeze(1)
+            p = 0.5 * (p + p.transpose(1, 2))
+        return nll, mean
+
+    def forward(self, x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
+        b, length, c = x.shape
+        rows = x.permute(0, 2, 1).reshape(b * c, length)
+        mean_abs = rows.abs().mean(dim=1, keepdim=True)
+        scale = torch.where(mean_abs > 1e-10, mean_abs, 1.0)
+        parameters = self._parameters_of(b * c)
+        if y is not None:
+            z = torch.cat([rows, y.permute(0, 2, 1).reshape(b * c, -1)], dim=1) / scale
+            nll, _ = self._filter(z, parameters)
+            return (nll + z.shape[1] * torch.log(scale)).sum() / z.numel()
+
+        _, mean = self._filter(rows / scale, parameters)
+        steps = []
+        for t in range(length, length + TS_HORIZON):
+            steps.append(torch.matmul(mean, self.emission[t].unsqueeze(1)) + parameters[2][:, t])
+            mean = torch.matmul(mean, self.transition.t())
+        return (torch.cat(steps, dim=1) * scale).view(b, c, TS_HORIZON).permute(0, 2, 1)
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        return forecast_batch(batch_size, TS_CHANNELS, device)
+
+
+class TftGate(nn.Module):
+    """google-research/tft apply_gating_layer and add_and_norm: dropout, value x sigmoid(gate), skip, LayerNorm."""
+
+    def __init__(self, inputs: int, outputs: int, dropout: float) -> None:
+        super().__init__()
+        self.dropout = nn.Dropout(dropout)
+        self.value, self.gate = nn.Linear(inputs, outputs), nn.Linear(inputs, outputs)
+        self.norm = nn.LayerNorm(outputs, eps=1e-3)
+
+    def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+        x = self.dropout(x)
+        return self.norm(skip + self.value(x) * torch.sigmoid(self.gate(x)))
+
+
+class TftResidual(nn.Module):
+    """google-research/tft gated_residual_network without a context (this row has no static covariates)."""
+
+    def __init__(self, inputs: int, hidden: int, dropout: float, outputs: int | None = None) -> None:
+        super().__init__()
+        self.skip = None if outputs is None else nn.Linear(inputs, outputs)
+        self.dense1, self.dense2 = nn.Linear(inputs, hidden), nn.Linear(hidden, hidden)
+        self.out = TftGate(hidden, hidden if outputs is None else outputs, dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.out(self.dense2(F.elu(self.dense1(x))), x if self.skip is None else self.skip(x))
+
+
+class TftForecaster(nn.Module):
+    """The "tft" row: google-research/tft's TemporalFusionTransformer (Lim et al. 2021) as AiDotNet's Finance TFT builds
+    it with no covariates: h 128, 4 heads, one attention layer, dropout 0.1, quantiles 0.1/0.5/0.9, the 7 channels as
+    observed inputs and the relative time step as the known one, inside RevIN. The loss is the pinball loss summed over
+    the levels; a forecast is the median level. The LSTMs use the fused nn.LSTM kernel; Dynamo does not trace it, so
+    they stay outside the compiled graphs. nn.LSTM's second bias is frozen at Keras's 1 for the forget gate and 0
+    elsewhere, which AiDotNet adds as a constant."""
+
+    loss_from_forward = True
+    optimizer_settings = {"lr": 1e-3, "weight_decay": 0.0}
+
+    def __init__(self, h: int = 128, heads: int = 4, dropout: float = 0.1, levels: tuple = (0.1, 0.5, 0.9)) -> None:
+        super().__init__()
+        self.heads = heads
+        variables = TS_CHANNELS + 1
+        self.embeddings = nn.ModuleList(nn.Linear(1, h) for _ in range(variables))
+        self.selection = TftResidual(variables * h, h, dropout, outputs=variables)
+        self.variables = nn.ModuleList(TftResidual(h, h, dropout) for _ in range(variables))
+        self.future = TftResidual(h, h, dropout)
+        self.encoder, self.decoder = nn.LSTM(h, h, batch_first=True), nn.LSTM(h, h, batch_first=True)
+        for lstm in (self.encoder, self.decoder):
+            lstm.bias_hh_l0.requires_grad_(False).zero_()
+            lstm.bias_hh_l0[h: 2 * h] = 1.0
+        self.lstm_gate = TftGate(h, h, dropout)
+        self.enrichment = TftResidual(h, h, dropout)
+        self.query, self.key = nn.Linear(h, h, bias=False), nn.Linear(h, h, bias=False)
+        self.value, self.attention_out = nn.Linear(h, h // heads, bias=False), nn.Linear(h // heads, h, bias=False)
+        self.dropout = nn.Dropout(dropout)
+        self.attention_gate = TftGate(h, h, dropout)
+        self.feed_forward = TftResidual(h, h, dropout)
+        self.output_gate = TftGate(h, h, 0.0)
+        self.output = nn.Linear(h, TS_CHANNELS * len(levels))
+        steps = TS_LOOKBACK + TS_HORIZON
+        self.register_buffer("time", (torch.arange(steps) - TS_LOOKBACK).float().view(1, steps, 1) / TS_LOOKBACK, persistent=False)
+        self.register_buffer("levels", torch.tensor(levels), persistent=False)
+
+    @torch.compiler.disable
+    def _recur(self, past: torch.Tensor, future: torch.Tensor) -> torch.Tensor:
+        encoded, state = self.encoder(past)
+        return torch.cat([encoded, self.decoder(future, state)[0]], dim=1)
+
+    def _attend(self, x: torch.Tensor) -> torch.Tensor:
+        b, steps, h = x.shape
+        width = h // self.heads
+        q = self.query(x).view(b, steps, self.heads, width).transpose(1, 2)
+        k = self.key(x).view(b, steps, self.heads, width).transpose(1, 2)
+        v = self.value(x).unsqueeze(1).expand(b, self.heads, steps, width)
+        attended = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.dropout(self.attention_out(self.dropout(attended).mean(dim=1)))
+
+    def forward(self, x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
+        b, length, c = x.shape
+        mean, std = InstanceScaling.of(x)
+        scaled = (x - mean) / std
+        time = self.embeddings[0](self.time).expand(b, -1, -1)
+        past = [time[:, :length], *(self.embeddings[1 + i](scaled[:, :, i: i + 1]) for i in range(c))]
+        weights = torch.softmax(self.selection(torch.cat(past, dim=2)), dim=2).unsqueeze(2)         # [B, L, 1, V]
+        selected = (torch.stack([net(v) for net, v in zip(self.variables, past)], dim=3) * weights).sum(dim=3)
+        future = self.future(time[:, length:])
+        temporal = self.lstm_gate(self._recur(selected, future), torch.cat([selected, future], dim=1))
+        current = self.enrichment(temporal)
+        current = self.feed_forward(self.attention_gate(self._attend(current), current))
+        out = self.output(self.output_gate(current, temporal)[:, length:]).view(b, TS_HORIZON, c, -1)
+        quantiles = out * std.unsqueeze(3) + mean.unsqueeze(3)
+        if y is None:
+            return quantiles[:, :, :, 1]
+        error = y.unsqueeze(3) - quantiles
+        return (self.levels * error + F.relu(-error)).sum() / y.numel()
+
+    @staticmethod
+    def make_batch(batch_size: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        return forecast_batch(batch_size, TS_CHANNELS, device)
+
+
 TIME_SERIES_MODELS = {"informer": (InformerForecaster, (TS_LOOKBACK, TS_CHANNELS)),
                       "autoformer": (AutoformerForecaster, (TS_LOOKBACK, TS_CHANNELS)),
                       "deepar": (DeepARForecaster, (TS_LOOKBACK, TS_CHANNELS)),
-                      "nbeats": (NBeatsForecaster, (TS_LOOKBACK,))}
+                      "nbeats": (NBeatsForecaster, (TS_LOOKBACK,)),
+                      "patchtst": (PatchTstForecaster, (TS_LOOKBACK, TS_CHANNELS)),
+                      "tsmixer": (TSMixerForecaster, (TS_LOOKBACK, TS_CHANNELS)),
+                      "wavenet": (WaveNetForecaster, (TS_LOOKBACK, TS_CHANNELS)),
+                      "deepstate": (DeepStateForecaster, (TS_LOOKBACK, TS_CHANNELS)),
+                      "tft": (TftForecaster, (TS_LOOKBACK, TS_CHANNELS))}
 
 
 class TfSamePad(nn.Module):

@@ -416,6 +416,14 @@ Four time-series forecasting rows run the shipped tensor-interface forecasters a
 official architectures layer for layer, and the parameter counts match exactly (trainable: informer 11,324,935, autoformer
 10,531,847, deepar 36,542, nbeats 26,976,360). Neither side feeds time-feature marks (AiDotNet's tensor-interface forecasters take the history alone).
 
+Five more forecasters run at the same shape: `patchtst`, `tsmixer`, `wavenet`, `deepstate` and `tft`. `python run_matrix.py
+--models forecasters` runs them against every compiled PyTorch configuration; `--models all` leaves them out. Each trains on
+its own objective (mean squared error, the mu-law classes' cross-entropy, the Kalman filter's likelihood, the pinball loss).
+A `wavenet` forecast draws 100 paths of 24 steps. The twins have 438,040, 87,796, 35,216, 23,067 and 1,296,061 trainable
+parameters. `deepstate` in inference and `tft` use the fused `nn.LSTM`, which runs outside the compiled graphs; in training
+`deepstate` changes the LSTM state between steps (zoneout), so its LSTM is written out and compiled.
+`test_forecaster_twins.py` checks the twins. These rows have not been measured yet.
+
 **The `gru` row is a timing comparison, not a parity row.** Both sides apply the reset gate after the recurrent
 product, `n = tanh(W_in x + b_in + r * (W_hn h + b_hn))` (AiDotNet's `GRULayer` default `resetAfter: true`), with the
 same weight matrices. PyTorch's `nn.GRU` has a second, recurrent bias per gate that AiDotNet's `GRULayer` folds into one,
@@ -512,7 +520,7 @@ our worst-of-95% steady-state latency still beats their average.
 
 | flag | default | meaning |
 |------|---------|---------|
-| `--models` | `mlp,cnn,lstm,transformer` | comma-separated subset of `mlp,cnn,lstm,gru,transformer,resnet18,resnet50,vgg11,mobilenetv2,densenet121,vit,informer,autoformer,deepar,nbeats` (and the other family rows); C# side also accepts `mlp-fused` |
+| `--models` | `mlp,cnn,lstm,transformer` | comma-separated subset of `mlp,cnn,lstm,gru,transformer,resnet18,resnet50,vgg11,mobilenetv2,densenet121,vit,informer,autoformer,deepar,nbeats,patchtst,tsmixer,wavenet,deepstate,tft` (and the other family rows); C# side also accepts `mlp-fused` |
 | `--inference-batches` | `1,8,32,128` | inference batch sizes; for vision rows on a 6 GB card, explicitly pass `--inference-batches 1,8,16` to both harnesses (the default does not change by model) |
 | `--epochs` | `3` | training epochs |
 | `--train-batches` | `20` | batches per epoch |
