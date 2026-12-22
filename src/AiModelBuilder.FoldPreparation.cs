@@ -14,6 +14,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return configured ? (x, y) => PrepareFold(x, y, privileged) : null;
     }
 
+    // A score without them would belong to another setup than the configured one.
+    private void RefuseTransformsThatFoldsLeaveOut()
+    {
+        if (_augmentationConfig is { IsEnabled: true } augmentation
+            && (augmentation.CustomAugmenter ?? ResolveModalityAugmenter(augmentation)) is not null)
+        {
+            throw new NotSupportedException(
+                $"Cross-validation does not apply the augmentation of {nameof(ConfigureAugmentation)} to its folds, so its " +
+                "scores would not describe the configured training. Remove one of the two.");
+        }
+
+        if (_dataLoader is Data.Loaders.TransformedDataLoader<T>)
+        {
+            throw new NotSupportedException(
+                "This build trains on the untransformed rows of a TransformedDataLoader, both in the folds and in the final " +
+                $"model, so cross-validation scores would not describe the configured training. Use " +
+                $"{nameof(ConfigurePreprocessing)} for the transform instead.");
+        }
+    }
+
     private PreparedFold<T, TInput, TOutput> PrepareFold(TInput x, TOutput y, int privilegedColumns)
     {
         TInput Observable(TInput rows) => privilegedColumns > 0

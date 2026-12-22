@@ -2,10 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Augmentation;
+using AiDotNet.Augmentation.Tabular;
 using AiDotNet.CrossValidators;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms.Numeric;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -114,6 +123,53 @@ public class FoldPreparationTests
             ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
         Assert.Equal(3, folds.Count);
         CheckFolds(folds, x, y, scaledTargets: false);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Augmentation_IsReportedInsteadOfLeftOut()
+    {
+        var (x, y) = Data();
+        var augmentation = new AugmentationConfig();
+        augmentation.SetCustomAugmenter(new FeatureNoise<double>());
+        var result = await Builder().ConfigureAugmentation(augmentation)
+            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+
+        Assert.Null(result.CrossValidationResult);
+        var refused = Assert.IsType<NotSupportedException>(result.CrossValidationError);
+        Assert.Contains("ConfigureAugmentation", refused.Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ALoaderTransform_IsReportedInsteadOfLeftOut()
+    {
+        var x = new Tensor<double>(new[] { Rows, 2 });
+        var y = new Tensor<double>(new[] { Rows, 1 });
+        var (matrix, vector) = Data();
+        for (int i = 0; i < Rows; i++)
+        {
+            (x[i, 0], x[i, 1], y[i, 0]) = (matrix[i, 0], matrix[i, 1], vector[i]);
+        }
+
+        var network = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+            layers: new List<ILayer<double>>
+            {
+                new InputLayer<double>(2),
+                new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+            }));
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureDataLoader(new TransformedDataLoader<double>(
+                new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y), new StandardScaleTransform<double>(new[] { 1.0, 0.0 }, new[] { 2.0, 700.0 })))
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
+                network, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 1, BatchSize = 8 }))
+            .ConfigureCrossValidation(new KFoldCrossValidator<double, Tensor<double>, Tensor<double>>(
+                new CrossValidationOptions { NumberOfFolds = 4 }))
+            .BuildAsync();
+
+        Assert.Null(result.CrossValidationResult);
+        var refused = Assert.IsType<NotSupportedException>(result.CrossValidationError);
+        Assert.Contains("TransformedDataLoader", refused.Message);
     }
 
     private sealed class OwnValidator : ICrossValidator<double, Matrix<double>, Vector<double>>
