@@ -160,7 +160,8 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
 
     private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
     {
-        if (_trainY.Length > 0 && !(roots.Count == _trees.Count && roots.Zip(_trees, (root, tree) => SameSplits(root, tree.Root)).All(same => same)))
+        IReadOnlyList<DecisionTreeNode<T>> current = FittedTrees;
+        if (_trainY.Length > 0 && !(roots.Count == current.Count && roots.Zip(current, SameSplits).All(same => same)))
         {
             throw new NotSupportedException(
                 "Other splits would move training observations between leaves, and a trained quantile forest does not keep " +

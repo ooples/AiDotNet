@@ -243,9 +243,10 @@ public class HistGradientBoostingReferenceTests
         Assert.Equal(1.0, importances.Values.Sum(), 1e-9);
         Assert.Equal(0.0, importances["Feature_4"]);
         Assert.Equal("Feature_0", importances.OrderByDescending(pair => pair.Value).First().Key);
-        Assert.True(model.IsFeatureUsed(0));
-        Assert.False(model.IsFeatureUsed(4));
-        Assert.DoesNotContain(4, model.GetActiveFeatureIndices());
+        var features = Assert.IsAssignableFrom<IFeatureAware>(model);
+        Assert.True(features.IsFeatureUsed(0));
+        Assert.False(features.IsFeatureUsed(4));
+        Assert.DoesNotContain(4, features.GetActiveFeatureIndices());
     }
 
     [Fact]
