@@ -1,16 +1,25 @@
 using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
+using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Statistical;
+using AiDotNet.AnomalyDetection.TreeBased;
 using AiDotNet.CausalDiscovery;
+using AiDotNet.Clustering.Options;
+using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Preprocessing;
 using AiDotNet.Preprocessing.FeatureSelection.Embedded;
 using AiDotNet.Preprocessing.DimensionalityReduction;
 using AiDotNet.Preprocessing.FeatureSelection.MultiObjective;
 using AiDotNet.Preprocessing.FeatureSelection.Wrapper;
+using AiDotNet.Preprocessing.FeatureGeneration;
+using AiDotNet.Preprocessing.Imputers;
 using AiDotNet.Preprocessing.OutlierHandling;
+using AiDotNet.Preprocessing.PowerTransforms;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -45,21 +54,14 @@ public class TransformerPersistenceTests
         [typeof(SPEAIISelector<>)] = () => new SPEAIISelector<double>(populationSize: 10, archiveSize: 5, nGenerations: 5),
         [typeof(DifferentialEvolutionFS<>)] = () => new DifferentialEvolutionFS<double>(populationSize: 10, nGenerations: 5),
         [typeof(GeneticAlgorithmFS<>)] = () => new GeneticAlgorithmFS<double>(populationSize: 10, nGenerations: 5),
-        [typeof(Isomap<>)] = () =>
-            new Isomap<double>(nNeighbors: 12),
-    };
-
-    /// <summary>The transformers that hold something no file can restore, and say so when saved.</summary>
-    private static readonly Dictionary<Type, Func<object>> Refused = new()
-    {
-        [typeof(DetectorBasedFilter<>)] = () => new DetectorBasedFilter<double>(new ZScoreDetector<double>()),
+        [typeof(Isomap<>)] = () => new Isomap<double>(nNeighbors: 12),
+        [typeof(DetectorBasedFilter<>)] = () => new DetectorBasedFilter<double>(new ZScoreDetector<double>(), FilterMode.Flag),
     };
 
     private static readonly Type[] Transformers = typeof(TransformerBase<,,>).Assembly.GetTypes()
         .Where(type => type.IsClass && !type.IsAbstract && type.IsPublic && DerivesFromTransformerBase(type)).ToArray();
 
     public static IEnumerable<object[]> Names => Transformers
-        .Where(type => !Refused.ContainsKey(type))
         .Select(type => new object[] { type.FullName ?? type.Name }).OrderBy(row => (string)row[0], StringComparer.Ordinal).ToArray();
 
     [Theory(Timeout = 120000)]
@@ -76,28 +78,106 @@ public class TransformerPersistenceTests
             var loaded = Load(Save(transformer));
             Assert.True(loaded.IsFitted);
             Assert.Equal(expected.ToArray(), loaded.Transform(X).ToArray());
+            Assert.Equal(expected.ToArray(), TransformerCopy.Of(transformer).Transform(X).ToArray());
         });
     }
 
     [Fact(Timeout = 60000)]
-    public async Task EveryNamedException_IsStillATransformer()
+    public async Task EveryTransformerGivenArguments_StillExists()
     {
         await Task.Yield();
-        Assert.All(WithArguments.Keys.Concat(Refused.Keys), type => Assert.Contains(type, Transformers));
+        Assert.All(WithArguments.Keys, type => Assert.Contains(type, Transformers));
+    }
+
+    /// <summary>The filter's detector is saved as a model, so its settings and fitted state come back with it.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("zscore", FilterMode.Flag)]
+    [InlineData("neighbors", FilterMode.Flag)]
+    [InlineData("neighbors", FilterMode.ReplaceWithMedian)]
+    [InlineData("forest", FilterMode.Flag)]
+    [InlineData("forest", FilterMode.ReplaceWithMean)]
+    public async Task SavedDetectorFilter_FindsTheSameOutliers(string kind, FilterMode mode)
+    {
+        await Task.Yield();
+        var filter = new DetectorBasedFilter<double>(Detector(kind), mode);
+        filter.Fit(X);
+        var expected = filter.Transform(X);
+
+        var loaded = Assert.IsType<DetectorBasedFilter<double>>(Load(Save(filter)));
+        Assert.Equal(filter.Detector.GetType(), loaded.Detector.GetType());
+        Assert.Equal(expected.ToArray(), loaded.Transform(X).ToArray());
+        Assert.Equal(filter.Detector.ScoreAnomalies(X).ToArray(), loaded.Detector.ScoreAnomalies(X).ToArray());
+        if (loaded.Detector is KNNDetector<double> neighbors) Assert.Equal(7, neighbors.K);
+    }
+
+    private static IAnomalyDetector<double> Detector(string kind) => kind switch
+    {
+        "zscore" => new ZScoreDetector<double>(2.0),
+        "neighbors" => new KNNDetector<double>(k: 7),
+        _ => new IsolationForest<double>(numTrees: 20, randomSeed: 3),
+    };
+
+    public static IEnumerable<object[]> BuilderPreprocessing => BuilderTransformers.Keys.Select(name => new object[] { name });
+
+    private static readonly Dictionary<string, Func<TransformerBase<double, Matrix<double>, Matrix<double>>>> BuilderTransformers = new()
+    {
+        ["columns"] = () => (ColumnTransformer<double>)WithArguments[typeof(ColumnTransformer<>)](),
+        ["union"] = () => (FeatureUnion<double>)WithArguments[typeof(FeatureUnion<>)](),
+        ["power"] = () => new PowerTransformer<double>(),
+        ["quantile"] = () => new QuantileTransformer<double>(),
+        ["incremental-pca"] = () => new IncrementalPCA<double>(nComponents: 2),
+        ["kernel-pca"] = () => new KernelPCA<double>(nComponents: 2, gamma: 0.1),
+        ["imputer"] = () => new KNNImputer<double>(),
+        ["detector"] = () => new DetectorBasedFilter<double>(Detector("neighbors"), FilterMode.Flag),
+    };
+
+    /// <summary>The user's route: configured on the builder, saved with the model, loaded, used on new rows.</summary>
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(BuilderPreprocessing))]
+    public async Task ModelSavedWithItsPreprocessing_PredictsTheSame(string name)
+    {
+        await Task.Yield();
+        var built = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigurePreprocessing(BuilderTransformers[name]())
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, Seed = 1 }))
+            .Build(X);
+        var fresh = Data(11);
+        var expected = built.Predict(fresh).ToArray();
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            built.SaveModel(path);
+            var loaded = AiModelResult<double, Matrix<double>, Vector<double>>.LoadModel(path, _ => new KMeans<double>());
+            Assert.Equal(expected, loaded.Predict(fresh).ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact(Timeout = 60000)]
-    public async Task StateNoFileCanRestore_IsRefusedByName()
+    public async Task ClonedPipeline_IsFittedApartFromItsSource()
     {
         await Task.Yield();
-        foreach (var create in Refused.Values)
-        {
-            var transformer = (TransformerBase<double, Matrix<double>, Matrix<double>>)create();
-            transformer.Fit(X);
-            var error = Assert.Throws<JsonSerializationException>(() => Save(transformer));
-            Assert.Contains("cannot be saved", error.Message, StringComparison.Ordinal);
-            Assert.Contains("_detector", error.Message, StringComparison.Ordinal);
-        }
+        // A lambda cannot be saved, but it can be copied; the nested transformers must be copied too.
+        var pipeline = new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>()
+            .Add("function", new FunctionTransformer<double>(matrix => matrix))
+            .Add("union", (FeatureUnion<double>)WithArguments[typeof(FeatureUnion<>)]())
+            .Add("nested", new ColumnTransformer<double>().Add("scaled", new StandardScaler<double>(), new[] { 0, 1 }));
+        var expected = pipeline.FitTransform(X);
+
+        var clone = pipeline.Clone();
+        Assert.False(clone.IsFitted);
+        Assert.Equal(pipeline.Steps.Select(step => step.Name), clone.Steps.Select(step => step.Name));
+        Assert.All(Enumerable.Range(0, pipeline.Count), i => Assert.NotSame(pipeline.Steps[i].Transformer, clone.Steps[i].Transformer));
+
+        var other = Data(11);
+        for (int i = 0; i < other.Rows; i++) other[i, 0] += 100;
+        var cloned = clone.FitTransform(other);
+        Assert.NotEqual(expected.ToArray(), cloned.ToArray());
+        Assert.Equal(expected.ToArray(), pipeline.Transform(X).ToArray());
     }
 
     [Fact(Timeout = 60000)]
@@ -227,9 +307,9 @@ public class TransformerPersistenceTests
         => new(Enumerable.Range(0, X.Rows).Select(row => isOne(row) ? 1.0 : 0.0).ToArray());
 
     /// <summary>Forty positive rows of twelve columns, more than the ten that the selectors keep by default.</summary>
-    private static Matrix<double> Data()
+    private static Matrix<double> Data(int seed = 3)
     {
-        var random = RandomHelper.CreateSeededRandom(3);
+        var random = RandomHelper.CreateSeededRandom(seed);
         var data = new Matrix<double>(40, 12);
         for (int i = 0; i < data.Rows; i++)
         {

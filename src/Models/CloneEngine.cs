@@ -772,6 +772,13 @@ public static partial class CloneEngine
         var type = value.GetType();
         if (type.IsValueType) return true;
 
+        // With its fitted state: a pipeline's own Clone() returns an unfitted one, and other transformers have none.
+        if (AiDotNet.Preprocessing.TransformerCopy.IsTransformer(type))
+        {
+            copy = AiDotNet.Preprocessing.TransformerCopy.Of(value);
+            return true;
+        }
+
         object? component = DuplicateSubModel(value);
         if (!ReferenceEquals(component, value))
         {

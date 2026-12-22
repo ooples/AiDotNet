@@ -85,7 +85,7 @@ public class PipelineStep<T, TInput>
 /// <typeparam name="T">The numeric type for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type.</typeparam>
-public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TInput, TOutput>
+public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TInput, TOutput>, INestedTransformers
 {
     [JsonProperty]
     private readonly List<PipelineStep<T, TInput>> _steps;
@@ -413,9 +413,18 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
 
     /// <summary>
     /// An independent copy of this pipeline and its transformers that keeps their fitted state (unlike
-    /// <see cref="Clone"/>, which shares the transformers and drops the fitted state).
+    /// <see cref="Clone"/>, whose copy has to be fitted again).
     /// </summary>
-    internal PreprocessingPipeline<T, TInput, TOutput> DeepCopy() => FromJson(ToJson());
+    internal PreprocessingPipeline<T, TInput, TOutput> DeepCopy() => TransformerCopy.Of(this);
+
+    // The final transformer is a field, so it is copied already; the steps are held in a class of their own.
+    void INestedTransformers.CopyNestedTransformers()
+    {
+        for (int i = 0; i < _steps.Count; i++)
+        {
+            _steps[i] = new PipelineStep<T, TInput>(_steps[i].Name, TransformerCopy.Of(_steps[i].Transformer));
+        }
+    }
 
     internal static JsonSerializerSettings PersistenceSettings() => new JsonSerializerSettings
     {
@@ -426,22 +435,13 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     };
 
     /// <summary>
-    /// Creates a clone of this pipeline without fitted state.
+    /// Creates an independent copy of this pipeline that has to be fitted before use.
     /// </summary>
-    /// <returns>A new unfitted pipeline with the same structure.</returns>
+    /// <returns>A new unfitted pipeline with copies of the transformers, so fitting it leaves this one unchanged.</returns>
     public PreprocessingPipeline<T, TInput, TOutput> Clone()
     {
-        var clone = new PreprocessingPipeline<T, TInput, TOutput>();
-
-        // Note: This creates a shallow clone - transformers are not cloned
-        // For deep cloning, transformers would need to implement ICloneable
-        foreach (var step in _steps)
-        {
-            clone._steps.Add(step);
-        }
-
-        clone._finalTransformer = _finalTransformer;
-
+        var clone = DeepCopy();
+        clone._isFitted = false;
         return clone;
     }
 
