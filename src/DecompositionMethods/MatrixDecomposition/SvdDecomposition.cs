@@ -265,43 +265,33 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
 
         int m = matrix.Rows;
         int n = matrix.Columns;
-        var columns = new double[m * n];
-        for (int i = 0; i < m; i++)
+        if (m == 0 || n == 0)
         {
-            for (int j = 0; j < n; j++)
-            {
-                columns[j * m + i] = NumOps.ToDouble(matrix[i, j]);
-            }
+            return (Matrix<T>.CreateIdentity(m), new Vector<T>(0), Matrix<T>.CreateIdentity(n));
         }
 
-        var (u, s, v) = DenseSvd.Compute(columns, m, n, full: true);
+        var (u, s, v) = DenseSvd.Compute(ToColumnMajor(Tensor<T>.FromMatrix(matrix)), m, n, full: true);
 
-        var left = new Matrix<T>(m, m);
-        for (int i = 0; i < m; i++)
-        {
-            for (int j = 0; j < m; j++)
-            {
-                left[i, j] = NumOps.FromDouble(u[j * m + i]);
-            }
-        }
-
-        var values = new Vector<T>(s.Length);
-        for (int i = 0; i < s.Length; i++)
-        {
-            values[i] = NumOps.FromDouble(s[i]);
-        }
-
-        var rightTransposed = new Matrix<T>(n, n);
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < n; j++)
-            {
-                rightTransposed[i, j] = NumOps.FromDouble(v[i * n + j]);
-            }
-        }
-
-        return (left, values, rightTransposed);
+        // V stored by column is V^T stored by row.
+        return (
+            FromColumnMajor(u, m, m).Cast<T>().ToMatrix(),
+            new Tensor<double>(s, new[] { s.Length }).Cast<T>().ToVector(),
+            new Tensor<double>(v, new[] { n, n }).Cast<T>().ToMatrix());
     }
+
+    /// <summary>Copies a matrix into a double array that holds it column by column.</summary>
+    private double[] ToColumnMajor<TValue>(Tensor<TValue> matrix)
+    {
+        // A tensor is stored by row, so the rows of the transpose are the columns of the matrix.
+        var transposed = Engine.TensorTranspose(matrix).Cast<double>();
+        var columns = new double[transposed.Length];
+        transposed.AsSpan().CopyTo(columns);
+        return columns;
+    }
+
+    /// <summary>The rows x columns matrix that <paramref name="values"/> holds column by column.</summary>
+    private Tensor<double> FromColumnMajor(double[] values, int rows, int columns)
+        => Engine.TensorTranspose(new Tensor<double>(values, new[] { columns, rows }));
 
     /// <summary>
     /// Refuses element types without fractions: the factors of an integer matrix are fractional.
@@ -412,23 +402,19 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
             a = Engine.TensorTranspose(a);
         }
 
-        int rows = a.Shape[0];
         int columns = a.Shape[1];
         int samples = Math.Min(k + RandomizedOversamples, columns);
         var aTransposed = Engine.TensorTranspose(a);
 
         var random = RandomHelper.CreateSecureRandom();
-        var gaussian = new Matrix<double>(columns, samples);
-        for (int i = 0; i < columns; i++)
+        var gaussian = new double[columns * samples];
+        for (int i = 0; i < gaussian.Length; i++)
         {
-            for (int j = 0; j < samples; j++)
-            {
-                double radius = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble()));
-                gaussian[i, j] = radius * Math.Cos(2.0 * Math.PI * random.NextDouble());
-            }
+            double radius = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble()));
+            gaussian[i] = radius * Math.Cos(2.0 * Math.PI * random.NextDouble());
         }
 
-        var range = Tensor<double>.FromMatrix(gaussian);
+        var range = new Tensor<double>(gaussian, new[] { columns, samples });
 
         // scikit-learn's "auto": seven iterations when few values are wanted, otherwise four.
         int iterations = k < 0.1 * columns ? 7 : 4;
@@ -439,61 +425,23 @@ public class SvdDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         var q = LinalgDispatch<double>.QR(Engine.TensorMatMul(a, range), "reduced").Q;
-        var projected = Engine.TensorMatMul(Engine.TensorTranspose(q), a).ToMatrix();
-        var projectedColumns = new double[samples * columns];
-        for (int i = 0; i < samples; i++)
-        {
-            for (int j = 0; j < columns; j++)
-            {
-                projectedColumns[j * samples + i] = projected[i, j];
-            }
-        }
+        var projected = Engine.TensorMatMul(Engine.TensorTranspose(q), a);
+        var (uSmall, s, v) = DenseSvd.Compute(ToColumnMajor(projected), samples, columns, full: false);
+        int computed = s.Length;
 
-        var (uSmall, s, v) = DenseSvd.Compute(projectedColumns, samples, columns, full: false);
-        var coefficients = new Matrix<double>(samples, k);
-        for (int i = 0; i < samples; i++)
-        {
-            for (int j = 0; j < k; j++)
-            {
-                coefficients[i, j] = uSmall[j * samples + i];
-            }
-        }
+        // Both factors as rows x k and columns x k, for the k values that are kept.
+        var tallLeft = Engine.TensorMatMul(q, Engine.TensorSlice(
+            FromColumnMajor(uSmall, samples, computed), new[] { 0, 0 }, new[] { samples, k }));
+        var tallRight = Engine.TensorSlice(
+            FromColumnMajor(v, columns, computed), new[] { 0, 0 }, new[] { columns, k });
+        var values = Engine.TensorMultiplyScalar(
+            Engine.TensorSlice(new Tensor<double>(s, new[] { computed }), new[] { 0 }, new[] { k }), scale);
 
         // The left vectors of the tall orientation are the right vectors of a wide matrix.
-        var tallLeft = Engine.TensorMatMul(q, Tensor<double>.FromMatrix(coefficients)).ToMatrix();
-        var left = new Matrix<T>(matrix.Rows, k);
-        var rightTransposed = new Matrix<T>(k, matrix.Columns);
-        var values = new Vector<T>(k);
-        for (int j = 0; j < k; j++)
-        {
-            values[j] = NumOps.FromDouble(s[j] * scale);
-            for (int i = 0; i < rows; i++)
-            {
-                T entry = NumOps.FromDouble(tallLeft[i, j]);
-                if (transposed)
-                {
-                    rightTransposed[j, i] = entry;
-                }
-                else
-                {
-                    left[i, j] = entry;
-                }
-            }
-
-            for (int i = 0; i < columns; i++)
-            {
-                T entry = NumOps.FromDouble(v[j * columns + i]);
-                if (transposed)
-                {
-                    left[i, j] = entry;
-                }
-                else
-                {
-                    rightTransposed[j, i] = entry;
-                }
-            }
-        }
-
-        return (left, values, rightTransposed);
+        var (left, right) = transposed ? (tallRight, tallLeft) : (tallLeft, tallRight);
+        return (
+            left.Cast<T>().ToMatrix(),
+            values.Cast<T>().ToVector(),
+            Engine.TensorTranspose(right).Cast<T>().ToMatrix());
     }
 }
