@@ -46,10 +46,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
     private readonly ConvolutionalLayer<T>? _tokenProjection;
     private readonly BatchNormalizationLayer<T>? _tokenProjectionBn;
     private readonly SqueezeAndExcitationLayer<T>? _se;
-    private readonly ConvolutionalLayer<T>? _seReduce;
-    private readonly ConvolutionalLayer<T>? _seExpand;
-    private readonly bool _keepsResolution;
-    private readonly int _spatialStride;
     private readonly ConvolutionalLayer<T> _channelExpand;
     private readonly BatchNormalizationLayer<T> _channelExpandBn;
     private readonly ConvolutionalLayer<T> _channelProject;
@@ -63,17 +59,13 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Creates one RepViT block whose stride-1 token mixer has the given form.</summary>
     /// <remarks>The construction state lives on this constructor, so the generated factory that rebuilds a block (clone
-    /// and deserialization) restores its token-mixer form: an EdgeSAM block stays EdgeSAM's branch-normalized form.
-    /// <paramref name="keepsResolution"/> builds a stride-2 (downsampling) block whose depthwise convolution runs at
-    /// stride 1, as RepViT-SAM's code builds the block that enters its last stage (<c>stride if inp != 320 else 1</c>), so
-    /// the encoder ends at stride 16.</remarks>
+    /// and deserialization) restores its token-mixer form: an EdgeSAM block stays EdgeSAM's branch-normalized form.</remarks>
     internal RepViTBlockLayer(
         [LayerState] int inChannels,
         [LayerState] int outChannels,
         [LayerState] int stride,
         [LayerState] bool useSE,
-        [LayerState(Key = "TokenMixerForm")] RepViTTokenMixerForm form,
-        [LayerState(Key = "KeepsResolution")] bool keepsResolution = false)
+        [LayerState(Key = "TokenMixerForm")] RepViTTokenMixerForm form)
         : base([inChannels, -1, -1], [outChannels, -1, -1])
     {
         if (inChannels <= 0) throw new ArgumentOutOfRangeException(nameof(inChannels));
@@ -83,23 +75,17 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         if (stride == 1 && inChannels != outChannels)
             throw new ArgumentException("A stride-1 RepViT block requires matching input and output channels.");
 
-        if (keepsResolution && stride != 2)
-            throw new ArgumentException("Only a downsampling (stride-2) RepViT block can keep its input resolution.", nameof(keepsResolution));
-
         _inChannels = inChannels;
         _outChannels = outChannels;
         _stride = stride;
         _useSE = useSE;
         _form = form;
-        _keepsResolution = keepsResolution;
-        _spatialStride = keepsResolution ? 1 : stride;
 
         var identity = (IActivationFunction<T>)new IdentityActivation<T>();
-        // EdgeSAM's and RepViT-SAM's Conv2d_BN convolutions have no bias (the BatchNorm after each supplies the shift).
-        var normed = form is RepViTTokenMixerForm.BranchNorm or RepViTTokenMixerForm.OuterNormBiasFree
-            ? Enums.BiasMode.Never : Enums.BiasMode.Auto;
+        // EdgeSAM's Conv2d_BN convolutions have no bias (the BatchNorm after each supplies the shift).
+        var normed = form == RepViTTokenMixerForm.BranchNorm ? Enums.BiasMode.Never : Enums.BiasMode.Auto;
         _tokenDepthwise = new ConvolutionalLayer<T>(
-            inChannels, 3, _spatialStride, 1, identity, groups: inChannels, biasMode: normed);
+            inChannels, 3, stride, 1, identity, groups: inChannels, biasMode: normed);
         _tokenDepthwiseBn = CreateChannelsFirstBatchNorm(inChannels);
 
         if (stride == 1)
@@ -108,7 +94,7 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
             // Conv3x3-BN + Conv1x1-BN + identity with no outer BN (the earlier form EdgeSAM keeps).
             _tokenReparamPointwise = new ConvolutionalLayer<T>(
                 inChannels, 1, 1, 0, identity, groups: inChannels,
-                biasMode: form == RepViTTokenMixerForm.BranchNorm ? Enums.BiasMode.Never : Enums.BiasMode.Auto);
+                biasMode: normed);
             _tokenReparamBn = CreateChannelsFirstBatchNorm(inChannels);
         }
         else
@@ -118,20 +104,10 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
             _tokenProjectionBn = CreateChannelsFirstBatchNorm(outChannels);
         }
 
-        if (useSE && form == RepViTTokenMixerForm.OuterNormBiasFree)
-        {
-            // timm's SqueezeExcite(inp, 0.25): two 1x1 convolutions with bias around a ReLU, at the reduced width
-            // make_divisible(0.25 * inp, 8) (24 for 80 channels, which does not divide 80).
-            _seReduce = new ConvolutionalLayer<T>(SEReducedChannels(inChannels), 1, 1, 0, identity);
-            _seExpand = new ConvolutionalLayer<T>(inChannels, 1, 1, 0, identity);
-        }
-        else
-        {
-            _se = useSE
-                ? new SqueezeAndExcitationLayer<T>(
-                    inChannels, GetSEReductionRatio(inChannels), firstActivation: (IActivationFunction<T>?)null)
-                : null;
-        }
+        _se = useSE
+            ? new SqueezeAndExcitationLayer<T>(
+                inChannels, GetSEReductionRatio(inChannels), firstActivation: (IActivationFunction<T>?)null)
+            : null;
 
         _channelExpand = new ConvolutionalLayer<T>(outChannels * 2, 1, 1, 0, identity, biasMode: normed);
         _channelExpandBn = CreateChannelsFirstBatchNorm(outChannels * 2);
@@ -154,10 +130,10 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outChannels));
         var height = new OutputAxisContract(
             TensorAxis.Height,
-            AxisRelation.Window(TensorAxis.Height, kernel: 3, stride: _spatialStride, padding: 1));
+            AxisRelation.Window(TensorAxis.Height, kernel: 3, stride: _stride, padding: 1));
         var width = new OutputAxisContract(
             TensorAxis.Width,
-            AxisRelation.Window(TensorAxis.Width, kernel: 3, stride: _spatialStride, padding: 1));
+            AxisRelation.Window(TensorAxis.Width, kernel: 3, stride: _stride, padding: 1));
 
         return inputRank switch
         {
@@ -207,8 +183,8 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
 
         int inputHeight = input.Shape[heightAxis];
         int inputWidth = input.Shape[widthAxis];
-        int outputHeight = (inputHeight - 1) / _spatialStride + 1;
-        int outputWidth = (inputWidth - 1) / _spatialStride + 1;
+        int outputHeight = (inputHeight - 1) / _stride + 1;
+        int outputWidth = (inputWidth - 1) / _stride + 1;
         ResolveShapes(
             [_inChannels, inputHeight, inputWidth],
             [_outChannels, outputHeight, outputWidth]);
@@ -264,12 +240,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> ApplySqueezeExcitation(Tensor<T> input)
     {
-        if (_seReduce is not null && _seExpand is not null)
-        {
-            var pooled = Engine.ReduceMean(input, new[] { 2, 3 }, keepDims: true);
-            var gate = Engine.TensorSigmoid(_seExpand.Forward(Engine.ReLU(_seReduce.Forward(pooled))));
-            return Engine.TensorMultiply(input, Engine.TensorBroadcastTo(gate, input.Shape.ToArray()));
-        }
         if (_se is null) return input;
 
         var channelsLast = Engine.TensorPermute(input, [0, 2, 3, 1]);
@@ -303,7 +273,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         metadata["Stride"] = _stride.ToString();
         metadata["UseSE"] = _useSE.ToString();
         metadata["TokenMixerForm"] = _form.ToString();
-        metadata["KeepsResolution"] = _keepsResolution.ToString();
         return metadata;
     }
 
@@ -332,15 +301,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         }
         void Squeeze(string name)
         {
-            if (_seReduce is not null && _seExpand is not null)
-            {
-                int width = _seReduce.OutputDepth;
-                AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(_seReduce, source, $"{name}.fc1.weight",
-                    new[] { width, _inChannels, 1, 1 }, $"{name}.fc1.bias");
-                AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(_seExpand, source, $"{name}.fc2.weight",
-                    new[] { _inChannels, width, 1, 1 }, $"{name}.fc2.bias");
-                return;
-            }
             if (_se is null) return;
             var tensors = _se.GetTrainableParameters();
             int reduced = tensors[1].Length;
@@ -388,14 +348,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         };
     }
 
-    /// <summary>timm's <c>make_divisible(0.25 * channels, 8)</c>, the reduced width of RepViT's squeeze-and-excitation.</summary>
-    internal static int SEReducedChannels(int channels)
-    {
-        int reducedChannels = Math.Max(8, (int)(channels * 0.25 + 4) / 8 * 8);
-        if (reducedChannels < 0.9 * channels * 0.25) reducedChannels += 8;
-        return reducedChannels;
-    }
-
     private static int GetSEReductionRatio(int channels)
     {
         // timm's SqueezeExcite rounds rd_ratio=0.25 to a multiple of eight. RepViT-M0.9's
@@ -416,8 +368,6 @@ public sealed partial class RepViTBlockLayer<T> : LayerBase<T>, IShapeContract
         if (_tokenProjection is not null) yield return _tokenProjection;
         if (_tokenProjectionBn is not null) yield return _tokenProjectionBn;
         if (_se is not null) yield return _se;
-        if (_seReduce is not null) yield return _seReduce;
-        if (_seExpand is not null) yield return _seExpand;
         yield return _channelExpand;
         yield return _channelExpandBn;
         yield return _channelProject;
@@ -448,12 +398,4 @@ internal enum RepViTTokenMixerForm
 
     /// <summary>The earlier form EdgeSAM keeps: <c>Conv3x3-BN(x) + Conv1x1-BN(x) + x</c>, with no outer BN.</summary>
     BranchNorm,
-
-    /// <summary>
-    /// RepViT's form as RepViT-SAM's code builds it (THU-MIG/RepViT <c>sam/repvit_sam/modeling/repvit.py</c>):
-    /// <c>BN(Conv3x3-BN(x) + Conv1x1(x) + x)</c> with every <c>Conv2d_BN</c> convolution bias-free (only the 1×1 branch has
-    /// a bias), and timm's squeeze-and-excitation (two 1×1 convolutions with bias) at the rounded width
-    /// <c>make_divisible(0.25·C, 8)</c>.
-    /// </summary>
-    OuterNormBiasFree,
 }

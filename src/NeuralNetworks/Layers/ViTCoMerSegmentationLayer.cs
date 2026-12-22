@@ -17,7 +17,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// 1/16 resolution while a spatial-prior CNN builds a four-level pyramid. Before every ViT stage,
 /// 3x3/5x5 depthwise MRFP paths refine the CNN pyramid and cross-attention injects its multi-scale
 /// tokens into the ViT. At the stage end a second cross-attention sends the global ViT context back
-/// to every CNN scale. mmseg's UperNet head (the reference segmentation configs) consumes all four fused levels.
+/// to every CNN scale. A compact FPN-style head consumes all four fused levels.
 /// </para>
 /// <para>
 /// The paper uses multi-scale deformable attention inside CTI. AiDotNet's native attention API does
@@ -50,7 +50,7 @@ public partial class ViTCoMerSegmentationLayer<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// <para>
     /// CHANNELS become the class axis. <c>Fixed(_numClasses)</c>, read off the constructor argument the
-    /// UperNet head's classifier is built with (<c>conv_seg</c>: <c>decoderDim</c> to <c>numClasses</c>)
+    /// final <c>_classifier</c> is built with (<c>CreateConv(decoderDim, numClasses, 1, 1, 0, ...)</c>)
     /// and echoed in the unbatched return, <c>Reshape(logits, new[] { _numClasses, _levelHeights[0],
     /// _levelWidths[0] })</c>. The input channel count does not survive the stem.
     /// </para>
@@ -127,11 +127,9 @@ public partial class ViTCoMerSegmentationLayer<T> : LayerBase<T>, IShapeContract
     private readonly CrossAttentionLayer<T>[] _ctiToVit;
     private readonly CrossAttentionLayer<T>[] _ctiToCnn;
 
-    // Traffic-X/ViT-CoMer segmentation/configs/ade20k/upernet_vit_comer_*: mmseg's UPerHead over the four pyramid
-    // levels (pool scales 1, 2, 3, 6; dropout dropRate, the reference 0.1). Its convolutions and norms are the layers in _decodeLayers.
-    private readonly List<LayerBase<T>> _decodeLayers;
-    private readonly AiDotNet.ComputerVision.Segmentation.UPerNetHead<T> _head;
-    private readonly Random _dropoutRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
+    private readonly ConvolutionalLayer<T>[] _decoderProjections;
+    private readonly ConvolutionalLayer<T> _decoderFusion;
+    private readonly ConvolutionalLayer<T> _classifier;
 
     /// <summary>Creates the native ViT-CoMer segmentation graph.</summary>
     public ViTCoMerSegmentationLayer(
@@ -268,18 +266,26 @@ public partial class ViTCoMerSegmentationLayer<T> : LayerBase<T>, IShapeContract
             RegisterSubLayer(_ctiToCnn[stage]);
         }
 
-        _decodeLayers = new List<LayerBase<T>>();
-        _head = new AiDotNet.ComputerVision.Segmentation.UPerNetHead<T>(
-            Engine, _decodeLayers, _cnnChannels, decoderDim, numClasses, new[] { 1, 2, 3, 6 }, dropRate);
-        _head.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42));
-        foreach (var layer in _decodeLayers) RegisterSubLayer(layer);
+        _decoderProjections = new ConvolutionalLayer<T>[4];
+        for (int level = 0; level < 4; level++)
+        {
+            _decoderProjections[level] = CreateConv(
+                cnnChannels[level], decoderDim, 1, 1, 0,
+                _levelHeights[level], _levelWidths[level], gelu);
+            RegisterSubLayer(_decoderProjections[level]);
+        }
+        _decoderFusion = CreateConv(
+            decoderDim, decoderDim, 3, 1, 1,
+            _levelHeights[0], _levelWidths[0], gelu);
+        _classifier = CreateConv(
+            decoderDim, numClasses, 1, 1, 0,
+            _levelHeights[0], _levelWidths[0], identity);
+        RegisterSubLayer(_decoderFusion);
+        RegisterSubLayer(_classifier);
     }
 
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
-
-    /// <summary>The UperNet decode head's convolutions and norms, in registration order.</summary>
-    internal IReadOnlyList<LayerBase<T>> DecodeLayers => _decodeLayers;
 
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
@@ -337,8 +343,17 @@ public partial class ViTCoMerSegmentationLayer<T> : LayerBase<T>, IShapeContract
             ScatterContextToCnn(enhancedContext, vitTokens, cnn);
         }
 
-        // UperNet decode head over the fused pyramid; logits at C1 (1/4) scale.
-        var logits = _head.Forward(cnn, IsTrainingMode, _dropoutRandom);
+        // Dense prediction head: project and align every fused pyramid level at C1 (1/4) scale.
+        Tensor<T>? fused = null;
+        for (int level = 0; level < 4; level++)
+        {
+            var projected = _decoderProjections[level].Forward(cnn[level]);
+            projected = Resize(projected, _levelHeights[0], _levelWidths[0]);
+            fused = fused is null ? projected : Engine.TensorAdd(fused, projected);
+        }
+        if (fused is null) throw new InvalidOperationException("ViT-CoMer pyramid is empty.");
+        fused = Engine.TensorMultiplyScalar(fused, NumOps.FromDouble(0.25));
+        var logits = _classifier.Forward(_decoderFusion.Forward(fused));
         return unbatched
             ? Engine.Reshape(logits, new[] { _numClasses, _levelHeights[0], _levelWidths[0] })
             : logits;
@@ -447,7 +462,9 @@ public partial class ViTCoMerSegmentationLayer<T> : LayerBase<T>, IShapeContract
         foreach (var layer in _vitToCnn) yield return layer;
         foreach (var layer in _ctiToVit) yield return layer;
         foreach (var layer in _ctiToCnn) yield return layer;
-        foreach (var layer in _decodeLayers) yield return layer;
+        foreach (var layer in _decoderProjections) yield return layer;
+        yield return _decoderFusion;
+        yield return _classifier;
     }
 
     /// <inheritdoc/>

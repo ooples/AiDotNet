@@ -15,7 +15,7 @@ namespace AiDotNet.Enums;
 /// both panoptic and instance segmentation quality.
 /// </para>
 /// <para>
-/// <b>Reference:</b> Wang et al., "Mixed-Query Transformer: A Unified Image Segmentation Architecture", arXiv:2404.04469, 2024.
+/// <b>Reference:</b> "MixedQueryTransformer: Dynamic Query Melding for Multi-Dataset Segmentation", CVPR 2025.
 /// </para>
 /// </remarks>
 public enum MixedQueryTransformerModelSize
@@ -28,10 +28,5 @@ public enum MixedQueryTransformerModelSize
     /// <summary>
     /// Swin-L backbone. High-accuracy variant with Swin Transformer.
     /// </summary>
-    SwinLarge,
-
-    /// <summary>
-    /// Swin-B backbone, the paper's default image encoder (Wang et al. 2024, Sec. 4.1).
-    /// </summary>
-    SwinBase
+    SwinLarge
 }

@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions and provide defaults suitable for most use cases.
 /// </para>
 /// </remarks>
-public class MaskDINOOptions : CustomBackboneSegmentationOptions
+public class MaskDINOOptions : PanopticSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public MaskDINOOptions()
@@ -36,10 +36,8 @@ public class MaskDINOOptions : CustomBackboneSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
-        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
-        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
@@ -58,10 +56,4 @@ public class MaskDINOOptions : CustomBackboneSegmentationOptions
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
-
-    /// <summary>
-    /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths
-    /// through it; the class count always comes from <c>NumClasses</c>). Null builds the paper configuration.
-    /// </summary>
-    internal AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration? ArchitectureOverride { get; set; }
 }

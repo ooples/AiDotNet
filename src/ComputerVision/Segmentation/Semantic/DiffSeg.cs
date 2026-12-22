@@ -1,11 +1,10 @@
-﻿using System.IO;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -30,40 +29,42 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 /// - Research into emergent visual representations in generative models
 /// </para>
 /// <para>
-/// <b>Architecture</b> (google/diffseg, the reference): the Stable Diffusion v1.4 VAE encoder and U-Net at 512x512. The
-/// image's latent (the VAE mean times 0.18215) goes through the U-Net once at timestep 300 with the empty prompt's
-/// context; every transformer's self-attention probabilities are averaged over heads and over the transformers of
-/// each resolution (64, 32, 16 and 8 for a 512 image). The resolutions are aggregated onto the 64x64 grid with weights
-/// proportional to their side, merged iteratively from a 16x16 anchor grid by symmetric KL divergence (thresholds 0.9,
-/// 0.9, 0.9), refined by k-means, upsampled to the input resolution and read by non-maximum suppression. There is no
-/// decoder: the only weights are the VAE's and the U-Net's (SD v1.4: 34,163,664 + 859,520,964).
-/// </para>
-/// <para>
-/// <b>Pretrained weights:</b> native mode starts from random VAE and U-Net weights and a zero empty-prompt context, so
-/// its masks mean nothing until a saved DiffSeg state is loaded. It does not import the released Stable Diffusion v1.4
-/// files. For pretrained masks without a saved state, export the pipeline to ONNX and use the ONNX constructor.
-/// </para>
-/// <para>
-/// Channel k holds the log of merged map k,
-/// so the argmax over channels is DiffSeg's segmentation; channels past the last map read below every map. The empty
-/// prompt's CLIP embedding is model state (zeros until a checkpoint provides it), and the reference's optional
-/// BLIP/CLIP semantic labelling of the masks is not part of this class. DiffSeg is training-free, so <c>Train</c>
-/// throws <see cref="NotSupportedException"/>.
+/// <b>Technical Details:</b>
+/// - Extracts self-attention maps from a pre-trained Stable Diffusion UNet
+/// - Merges attention heads and layers into a single affinity matrix
+/// - Applies iterative attention map merging to produce coherent segments
+/// - Completely training-free: uses frozen diffusion model weights only
 /// </para>
 /// <para>
 /// <b>Reference:</b> Tian et al., "Diffuse, Attend, and Segment: Unsupervised Zero-Shot
-/// Segmentation using Stable Diffusion", CVPR 2024.
+/// Segmentation using Stable Diffusion", arXiv 2023.
+/// </para>
+/// <para>
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it. DiffSeg itself is training-free (it clusters Stable Diffusion self-attention maps); this class
+/// is a trainable CNN instead.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
+/// // Create a DiffSeg model for unsupervised segmentation from diffusion attention
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.ThreeDimensional,
 ///     taskType: NeuralNetworkTaskType.MultiClassClassification,
-///     inputHeight: 512, inputWidth: 512, inputDepth: 3, outputSize: 64);
-/// var model = new DiffSeg&lt;double&gt;(architecture, options: new DiffSegOptions { NumClasses = 64 });
+///     inputHeight: 512, inputWidth: 512, inputDepth: 3, outputSize: 150);
+/// var model = new DiffSeg&lt;double&gt;(architecture);
+/// // Every tunable is now set through the options object; these are the defaults:
+/// var custom = new DiffSeg&lt;double&gt;(architecture,
+///     options: new DiffSegOptions { NumClasses = 150, DropRate = 0.1 });
 ///
-/// // Or load an exported ONNX model.
+/// // Or load a pre-trained ONNX model for label-free segmentation
 /// var onnxModel = new DiffSeg&lt;double&gt;(architecture, "diffseg.onnx");
 /// </code>
 /// </example>
@@ -80,31 +81,40 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
     #region Fields
 
-    // _height, _width, _channels, _numClasses, _useNativeMode, _onnxSession and _encoderLayerEnd come from
-    // SemanticSegmentationBase -> SegmentationModelBase.
-    private DiffSegNetwork<T>? _network;
+    // Only DiffSeg's OWN configuration lives here. _height, _width, _channels, _numClasses,
+    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
+    // come from SemanticSegmentationBase -> SegmentationModelBase.
+    private readonly int[] _channelDims;
+    private readonly int _decoderDim;
+    private readonly int[] _depths;
+    private readonly double _dropRate;
 
     #endregion
 
     #region Properties
 
+    // SupportsTraining and NumClasses are inherited from SegmentationModelBase and say exactly the
+    // same thing, so re-declaring them here would only create two sources of one fact.
     internal bool UseNativeMode => _useNativeMode;
-
-    internal DiffSegNetwork<T> Network => _network ?? throw new InvalidOperationException("DiffSeg has no native network in ONNX mode.");
-
-    /// <inheritdoc />
-    public override bool SupportsTraining => false;
 
     #endregion
 
     #region Constructors
 
-    /// <summary>Builds the DiffSeg pipeline (SD v1.4 VAE and U-Net, attention aggregation, merging and NMS) with
-    /// randomly initialized weights; load a saved state before reading its masks.</summary>
-    /// <param name="architecture">The input shape; custom layers are not supported.</param>
-    /// <param name="optimizer">Unused: DiffSeg is training-free.</param>
-    /// <param name="lossFunction">Unused: DiffSeg is training-free.</param>
-    /// <param name="options">The pipeline's sizes and merging settings; null uses the paper's.</param>
+    /// <summary>
+    /// Initializes DiffSeg in native (trainable) mode.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
+    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
+    /// <param name="options">Optional model options.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Creates a DiffSeg model that extracts self-attention maps from
+    /// diffusion model layers and merges them into coherent segments. While designed for
+    /// unsupervised use, this mode allows optional supervised fine-tuning.
+    /// </para>
+    /// </remarks>
     public DiffSeg(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
@@ -113,13 +123,29 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
+        _dropRate = _options.DropRate;
+
+        _channelDims = [64, 128, 256, 512];
+        _depths = [2, 2, 2, 2];
+        _decoderDim = 256;
+
         InitializeLayers();
     }
 
-    /// <summary>Loads an exported DiffSeg ONNX model.</summary>
-    /// <param name="architecture">The input shape.</param>
-    /// <param name="onnxModelPath">The ONNX file.</param>
-    /// <param name="options">The options; only <see cref="SegmentationModelOptions.NumClasses"/> applies.</param>
+    /// <summary>
+    /// Initializes DiffSeg in ONNX (inference-only) mode.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture configuration.</param>
+    /// <param name="onnxModelPath">Path to the ONNX model file.</param>
+    /// <param name="options">Optional model options.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Loads a pre-trained DiffSeg for unsupervised inference.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">Thrown if path is null or empty.</exception>
+    /// <exception cref="FileNotFoundException">Thrown if file not found.</exception>
+    /// <exception cref="InvalidOperationException">Thrown if ONNX load fails.</exception>
     public DiffSeg(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         DiffSegOptions? options = null)
@@ -127,10 +153,17 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
+        _dropRate = _options.DropRate;
+
+        _channelDims = [64, 128, 256, 512];
+        _depths = [2, 2, 2, 2];
+        _decoderDim = 256;
+
         InitializeLayers();
     }
 
-    // Validates the options while the base initializer runs, so invalid options fail before anything is built.
+    // Validates the options while the base initializer runs, so invalid options (such as an IgnoreIndex this model
+    // cannot honour) fail before the layers are built or the ONNX session opens.
     private static DiffSegOptions Validated(DiffSegOptions options)
     {
         options.Validate();
@@ -139,61 +172,39 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
     #endregion
 
+    #region Public Methods
+
+    /// <summary>
+    /// Runs a forward pass to produce per-pixel segmentation logits.
+    /// </summary>
+    /// <param name="input">Input image tensor [C, H, W] or [B, C, H, W].</param>
+    /// <returns>Per-pixel class logits tensor.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Extracts self-attention maps from diffusion layers and merges them
+    /// to produce coherent semantic segments without any training labels.
+    /// </para>
+    /// </remarks>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        return !_useNativeMode ? PredictOnnx(input) : Forward(input);
+    }
+
+    #endregion
+
     #region Private Methods
 
     /// <inheritdoc />
-    protected override string? TrainingUnavailableReason =>
-        "DiffSeg is an unsupervised, training-free segmentation method over a frozen diffusion model's self-attention.";
-
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => !_useNativeMode ? PredictOnnx(input) : Forward(input);
-
-    /// <summary>The log merged maps <c>[B, NumClasses, H, W]</c>; their argmax is DiffSeg's segmentation.</summary>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        var network = Network;
-        var c = network.Configuration;
-        var maps = DiffSegAttentionMerging.Forward(Engine, network.AttentionMaps(input), _numClasses, input.Shape[2], input.Shape[3],
-            c.KlThresholds, c.AnchorsPerSide, c.Refine);
-        return hasBatch ? maps : RemoveBatchDimension(maps);
+        var features = input;
+        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
+        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
+        if (!hasBatch) features = RemoveBatchDimension(features);
+        return features;
     }
-
-    /// <inheritdoc />
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
-
-    /// <inheritdoc />
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
-
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        state.DeclareDoubleVector("DiffSegNetwork.NullPrompt",
-            () => _network is null ? null : new Vector<double>(_network.NullPrompt.Cast<double>().ToArray()),
-            value =>
-            {
-                if (value is null) return;
-                (_network ?? throw new InvalidOperationException("The saved model has a native DiffSeg network but this instance has none."))
-                    .SetNullPrompt(value);
-            });
-    }
-
-    /// <summary>The network configuration the options describe.</summary>
-    internal static DiffSegConfiguration Configuration(DiffSegOptions o) => new()
-    {
-        ImageSize = o.ImageSize,
-        VaeBase = o.VaeBaseChannels,
-        BaseChannels = o.BaseChannels,
-        ChannelMultipliers = (int[])o.ChannelMultipliers.Clone(),
-        HeadCount = o.AttentionHeadCount,
-        ContextDim = o.ContextDimension,
-        Timestep = o.Timestep,
-        KlThresholds = (double[])o.KlThresholds.Clone(),
-        AnchorsPerSide = o.AnchorsPerSide,
-        Refine = o.Refine,
-    };
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -218,42 +229,68 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
 
     #region Abstract Implementation
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Initializes the diffusion attention encoder and segment classification decoder.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Creates layers that extract and merge self-attention maps from
+    /// diffusion model representations, then classify the resulting segments.
+    /// </para>
+    /// </remarks>
     protected override void InitializeLayers()
     {
-        // The base constructor calls this before the options exist; the constructors call it again.
-        if (_options is null || _network is not null) return;
-        if (!_useNativeMode)
+        if (!_useNativeMode) { ClearLayers(); return; }
+        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            ClearLayers();
-            return;
+            Layers.AddRange(Architecture.Layers);
+            _encoderLayerEnd = Architecture.Layers.Count / 2;
         }
-        if (Architecture.Layers is { Count: > 0 })
-            throw new NotSupportedException("DiffSeg builds the paper's network; custom layers are not supported.");
-        var layers = new List<LayerBase<T>>();
-        _network = new DiffSegNetwork<T>(Engine, layers, Configuration(_options));
-        _network.Initialize(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
-        Layers.AddRange(layers);
-        _encoderLayerEnd = Layers.Count;
-    }
-
-    /// <inheritdoc />
-    /// <remarks>The network's layers size themselves on their first forward.</remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-    }
-
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new()
-    {
-        AdditionalInfo = new Dictionary<string, object>
+        else
         {
-            { "ModelName", "DiffSeg" }, { "Description", "DiffSeg Unsupervised Semantic Segmentation" },
-            { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
-            { "NumClasses", _numClasses }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
-        },
-        ModelDataProvider = () => SerializeForMetadata()
-    };
+            var encoderLayers = LayerHelper<T>.CreateDiffSegEncoderLayers(
+                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
+            _encoderLayerEnd = encoderLayers.Count;
+            Layers.AddRange(encoderLayers);
+
+            int[] patchKernels = [7, 3, 3, 3]; int[] patchStrides = [4, 2, 2, 2]; int[] patchPaddings = [3, 1, 1, 1];
+            int featureH = _height, featureW = _width;
+            for (int stage = 0; stage < 4; stage++)
+            {
+                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
+                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
+            }
+
+            Layers.AddRange(LayerHelper<T>.CreateDiffSegDecoderLayers(
+                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW));
+        }
+    }
+
+    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
+    // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <summary>
+    /// Collects model metadata.
+    /// </summary>
+    /// <returns>Model metadata.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Summary of the model for saving, comparing, or display.
+    /// </para>
+    /// </remarks>
+    public override ModelMetadata<T> GetModelMetadata()
+    {
+        return new ModelMetadata<T>
+        {
+            AdditionalInfo = new Dictionary<string, object>
+            {
+                { "ModelName", "DiffSeg" }, { "Description", "DiffSeg Unsupervised Semantic Segmentation" },
+                { "InputHeight", _height }, { "InputWidth", _width }, { "InputChannels", _channels },
+                { "NumClasses", _numClasses }, { "DecoderDim", _decoderDim }, { "DropRate", _dropRate },
+                { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+            },
+            ModelDataProvider = () => SerializeForMetadata()
+        };
+    }
 
     #endregion
 }

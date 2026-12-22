@@ -35,7 +35,6 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
     private readonly AnchorGenerator<T> _anchorGenerator;
     private readonly int _hiddenDim;
     private readonly int _numAnchors;
-    private readonly int _objectnessLogits;
     private readonly int _featureStride;
     private readonly double _baseAnchorSize;
     private readonly int[] _levelStrides;
@@ -55,22 +54,7 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
     /// <param name="aspectRatios">Aspect ratios for anchors.</param>
     /// <param name="featureLevel">Feature pyramid level to use (0-indexed). Determines stride and base size. Default is middle level.</param>
     public RPN(int inChannels, int hiddenDim = 256, int[]? anchorSizes = null, double[]? aspectRatios = null, int? featureLevel = null)
-        : this(inChannels, hiddenDim, anchorSizes, aspectRatios, featureLevel, objectnessLogits: 2)
     {
-    }
-
-    /// <param name="inChannels">Number of input feature channels.</param>
-    /// <param name="hiddenDim">Hidden dimension for the intermediate convolution.</param>
-    /// <param name="anchorSizes">Sizes of anchors in pixels.</param>
-    /// <param name="aspectRatios">Aspect ratios for anchors.</param>
-    /// <param name="featureLevel">Feature pyramid level to use (0-indexed).</param>
-    /// <param name="objectnessLogits">Objectness logits per anchor: 2 for the Faster R-CNN paper's two-way softmax,
-    /// 1 for detectron2's <c>StandardRPNHead</c> (one sigmoid logit per anchor, trained with binary cross-entropy).</param>
-    internal RPN(int inChannels, int hiddenDim, int[]? anchorSizes, double[]? aspectRatios, int? featureLevel, int objectnessLogits)
-    {
-        if (objectnessLogits is not (1 or 2))
-            throw new ArgumentOutOfRangeException(nameof(objectnessLogits), "The objectness is one sigmoid or two softmax logits.");
-        _objectnessLogits = objectnessLogits;
         _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
         _hiddenDim = hiddenDim;
 
@@ -84,8 +68,8 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
         // Shared 3x3 convolution
         _conv = new Conv2D<T>(inChannels, hiddenDim, kernelSize: 3, padding: 1);
 
-        // Classification head: objectness (two softmax classes or one sigmoid logit per anchor)
-        _clsHead = new Conv2D<T>(hiddenDim, _numAnchors * objectnessLogits, kernelSize: 1);
+        // Classification head: objectness (2 classes per anchor: object/not-object)
+        _clsHead = new Conv2D<T>(hiddenDim, _numAnchors * 2, kernelSize: 1);
 
         // Regression head: bbox deltas (4 values per anchor: dx, dy, dw, dh)
         _regHead = new Conv2D<T>(hiddenDim, _numAnchors * 4, kernelSize: 1);
@@ -119,9 +103,6 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
 
     /// <summary>Anchor shapes laid out at every feature position (aspect ratios times scales).</summary>
     internal int AnchorsPerLocation => _numAnchors;
-
-    /// <summary>Objectness logits per anchor: 2 (softmax, index 1 is "object") or 1 (sigmoid).</summary>
-    internal int ObjectnessLogits => _objectnessLogits;
 
     /// <summary>
     /// Forward pass through the RPN.
@@ -195,7 +176,7 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
         var x = ApplyReLU(_conv.Forward(features));
 
         // [B, numAnchors*2, H, W] -> [B, H*W*numAnchors, 2] and [B, numAnchors*4, H, W] -> [B, H*W*numAnchors, 4]
-        var objectness = ReshapeRPNOutput(_clsHead.Forward(x), batch, height, width, _objectnessLogits);
+        var objectness = ReshapeRPNOutput(_clsHead.Forward(x), batch, height, width, 2);
         var bboxDeltas = ReshapeRPNOutput(_regHead.Forward(x), batch, height, width, 4);
         return (objectness, bboxDeltas);
     }
@@ -203,7 +184,7 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
     /// <summary>
     /// Generates proposals from RPN outputs.
     /// </summary>
-    /// <param name="objectness">Objectness logits [batch, num_anchors, 2] (softmax) or [batch, num_anchors, 1] (sigmoid).</param>
+    /// <param name="objectness">Objectness logits [batch, num_anchors, 2].</param>
     /// <param name="bboxDeltas">Bbox deltas [batch, num_anchors, 4].</param>
     /// <param name="anchors">Anchor boxes as list of BoundingBox.</param>
     /// <param name="imageHeight">Original image height.</param>
@@ -250,7 +231,16 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
 
         for (int b = 0; b < batch; b++)
         {
-            var scores = ObjectnessScores(objectness, b, numAnchors);
+            // Apply softmax to get objectness scores
+            var scores = new double[numAnchors];
+            for (int i = 0; i < numAnchors; i++)
+            {
+                double notObj = _numOps.ToDouble(objectness[b, i, 0]);
+                double obj = _numOps.ToDouble(objectness[b, i, 1]);
+                double maxVal = Math.Max(notObj, obj);
+                double sumExp = Math.Exp(notObj - maxVal) + Math.Exp(obj - maxVal);
+                scores[i] = Math.Exp(obj - maxVal) / sumExp;
+            }
 
             var groups = levelAnchorCounts ?? new[] { numAnchors };
             if (groups.Sum() != numAnchors)
@@ -383,30 +373,6 @@ public class RPN<T> : IParameterSource<T>, AiDotNet.Models.Parameters.IParameter
         _conv.ReadParameters(reader);
         _clsHead.ReadParameters(reader);
         _regHead.ReadParameters(reader);
-    }
-
-    /// <summary>Image <paramref name="b"/>'s objectness probabilities: the sigmoid of a one-logit head, else the softmax's
-    /// "object" probability.</summary>
-    [AiDotNet.Attributes.ScalarKernel("Host scores of the anchors before the top-k and NMS.")]
-    private double[] ObjectnessScores(Tensor<T> objectness, int b, int numAnchors)
-    {
-        var scores = new double[numAnchors];
-        for (int i = 0; i < numAnchors; i++)
-        {
-            if (objectness.Shape[2] == 1)
-            {
-                scores[i] = 1.0 / (1.0 + Math.Exp(-_numOps.ToDouble(objectness[b, i, 0])));
-                continue;
-            }
-
-            double notObj = _numOps.ToDouble(objectness[b, i, 0]);
-            double obj = _numOps.ToDouble(objectness[b, i, 1]);
-            double maxVal = Math.Max(notObj, obj);
-            double sumExp = Math.Exp(notObj - maxVal) + Math.Exp(obj - maxVal);
-            scores[i] = Math.Exp(obj - maxVal) / sumExp;
-        }
-
-        return scores;
     }
 
     internal static Tensor<T> ReshapeRPNOutput(Tensor<T> x, int batch, int height, int width, int outputDim)

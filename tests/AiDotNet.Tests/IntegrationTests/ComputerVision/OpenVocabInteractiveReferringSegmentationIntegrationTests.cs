@@ -181,7 +181,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SegGPT_Construction_Succeeds()
     {
-        using var model = new SegGPT<double>(Arch(), options: new SegGPTOptions { ModelSize = SegGPTModelSize.ViTLarge, PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 });
+        using var model = new SegGPT<double>(Arch(), options: new SegGPTOptions { ModelSize = SegGPTModelSize.ViTLarge });
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -189,7 +189,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SegGPT_Predict_ReturnsOutput()
     {
-        using var model = new SegGPT<double>(Arch(), options: new SegGPTOptions { ModelSize = SegGPTModelSize.ViTLarge, PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 });
+        using var model = new SegGPT<double>(Arch(), options: new SegGPTOptions { ModelSize = SegGPTModelSize.ViTLarge });
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -198,7 +198,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task SegGPT_Dispose_DoesNotThrow()
     {
-        var model = new SegGPT<double>(Arch(), options: new SegGPTOptions { PatchSize = 8, HiddenSize = 16, NumLayers = 4, NumHeads = 2, MlpDim = 32, PretrainImageSize = 32, MergeIndex = 1, IntermediateLayerIndices = new[] { 2, 3 }, DecoderHiddenSize = 8 });
+        var model = new SegGPT<double>(Arch());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 

@@ -2,7 +2,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
-using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -39,20 +38,15 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <b>Reference:</b> Niu et al., "Unsupervised Universal Image Segmentation", CVPR 2024.
 /// </para>
 /// <para>
-/// <b>Architecture:</b> the native model builds the official u2seg/U2Seg network (configs/COCO-PanopticSegmentation/
-/// u2seg_R50_800.yaml on detectron2's Base-Panoptic-FPN): a ResNet-50 (DINO-initialized in the paper), an FPN with
-/// BatchNorm (256 wide), Panoptic FPN's semantic head (128-wide 3x3 convolution, GroupNorm and ReLU towers to stride 4,
-/// summed, 1x1 predictor; 28 classes = 27 stuff clusters + things) and the Cascade Mask R-CNN instance branch
-/// (<c>CascadeROIHeads</c>, class-agnostic boxes, 800 cluster classes), the library's <c>CascadeMaskRCNNHead</c>. It is
-/// NOT a Mask2Former. The prediction is the semantic head's logits at the input size. <c>SegmentPanoptic</c> runs the FPN
-/// once and combines the cascade head's detections and masks (things) with the semantic map (stuff; semantic class 0 is
-/// the "things" class of detectron2's separated panoptic annotations), as detectron2's
-/// <c>combine_semantic_and_instance_outputs</c> does (overlap 0.5, stuff area 4096, instance score 0.5). Train adds the
-/// cascade's RPN, three stage and mask losses to the semantic loss (weighted 0.5, Base-Panoptic-FPN) when the target
-/// carries instances: <c>[NumClasses + 2, H, W]</c>, the semantic one-hot planes followed by a per-pixel instance id
-/// plane (0 = none) and a per-pixel instance class plane (in <c>[0, 800)</c>). A <c>[NumClasses, H, W]</c> target, or a
-/// configuration without the instance branch, trains the semantic head alone. The RPN scores each anchor with one
-/// sigmoid logit (binary cross-entropy), as detectron2's <c>StandardRPNHead</c>.
+/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
+/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
+/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
+/// baseline: strided convolution stages with normalization and
+/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
+/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
+/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
+/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
+/// load into it.
 /// </para>
 /// </remarks>
 /// <example>
@@ -80,39 +74,62 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
 {
     private readonly U2SegOptions _options;
-    private U2SegNetwork<T>? _network;
-    private bool _lazyShapesResolved;
-    [AiDotNet.Attributes.Scratch]
-    private Random? _trainingRandom;
 
-    // detectron2 MODEL.PANOPTIC_FPN.COMBINE (u2seg_R50_800.yaml and Base-Panoptic-FPN.yaml keep the defaults) and
-    // Base-Panoptic-FPN.yaml's SEM_SEG_HEAD.LOSS_WEIGHT (PANOPTIC_FPN.INSTANCE_LOSS_WEIGHT stays 1).
-    private const double CombineOverlapThreshold = 0.5;
-    private const double CombineStuffAreaLimit = 4096;
-    private const double CombineInstanceScoreThreshold = 0.5;
-    private const double SemanticLossWeight = 0.5;
+    #region Fields
 
+    // Only U2Seg's OWN configuration lives here. _height, _width, _channels, _numClasses,
+    // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
+    // come from PanopticSegmentationBase -> SegmentationModelBase.
+    private readonly int[] _channelDims;
+    private readonly int _decoderDim;
+    private readonly int[] _depths;
+    private readonly double _dropRate;
+
+    #endregion
+
+    #region Properties
+
+    // SupportsTraining, NumClasses, InputHeight, InputWidth and IsOnnxMode are inherited from
+    // SegmentationModelBase and say exactly the same thing.
     internal bool UseNativeMode => _useNativeMode;
 
-    /// <summary>The native network, or null for custom layers or ONNX.</summary>
-    internal U2SegNetwork<T>? Network => _network;
+    #endregion
+
+    #region Constructors
 
     /// <summary>
     /// Initializes U2Seg in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: AdamW).</param>
-    /// <param name="lossFunction">Loss function for the semantic head (default: cross-entropy).</param>
+    /// <param name="lossFunction">Loss function (default: CrossEntropyLoss).</param>
     /// <param name="options">Optional model options.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Creates a trainable U2Seg model using unsupervised learning. The model
+    /// will discover object categories and boundaries without human labels. The numClasses parameter
+    /// sets the maximum number of categories to discover.
+    /// </para>
+    /// </remarks>
     public U2Seg(NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         U2SegOptions? options = null)
+        // The base resolves height/width/channels/numClasses/native-mode from the architecture, and
+        // defaults `optimizer` LAZILY via CreateDefaultOptimizer() - which is why null is passed
+        // straight through instead of `optimizer ?? new AdamWOptimizer<...>(this)`, an expression
+        // that cannot appear in a constructor initializer.
         : base(architecture, optimizer, lossFunction, (options ??= new U2SegOptions()).NumClasses,
-               options.NumClasses - ThingClassCount, ThingClassCount)
+               Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         _options = options;
         Options = _options;
+        _dropRate = _options.DropRate;
+
+        // Fixed Swin-T backbone architecture
+        _channelDims = [96, 192, 384, 768];
+        _depths = [2, 2, 6, 2];
+        _decoderDim = 256;
         InitializeLayers();
     }
 
@@ -122,62 +139,66 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="onnxModelPath">Path to the pre-trained ONNX model file.</param>
     /// <param name="options">Optional model options.</param>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Loads a pre-trained U2Seg from ONNX for inference.
+    /// </para>
+    /// </remarks>
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
     public U2Seg(NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
         U2SegOptions? options = null)
+        // The base's ONNX constructor already validates the path, sets ONNX mode, resolves the input
+        // geometry and opens the InferenceSession - the same twenty lines this used to repeat.
         : base(architecture, onnxModelPath, (options ??= new U2SegOptions()).NumClasses,
-               options.NumClasses - ThingClassCount, ThingClassCount)
+               Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
     {
         _options = options;
         Options = _options;
+        _dropRate = _options.DropRate;
+        _channelDims = [96, 192, 384, 768];
+        _depths = [2, 2, 6, 2];
+        _decoderDim = 256;
+
         InitializeLayers();
     }
 
-    // The semantic head's class 0 is "things"; the classes after it are the stuff clusters. An instance's cluster id
-    // comes from the cascade head, not from the semantic taxonomy these counts describe.
-    private const int ThingClassCount = 1;
+    #endregion
 
-    /// <summary>The paper configuration: R50, FPN 256, semantic head 128 wide, 800 instance clusters.</summary>
-    internal static U2SegConfiguration PaperConfiguration(int semanticClasses, int channels = 3) => new()
-    {
-        // CutLER/U2Seg configurations train the backbone with SyncBN, not FrozenBN.
-        Backbone = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels) with { FrozenBatchNorm = false },
-        SemanticClasses = semanticClasses,
-    };
+    #region Public Methods
 
-    private U2SegConfiguration Configuration()
-        => (_options.ArchitectureOverride ?? PaperConfiguration(_numClasses, _channels)) with { SemanticClasses = _numClasses };
-
-    /// <inheritdoc />
+    /// <summary>
+    /// Runs a forward pass through U2Seg for unsupervised segmentation.
+    /// </summary>
+    /// <param name="input">The input image tensor [C, H, W] or [B, C, H, W].</param>
+    /// <returns>Per-pixel segmentation logits tensor.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Pass an image to get unsupervised segmentation predictions.
+    /// </para>
+    /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return _useNativeMode ? Forward(input) : PredictOnnx(input);
     }
+
+    #endregion
+
+    #region Private Methods
 
     /// <inheritdoc />
     protected override Tensor<T> Forward(Tensor<T> input)
     {
         bool hasBatch = input.Rank == 4;
         if (!hasBatch) input = AddBatchDimension(input);
-        Tensor<T> output;
-        if (_network is null)
-        {
-            output = input;
-            foreach (var layer in Layers) output = layer.Forward(output);
-        }
-        else
-        {
-            output = _network.SemanticLogits(input);
-        }
-        if (!hasBatch) output = RemoveBatchDimension(output);
-        return output;
+        var features = input;
+        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
+        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
+        if (!hasBatch) features = RemoveBatchDimension(features);
+        return features;
     }
-
-    /// <inheritdoc />
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -195,61 +216,54 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         return result;
     }
 
-    /// <summary>Builds the ResNet-50, the FPN, the Panoptic FPN semantic head and the Cascade Mask R-CNN branch.</summary>
+    // AddBatchDimension and RemoveBatchDimension come from SegmentationModelBase.
+
+    #endregion
+
+    #region Abstract Implementation
+
+    /// <summary>
+    /// Initializes the encoder and decoder layers for U2Seg.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> In native mode, builds the Swin-T encoder and mask decoder layers.
+    /// In ONNX mode, no layers are created.
+    /// </para>
+    /// </remarks>
     protected override void InitializeLayers()
     {
-        if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            if (!SuppliesBackbone(_options.CustomLayerRole))
-            {
-                _encoderLayerEnd = Architecture.Layers.Count / 2;
-                return;
-            }
-
-            supplied = SuppliedBackbone();
+            Layers.AddRange(Architecture.Layers);
+            _encoderLayerEnd = Architecture.Layers.Count / 2;
         }
-
-        var layers = new List<LayerBase<T>>();
-        _network = new U2SegNetwork<T>(Engine, layers, Configuration(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
-        Layers.AddRange(layers);
-        _encoderLayerEnd = Layers.Count;
-    }
-
-    /// <summary>Registers the Cascade Mask R-CNN branch, a parameter module rather than layers.</summary>
-    protected override void RegisterComponents()
-    {
-        base.RegisterComponents();
-        RegisterParameterComponent("u2seg-cascade-mask-rcnn", new DelegatingCvParameterModule<T>(InstanceParameterSources));
-    }
-
-    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> InstanceParameterSources()
-    {
-        if (_network?.InstanceHead is { } head) yield return head;
-    }
-
-    /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (_lazyShapesResolved) return;
-        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
+        else
         {
-            _network.SemanticLogits(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+            var encoderLayers = LayerHelper<T>.CreateU2SegEncoderLayers(
+                _channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
+            _encoderLayerEnd = encoderLayers.Count;
+            Layers.AddRange(encoderLayers);
+            int featureH = _height / 32;
+            int featureW = _width / 32;
+            var decoderLayers = LayerHelper<T>.CreateU2SegDecoderLayers(
+                _channelDims[^1], _decoderDim, _numClasses, featureH, featureW);
+            Layers.AddRange(decoderLayers);
         }
-        _lazyShapesResolved = true;
     }
 
-    /// <inheritdoc />
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-        => _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
-
-    /// <inheritdoc />
+    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
+    // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <summary>
+    /// Collects metadata describing this U2Seg model's configuration.
+    /// </summary>
+    /// <returns>Model metadata.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> Returns a summary for saving or display.
+    /// </para>
+    /// </remarks>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -258,238 +272,26 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
             {
                 { "ModelName", "U2Seg" }, { "InputHeight", _height }, { "InputWidth", _width },
                 { "InputChannels", _channels }, { "NumClasses", _numClasses },
-                { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count }
+                { "DecoderDim", _decoderDim }, { "UseNativeMode", _useNativeMode },
+                { "NumLayers", Layers.Count }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
 
-    /// <summary>
-    /// Trains Panoptic FPN's joint objective when the target carries instances (see the class remarks): 0.5 times the
-    /// semantic loss plus, per image, the cascade head's RPN, stage and mask losses (averaged over the batch).
-    /// </summary>
-    private protected override bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target)
-    {
-        if (_network?.InstanceHead is null || !_useNativeMode || input is null || target is null) return false;
-        if ((target.Rank != 3 && target.Rank != 4) || target.Shape[target.Rank - 3] != _numClasses + 2) return false;
-        var batched = input.Rank == 4 ? input : AddBatchDimension(input);
-        var batchedTarget = target.Rank == 4 ? target : AddBatchDimension(target);
-        // The step's own optimizer: one a caller drives the step with, or one configured on the network, outranks the model's.
-        TrainWithCustomObjective(batched, batchedTarget, PanopticLoss, ActiveStepOptimizer ?? Optimizer);
-        return true;
-    }
+    // Dispose is inherited: SegmentationModelBase already disposes _onnxSession and sets _disposed,
+    // and U2Seg owns no further unmanaged resources.
 
-    /// <summary>The joint semantic and cascade loss of one batch, recomputed from the input.</summary>
-    internal Tensor<T> PanopticLoss(Tensor<T> input, Tensor<T> target)
-    {
-        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
-        var head = network.InstanceHead ?? throw new InvalidOperationException("The configuration has no instance branch.");
-        int b = input.Shape[0], h = input.Shape[2], w = input.Shape[3], k = _numClasses;
-        if (target.Rank != 4 || target.Shape[0] != b || target.Shape[1] != k + 2 || target.Shape[2] != h || target.Shape[3] != w)
-            throw new ArgumentException($"The panoptic target must be [{b}, {k + 2}, {h}, {w}].", nameof(target));
-        var random = _trainingRandom ??= _options.Seed is int seed
-            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+    #endregion
 
-        var fpn = network.Fpn(input);
-        var semantic = LossFunction.ComputeTapeLoss(network.SemanticLogits(fpn, h, w), Engine.TensorNarrow(target, 1, 0, k));
-        var loss = Engine.TensorMultiplyScalar(Engine.Reshape(semantic, new[] { 1 }), NumOps.FromDouble(SemanticLossWeight));
-        for (int i = 0; i < b; i++)
-        {
-            var levels = fpn.Select(level => Engine.TensorNarrow(level, 0, i, 1)).ToList();
-            var image = Engine.TensorNarrow(target, 0, i, 1);
-            var (gold, goldClasses, goldMasks) = Panoptic.CascadeMaskRCNNHead<T>.TargetsFromInstanceIds(
-                Engine.Reshape(Engine.TensorNarrow(image, 1, k, 1), new[] { h, w }),
-                Engine.Reshape(Engine.TensorNarrow(image, 1, k + 1, 1), new[] { h, w }),
-                network.Configuration.InstanceClasses);
-            var instance = head.Loss(levels, h, w, gold, goldClasses, goldMasks, random);
-            loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(Engine.Reshape(instance, new[] { 1 }), NumOps.FromDouble(1.0 / b)));
-        }
+    #region IPanopticSegmentation Implementation
 
-        return loss;
-    }
+    // NumClasses, InputHeight, InputWidth, IsOnnxMode, Segment, NumStuffClasses and NumThingClasses
+    // are all supplied by SegmentationModelBase / PanopticSegmentationBase.
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// With the instance branch, Panoptic FPN's inference: one FPN pass feeds the semantic head (logits resized to the
-    /// image, arg-max) and the Cascade Mask R-CNN head (cascade-averaged scores, NMS 0.5, at most 100 detections, masks
-    /// pasted at 0.5); detections are pasted by descending score while it reaches 0.5 and at most half of the mask is
-    /// already claimed, then every stuff class (semantic classes 1 and up) whose unclaimed area reaches 4096 pixels
-    /// becomes one segment. Thing segments carry the instance cluster id, stuff segments the semantic class. Without
-    /// the branch (or in ONNX mode) the semantic map's thing class (class 0) is split into connected components.
-    /// </remarks>
+    /// <inheritdoc/>
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
-    {
-        if (image is null) throw new ArgumentNullException(nameof(image));
-        var network = _network;
-        if (network?.InstanceHead is not { } head || !_useNativeMode) return SegmentPanopticFromSemanticPrediction(image, thingsFirst: true);
-        var batched = image.Rank == 4 ? image : AddBatchDimension(image);
-        if (batched.Rank != 4 || batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes one image.", nameof(image));
-        int h = batched.Shape[2], w = batched.Shape[3];
-        var (logits, detections) = RunInEvaluationMode(() =>
-        {
-            var fpn = network.Fpn(batched);
-            return (network.SemanticLogits(fpn, h, w), head.Detect(fpn, h, w));
-        });
+        => SegmentPanopticFromSemanticPrediction(image);
 
-        return CombinePanoptic(logits, detections.Masks, detections.Classes, detections.Scores);
-    }
-
-    /// <summary>
-    /// detectron2's <c>combine_semantic_and_instance_outputs</c> over semantic logits <c>[1, K, H, W]</c> and instance
-    /// masks <c>[M, H*W]</c>, classes and scores; semantic class 0 is the "things" class and never becomes a stuff segment.
-    /// </summary>
-    internal PanopticSegmentationResult<T> CombinePanoptic(Tensor<T> semanticLogits, Tensor<int> instanceMasks, int[] instanceClasses, Tensor<T> instanceScores)
-    {
-        int k = semanticLogits.Shape[1], h = semanticLogits.Shape[2], w = semanticLogits.Shape[3];
-        var probabilities = Engine.Reshape(Engine.TensorSoftmax(semanticLogits, 1), new[] { k, h * w });
-        var semantic = Engine.TensorArgMax(probabilities, 0);
-        var isThing = new bool[k];
-        isThing[0] = true;
-        return Common.MaskClassificationOps.MergePanopticFpn(semantic, probabilities, instanceMasks, instanceClasses,
-            instanceScores, isThing, h, w,
-            new Common.PanopticFpnSettings(CombineInstanceScoreThreshold, CombineOverlapThreshold, CombineStuffAreaLimit), 1.0);
-    }
-}
-
-/// <summary>The widths of U2Seg's Panoptic Cascade Mask R-CNN (detectron2 Base-Panoptic-FPN defaults).</summary>
-internal sealed record U2SegConfiguration
-{
-    public Common.MultiScaleBackboneConfiguration Backbone { get; init; } = Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }) with { FrozenBatchNorm = false };
-
-    /// <summary><c>FPN.OUT_CHANNELS</c> (256; the cascade head reads 256-channel levels).</summary>
-    public int FpnDim { get; init; } = 256;
-
-    /// <summary><c>SEM_SEG_HEAD.CONVS_DIM</c> (128).</summary>
-    public int SemanticDim { get; init; } = 128;
-
-    /// <summary><c>SEM_SEG_HEAD.NUM_CLASSES</c> (28: 27 stuff clusters and one thing class).</summary>
-    public int SemanticClasses { get; init; } = 28;
-
-    /// <summary><c>ROI_HEADS.NUM_CLASSES</c> (800 instance clusters); 0 leaves the instance branch out.</summary>
-    public int InstanceClasses { get; init; } = 800;
-
-    /// <summary>GroupNorm groups of the semantic head (32).</summary>
-    public int Groups { get; init; } = 32;
-
-    /// <summary>Backbone, FPN and semantic head (the instance branch is counted by <see cref="InstanceParameterCount"/>).</summary>
-    public long DenseParameterCount()
-    {
-        long f = FpnDim, c = SemanticDim;
-        var ch = Backbone.Channels;
-        long total = Backbone.ParameterCount();
-        for (int i = 0; i < 4; i++) total += ch[i] * f + 2 * f + 9 * f * f + 2 * f;    // lateral + BN, output + BN (bias-free)
-        for (int i = 0; i < 4; i++)
-            for (int k = 0; k < Math.Max(1, i); k++) total += 9 * (k == 0 ? f : c) * c + 2 * c; // conv + GroupNorm
-        return total + c * SemanticClasses + SemanticClasses;
-    }
-
-    /// <summary>The BatchNorm running statistics of the backbone and the FPN's eight BatchNorms (in the library layers'
-    /// parameter vector; buffers in PyTorch).</summary>
-    public long BatchNormStatistics() => Backbone.BatchNormStatistics() + 2L * 8 * FpnDim;
-
-    /// <summary>
-    /// The Cascade Mask R-CNN branch: the RPN (3x3 conv, one objectness logit and 4 deltas for each of 3 anchors), three cascade
-    /// stages (two 1024 FCs over 7x7x256 RoIs, <c>K + 1</c> classes, class-agnostic deltas) and the mask head (four 3x3
-    /// convs, a 2x2 deconvolution, a per-class 1x1 predictor).
-    /// </summary>
-    public long InstanceParameterCount()
-    {
-        if (InstanceClasses == 0) return 0;
-        long f = FpnDim, k = InstanceClasses;
-        long rpn = 9 * f * f + f + f * 3 + 3 + f * 12 + 12;
-        long stage = 49 * f * 1024 + 1024 + 1024L * 1024 + 1024 + 1024 * (k + 1) + (k + 1) + 1024 * 4 + 4;
-        long mask = 4 * (9 * f * 256 + 256) + (256L * 256 * 4 + 256) + 256 * k + k;
-        return rpn + 3 * stage + mask;
-    }
-}
-
-/// <summary>
-/// U2Seg's network: ResNet trunk, FPN (bias-free 1x1 lateral and 3x3 output convolutions, each with BatchNorm;
-/// nearest top-down), Panoptic FPN's <c>SemSegFPNHead</c> and the Cascade Mask R-CNN branch on P2-P5.
-/// </summary>
-internal sealed class U2SegNetwork<T>
-{
-    private readonly IEngine _engine;
-    private readonly List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> _lateral = new();
-    private readonly List<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> _output = new();
-    private readonly List<List<(ConvolutionalLayer<T> Conv, GroupNormalizationLayer<T> Norm)>> _semantic = new();
-    private readonly ConvolutionalLayer<T> _predictor;
-
-    // The FPN width the library's cascade head is built for (detectron2's FPN.OUT_CHANNELS).
-    private const int CascadeWidth = 256;
-
-    public U2SegNetwork(IEngine engine, List<LayerBase<T>> layers, U2SegConfiguration configuration, Random random,
-        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
-    {
-        _engine = engine;
-        Configuration = configuration;
-        Backbone = suppliedBackbone ?? Common.MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random);
-        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
-        {
-            layers.Add(layer);
-            return layer;
-        }
-        int f = configuration.FpnDim, c = configuration.SemanticDim;
-        for (int i = 0; i < 4; i++)
-        {
-            _lateral.Add((Own(ConvolutionalLayer<T>.WithInputDepth(Backbone.Channels[i], f, 1, biasMode: Enums.BiasMode.Never)),
-                Own(new BatchNormalizationLayer<T>(f, 1e-5, 0.9))));
-            _output.Add((Own(ConvolutionalLayer<T>.WithInputDepth(f, f, 3, 1, 1, biasMode: Enums.BiasMode.Never)),
-                Own(new BatchNormalizationLayer<T>(f, 1e-5, 0.9))));
-        }
-        for (int i = 0; i < 4; i++)
-        {
-            var tower = new List<(ConvolutionalLayer<T>, GroupNormalizationLayer<T>)>();
-            for (int k = 0; k < Math.Max(1, i); k++)
-                tower.Add((Own(ConvolutionalLayer<T>.WithInputDepth(k == 0 ? f : c, c, 3, 1, 1, biasMode: Enums.BiasMode.Never)),
-                    Own(new GroupNormalizationLayer<T>(Math.Min(configuration.Groups, c), c, 1e-5))));
-            _semantic.Add(tower);
-        }
-        _predictor = Own(ConvolutionalLayer<T>.WithInputDepth(c, configuration.SemanticClasses, 1));
-        if (configuration.InstanceClasses > 0)
-        {
-            if (f != CascadeWidth)
-                throw new ArgumentException("The cascade head reads 256-channel FPN levels.", nameof(configuration));
-            InstanceHead = new Panoptic.CascadeMaskRCNNHead<T>(configuration.InstanceClasses);
-        }
-    }
-
-    public U2SegConfiguration Configuration { get; }
-
-    public Common.IMultiScaleBackbone<T> Backbone { get; }
-
-    /// <summary>The Cascade Mask R-CNN branch (null when the configuration leaves it out).</summary>
-    public Panoptic.CascadeMaskRCNNHead<T>? InstanceHead { get; }
-
-    /// <summary>The FPN levels P2-P5, finest first.</summary>
-    public List<Tensor<T>> Fpn(Tensor<T> image)
-    {
-        var stages = Backbone.Forward(image);
-        return Common.FeaturePyramidOps.TopDown<T>(stages,
-            _lateral.Select(m => (Func<Tensor<T>, Tensor<T>>)(x => m.Norm.Forward(m.Conv.Forward(x)))).ToList(),
-            _output.Select(m => (Func<Tensor<T>, Tensor<T>>)(x => m.Norm.Forward(m.Conv.Forward(x)))).ToList());
-    }
-
-    /// <summary>The semantic head's logits <c>[B, K, H, W]</c> at the image size.</summary>
-    public Tensor<T> SemanticLogits(Tensor<T> image) => SemanticLogits(Fpn(image), image.Shape[2], image.Shape[3]);
-
-    /// <summary>The semantic head's logits <c>[B, K, height, width]</c> from the FPN levels P2-P5.</summary>
-    public Tensor<T> SemanticLogits(IReadOnlyList<Tensor<T>> fpn, int height, int width)
-    {
-        Tensor<T>? sum = null;
-        for (int i = 0; i < 4; i++)
-        {
-            var x = fpn[i];
-            foreach (var (conv, norm) in _semantic[i])
-            {
-                x = _engine.ReLU(norm.Forward(conv.Forward(x)));
-                if (i > 0) x = SpatialResampling.Resize(_engine, x, x.Shape[2] * 2, x.Shape[3] * 2);
-            }
-            if (sum is not null && (x.Shape[2] != sum.Shape[2] || x.Shape[3] != sum.Shape[3]))
-                x = SpatialResampling.Resize(_engine, x, sum.Shape[2], sum.Shape[3]);
-            sum = sum is null ? x : _engine.TensorAdd(sum, x);
-        }
-        return SpatialResampling.Resize(_engine, _predictor.Forward(sum ?? throw new InvalidOperationException("No FPN level.")), height, width);
-    }
+    #endregion
 }
