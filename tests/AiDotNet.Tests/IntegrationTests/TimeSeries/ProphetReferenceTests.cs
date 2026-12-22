@@ -222,6 +222,8 @@ public class ProphetReferenceTests
         int history = c.GetProperty("history").GetInt32();
         ProphetOptions<double, Matrix<double>, Vector<double>> options = OptionsFor<double>(c);
         options.UncertaintySamples = 20000;
+        // prophet takes the fitted curve as known.
+        options.IncludeCurveUncertainty = false;
         var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
         model.Train(Rows<double>(c, 0, history), Series<double>(c));
 
@@ -234,6 +236,69 @@ public class ProphetReferenceTests
             Assert.InRange(lower[i], low[i] - 0.04 * (high[i] - low[i]), low[i] + 0.04 * (high[i] - low[i]));
             Assert.InRange(upper[i], high[i] - 0.04 * (high[i] - low[i]), high[i] + 0.04 * (high[i] - low[i]));
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(Names))]
+    public void Matching_prophet_gives_its_own_predictions_and_default_intervals(string name)
+    {
+        JsonElement c = Cases.Value[name];
+        int history = c.GetProperty("history").GetInt32();
+        ProphetOptions<double, Matrix<double>, Vector<double>> options = OptionsFor<double>(c);
+        options.MatchProphetPredictions = true;
+        options.UncertaintySamples = 20000;
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(options);
+        model.Train(Rows<double>(c, 0, history), Series<double>(c));
+
+        // Where the floor makes a difference the case holds prophet's prediction beside that of the fitted model.
+        JsonElement own = c.TryGetProperty("prophet_yhat", out JsonElement different) ? different : c.GetProperty("yhat");
+        AssertClose(Values(own), model.Predict(Rows<double>(c, 0, RowCount(c))).ToArray(), Tolerance * Noise(c), "yhat");
+        var (_, lower, upper) = model.PredictWithIntervals(Rows<double>(c, history, RowCount(c) - history));
+        double[] low = Values(c.GetProperty("prophet_lower")), high = Values(c.GetProperty("prophet_upper"));
+        Assert.Equal(low.Length, lower.Length);
+        for (int i = 0; i < low.Length; i++)
+        {
+            Assert.InRange(lower[i], low[i] - 0.04 * (high[i] - low[i]), low[i] + 0.04 * (high[i] - low[i]));
+            Assert.InRange(upper[i], high[i] - 0.04 * (high[i] - low[i]), high[i] + 0.04 * (high[i] - low[i]));
+        }
+    }
+
+    [Fact]
+    public void Default_intervals_hold_the_share_they_promise_and_prophets_hold_less()
+    {
+        const int n = 60, steps = 14, runs = 200;
+        int[] inside = new int[2];
+        for (int run = 0; run < runs; run++)
+        {
+            Vector<double> all = WeeklySeries(n + steps, 5000 + run);
+            foreach (bool asProphet in new[] { false, true })
+            {
+                var model = new ProphetModel<double, Matrix<double>, Vector<double>>(
+                    new ProphetOptions<double, Matrix<double>, Vector<double>> { MatchProphetPredictions = asProphet });
+                model.Train(Days(n), all.GetSubVector(0, n));
+                var (_, lower, upper) = model.PredictWithIntervals(Days(n + steps).GetSubMatrix(n, 0, steps, 1));
+                for (int h = 0; h < steps; h++)
+                {
+                    if (all[n + h] >= lower[h] && all[n + h] <= upper[h]) inside[asProphet ? 1 : 0]++;
+                }
+            }
+        }
+
+        double share = inside[0] / (double)(runs * steps), prophets = inside[1] / (double)(runs * steps);
+        Assert.InRange(share, 0.77, 0.85);
+        Assert.True(prophets < share - 0.05, $"prophet's intervals hold {prophets:F3}, the default ones {share:F3}.");
+    }
+
+    [Fact]
+    public void The_uncertainty_of_the_curve_cannot_be_combined_with_matching_prophet()
+    {
+        var model = new ProphetModel<double, Matrix<double>, Vector<double>>(new ProphetOptions<double, Matrix<double>, Vector<double>>
+        {
+            IncludeCurveUncertainty = true, MatchProphetPredictions = true,
+        });
+
+        var error = Assert.Throws<ArgumentException>(() => model.Train(Days(60), WeeklySeries(60, 1)));
+        Assert.Contains("cannot both be true", error.Message);
     }
 
     [Theory]
@@ -371,24 +436,6 @@ public class ProphetReferenceTests
         shuffled.Train(shuffledX, shuffledY);
 
         Assert.Equal(ordered.Predict(Days(10, 43931.0)).ToArray(), shuffled.Predict(Days(10, 43931.0)).ToArray());
-    }
-
-    [Fact]
-    public void Intervals_hold_the_share_of_future_values_they_promise()
-    {
-        const int n = 120, steps = 5, runs = 200;
-        int inside = 0;
-        for (int run = 0; run < runs; run++)
-        {
-            Vector<double> all = WeeklySeries(n + steps, 100 + run);
-            var model = new ProphetModel<double, Matrix<double>, Vector<double>>();
-            model.Train(Days(n), all.GetSubVector(0, n));
-            var (_, lower, upper) = model.PredictWithIntervals(Days(steps, 43831.0 + n));
-            for (int h = 0; h < steps; h++) if (all[n + h] >= lower[h] && all[n + h] <= upper[h]) inside++;
-        }
-
-        // prophet's intervals leave out the uncertainty of the fitted curve, so they hold a little less than the 80% they promise.
-        Assert.InRange(inside / (double)(runs * steps), 0.72, 0.85);
     }
 
     [Fact]

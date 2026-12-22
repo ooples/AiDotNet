@@ -17,20 +17,7 @@ internal static class ProphetSampler
 
         // The coefficients are strongly correlated (a rate and its later changes, say). The sampler works in coordinates
         // in which the curvature at the maximum is a unit matrix; that changes its speed, not what it draws from.
-        double precision = 1.0 / (noise * noise);
-        var factor = new double[count][];
-        for (int a = 0; a < count; a++)
-        {
-            double[] row = factor[a] = new double[a + 1];
-            for (int b = 0; b <= a; b++)
-            {
-                double value = precision * normal[a][b];
-                if (a == b) value = value * (1.0 + 1e-12) + (posterior.IsChange(a) ? 0.5 / (posterior.LaplaceScale * posterior.LaplaceScale) : posterior.Ridge[a]);
-                for (int c = 0; c < b; c++) value -= row[c] * factor[b][c];
-                row[b] = a == b ? Math.Sqrt(Math.Max(value, 1e-300)) : value / factor[b][b];
-            }
-        }
-
+        double[][] factor = posterior.CurvatureFactor(normal, noise);
         double noiseScale = Math.Sqrt(2.0 * posterior.Rows);
 
         // point = mode + inverse(factor transposed)·x

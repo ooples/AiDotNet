@@ -251,6 +251,29 @@ internal sealed class ProphetPosterior
     }
 
     /// <summary>
+    /// The lower triangular factor L of the curvature of the density, L·Lᵀ, for the normal equations at its maximum. The
+    /// Laplace prior on the changes of rate has no curvature; a normal prior of the same variance stands in for it.
+    /// </summary>
+    internal double[][] CurvatureFactor(double[][] normal, double noise)
+    {
+        double precision = 1.0 / (noise * noise);
+        var factor = new double[Count][];
+        for (int a = 0; a < Count; a++)
+        {
+            double[] row = factor[a] = new double[a + 1];
+            for (int b = 0; b <= a; b++)
+            {
+                double value = precision * normal[a][b];
+                if (a == b) value = value * (1.0 + 1e-12) + (IsChange(a) ? 0.5 / (LaplaceScale * LaplaceScale) : Ridge[a]);
+                for (int c = 0; c < b; c++) value -= row[c] * factor[b][c];
+                row[b] = a == b ? Math.Sqrt(Math.Max(value, 1e-300)) : value / factor[b][b];
+            }
+        }
+
+        return factor;
+    }
+
+    /// <summary>
     /// The log density of the coefficients and the logarithm of the noise (the last value of <paramref name="point"/>), with
     /// the change of variable Stan's sampler uses, and its gradient.
     /// </summary>

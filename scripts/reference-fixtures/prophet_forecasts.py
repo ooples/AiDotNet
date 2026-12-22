@@ -8,7 +8,9 @@ the reference is the same model with the better parameters put back into it, and
 what certifies them. "stan_gain" is by how much the log density improved.
 
 Where trend, floor and multiplicative terms meet, prophet 1.6.0's predict() multiplies the floor too, which its fit does not:
-"floor" cases store the prediction of the fitted model instead (trend above the floor times the terms, plus the floor).
+"yhat" is the prediction of the fitted model instead (trend above the floor times the terms, plus the floor), and those cases
+store prophet's own prediction as "prophet_yhat". "prophet_lower" and "prophet_upper" are the intervals of prophet's default
+approximation; "lower" and "upper" those of its exact simulation.
 """
 import dataclasses
 import json
@@ -186,8 +188,9 @@ def case(name, frame, history, config, intervals=False):
         floor = np.full(len(wanted), model.y_min)
     trend = predicted["trend"].to_numpy()
     yhat = (trend - floor) * (1 + predicted["multiplicative_terms"].to_numpy()) + floor + predicted["additive_terms"].to_numpy()
+    prophets_own = None
     if not np.allclose(floor, 0) and not np.allclose(predicted["multiplicative_terms"], 0):
-        pass
+        prophets_own = predicted["yhat"]
     elif not np.allclose(yhat, predicted["yhat"], rtol=1e-12):
         raise RuntimeError(f"{name}: prediction differs from prophet's")
     result = {"name": name, "config": config, "history": history, "ds": values(days(frame["ds"])),
@@ -195,13 +198,19 @@ def case(name, frame, history, config, intervals=False):
               "columns": {c: values(frame[c]) for c in frame.columns if c not in ("ds", "y")},
               "yhat": values(yhat), "trend": values(trend), "sigma": float(s * model.y_scale), "log_density": float(posterior.value(q, s)),
               "stan_gain": float(gain)}
+    if prophets_own is not None:
+        result["prophet_yhat"] = values(prophets_own)
+    width = config.get("interval_width", 0.8)
+    model.uncertainty_samples = DRAWS
+    later = wanted.iloc[history:].copy()
+    np.random.seed(0)
+    samples = model.predictive_samples(later.copy())["yhat"]
+    result["prophet_lower"] = values(np.percentile(samples, 50 * (1 - width), axis=1))
+    result["prophet_upper"] = values(np.percentile(samples, 50 * (1 + width), axis=1))
     if intervals:
         np.random.seed(0)
-        model.uncertainty_samples = DRAWS
-        later = wanted.iloc[history:].copy()
         # The exact simulation, not the vectorised one, which moves changepoints onto the grid of the asked-for dates.
         samples = model.predictive_samples(later, vectorized=False)["yhat"]
-        width = config.get("interval_width", 0.8)
         result["lower"] = values(np.percentile(samples, 50 * (1 - width), axis=1))
         result["upper"] = values(np.percentile(samples, 50 * (1 + width), axis=1))
     print(f"{name}: log density {result['log_density']:.6f}, gained {gain:.2e}, slack {slack.max():.1e}, largest change of yhat "
@@ -285,6 +294,12 @@ def main():
     gaps = plain.iloc[:300].copy()
     gaps.loc[[0, 5, 6, 7, 100, 239], "y"] = np.nan
 
+    # A few dates far apart, where prophet's approximation of the intervals and its exact simulation differ.
+    dfar = dl[:300].append(pd.DatetimeIndex([dl[299] + pd.Timedelta(days=d) for d in (90, 180, 300)]))
+    bent = 0.05 * tl[:300] + 0.15 * np.maximum(0, tl[:300] - 100) - 0.2 * np.maximum(0, tl[:300] - 190)
+    far = frame(dfar, np.concatenate([50 + bent + el[:300], np.zeros(3)]))
+    far_logistic = frame(dfar, np.concatenate([(s_curve * (1 - 0.3 * (tl > 200) * (tl - 200) / 200) + el)[:300], np.zeros(3)]))
+
     parties = [{"holiday": "party", "ds": float(days([dr[i]])[0]), "lower_window": -1, "upper_window": 2, "prior_scale": 5.0}
                for i in (20, 90, 160, 230, 280)]
     parties += [{"holiday": "fair", "ds": float(days([dr[i]])[0]), "lower_window": 0, "upper_window": 0, "prior_scale": 0.3}
@@ -326,6 +341,9 @@ def main():
         case("minmax scaling", plain, 760, {"scaling": "minmax"}),
         case("minmax scaling, multiplicative", airline, 96, {"scaling": "minmax", "seasonality_mode": "multiplicative"}),
         case("missing values", gaps, 270, {}),
+        case("far dates", far, 300, {"changepoint_prior_scale": 0.5}, intervals=True),
+        case("far dates, logistic", far_logistic.assign(cap=150.0), 300,
+             {"growth": "logistic", "cap": 150.0, "changepoint_prior_scale": 0.5}, intervals=True),
     ]
     with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
         json.dump({"generator": "scripts/reference-fixtures/prophet_forecasts.py", "versions": PINNED, "cases": cases,
