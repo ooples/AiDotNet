@@ -302,19 +302,6 @@ public enum BackboneType
 }
 
 /// <summary>
-/// Neck architecture types for multi-scale feature fusion.
-/// </summary>
-public enum NeckType
-{
-    /// <summary>FPN - Feature Pyramid Network.</summary>
-    FPN,
-    /// <summary>PANet - Path Aggregation Network.</summary>
-    PANet,
-    /// <summary>BiFPN - Bidirectional Feature Pyramid Network.</summary>
-    BiFPN
-}
-
-/// <summary>
 /// NMS (Non-Maximum Suppression) algorithm variants.
 /// </summary>
 public enum NmsType

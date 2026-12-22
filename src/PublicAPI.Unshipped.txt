@@ -30301,3 +30301,7 @@ AiDotNet.Models.Options.ImageResizeMode.Letterbox = 1 -> AiDotNet.Models.Options
 AiDotNet.Models.Options.ImageResizeMode.LetterboxMinimumRectangle = 2 -> AiDotNet.Models.Options.ImageResizeMode
 AiDotNet.Models.Options.ImageResizeMode.ShortestEdge = 3 -> AiDotNet.Models.Options.ImageResizeMode
 AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelSize
+*REMOVED*AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.BiFPN = 2 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.FPN = 0 -> AiDotNet.Models.Options.NeckType
+*REMOVED*AiDotNet.Models.Options.NeckType.PANet = 1 -> AiDotNet.Models.Options.NeckType
