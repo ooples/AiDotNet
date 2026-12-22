@@ -198,6 +198,23 @@ public class CrossValidationOfNetworksTests
         Assert.All(epochsOfFold, epochs => Assert.True(epochs >= patience, $"A fold trained {epochs} epochs."));
     }
 
+    /// <summary>Its optimizer used to get no validation rows, which every optimizer that checks its input refuses.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task NestedFolds_AreTrainedAndGetNoGoodScore()
+    {
+        await Task.Yield();
+        var (x, y) = RandomLabels();
+        var network = Network();
+        double[] start = Weights(network);
+        var nested = new NestedCrossValidator<double, Tensor<double>, Tensor<double>>(
+            KFold(3), KFold(2),
+            inner => inner.FoldResults[0].Model ?? throw new InvalidOperationException("The fold reports no model."));
+        var result = nested.Validate(network, x, y, new Adam(network, Options()));
+        Assert.Equal(3, result.FoldResults.Count);
+        Assert.True(HeldOutError(result) > 0.9 * BestHonestError, $"Held-out error {HeldOutError(result)}.");
+        AssertSameWeights(start, Weights(network), tolerance: 0);
+    }
+
     private static Tensor<double> Pick(Tensor<double> source, IEnumerable<int> rows)
     {
         int[] picked = rows.ToArray();

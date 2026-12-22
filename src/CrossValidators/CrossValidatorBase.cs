@@ -146,6 +146,16 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         }
     }
 
+    /// <summary>
+    /// Holds the last sixth of a fold's training rows back for the optimizer's own choices, such as early stopping. A
+    /// single row serves for both.
+    /// </summary>
+    private protected static (int[] Training, int[] Validation) SplitForOptimizer(int[] rows)
+    {
+        int training = rows.Length - Math.Max(1, rows.Length / 6);
+        return training > 0 ? (rows.Take(training).ToArray(), rows.Skip(training).ToArray()) : (rows, rows);
+    }
+
     private CrossValidationResult<T, TInput, TOutput> RunFolds(
         IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds, IOptimizer<T, TInput, TOutput> optimizer)
@@ -186,15 +196,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // selection) must not see the outer fold it will later be SCORED on, or the fold score is
             // optimistic. Carve an inner validation set out of the training indices and hand THAT to the
             // optimizer; the outer fold (XValidation/yValidation above) is used only for scoring below.
-            int innerValCount = Math.Max(1, trainIndices.Length / 6); // ~15% inner validation
-            int innerTrainCount = trainIndices.Length - innerValCount;
-            bool hasInnerSplit = innerTrainCount > 0;
+            var (innerTrainIndices, innerValIndices) = SplitForOptimizer(trainIndices);
 
-            var innerTrainIndices = hasInnerSplit ? trainIndices.Take(innerTrainCount).ToArray() : trainIndices;
-            var innerValIndices = hasInnerSplit ? trainIndices.Skip(innerTrainCount).ToArray() : validationIndices;
-
-            var XOptTrain = hasInnerSplit ? InputHelper<T, TInput>.GetBatch(X, innerTrainIndices) : XTrain;
-            var yOptTrain = hasInnerSplit ? InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices) : yTrain;
+            var XOptTrain = InputHelper<T, TInput>.GetBatch(X, innerTrainIndices);
+            var yOptTrain = InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices);
             var XOptVal = InputHelper<T, TInput>.GetBatch(X, innerValIndices);
             var yOptVal = InputHelper<T, TOutput>.GetBatch(y, innerValIndices);
 

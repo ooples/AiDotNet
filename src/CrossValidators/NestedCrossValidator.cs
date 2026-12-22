@@ -144,15 +144,17 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             var bestModel = _modelSelector(innerResult);
 
             // Perform outer fold evaluation using the best model and optimizer
-            var (emptyXVal, emptyYVal, _) = ModelHelper<T, TInput, TOutput>.CreateDefaultModelData();
+            var (trainingRows, stoppingRows) = SplitForOptimizer(Enumerable.Range(0, trainIndices.Length).ToArray());
+            var stoppingX = InputHelper<T, TInput>.GetBatch(outerTrainX, stoppingRows);
+            var stoppingY = InputHelper<T, TOutput>.GetBatch(outerTrainY, stoppingRows);
             var optimizationInput = new OptimizationInputData<T, TInput, TOutput>
             {
-                XTrain = outerTrainX,
-                YTrain = outerTrainY,
-                XValidation = emptyXVal,
-                YValidation = emptyYVal,
-                XTest = emptyXVal,
-                YTest = emptyYVal
+                XTrain = InputHelper<T, TInput>.GetBatch(outerTrainX, trainingRows),
+                YTrain = InputHelper<T, TOutput>.GetBatch(outerTrainY, trainingRows),
+                XValidation = stoppingX,
+                YValidation = stoppingY,
+                XTest = stoppingX,
+                YTest = stoppingY
             };
 
             // Zero-alloc training scope (#1804): reuse Engine-op scratch across this outer fold's steps.
