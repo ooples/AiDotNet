@@ -112,7 +112,10 @@ public class TimeSeriesPredictSingleInputIssue2930Tests
     public void Arima_RejectsAHistory_ReadAsNewestFirstLags()
     {
         var (x, y) = IssueSeries();
-        var model = new ARIMAModel<double>();
+        var model = new ARIMAModel<double>(new ARIMAOptions<double>
+        {
+            P = 1, D = -1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, AutoDetectSeasonality = true,
+        });
         model.Train(x, y);
 
         // Was -116.509 against Forecast's 160.000.
@@ -129,7 +132,10 @@ public class TimeSeriesPredictSingleInputIssue2930Tests
     public void Sarima_RejectsAHistory_LongerThanLagsAndErrors()
     {
         var (x, y) = IssueSeries();
-        var model = new SARIMAModel<double>();
+        var model = new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 1, D = 1, Q = 1, SeasonalP = 1, SeasonalQ = 1, SeasonalPeriod = 12,
+        });
         model.Train(x, y);
 
         // Was -68.806 against Forecast's 160.000.

@@ -111,11 +111,10 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
         converted.EarlyStoppingMinDelta = options.EarlyStoppingMinDelta;
         converted.Seed = options.Seed;
 
-        // ARIMA's deterministic part is its constant (the level, or the drift once differenced): Trend = None asks for
-        // no deterministic part at all.
-        if (converted is ARIMAOptions<T> arima && options.Trend == AiDotNet.Enums.AutoRegressiveTrend.None)
+        // SARIMA's Auto is SARIMAX's default, no constant; base options describe a series with a level of its own.
+        if (converted is SARIMAOptions<T> && options.Trend == AiDotNet.Enums.AutoRegressiveTrend.Auto)
         {
-            arima.FitIntercept = false;
+            converted.Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant;
         }
 
         return converted;
@@ -127,8 +126,16 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
         return modelType switch
         {
             TimeSeriesModelType.ARIMA when options is ARIMAOptions<T> => options,
+            // Base options name no orders, so the model chooses its differencing and season from the data.
             TimeSeriesModelType.ARIMA => new ARIMAOptions<T>
             {
+                P = 1,
+                D = -1,
+                Q = 1,
+                SeasonalP = 1,
+                SeasonalD = -1,
+                SeasonalQ = 1,
+                AutoDetectSeasonality = true,
                 LagOrder = options.LagOrder,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod,
@@ -138,6 +145,12 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.SARIMA when options is SARIMAOptions<T> => options,
             TimeSeriesModelType.SARIMA => new SARIMAOptions<T>
             {
+                P = 1,
+                D = -1,
+                Q = 1,
+                SeasonalP = 1,
+                SeasonalD = -1,
+                SeasonalQ = 1,
                 LagOrder = options.LagOrder,
                 SeasonalPeriod = options.SeasonalPeriod > 0 ? options.SeasonalPeriod : 12
             },

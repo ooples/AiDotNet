@@ -30304,3 +30304,13 @@ AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.PredictWithIntervals(AiDotNet.T
 *REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.set -> void
 *REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.get -> bool
 *REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.set -> void
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.ARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.ARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.get -> int
+AiDotNet.Models.Options.SARIMAOptions<T>.ExogenousCount.set -> void
+AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
+*REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void

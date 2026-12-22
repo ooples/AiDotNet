@@ -42,7 +42,7 @@ namespace AiDotNet.TimeSeries;
 ///
 /// // Create an ARIMA(1,1,1) model for non-stationary time series
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new ARIMAModel&lt;double&gt;(new ARIMAOptions&lt;double&gt;()))
+///     .ConfigureModel(new ARIMAModel&lt;double&gt;(new ARIMAOptions&lt;double&gt; { P = 1, D = 1, Q = 1 }))
 ///     .Build(trainingMatrix, trainingLabels);
 ///
 /// var inputMatrix = new Matrix&lt;double&gt;(new double[,] { { 5.0 }, { 6.0 } });
@@ -61,101 +61,149 @@ namespace AiDotNet.TimeSeries;
 [ResearchPaper("Time Series Analysis: Forecasting and Control", "https://doi.org/10.1002/9781118619193", Year = 1970, Authors = "George E. P. Box, Gwilym M. Jenkins")]
 public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorModel
 {
-    /// <summary>
-    /// Options specific to the ARIMA model, including p, d, and q parameters.
-    /// </summary>
     private ARIMAOptions<T> _arimaOptions;
 
-    /// <summary>
-    /// Coefficients for the autoregressive (AR) component of the model.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// These coefficients determine how much each past value influences the prediction.
-    /// For example, if the coefficient for yesterday's value is 0.7, it means yesterday's
-    /// value has a strong influence on today's prediction.</para>
-    /// </remarks>
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _arCoefficients;
-
-    /// <summary>
-    /// Coefficients for the moving average (MA) component of the model.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// These coefficients determine how much each past prediction error influences the prediction.
-    /// They help the model learn from its mistakes. For example, if the model consistently
-    /// underpredicts, these coefficients help correct that bias.</para>
-    /// </remarks>
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _maCoefficients;
-
-    /// <summary>
-    /// The constant term in the ARIMA equation.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This is like the "baseline" value in the prediction, before considering the effects
-    /// of past values and errors. It's similar to the y-intercept in a linear equation.</para>
-    /// </remarks>
-    private T _constant;
-
-    /// <summary>
-    /// The anomaly detection threshold computed during training.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This value represents the cutoff for determining if a prediction error is large enough
-    /// to be considered an anomaly. It's computed from the training data residuals.</para>
-    /// </remarks>
+    /// <summary>One-step prediction errors above this are anomalies.</summary>
     private T _anomalyThreshold;
 
-    /// <summary>
-    /// The standard deviation of residuals computed during training.
-    /// </summary>
+    /// <summary>The standard deviation of the absolute one-step prediction errors of the training series.</summary>
     private T _residualStdDev;
 
-    /// <summary>
-    /// The mean of residuals computed during training.
-    /// </summary>
+    /// <summary>The mean of the absolute one-step prediction errors of the training series.</summary>
     private T _residualMean;
 
-    /// <summary>
-    /// Stored original training series for in-sample prediction and Forecast initialization.
-    /// </summary>
-    [Buffer]
+    /// <summary>The regular autoregressive coefficients, on lags 1, 2, ...</summary>
+    [FittedParameter]
+    private Vector<T> _arCoefficients = Vector<T>.Empty();
+
+    /// <summary>The regular moving-average coefficients, on lags 1, 2, ...</summary>
+    [FittedParameter]
+    private Vector<T> _maCoefficients = Vector<T>.Empty();
+
+    /// <summary>The seasonal autoregressive coefficients, on lags of one period, two periods, ...</summary>
+    [FittedParameter]
+    private Vector<T> _sarCoefficients = Vector<T>.Empty();
+
+    /// <summary>The seasonal moving-average coefficients, on lags of one period, two periods, ...</summary>
+    [FittedParameter]
+    private Vector<T> _smaCoefficients = Vector<T>.Empty();
+
+    /// <summary>The constant and the slope of the trend, where the model has them, then the regressors' coefficients.</summary>
+    [FittedParameter]
+    private Vector<T> _regressionCoefficients = Vector<T>.Empty();
+
+    // The series and the regressors the model was fitted on. Forecasts continue the series, so they are saved with the
+    // model, but they are not parameters of it.
+    [FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
-    // What the fit settled on: the seasonal period (0 for none) and the differencing orders, taken from the options
-    // or chosen from the data.
+    [FittedParameter(InputSized = true)]
+    private Matrix<T> _trainingRegressors = new(0, 0);
+
+    // The variance of the one-step prediction errors.
+    private double _innovationVariance;
+
+    // What the fit settled on: the seasonal period (0 for none), the differencing orders and the trend terms, taken from
+    // the options or chosen from the data.
     private int _fitPeriod;
     private int _fitD;
     private int _fitSeasonalD;
-
-    // Coefficients on the seasonal lags (period, 2 x period, ...), fitted when the series has a seasonal period.
-    private double[] _seasonalArCoefficients = Array.Empty<double>();
-    private double[] _seasonalMaCoefficients = Array.Empty<double>();
+    private bool _fitConstant;
+    private bool _fitLinear;
 
     // The time index the training rows were labelled with (the first column of X).
     private bool _timeIndexKnown;
     private double _timeIndexStart;
     private double _timeIndexStep;
 
-    // Whether the stored regular and seasonal coefficients belong to the multiplicative recursion (an exact
-    // maximum-likelihood fit) or to the additive one the Hannan-Rissanen fallback estimated; CurrentFit composes them
-    // the way they were fitted.
-    private bool _multiplicativeRecursion = true;
+    // The fitted model run over its training series; rebuilt when a coefficient or the series changes.
+    [Scratch]
+    private SarimaxPredictor? _trained;
 
-    // The format of this model's saved state, written after the base payload (SerializeCore). Format 2: the
-    // coefficients of an exact fit compose multiplicatively and _multiplicativeRecursion records how they were fitted.
-    // Earlier payloads carry no marker.
+    // The format of this model's saved state, written after the base payload (SerializeCore). Format 3: the trend and the
+    // regressors have coefficients of their own. Earlier payloads hold a recursion constant instead.
     internal const int StateFormatMarker = 0x41524D46; // "ARMF"
-    internal const int CurrentStateFormat = 2;
+    internal const int CurrentStateFormat = 3;
 
-    private ArmaFit CurrentFit() => ArimaEstimation.Compose(
-        ArimaEstimation.ToDoubles(_arCoefficients), _seasonalArCoefficients,
-        ArimaEstimation.ToDoubles(_maCoefficients), _seasonalMaCoefficients,
-        NumOps.ToDouble(_constant), _fitPeriod, _multiplicativeRecursion);
+    private SarimaxForm FittedForm() => new(
+        _arCoefficients.Length, _fitD, _maCoefficients.Length, _sarCoefficients.Length, _fitSeasonalD, _smaCoefficients.Length, _fitPeriod);
+
+    private SarimaxPredictor PredictorOver(double[] series, double[][] regressors) => new(
+        FittedForm(), Settings(), ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_maCoefficients),
+        ArimaEstimation.ToDoubles(_sarCoefficients), ArimaEstimation.ToDoubles(_smaCoefficients),
+        ArimaEstimation.ToDoubles(_regressionCoefficients), _fitConstant, _fitLinear, _innovationVariance, series, regressors);
+
+    private SarimaxPredictor Trained()
+    {
+        if (!IsTrained || _trainingSeries.Length == 0)
+        {
+            throw new InvalidOperationException("The model must be trained before it can predict. Call Train first.");
+        }
+
+        return _trained ??= PredictorOver(ArimaEstimation.ToDoubles(_trainingSeries), TrainingRegressors());
+    }
+
+    private double[][] TrainingRegressors()
+        => Enumerable.Range(0, _trainingRegressors.Columns).Select(k => ArimaEstimation.ToDoubles(_trainingRegressors.GetColumn(k))).ToArray();
+
+    // The recursion's constant for the differenced series: what the lags of a series at its mean leave over.
+    private double RecursionConstant()
+    {
+        if (_regressionCoefficients.Length == 0 || !(_fitConstant || _fitLinear)) return 0.0;
+        double first = NumOps.ToDouble(_regressionCoefficients[0]);
+        // A regression constant is the mean of the series; with one difference the slope is the mean of the differences.
+        return first * (1.0 - FittedForm().Product(
+            ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
+    }
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _trained = null;
+    }
+
+    /// <inheritdoc/>
+    public override void Reset()
+    {
+        base.Reset();
+        _arCoefficients = Vector<T>.Empty();
+        _maCoefficients = Vector<T>.Empty();
+        _sarCoefficients = Vector<T>.Empty();
+        _smaCoefficients = Vector<T>.Empty();
+        _regressionCoefficients = Vector<T>.Empty();
+        _trainingSeries = Vector<T>.Empty();
+        _trainingRegressors = new Matrix<T>(0, 0);
+        _innovationVariance = 0.0;
+        _trained = null;
+    }
+
+    private Vector<T> Guarded(double[] values)
+    {
+        if (values.Length == 0) return Vector<T>.Empty();
+        if (Array.Exists(values, value => double.IsNaN(value) || double.IsInfinity(value)))
+        {
+            throw new InvalidOperationException("The model's coefficients give a prediction that is not a finite number.");
+        }
+
+        return GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
+    }
+
+    private SarimaxSettings Settings() => new()
+    {
+        P = _arimaOptions.P,
+        D = _arimaOptions.D,
+        Q = _arimaOptions.Q,
+        SeasonalP = _arimaOptions.SeasonalP,
+        SeasonalD = _arimaOptions.SeasonalD,
+        SeasonalQ = _arimaOptions.SeasonalQ,
+        Period = _arimaOptions.SeasonalPeriod,
+        DetectPeriod = _arimaOptions.AutoDetectSeasonality,
+        Trend = _arimaOptions.Trend,
+        TrendInState = false,
+        MaxIterations = _arimaOptions.MaxIterations,
+        Tolerance = _arimaOptions.Tolerance,
+    };
 
     /// <summary>Writes the state-format marker after the base payload.</summary>
     protected override void SerializeCore(BinaryWriter writer)
@@ -187,97 +235,109 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         }
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     double[] IRegressionErrorModel.EstimateRegression(double[][] columns, double[] y)
         => ArimaMaximumLikelihood.FitRegressionWithOrders(
             y, columns, _arimaOptions.SeasonalPeriod, _arimaOptions.AutoDetectSeasonality, _arimaOptions.D, _arimaOptions.SeasonalD,
-            _arimaOptions.P, _arimaOptions.Q, _arimaOptions.SeasonalP, _arimaOptions.SeasonalQ, _arimaOptions.FitIntercept,
-            _arimaOptions.MaxIterations, _arimaOptions.Tolerance,
-            levelOnly: _arimaOptions.Trend == AutoRegressiveTrend.Constant);
-
-    private double[] DifferencingPolynomial() => ArimaEstimation.DifferencingPolynomial(_fitD, _fitSeasonalD, _fitPeriod);
-
-    private Vector<T> Guarded(double[] values) =>
-        values.Length == 0 ? Vector<T>.Empty() : GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
+            _arimaOptions.P, _arimaOptions.Q, _arimaOptions.SeasonalP, _arimaOptions.SeasonalQ,
+            fitIntercept: _arimaOptions.Trend != AutoRegressiveTrend.None, _arimaOptions.MaxIterations, _arimaOptions.Tolerance,
+            levelOnly: _arimaOptions.Trend != AutoRegressiveTrend.ConstantAndLinear);
 
     // The first index anomaly scoring covers: past the configured lag order, and past the points where the
     // differencing and the autoregressive lags do not yet have their history.
-    private int FirstScorableIndex() =>
-        Math.Max(_arimaOptions.LagOrder, ArimaEstimation.FirstModelledIndex(CurrentFit(), DifferencingPolynomial()));
+    private int FirstScorableIndex()
+    {
+        SarimaxForm form = FittedForm();
+        return Math.Max(_arimaOptions.LagOrder, form.Degree + form.P + form.SeasonalP * form.Period);
+    }
 
-    // The one-step prediction of every value of a series from the values before it.
-    private Vector<T> OneStepPredictions(Vector<T> series) => ArimaEstimation.ToVector<T>(
-        ArimaEstimation.FittedSeries(CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(series)));
+    // The one-step prediction of every value of a series from the values before it. A model with regressors knows only
+    // those of its training series.
+    private Vector<T> OneStepPredictions(Vector<T> series)
+    {
+        double[][] regressors = TrainingRegressors();
+        if (regressors.Length > 0 && series.Length != _trainingSeries.Length)
+        {
+            throw new InvalidOperationException(
+                "This model has regressors, so it can score only the series it was trained on, whose regressors it holds.");
+        }
+
+        return ArimaEstimation.ToVector<T>(PredictorOver(ArimaEstimation.ToDoubles(series), regressors).Fitted);
+    }
 
     /// <summary>
-    /// Creates a new ARIMA model with the specified options.
+    /// Initializes a new instance of the <see cref="ARIMAModel{T}"/> class.
     /// </summary>
-    /// <param name="options">Options for the ARIMA model, including p, d, and q parameters. If null, default options are used.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This constructor creates a new ARIMA model. You can customize the model by providing options:</para>
-    /// <list type="bullet">
-    /// <item>p: How many past values to consider (AR order)</item>
-    /// <item>d: How many times to difference the data to remove trends</item>
-    /// <item>q: How many past prediction errors to consider (MA order)</item>
-    /// </list>
-    /// <para>If you don't provide options, default values will be used, but it's usually best
-    /// to choose values that make sense for your specific data.</para>
-    /// </remarks>
-    public ARIMAModel(ARIMAOptions<T>? options = null) : base(options ?? new())
+    /// <param name="options">The orders and settings; without them the model is statsmodels' default, the mean of the series.</param>
+    public ARIMAModel(ARIMAOptions<T>? options = null) : base(options ??= new())
     {
-        _arimaOptions = options ?? new();
-        _constant = NumOps.Zero;
-        _arCoefficients = Vector<T>.Empty();
-        _maCoefficients = Vector<T>.Empty();
+        _arimaOptions = options;
         _anomalyThreshold = NumOps.Zero;
         _residualStdDev = NumOps.Zero;
         _residualMean = NumOps.Zero;
-
-        // Until a fit settles them these are the configured orders, which is also what a checkpoint written before
-        // the fitted orders were stored was trained with: no seasonal terms, and D as configured (1 when it was
-        // left at that version's default).
-        _fitD = _arimaOptions.D >= 0 ? _arimaOptions.D : 1;
     }
 
     /// <summary>
-    /// Makes predictions using the trained ARIMA model.
+    /// Predicts the times the rows of the input ask for.
     /// </summary>
-    /// <param name="input">Input matrix for prediction (typically just time indices for future periods).</param>
-    /// <returns>A vector of predicted values.</returns>
+    /// <param name="input">
+    /// One row per time. When the first training column numbered the observations, each row's first column is the time it
+    /// asks about; otherwise as many rows as training had are the training times, and any other number of rows are the
+    /// steps that follow. With <c>ExogenousCount</c> set, the columns after the first hold the regressors at that time.
+    /// </param>
+    /// <returns>A forecast for a time past training; for a time inside it, the prediction from the values before it.</returns>
     /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This method uses the trained ARIMA model to forecast future values.</para>
-    /// <para>The prediction process:</para>
-    /// <list type="number">
-    /// <item>Starts with the constant term as a base value</item>
-    /// <item>Adds the effects of past observations (AR component)</item>
-    /// <item>Adds the effects of past prediction errors (MA component)</item>
-    /// <item>For each prediction, updates the history used for the next prediction</item>
-    /// </list>
-    /// <para>Note: For pure time series forecasting, the input parameter might just indicate
-    /// how many future periods to predict.</para>
+    /// <para><b>For Beginners:</b> Ask for the next months and you get forecasts. Ask for the months the model was trained
+    /// on and you see how well it would have predicted each of them.</para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input)
+    public override Vector<T> Predict(Matrix<T> input) => Guarded(PredictionsFor(input).Mean);
+
+    private (double[] Mean, double[] Variance) PredictionsFor(Matrix<T> input)
     {
-        if (!IsTrained || _trainingSeries.Length == 0)
-        {
-            throw new InvalidOperationException("Model has not been trained. Call Train() before Predict().");
-        }
-
-        if (input is null)
-        {
-            throw new ArgumentNullException(nameof(input));
-        }
-
-        // Each row asks for a time: its time index when training was given one, otherwise its row number. A time
-        // inside training gets the one-step prediction from the observations before it; a time past the end gets
-        // the forecast that many steps ahead.
+        SarimaxPredictor trained = Trained();
+        if (input is null) throw new ArgumentNullException(nameof(input));
         int[] positions = ArimaEstimation.ResolvePositions(
             ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
-        return Guarded(ArimaEstimation.PredictAt(
-            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(_trainingSeries), positions, exact: true));
+        bool ahead = positions.Any(position => position >= _trainingSeries.Length);
+        return trained.At(
+            positions,
+            ahead ? SarimaxPredictor.Exogenous(input, _trainingRegressors.Columns, nameof(input)) : TrainingRegressors());
     }
+
+    /// <summary>
+    /// Predicts the times the rows of the input ask for, with the range each value should fall in.
+    /// </summary>
+    /// <param name="input">One row per time, as for <see cref="Predict"/>.</param>
+    /// <param name="confidence">The share of values the range should contain, between 0 and 1. Default is 0.95.</param>
+    /// <returns>The predictions and the lower and upper end of each range.</returns>
+    /// <remarks>
+    /// <para>
+    /// The ranges are statsmodels': normal, with the variance of the prediction error given the fitted coefficients.
+    /// </para>
+    /// <para><b>For Beginners:</b> A forecast is never exact. With 0.95, about 95 of 100 future values should fall inside
+    /// the range, which widens the further ahead you look.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The confidence is not between 0 and 1.</exception>
+    public (Vector<T> Predictions, Vector<T> LowerBound, Vector<T> UpperBound) PredictWithIntervals(Matrix<T> input, double confidence = 0.95)
+    {
+        double z = NormalDistribution.TwoSidedQuantile(confidence);
+        (double[] mean, double[] variance) = PredictionsFor(input);
+        double[] half = Array.ConvertAll(variance, value => z * Math.Sqrt(value));
+        return (
+            Guarded(mean),
+            Guarded(mean.Zip(half, (value, width) => value - width).ToArray()),
+            Guarded(mean.Zip(half, (value, width) => value + width).ToArray()));
+    }
+
+    /// <summary>
+    /// Reports how well the model fits its training series: the log-likelihood and the information criteria.
+    /// </summary>
+    /// <returns>The statistics, as statsmodels defines them.</returns>
+    /// <remarks>
+    /// <para>Compare them between models of the same series with the same differencing only: differencing changes what the
+    /// likelihood is about.</para>
+    /// </remarks>
+    public TimeSeriesFitStatistics GetFitStatistics() => Trained().Statistics();
 
     /// <summary>
     /// Evaluates the model's performance on test data.
@@ -318,114 +378,39 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     }
 
     /// <summary>
-    /// Serializes the model's state to a binary stream.
+    /// Fits the model: settles the orders and the trend, then estimates every coefficient together by exact maximum
+    /// likelihood, the estimator of statsmodels' ARIMA and SARIMAX.
     /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This private method saves the model's internal state to a file or stream.</para>
-    /// <para>Serialization allows you to:</para>
-    /// <list type="number">
-    /// <item>Save a trained model to disk</item>
-    /// <item>Load it later without having to retrain</item>
-    /// <item>Share the model with others</item>
-    /// </list>
-    /// <para>The method saves all the essential parameters: the p, d, q values,
-    /// the constant term, and the AR and MA coefficients.</para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Deserializes the model's state from a binary stream.
-    /// </summary>
-    /// <param name="reader">The binary reader to read from.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This private method loads a previously saved model from a file or stream.</para>
-    /// <para>Deserialization allows you to:</para>
-    /// <list type="number">
-    /// <item>Load a previously trained model</item>
-    /// <item>Use it immediately without retraining</item>
-    /// <item>Apply the exact same model to new data</item>
-    /// </list>
-    /// <para>The method loads all the parameters that were saved during serialization:
-    /// the p, d, q values, the constant term, and the AR and MA coefficients.</para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Core implementation of the training logic for the ARIMA model.
-    /// </summary>
-    /// <param name="x">Feature matrix (typically just time indices for ARIMA models).</param>
-    /// <param name="y">Target vector (the time series values to be modeled).</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b>
-    /// This method contains the core implementation of the training process. It:</para>
-    /// <list type="number">
-    /// <item>Differences the data to remove trends (the "I" in ARIMA)</item>
-    /// <item>Estimates the AR and MA coefficients (regular and seasonal, multiplied together) and the constant
-    /// jointly by exact maximum likelihood, the estimator statsmodels' ARIMA uses by default</item>
-    /// </list>
-    /// <para>This implementation follows the same process as the public Train method but
-    /// provides the actual mechanism that fits the model to your data.</para>
-    /// </remarks>
+    /// <param name="x">The time in the first column, then the regressors when <c>ExogenousCount</c> is set.</param>
+    /// <param name="y">The series; NaN where a value is missing.</param>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        // Store original training series for Predict(Matrix) in-sample support
-        _trainingSeries = y.Clone();
-        _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
-
-        // Step 1: settle the seasonal period and the differencing, from the options or from the data
         double[] series = ArimaEstimation.ToDoubles(y);
-        (_fitPeriod, _fitD, _fitSeasonalD) = ArimaEstimation.ResolveOrders(
-            series, _arimaOptions.SeasonalPeriod, _arimaOptions.AutoDetectSeasonality,
-            _arimaOptions.D, _arimaOptions.D < 0,
-            _arimaOptions.SeasonalD, _arimaOptions.SeasonalD < 0);
+        double[][] regressors = SarimaxPredictor.Exogenous(x, _arimaOptions.ExogenousCount, nameof(x));
+        SarimaxPredictor.Result fit = SarimaxPredictor.Fit(Settings(), series, regressors, TrainingCancellationToken);
 
-        // Step 2: difference the series to make it stationary. A series shorter than the differencing reaches
-        // back cannot be forecast from, so it is refused here rather than at the first prediction.
-        int degree = DifferencingPolynomial().Length - 1;
-        if (series.Length < degree)
-        {
-            throw new ArgumentException(
-                $"Time series is too short (length: {series.Length}) for the model's differencing, which needs at least {degree} values.",
-                nameof(y));
-        }
+        _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
+        (_fitPeriod, _fitD, _fitSeasonalD) = (fit.Form.Period, fit.Form.D, fit.Form.SeasonalD);
+        (_fitConstant, _fitLinear) = (fit.Constant, fit.Linear);
+        _arCoefficients = ArimaEstimation.ToVector<T>(fit.Parameters.Ar);
+        _maCoefficients = ArimaEstimation.ToVector<T>(fit.Parameters.Ma);
+        _sarCoefficients = ArimaEstimation.ToVector<T>(fit.Parameters.SeasonalAr);
+        _smaCoefficients = ArimaEstimation.ToVector<T>(fit.Parameters.SeasonalMa);
+        _regressionCoefficients = ArimaEstimation.ToVector<T>(fit.Regression);
+        _innovationVariance = fit.Parameters.Variance;
+        _trainingSeries = y.Clone();
+        _trainingRegressors = new Matrix<T>(y.Length, regressors.Length);
+        for (int k = 0; k < regressors.Length; k++) _trainingRegressors.SetColumn(k, x.GetColumn(k + 1));
+        _trained = null;
 
-        double[] differenced = ArimaEstimation.ApplyDifferencing(series, DifferencingPolynomial());
-
-        // Step 3: fit every coefficient together by exact maximum likelihood (the estimator statsmodels' ARIMA and
-        // SARIMAX use by default), starting from the Hannan-Rissanen regression. The regular and seasonal
-        // polynomials multiply. The constant is the mean of an undifferenced series and the drift of a
-        // once-differenced one; past one difference it would be a quadratic trend, which is not fitted.
-        int p = Math.Max(0, _arimaOptions.P);
-        int q = Math.Max(0, _arimaOptions.Q);
-        int seasonalP = _fitPeriod >= 2 ? Math.Max(0, _arimaOptions.SeasonalP) : 0;
-        int seasonalQ = _fitPeriod >= 2 ? Math.Max(0, _arimaOptions.SeasonalQ) : 0;
-        var (ar, seasonalAr, ma, seasonalMa, intercept, multiplicative, fit) = ArimaMaximumLikelihood.FitSeasonal(
-            differenced, p, q, seasonalP, seasonalQ, _fitPeriod,
-            constant: _arimaOptions.FitIntercept && _fitD + _fitSeasonalD <= 1,
-            _arimaOptions.MaxIterations,
-            _arimaOptions.Tolerance,
-            TrainingCancellationToken);
-
-        _arCoefficients = ArimaEstimation.ToVector<T>(ar);
-        _seasonalArCoefficients = seasonalAr;
-        _multiplicativeRecursion = multiplicative;
-        _maCoefficients = ArimaEstimation.ToVector<T>(ma);
-        _seasonalMaCoefficients = seasonalMa;
-        _constant = NumOps.FromDouble(intercept);
-
-        // Step 4: If anomaly detection is enabled, compute threshold from the one-step innovations
         if (_arimaOptions.EnableAnomalyDetection)
         {
-            int warmup = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
-            ComputeAnomalyThreshold(ArimaEstimation.ToVector<T>(fit.Residuals.Skip(warmup).ToArray()));
+            // The threshold comes from the one-step errors, once the model has its history; a missing value has none.
+            double[] fitted = PredictorOver(series, regressors).Fitted;
+            int first = fit.Form.Degree + fit.Form.P + fit.Form.SeasonalP * fit.Form.Period;
+            ComputeAnomalyThreshold(ArimaEstimation.ToVector<T>(
+                Enumerable.Range(0, series.Length).Skip(first).Where(t => !double.IsNaN(series[t])).Select(t => series[t] - fitted[t]).ToArray()));
         }
-
-        // Store learned coefficients as ModelParameters for GetParameters() / serialization
-        // [constant, AR..., MA...]
-        ModelParameters = Vector<T>.Concatenate(new Vector<T>(new[] { _constant }), _arCoefficients, _maCoefficients);
     }
 
     /// <summary>
@@ -489,7 +474,7 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     public override T PredictSingle(Vector<T> input)
     {
         // Start with the constant term as the baseline prediction
-        T prediction = _constant;
+        T prediction = NumOps.FromDouble(RecursionConstant());
 
         // Check if model has been trained
         if (!IsTrained)
@@ -503,11 +488,13 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         // The autoregressive part is the product φ(L) Φ(L^s): every lag of it the input reaches, the value k steps
         // back being input[k - 1].
         if (input is null) throw new ArgumentNullException(nameof(input));
-        var fit = CurrentFit();
+        double[] weights = FittedForm().Product(
+            ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0);
+        int[] lags = Enumerable.Range(1, weights.Length).Where(lag => weights[lag - 1] != 0.0).ToArray();
         // A longer input has no place in the lag layout: it is a history (oldest first), which used to be read as
         // lags newest first and gave a value on another scale (-116.5 for a series heading to 160). With no
         // autoregressive lag (a pure MA fit) only the empty vector fits the layout.
-        int largestLag = fit.ArLags.Length == 0 ? 0 : fit.ArLags.Max();
+        int largestLag = lags.Length == 0 ? 0 : lags.Max();
         if (input.Length > largestLag)
         {
             throw new ArgumentException(
@@ -516,11 +503,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
                 nameof(input));
         }
 
-        int[] reached = Enumerable.Range(0, fit.ArLags.Length).Where(i => fit.ArLags[i] <= input.Length).ToArray();
+        int[] reached = lags.Where(lag => lag <= input.Length).ToArray();
         if (reached.Length > 0)
         {
-            var lagged = TimeSeriesEngineOps<T>.Gather(input, reached.Select(i => fit.ArLags[i] - 1));
-            var coefficients = ArimaEstimation.ToVector<T>(reached.Select(i => fit.Ar[i]).ToArray());
+            var lagged = TimeSeriesEngineOps<T>.Gather(input, reached.Select(lag => lag - 1));
+            var coefficients = ArimaEstimation.ToVector<T>(reached.Select(lag => weights[lag - 1]).ToArray());
             prediction = NumOps.Add(prediction, Engine.DotProduct(coefficients, lagged));
         }
 
@@ -528,11 +515,15 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     }
 
     /// <summary>
-    /// Forecasts future values using the trained ARIMA model, properly handling differencing.
+    /// Forecasts the values that follow a history, with the fitted coefficients.
     /// </summary>
-    /// <param name="history">The historical time series values.</param>
-    /// <param name="steps">The number of future steps to forecast.</param>
-    /// <returns>A vector of forecasted values in the original (undifferenced) scale.</returns>
+    /// <param name="history">
+    /// The observed values, oldest first; NaN where one is missing. A fitted linear trend is continued as if the history
+    /// began when the training series did.
+    /// </param>
+    /// <param name="steps">The number of values to forecast.</param>
+    /// <returns>The forecasts, 1 to <paramref name="steps"/> steps after the history.</returns>
+    /// <exception cref="InvalidOperationException">The model is not trained, or needs regressors, which a history does not carry.</exception>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
         if (!IsTrained)
@@ -550,10 +541,20 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        // Difference the history, run the fitted recursion forward from the innovations the history implies
-        // (the moving-average terms carry them into the first steps), and integrate back.
-        return Guarded(ArimaEstimation.ForecastSeries(
-            CurrentFit(), DifferencingPolynomial(), ArimaEstimation.ToDoubles(history), steps, exact: true));
+        if (_trainingRegressors.Columns > 0)
+        {
+            throw new InvalidOperationException(
+                "This model has regressors, and a forecast needs their future values: call Predict with the time and the regressors of each step.");
+        }
+
+        SarimaxForm form = FittedForm();
+        if (history.Length < form.Degree)
+        {
+            throw new ArgumentException(
+                $"History length ({history.Length}) is too short for the fitted model, which reaches back {form.Degree} values.", nameof(history));
+        }
+
+        return Guarded(PredictorOver(ArimaEstimation.ToDoubles(history), Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), steps).Mean);
     }
 
     /// <summary>
@@ -596,7 +597,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
                 { "ARCoefficients", _arCoefficients.Clone() },
                 { "MACoefficients", _maCoefficients.Clone() },
                 { "MACoefficientsCount", _maCoefficients.Length },
-                { "Constant", Convert.ToDouble(_constant) },
+                { "SeasonalARCoefficients", _sarCoefficients.Clone() },
+                { "SeasonalMACoefficients", _smaCoefficients.Clone() },
+                { "Constant", RecursionConstant() },
+                { "RegressionCoefficients", _regressionCoefficients.Clone() },
+                { "InnovationVariance", _innovationVariance },
             
                 // Additional settings from options
                 { "LagOrder", _arimaOptions.LagOrder }
@@ -682,7 +687,8 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// <para>
     /// The anomaly score is the absolute difference between the actual value and the predicted value.
     /// Higher scores indicate more anomalous points. The first few points (up to the lag order)
-    /// will have a score of zero since there isn't enough history to make predictions.
+    /// will have a score of zero since there isn't enough history to make predictions. A missing value (NaN) has the
+    /// score NaN and is never an anomaly.
     /// </para>
     /// <para><b>For Beginners:</b> Instead of just saying "anomaly or not", this method tells you
     /// exactly how unusual each point is. A score of 0 means the value matches the prediction perfectly.
