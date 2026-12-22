@@ -36,6 +36,21 @@ public class CLIPTextConditionerPaperTests
         Assert.Throws<ArgumentException>(() => model.GetPooledEmbedding(copy, new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { 2, 3 })));
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData("clip_quick")]
+    [InlineData("clip_gelu")]
+    public async Task SdxlEncoding_IsTheSecondToLastHiddenState_AndPoolsTheLast(string name)
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference(name);
+        var model = Create(reference.Checkpoint());
+        var (sequence, encoded) = SdxlTextEncoding<double>.Encode(model, reference.Ids);
+        // diffusers' SDXL and SD3 pipelines read hidden_states[-2]; the two-block fixture stores three states.
+        var states = TextEncoderReference.Required<Newtonsoft.Json.Linq.JArray>(reference.Case, "hidden_states");
+        TextEncoderReference.Same(states[states.Count - 2].Select(v => (double)v).ToArray(), sequence, "hidden_states[-2]");
+        TextEncoderReference.Same(TextEncoderReference.Values(reference.Case, "pooled"), model.GetPooledEmbedding(encoded), "pooled");
+    }
+
     [Fact(Timeout = 120000)]
     public async Task CheckpointWithoutProjection_PoolsTheHiddenState()
     {

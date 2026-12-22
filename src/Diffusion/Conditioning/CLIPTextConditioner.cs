@@ -115,6 +115,19 @@ public partial class CLIPTextConditioner<T> : TextConditioningBase<T>
     private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
         Encoder("An attention mask").Encode(tokenIds, attentionMask, null);
 
+    /// <summary>Whether this conditioner runs CLIP's encoder rather than the layers of a custom architecture.</summary>
+    internal bool RunsDefaultEncoder => Layers.Count == 1 && Layers[0] is ClipTextEncoderLayer<T>;
+
+    /// <summary>The second-to-last block's output (Hugging Face's <c>hidden_states[-2]</c>, without the final norm) and the
+    /// final encoding, which pools like the result of <see cref="TextConditioningBase{T}.EncodeText"/>.</summary>
+    internal (Tensor<T> Penultimate, Tensor<T> Encoded) EncodeWithPenultimate(Tensor<T> tokenIds)
+    {
+        Guard.NotNull(tokenIds);
+        var states = new List<Tensor<T>>();
+        var encoded = Encoder("Reading a hidden state").Encode(tokenIds, null, states);
+        return (states[states.Count - 2], OnEncoded(encoded, tokenIds));
+    }
+
     private ClipTextEncoderLayer<T> Encoder(string use) => Layers.Count == 1 && Layers[0] is ClipTextEncoderLayer<T> encoder
         ? encoder
         : throw new NotSupportedException($"{use} needs the default encoder; this conditioner runs a custom layer list.");

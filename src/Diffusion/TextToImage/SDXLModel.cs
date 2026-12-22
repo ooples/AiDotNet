@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.CodeAnalysis;
+﻿using AiDotNet.Diffusion.Conditioning;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -977,19 +978,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         if (_conditioner1 == null)
             throw new InvalidOperationException("Primary conditioner not initialized.");
 
-        var tokens1 = _conditioner1.Tokenize(prompt);
-        var embedding1 = _conditioner1.EncodeText(tokens1);
-
-        if (_useDualEncoder && _conditioner2 != null)
-        {
-            var tokens2 = _conditioner2.Tokenize(prompt);
-            var embedding2 = _conditioner2.EncodeText(tokens2);
-
-            // Concatenate embeddings from both encoders
-            return ConcatenateEmbeddings(embedding1, embedding2);
-        }
-
-        return embedding1;
+        var first = SdxlTextEncoding<T>.Encode(_conditioner1, prompt);
+        return _useDualEncoder && _conditioner2 != null
+            ? CombineEncodings(first, SdxlTextEncoding<T>.Encode(_conditioner2, prompt))
+            : CombineEncodings(first, null);
     }
 
     /// <summary>
@@ -1023,16 +1015,16 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             // on the threadpool. When the IConditioningModule interface gains a true
             // EncodeTextAsync overload, swap these for direct awaits.
             var embed1Task = System.Threading.Tasks.Task.Run(
-                () => _conditioner1.EncodeText(tokens1), cancellationToken);
+                () => SdxlTextEncoding<T>.Encode(_conditioner1, tokens1), cancellationToken);
             var embed2Task = System.Threading.Tasks.Task.Run(
-                () => _conditioner2.EncodeText(tokens2), cancellationToken);
+                () => SdxlTextEncoding<T>.Encode(_conditioner2, tokens2), cancellationToken);
             await System.Threading.Tasks.Task.WhenAll(embed1Task, embed2Task).ConfigureAwait(false);
-            return ConcatenateEmbeddings(embed1Task.Result, embed2Task.Result);
+            return CombineEncodings(embed1Task.Result, embed2Task.Result);
         }
 
         // Single-conditioner fallback — no concurrency available.
-        return await System.Threading.Tasks.Task.Run(
-            () => _conditioner1.EncodeText(tokens1), cancellationToken).ConfigureAwait(false);
+        return CombineEncodings(await System.Threading.Tasks.Task.Run(
+            () => SdxlTextEncoding<T>.Encode(_conditioner1, tokens1), cancellationToken).ConfigureAwait(false), null);
     }
 
     /// <summary>
@@ -1043,30 +1035,32 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         if (_conditioner1 == null)
             throw new InvalidOperationException("Primary conditioner not initialized.");
 
-        var uncond1 = _conditioner1.GetUnconditionalEmbedding(1);
-
-        if (_useDualEncoder && _conditioner2 != null)
-        {
-            var uncond2 = _conditioner2.GetUnconditionalEmbedding(1);
-            return ConcatenateEmbeddings(uncond1, uncond2);
-        }
-
-        return uncond1;
+        var first = SdxlTextEncoding<T>.Unconditional(_conditioner1);
+        return _useDualEncoder && _conditioner2 != null
+            ? CombineEncodings(first, SdxlTextEncoding<T>.Unconditional(_conditioner2))
+            : CombineEncodings(first, null);
     }
 
     /// <summary>
-    /// Concatenates embeddings from two text encoders.
+    /// The U-Net's text states: the encoders' cross-attention states side by side. Remembers what the last encoder's
+    /// pooling reads.
     /// </summary>
-    private Tensor<T> ConcatenateEmbeddings(Tensor<T> embedding1, Tensor<T> embedding2)
+    private Tensor<T> CombineEncodings((Tensor<T> Sequence, Tensor<T> Encoded) first, (Tensor<T> Sequence, Tensor<T> Encoded)? second)
     {
-        // Concatenate along embedding (last) dimension. Tensors NuGet rejects axis=-1.
-        var both = Engine.TensorConcatenate<T>(new[] { embedding1, embedding2 }, axis: embedding1._shape.Length - 1);
-        if (ReferenceEquals(_pooledTextSource, _conditioner2)) _pooledSequences.Add(both, embedding2);
-        return both;
+        // Tensors rejects axis -1.
+        var sequence = second is { } other
+            ? Engine.TensorConcatenate<T>(new[] { first.Sequence, other.Sequence }, axis: first.Sequence._shape.Length - 1)
+            : first.Sequence;
+        if (_pooledTextSource is not null)
+        {
+            _pooledSequences.Remove(sequence);
+            _pooledSequences.Add(sequence, (second ?? first).Encoded);
+        }
+        return sequence;
     }
 
-    // Each dual encoding's second half as its encoder returned it. CLIP pools at the end-of-text token, whose position it
-    // knows for its own output; a slice of the concatenation has lost it.
+    // The pooling encoder's own final encoding for each result of CombineEncodings. The U-Net's states come from an earlier
+    // block, and CLIP finds the end-of-text token only for an encoding it returned.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tensor<T>, Tensor<T>> _pooledSequences = new();
 
     /// <summary>
@@ -1292,8 +1286,8 @@ public class SDXLRefiner<T>
     private const int RefinerConditionCount = 5;
 
     /// <summary>
-    /// The refiner's added conditions for a text embedding: the pooled text (the token mean of the text embedding's
-    /// trailing columns) and the Fourier features of [height, width, 0, 0, aestheticScore], or null when the refiner
+    /// The refiner's added conditions for a text encoding: the pooled text (the encoder's pooled output, or the token mean
+    /// of the trailing columns for an encoder without one) and the Fourier features of [height, width, 0, 0, aestheticScore], or null when the refiner
     /// U-Net has no add-embedding.
     /// </summary>
     private Tensor<T>? RefinerAddConditions(Tensor<T> textEmbedding, int height, int width, double aestheticScore)
@@ -1311,8 +1305,20 @@ public class SDXLRefiner<T>
                 nameof(textEmbedding));
         var engine = AiDotNetEngine.Current;
         var sequence = textEmbedding.Reshape(new[] { batch, textEmbedding.Length / (batch * embeddingWidth), embeddingWidth });
-        var pooled = engine.ReduceMean(
-            engine.TensorNarrow(sequence, 2, embeddingWidth - pooledDim, pooledDim), new[] { 1 }, false);
+        Tensor<T> pooled;
+        if (_conditioner is { ProducesPooledOutput: true })
+        {
+            pooled = _conditioner.GetPooledEmbedding(textEmbedding);
+            if (pooled.Length != batch * pooledDim)
+                throw new InvalidOperationException(
+                    $"The text encoder pools to {pooled.Length / batch} values; the refiner add-embedding reads {pooledDim}.");
+            pooled = pooled.Reshape(new[] { batch, pooledDim });
+        }
+        else
+        {
+            pooled = engine.ReduceMean(
+                engine.TensorNarrow(sequence, 2, embeddingWidth - pooledDim, pooledDim), new[] { 1 }, false);
+        }
         var conditions = new Tensor<T>(new[] { 1, RefinerConditionCount });
         var span = conditions.AsWritableSpan();
         span[0] = NumOps.FromDouble(height);
@@ -1378,31 +1384,23 @@ public class SDXLRefiner<T>
         latent = _vae.ScaleLatent(latent);
 
         // Encode text conditioning
-        Tensor<T>? promptEmbedding = null;
-        Tensor<T>? negativeEmbedding = null;
+        Tensor<T>? promptEmbedding = null, promptEncoded = null;
+        Tensor<T>? negativeEmbedding = null, negativeEncoded = null;
 
         if (_conditioner != null)
         {
-            var tokens = _conditioner.Tokenize(prompt);
-            promptEmbedding = _conditioner.EncodeText(tokens);
-
-            if (!string.IsNullOrEmpty(negativePrompt))
-            {
-                var negTokens = _conditioner.Tokenize(negativePrompt ?? string.Empty);
-                negativeEmbedding = _conditioner.EncodeText(negTokens);
-            }
-            else
-            {
-                negativeEmbedding = _conditioner.GetUnconditionalEmbedding(1);
-            }
+            (promptEmbedding, promptEncoded) = SdxlTextEncoding<T>.Encode(_conditioner, prompt);
+            (negativeEmbedding, negativeEncoded) = string.IsNullOrEmpty(negativePrompt)
+                ? SdxlTextEncoding<T>.Unconditional(_conditioner)
+                : SdxlTextEncoding<T>.Encode(_conditioner, negativePrompt ?? string.Empty);
         }
 
         // diffusers' refiner defaults: aesthetic_score 6.0 for the prompt and 2.5 for the negative prompt, with the
         // image's pixel size as the original size and no crop.
         int pixelHeight = image._shape[image._shape.Length - 2];
         int pixelWidth = image._shape[image._shape.Length - 1];
-        var promptAdd = promptEmbedding is null ? null : RefinerAddConditions(promptEmbedding, pixelHeight, pixelWidth, 6.0);
-        var negativeAdd = negativeEmbedding is null ? null : RefinerAddConditions(negativeEmbedding, pixelHeight, pixelWidth, 2.5);
+        var promptAdd = promptEncoded is null ? null : RefinerAddConditions(promptEncoded, pixelHeight, pixelWidth, 6.0);
+        var negativeAdd = negativeEncoded is null ? null : RefinerAddConditions(negativeEncoded, pixelHeight, pixelWidth, 2.5);
 
         // Set up scheduler for refining (partial denoising)
         if (_scheduler is IImageSequenceLengthAware sequenceAware && latent._shape.Length >= 2)
