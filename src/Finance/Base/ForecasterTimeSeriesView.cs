@@ -13,7 +13,7 @@ namespace AiDotNet.Finance.Base;
 /// A neural forecaster as a time-series model on tables: <see cref="ForecastingModelBase{T}.AsTimeSeriesModel"/>.
 /// </summary>
 /// <remarks>
-/// The series is taken less its fitted trend, standardized with the mean and population standard deviation of the
+/// Unless the network reads raw values, the series is taken less its fitted trend, standardized with the mean and population standard deviation of the
 /// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
 /// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back.
 /// </remarks>
@@ -47,6 +47,10 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{nameof(options.LagOrder)}, {nameof(options.SeasonalPeriod)} and {nameof(options.LossFunction)} do not apply here: " +
                 "the network sets its own input length and loss.", nameof(options));
+        if (network.ReadsRawValues && options.Trend is not (AiDotNet.Enums.AutoRegressiveTrend.Auto or AiDotNet.Enums.AutoRegressiveTrend.None))
+            throw new ArgumentException(
+                $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +
+                "effect. Set the trend on the network's own options.", nameof(options));
         _network = network;
     }
 
@@ -112,10 +116,20 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         _series = y.Clone();
         ModelParameters = new Vector<T>(1);
 
-        Vector<T> detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-        (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(detrended);
-        if (_deviation < 1e-12) _deviation = 1.0;
-        var windows = Engine.TensorUnfold(Scale(Tensor<T>.FromVector(detrended)), 0, lookback + horizon, 1);
+        Vector<T> prepared = y;
+        (_mean, _deviation) = (0.0, 1.0);
+        if (Network.ReadsRawValues)
+        {
+            KeepSeriesAsIs();
+        }
+        else
+        {
+            prepared = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+            (_mean, _deviation) = TimeSeriesEngineOps<T>.PopulationMeanStd(prepared);
+            if (_deviation < 1e-12) _deviation = 1.0;
+        }
+
+        var windows = Engine.TensorUnfold(Scale(Tensor<T>.FromVector(prepared)), 0, lookback + horizon, 1);
 
         if (ReportsDefaultLength && DefaultLengthNotice is { } notice)
             System.Diagnostics.Trace.TraceWarning("[AiDotNet] " + notice);

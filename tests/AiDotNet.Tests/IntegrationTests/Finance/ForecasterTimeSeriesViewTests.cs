@@ -163,6 +163,55 @@ public class ForecasterTimeSeriesViewTests
         Assert.Throws<InvalidOperationException>(() => Network().AsTimeSeriesModel().Forecast(history, 3));
     }
 
+    /// <summary>A forecaster that prepares its windows itself; it records what it is trained and asked on.</summary>
+    private sealed class RawNetwork : TCN<double>
+    {
+        public RawNetwork()
+            : base(Architecture(), Settings(), Optimizer(1))
+        {
+        }
+
+        public List<double> Trained { get; } = new();
+
+        public double[] Window { get; private set; } = Array.Empty<double>();
+
+        internal override bool ReadsRawValues => true;
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+            Trained.AddRange(input.ToArray());
+            Trained.AddRange(expectedOutput.ToArray());
+            base.Train(input, expectedOutput);
+        }
+
+        protected override Tensor<double> ForecastCore(Tensor<double> historicalData, double[]? quantiles)
+        {
+            Window = historicalData.ToArray();
+            return base.ForecastCore(historicalData, quantiles);
+        }
+    }
+
+    [Fact]
+    public void AModelThatReadsRawValues_GetsThemInTrainingAndForecasts()
+    {
+        var (times, series) = Data();
+        var network = new RawNetwork();
+        var model = network.AsTimeSeriesModel();
+        model.Train(times, series);
+
+        var known = new HashSet<double>(series.ToArray());
+        Assert.NotEmpty(network.Trained);
+        Assert.All(network.Trained, value => Assert.Contains(value, known));
+
+        double[] forecast = model.Forecast(series, Horizon).ToArray();
+        Assert.Equal(series.ToArray().Skip(Length - Lookback).ToArray(), network.Window);
+        var window = new Tensor<double>(new[] { 1, Lookback, 1 }, new Vector<double>(network.Window));
+        Assert.Equal(network.Forecast(window).ToArray(), forecast);
+
+        Assert.Throws<ArgumentException>(() => new RawNetwork().AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { Trend = AutoRegressiveTrend.Constant }));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task ItLearnsTheSeries_AndForecastsAnyNumberOfSteps()
     {

@@ -218,6 +218,12 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     internal virtual bool ReadsMissingValues => false;
 
     /// <summary>
+    /// Whether this model prepares each window itself. The table view then trains and forecasts on the raw values of the
+    /// series, without taking its trend and scale out.
+    /// </summary>
+    internal virtual bool ReadsRawValues => false;
+
+    /// <summary>
     /// This model as a time-series model that trains on and forecasts one series in a table, for use with
     /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
     /// </summary>
