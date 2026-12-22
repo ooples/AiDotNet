@@ -319,10 +319,13 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </remarks>
     public Vector<T>? GetAveragedParameters() => JoinedAverage() ?? _ax;
 
-    private Vector<T>? JoinedAverage() =>
-        JoinedParameterStep<T>.Current(this) is { Count: 1 } joined && _tapeAx.TryGetValue(joined[0], out var average)
-            ? new Vector<T>(average.ToArray())
-            : null;
+    private Vector<T>? JoinedAverage()
+    {
+        var average = JoinedParameterStep<T>.Current(this) is { Count: 1 } joined && _tapeAx.TryGetValue(joined[0], out var live)
+            ? live
+            : RestoredStateOfSingleParameter(nameof(_tapeAx));
+        return average is null ? null : new Vector<T>(average.ToArray());
+    }
 
     /// <summary>
     /// Updates the current solution using the ASGD update rule.

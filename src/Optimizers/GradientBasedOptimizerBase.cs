@@ -704,6 +704,19 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (model is not AiDotNet.Interfaces.INeuralNetwork<T>) RestartJoinedState();
     }
 
+    /// <summary>
+    /// The state a checkpoint holds for its one parameter tensor under <paramref name="fieldName"/>, while no step has
+    /// bound it yet; null when there is none or the checkpoint covers several tensors.
+    /// </summary>
+    private protected Tensor<T>? RestoredStateOfSingleParameter(string fieldName)
+    {
+        lock (_tapeStateSync)
+        {
+            return _pendingTapeTensorStates.TryGetValue(fieldName, out var entries)
+                && entries.Count == 1 && entries.TryGetValue(0, out var state) ? state : null;
+        }
+    }
+
     /// <summary>Drops the state of the joined parameters, so the next joined step is a first step.</summary>
     internal virtual void RestartJoinedState()
     {
