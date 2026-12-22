@@ -2522,7 +2522,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
     {
         ThrowIfDisposed();
         var gradients = ComputeGradients(input, expectedOutput, LossFunction);
-        SetParameters(GetOrCreateTrainingOptimizer().UpdateParameters(GetParameters(), gradients));
+        SetParameters(AiDotNet.Optimizers.JoinedParameterStep<T>.Run(GetOrCreateTrainingOptimizer(), GetParameters(), gradients));
     }
 
     private AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
