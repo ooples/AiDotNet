@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
@@ -22,6 +23,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
         NumLayers = 2;
         Normalize = true;
         DropoutRate = 0.0;
+        MaxGradNorm = 0.0;
     }
 
     /// <summary>Initializes a new instance by copying another instance.</summary>
@@ -40,6 +42,16 @@ public class GraphSAGEOptions : GraphEncoderOptions
         Normalize = other.Normalize;
         DropoutRate = other.DropoutRate;
         MaxGradNorm = other.MaxGradNorm;
+        HiddenSize = other.HiddenSize;
+        ConcatenateNeighbors = other.ConcatenateNeighbors;
+        UseBias = other.UseBias;
+        PoolingHiddenSize = other.PoolingHiddenSize;
+        LstmHiddenSize = other.LstmHiddenSize;
+        NormalizeLayers = other.NormalizeLayers;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        GradientClipValue = other.GradientClipValue;
+        NeighborSampleSizes = other.NeighborSampleSizes is null ? [] : [.. other.NeighborSampleSizes];
     }
 
     /// <summary>
@@ -49,7 +61,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
     public SAGEAggregatorType AggregatorType { get; set; }
 
     /// <summary>
-    /// Gets or sets whether each layer's output embeddings are L2-normalised. Default: true.
+    /// Gets or sets whether the final node embedding is L2-normalised before the class head. Default: true.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Rescales every node's numbers to the same overall magnitude, so
@@ -62,7 +74,82 @@ public class GraphSAGEOptions : GraphEncoderOptions
     /// </summary>
     public double DropoutRate { get; set; }
 
+    /// <summary>
+    /// Gets or sets the width each layer computes for the node and for its neighbourhood. Default: 128. With
+    /// <see cref="ConcatenateNeighbors"/> the embedding is twice as wide.
+    /// </summary>
+    [PaperDefault(128, Source = "williamleif/GraphSAGE supervised_train.py, --dim_1 and --dim_2")]
+    public int HiddenSize { get; set; } = 128;
+
+    /// <summary>
+    /// Gets or sets whether a layer joins the node's part and the neighbourhood's part side by side (default) or adds
+    /// them. <see cref="SAGEAggregatorType.Gcn"/> has one part only and gives the same width either way.
+    /// </summary>
+    public bool ConcatenateNeighbors { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether the graph layers add a bias. Default: false. The class head always has one.
+    /// </summary>
+    public bool UseBias { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the width of the layer that <see cref="SAGEAggregatorType.MaxPool"/> and
+    /// <see cref="SAGEAggregatorType.MeanPool"/> apply to every neighbour. Default: 512.
+    /// </summary>
+    public int PoolingHiddenSize { get; set; } = 512;
+
+    /// <summary>
+    /// Gets or sets the state width of the <see cref="SAGEAggregatorType.Lstm"/> aggregator. Default: 128.
+    /// </summary>
+    public int LstmHiddenSize { get; set; } = 128;
+
+    /// <summary>
+    /// Gets or sets whether the hidden layers are L2-normalised too, before their activation. Default: false.
+    /// </summary>
+    public bool NormalizeLayers { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the learning rate of the default Adam optimizer. Default: 0.01.
+    /// </summary>
+    [PaperDefault(0.01, Source = "williamleif/GraphSAGE supervised_train.py, --learning_rate")]
+    public double LearningRate { get; set; } = 0.01;
+
+    /// <summary>
+    /// Gets or sets the L2 penalty on all weights in the default optimizer. Default: 0.
+    /// </summary>
+    [PaperDefault(0.0, Source = "williamleif/GraphSAGE supervised_train.py, --weight_decay")]
+    public double WeightDecay { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets the bound each gradient value is clamped to in the default optimizer; 0 turns it off. Default: 5.
+    /// </summary>
+    public double GradientClipValue { get; set; } = 5.0;
+
+    /// <summary>
+    /// Gets or sets how many neighbours mini-batch training samples per node, one entry per layer starting at the input
+    /// layer. Default: 25 and 10. The last entry also serves any further layer.
+    /// </summary>
+    public int[] NeighborSampleSizes { get; set; } = [25, 10];
+
     /// <summary>Throws if a value this model requires has been left unset or is not positive.</summary>
     /// <exception cref="ArgumentException">Thrown when a required dimension is zero or negative.</exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        Require(HiddenSize, nameof(HiddenSize));
+        Require(PoolingHiddenSize, nameof(PoolingHiddenSize));
+        Require(LstmHiddenSize, nameof(LstmHiddenSize));
+        Require(LearningRate, nameof(LearningRate));
+        RequireNonNegative(WeightDecay, nameof(WeightDecay));
+        RequireNonNegative(GradientClipValue, nameof(GradientClipValue));
+        RequireNonNegative(MaxGradNorm, nameof(MaxGradNorm));
+        RequireDecayCoefficient(DropoutRate, nameof(DropoutRate));
+        if (!Enum.IsDefined(typeof(SAGEAggregatorType), AggregatorType))
+            throw new ArgumentException($"Unknown aggregator {AggregatorType}.", OptionsParameterName);
+        if (NeighborSampleSizes is null || NeighborSampleSizes.Length == 0 || NeighborSampleSizes.Any(size => size <= 0))
+        {
+            throw new ArgumentException(
+                $"{nameof(NeighborSampleSizes)} needs at least one entry, and every entry must be positive.", OptionsParameterName);
+        }
+    }
 }

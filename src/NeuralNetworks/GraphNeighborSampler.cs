@@ -73,6 +73,7 @@ internal sealed class GraphNeighborSampler<T>
 
         int count = nodes.Count;
         var adjacency = new T[checked(count * count)];
+        for (int i = 0; i < adjacency.Length; i++) adjacency[i] = MathHelper.GetNumericOperations<T>().Zero;
         foreach (var (row, column, weight) in edges)
             adjacency[(row * count) + column] = weight;
 

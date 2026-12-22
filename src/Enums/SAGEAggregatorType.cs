@@ -26,5 +26,20 @@ public enum SAGEAggregatorType
     /// <summary>
     /// Sum aggregation: sums neighbor features.
     /// </summary>
-    Sum
+    Sum,
+
+    /// <summary>
+    /// Passes every neighbour through a small learned layer, then averages the results.
+    /// </summary>
+    MeanPool,
+
+    /// <summary>
+    /// Runs a recurrent (LSTM) network over the neighbours, in node order, and keeps its last state.
+    /// </summary>
+    Lstm,
+
+    /// <summary>
+    /// Averages the node together with its neighbours and applies one shared weight matrix, as a graph convolution does.
+    /// </summary>
+    Gcn
 }

@@ -30280,3 +30280,32 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200, double learningRate = 0.01) -> void
+AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainMiniBatch(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, int[]! trainIndices, int batchSize = 512, int epochs = 200, double learningRate = 0.01, int numSamples = 25) -> void
+AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.TrainMiniBatch(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, int[]! trainIndices, int batchSize = 512, int epochs = 10) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.GetParameterCount() -> long
+AiDotNet.Enums.SAGEAggregatorType.MeanPool = 3 -> AiDotNet.Enums.SAGEAggregatorType
+AiDotNet.Enums.SAGEAggregatorType.Lstm = 4 -> AiDotNet.Enums.SAGEAggregatorType
+AiDotNet.Enums.SAGEAggregatorType.Gcn = 5 -> AiDotNet.Enums.SAGEAggregatorType
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.HiddenSize.get -> int
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.HiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.ConcatenateNeighbors.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.ConcatenateNeighbors.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.UseBias.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.UseBias.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.PoolingHiddenSize.get -> int
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.PoolingHiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LstmHiddenSize.get -> int
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LstmHiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NormalizeLayers.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NormalizeLayers.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.WeightDecay.get -> double
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.WeightDecay.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.get -> double
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.get -> int[]!
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.set -> void
+override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?

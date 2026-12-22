@@ -89,7 +89,7 @@ public class GraphTrainingIssue3091Tests
         var x = Features();
         var y = Labels();
         var a = Adjacency();
-        var model = new GraphSAGENetwork<double>(Arch());
+        var model = new GraphSAGENetwork<double>(Arch(), options: new GraphSAGEOptions { LearningRate = 0.05 });
         model.SetLossFunction(new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
         double TargetLoss()
         {
@@ -106,7 +106,7 @@ public class GraphTrainingIssue3091Tests
         }
 
         double before = TargetLoss();
-        model.TrainMiniBatch(x, a, y, new[] { 0, 4 }, batchSize: 2, epochs: 30, learningRate: 0.05, numSamples: 25);
+        model.TrainMiniBatch(x, a, y, new[] { 0, 4 }, batchSize: 2, epochs: 30);
         double after = TargetLoss();
 
         Assert.All(model.GetParameters().ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
