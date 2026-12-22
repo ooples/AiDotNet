@@ -91,6 +91,121 @@ public sealed class TextGenerationService : ITextGenerationService
         };
     }
 
+    /// <inheritdoc/>
+    public IAsyncEnumerable<int> GenerateStreamAsync(string modelName, NumericType numericType, SpeculativeDecodingRequest request, CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(request);
+        return numericType switch
+        {
+            NumericType.Double => GenerateStreamTypedAsync<double>(modelName, request, cancellationToken),
+            NumericType.Float => GenerateStreamTypedAsync<float>(modelName, request, cancellationToken),
+            NumericType.Decimal => GenerateStreamTypedAsync<decimal>(modelName, request, cancellationToken),
+            _ => EmptyAsyncEnumerable()
+        };
+    }
+
+    private static async IAsyncEnumerable<int> EmptyAsyncEnumerable()
+    {
+        await Task.CompletedTask;
+        yield break;
+    }
+
+    private async IAsyncEnumerable<int> GenerateStreamTypedAsync<T>(
+        string modelName,
+        SpeculativeDecodingRequest request,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var model = _modelRepository.GetModel<T>(modelName);
+        if (model is not IServableGenerativeModel<T> gm || !gm.SupportsGeneration)
+        {
+            yield break;
+        }
+        if (request.InputTokens is null || request.InputTokens.Length == 0)
+        {
+            yield break;
+        }
+
+        int eosTokenId = request.EosTokenId ?? ContinuousBatcherConfig.DefaultEosTokenId;
+
+        // Preferred path: dispatch to any IServableIncrementalGenerativeModel<T> (both
+        // ServableModelWrapper<T> and custom KV-cached adapters such as
+        // CausalLanguageModelServableAdapter<T>) without downcasting to a concrete wrapper.
+        if (model is IServableIncrementalGenerativeModel<T> incremental && incremental.SupportsIncrementalGeneration)
+        {
+            int emitted = 0;
+            await foreach (var token in incremental
+                .StreamGenerationAsync(BuildGenerationRequest<T>(request, disableSpeculation: true), eosTokenId, ct)
+                .ConfigureAwait(false))
+            {
+                if (ct.IsCancellationRequested || emitted >= request.MaxNewTokens) yield break;
+                emitted++;
+                yield return token;
+            }
+            yield break;
+        }
+
+        // Stateless fallback driven via Channel<int> on a background worker so the request thread
+        // is never parked between decode steps.
+        var channel = System.Threading.Channels.Channel.CreateUnbounded<int>(
+            new System.Threading.Channels.UnboundedChannelOptions
+            {
+                SingleReader = true,
+                SingleWriter = true
+            });
+
+        var fallbackTask = Task.Run(() =>
+        {
+            try
+            {
+                var fallbackConfig = new ContinuousBatcherConfig
+                {
+                    AutoStart = false,
+                    EosTokenId = eosTokenId,
+                    EnableSpeculativeDecoding = false,
+                };
+                var streamRequest = BuildGenerationRequest<T>(request, disableSpeculation: true);
+                streamRequest.OnTokenGenerated = tok => channel.Writer.TryWrite(tok);
+
+                using var streamBatcher = new ContinuousBatcher<T>(fallbackConfig, tokens => gm.Forward(tokens));
+                var streamTask = streamBatcher.GenerateAsync(streamRequest, ct);
+
+                int stepBudget = request.MaxNewTokens + request.InputTokens.Length + 8;
+                while (!streamTask.IsCompleted && stepBudget-- > 0)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    streamBatcher.Step();
+                }
+
+                if (streamTask.IsFaulted)
+                {
+                    channel.Writer.TryComplete(streamTask.Exception?.GetBaseException());
+                }
+                else
+                {
+                    channel.Writer.TryComplete();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                channel.Writer.TryComplete();
+            }
+            catch (Exception ex)
+            {
+                channel.Writer.TryComplete(ex);
+            }
+        }, CancellationToken.None);
+
+        int streamed = 0;
+        await foreach (int tok in channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            if (IsStopToken(tok, eosTokenId, request.StopTokenIds) || streamed >= request.MaxNewTokens) yield break;
+            streamed++;
+            yield return tok;
+        }
+
+        await fallbackTask.ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Incremental decode with sampling, yielding one token id per step. Uses the KV-cached session
     /// path when the model supports it (each step forwards only the new token), otherwise falls back
@@ -111,17 +226,25 @@ public sealed class TextGenerationService : ITextGenerationService
 
         int eosTokenId = request.EosTokenId ?? ContinuousBatcherConfig.DefaultEosTokenId;
 
-        // Preferred path: stream tokens off the ONE shared continuous-batching engine as they are
-        // produced (paged KV, prefix sharing, per-request sampling). EOS terminates the stream and is
-        // not yielded. The engine honors MaxNewTokens; a defensive cap is applied here as well.
-        if (model is ServableModelWrapper<T> wrapper && wrapper.SupportsIncrementalGeneration)
+        // Preferred path: dispatch to any IServableIncrementalGenerativeModel<T> before falling back.
+        if (model is IServableIncrementalGenerativeModel<T> incremental && incremental.SupportsIncrementalGeneration)
         {
             int emitted = 0;
-            foreach (var token in wrapper.StreamGeneration(BuildGenerationRequest<T>(request, disableSpeculation: true), eosTokenId, ct))
+            var enumerator = incremental
+                .StreamGenerationAsync(BuildGenerationRequest<T>(request, disableSpeculation: true), eosTokenId, ct)
+                .GetAsyncEnumerator(ct);
+            try
             {
-                if (ct.IsCancellationRequested || emitted >= request.MaxNewTokens) yield break;
-                emitted++;
-                yield return token;
+                while (enumerator.MoveNextAsync().AsTask().GetAwaiter().GetResult())
+                {
+                    if (ct.IsCancellationRequested || emitted >= request.MaxNewTokens) yield break;
+                    emitted++;
+                    yield return enumerator.Current;
+                }
+            }
+            finally
+            {
+                enumerator.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
             yield break;
         }
@@ -246,12 +369,12 @@ public sealed class TextGenerationService : ITextGenerationService
         // and the shared engine has a single fixed config, so it cannot honor per-request tree knobs. The
         // fallback builds a batcher per request and applies them (see config below), so those requests get
         // the behavior they asked for rather than having the knobs silently dropped.
-        if (model is ServableModelWrapper<T> wrapper && wrapper.SupportsIncrementalGeneration && !request.UseTreeSpeculation)
+        if (model is IServableIncrementalGenerativeModel<T> incremental && incremental.SupportsIncrementalGeneration && !request.UseTreeSpeculation)
         {
             try
             {
                 int eos = request.EosTokenId ?? ContinuousBatcherConfig.DefaultEosTokenId;
-                var genResult = await wrapper.RunGenerationAsync(BuildGenerationRequest<T>(request), cancellationToken)
+                var genResult = await incremental.GenerateIncrementalAsync(BuildGenerationRequest<T>(request), cancellationToken)
                     .ConfigureAwait(false);
 
                 // Remove a trailing EOS, cap to MaxNewTokens, and trim log-probs to the SAME final count so
@@ -265,7 +388,7 @@ public sealed class TextGenerationService : ITextGenerationService
                     AllTokens = all.ToArray(),
                     GeneratedTokens = genTokens.ToArray(),
                     NumGenerated = genTokens.Count,
-                    AcceptanceRate = wrapper.SpeculationAcceptanceRate ?? 0.0,
+                    AcceptanceRate = incremental.SpeculationAcceptanceRate ?? 0.0,
                     RequestId = request.RequestId,
                     LogProbs = genLogProbs
                 };

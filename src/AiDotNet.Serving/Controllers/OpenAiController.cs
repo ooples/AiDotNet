@@ -207,16 +207,9 @@ public sealed class OpenAiController : ControllerBase
                 string text; int genCount; string finish; ChatLogProbs? logProbs = null;
                 try
                 {
-                    if (request.Logprobs == true || toolMode)
-                    {
-                        // The batch path surfaces logprobs and reliably drives a constrained generation to
-                        // completion; the streaming Collect path is used only for plain free-form output.
-                        (text, genCount, finish, logProbs) = await CollectWithLogProbsAsync(ctx, choiceSdr, stops, ct);
-                    }
-                    else
-                    {
-                        (text, genCount, finish) = Collect(ctx, choiceSdr, stops, ct);
-                    }
+                    // Route all non-streaming completions through async GenerateAsync so the ASP.NET
+                    // request thread is never blocked synchronously and engine errors surface as 500s.
+                    (text, genCount, finish, logProbs) = await CollectWithLogProbsAsync(ctx, choiceSdr, stops, ct);
                 }
                 catch (GenerationFailedException gfe)
                 {
@@ -258,50 +251,36 @@ public sealed class OpenAiController : ControllerBase
             Choices = { new ChatChoice { Index = 0, Delta = new ChatMessageOut { Role = "assistant", Content = string.Empty } } }
         }, ct);
 
-        var ids = new List<int>();
-        string prev = string.Empty;
-        string lastFull = string.Empty;
+        var decoder = new IncrementalTokenDecoder(ctx.Tokenizer, skipSpecialTokens: true);
         string finishReason = "length";
         bool stopped = false;
         double? ttftSeconds = null;
 
-        foreach (int tok in _textGeneration.GenerateStream(ctx.ModelName, ctx.NumericType, sdr, ct))
+        await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
         {
-            ids.Add(tok);
             ttftSeconds ??= sw.Elapsed.TotalSeconds;
-            string full = ctx.Tokenizer.Decode(ids, skipSpecialTokens: true);
-            lastFull = full;
-
-            int stopAt = StopSequenceMatcher.FindStop(full, stops, out _);
-            if (stopAt >= 0)
+            string delta = decoder.AppendAndGetDelta(tok, stops, out stopped);
+            if (delta.Length > 0)
             {
-                string delta = stopAt > prev.Length ? full.Substring(prev.Length, stopAt - prev.Length) : string.Empty;
-                if (delta.Length > 0)
-                    await WriteChunkAsync(ContentChunk(id, created, request.Model, delta), ct);
-                prev = full.Substring(0, stopAt);
-                stopped = true;
-                break;
-            }
-
-            // Emit only text that cannot begin a future stop string: hold back the longest suffix of `full`
-            // that is a proper prefix of some stop (so "EN" of stop "END" is never streamed before "D"
-            // reveals or refutes the match). Streamed content cannot be retracted, hence the buffering.
-            int safeLen = full.Length - StopSequenceMatcher.PendingPrefixLength(full, stops);
-            if (safeLen > prev.Length)
-            {
-                string delta = full.Substring(prev.Length, safeLen - prev.Length);
-                prev = full.Substring(0, safeLen);
                 await WriteChunkAsync(ContentChunk(id, created, request.Model, delta), ct);
+            }
+            if (stopped)
+            {
+                break;
             }
         }
 
         // No stop matched: the held-back tail turned out to be safe — flush it.
-        if (!stopped && lastFull.Length > prev.Length)
+        if (!stopped)
         {
-            await WriteChunkAsync(ContentChunk(id, created, request.Model, lastFull.Substring(prev.Length)), ct);
+            string tail = decoder.FlushRemaining();
+            if (tail.Length > 0)
+            {
+                await WriteChunkAsync(ContentChunk(id, created, request.Model, tail), ct);
+            }
         }
 
-        finishReason = stopped ? "stop" : (ids.Count >= sdr.MaxNewTokens ? "length" : "stop");
+        finishReason = stopped ? "stop" : (decoder.TokenCount >= sdr.MaxNewTokens ? "length" : "stop");
         await WriteChunkAsync(new ChatCompletionChunk
         {
             Id = id,
@@ -321,13 +300,13 @@ public sealed class OpenAiController : ControllerBase
                 Usage = new Usage
                 {
                     PromptTokens = ctx.PromptTokenCount,
-                    CompletionTokens = ids.Count,
-                    TotalTokens = ctx.PromptTokenCount + ids.Count
+                    CompletionTokens = decoder.TokenCount,
+                    TotalTokens = ctx.PromptTokenCount + decoder.TokenCount
                 }
             }, ct);
         }
         await WriteDoneAsync(ct);
-        RecordStreamMetrics(ctx.PromptTokenCount, ids.Count, sw.Elapsed.TotalSeconds, ttftSeconds);
+        RecordStreamMetrics(ctx.PromptTokenCount, decoder.TokenCount, sw.Elapsed.TotalSeconds, ttftSeconds);
         return new EmptyResult();
     }
 
@@ -372,7 +351,16 @@ public sealed class OpenAiController : ControllerBase
 
         if (!request.Stream)
         {
-            var (text, genCount, finish) = Collect(ctx, sdr, stops, ct);
+            string text; int genCount; string finish;
+            try
+            {
+                (text, genCount, finish, _) = await CollectWithLogProbsAsync(ctx, sdr, stops, ct);
+            }
+            catch (GenerationFailedException gfe)
+            {
+                ServingMetrics.RecordRequest(success: false, promptTokens: ctx.PromptTokenCount, generationTokens: 0, durationSeconds: sw.Elapsed.TotalSeconds);
+                return OpenAiError(StatusCodes.Status500InternalServerError, gfe.Message, "server_error");
+            }
             var response = new CompletionResponse
             {
                 Id = id,
@@ -386,47 +374,34 @@ public sealed class OpenAiController : ControllerBase
         }
 
         BeginSse();
-        var ids = new List<int>();
-        string prev = string.Empty;
-        string lastFull = string.Empty;
+        var decoder = new IncrementalTokenDecoder(ctx.Tokenizer, skipSpecialTokens: true);
         bool stopped = false;
         double? ttftSeconds = null;
 
-        foreach (int tok in _textGeneration.GenerateStream(ctx.ModelName, ctx.NumericType, sdr, ct))
+        await foreach (int tok in _textGeneration.GenerateStreamAsync(ctx.ModelName, ctx.NumericType, sdr, ct))
         {
-            ids.Add(tok);
             ttftSeconds ??= sw.Elapsed.TotalSeconds;
-            string full = ctx.Tokenizer.Decode(ids, skipSpecialTokens: true);
-            lastFull = full;
-
-            int stopAt = StopSequenceMatcher.FindStop(full, stops, out _);
-            if (stopAt >= 0)
+            string delta = decoder.AppendAndGetDelta(tok, stops, out stopped);
+            if (delta.Length > 0)
             {
-                string delta = stopAt > prev.Length ? full.Substring(prev.Length, stopAt - prev.Length) : string.Empty;
-                if (delta.Length > 0)
-                    await WriteChunkAsync(CompletionChunk(id, created, request.Model, delta, null), ct);
-                prev = full.Substring(0, stopAt);
-                stopped = true;
-                break;
-            }
-
-            // Hold back the longest suffix that could still begin a stop string (see StopSequenceMatcher.PendingPrefixLength);
-            // streamed content cannot be retracted, so a partial stop prefix must never be emitted early.
-            int safeLen = full.Length - StopSequenceMatcher.PendingPrefixLength(full, stops);
-            if (safeLen > prev.Length)
-            {
-                string delta = full.Substring(prev.Length, safeLen - prev.Length);
-                prev = full.Substring(0, safeLen);
                 await WriteChunkAsync(CompletionChunk(id, created, request.Model, delta, null), ct);
             }
+            if (stopped)
+            {
+                break;
+            }
         }
 
-        if (!stopped && lastFull.Length > prev.Length)
+        if (!stopped)
         {
-            await WriteChunkAsync(CompletionChunk(id, created, request.Model, lastFull.Substring(prev.Length), null), ct);
+            string tail = decoder.FlushRemaining();
+            if (tail.Length > 0)
+            {
+                await WriteChunkAsync(CompletionChunk(id, created, request.Model, tail, null), ct);
+            }
         }
 
-        string finishReason = stopped ? "stop" : (ids.Count >= sdr.MaxNewTokens ? "length" : "stop");
+        string finishReason = stopped ? "stop" : (decoder.TokenCount >= sdr.MaxNewTokens ? "length" : "stop");
         await WriteChunkAsync(CompletionChunk(id, created, request.Model, string.Empty, finishReason), ct);
         // OpenAI stream_options.include_usage: final chunk (empty choices) carries authoritative token usage.
         if (request.StreamOptions?.IncludeUsage == true)
@@ -439,13 +414,13 @@ public sealed class OpenAiController : ControllerBase
                 Usage = new Usage
                 {
                     PromptTokens = ctx.PromptTokenCount,
-                    CompletionTokens = ids.Count,
-                    TotalTokens = ctx.PromptTokenCount + ids.Count
+                    CompletionTokens = decoder.TokenCount,
+                    TotalTokens = ctx.PromptTokenCount + decoder.TokenCount
                 }
             }, ct);
         }
         await WriteDoneAsync(ct);
-        RecordStreamMetrics(ctx.PromptTokenCount, ids.Count, sw.Elapsed.TotalSeconds, ttftSeconds);
+        RecordStreamMetrics(ctx.PromptTokenCount, decoder.TokenCount, sw.Elapsed.TotalSeconds, ttftSeconds);
         return new EmptyResult();
     }
 
@@ -666,30 +641,6 @@ public sealed class OpenAiController : ControllerBase
             map[tokenId] = prop.Value.Value<float>();
         }
         return map;
-    }
-
-    /// <summary>Runs generation to completion, applying stop strings. Returns (text, tokenCount, finishReason).</summary>
-    private (string Text, int Count, string Finish) Collect(GenContext ctx, SpeculativeDecodingRequest sdr, IReadOnlyList<string> stops, CancellationToken ct)
-    {
-        var ids = new List<int>();
-        string text = string.Empty;
-        bool stopped = false;
-
-        foreach (int tok in _textGeneration.GenerateStream(ctx.ModelName, ctx.NumericType, sdr, ct))
-        {
-            ids.Add(tok);
-            text = ctx.Tokenizer.Decode(ids, skipSpecialTokens: true);
-            int stopAt = StopSequenceMatcher.FindStop(text, stops, out _);
-            if (stopAt >= 0)
-            {
-                text = text.Substring(0, stopAt);
-                stopped = true;
-                break;
-            }
-        }
-
-        string finish = stopped ? "stop" : (ids.Count >= sdr.MaxNewTokens ? "length" : "stop");
-        return (text, ids.Count, finish);
     }
 
     /// <summary>Records Prometheus request metrics for a completed streaming generation, deriving TPOT
