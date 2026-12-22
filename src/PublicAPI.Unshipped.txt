@@ -30449,3 +30449,62 @@ override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.PredictEager(AiDotNe
 override AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.ResolveLazyLayerShapes() -> void
+AiDotNet.Models.Options.GraphTrainingOptions.Sampler.get -> AiDotNet.Enums.GraphSamplerType?
+AiDotNet.Models.Options.GraphTrainingOptions.Sampler.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.MaxNeighborsKept.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.MaxNeighborsKept.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.ClusterCount.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.ClusterCount.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.ClustersPerBatch.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.ClustersPerBatch.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.ClusterAssignments.get -> System.Collections.Generic.IReadOnlyList<int>?
+AiDotNet.Models.Options.GraphTrainingOptions.ClusterAssignments.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.Clusterer.get -> AiDotNet.Interfaces.IGraphClusterer?
+AiDotNet.Models.Options.GraphTrainingOptions.Clusterer.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.SubgraphMethod.get -> AiDotNet.Enums.GraphSubgraphMethod?
+AiDotNet.Models.Options.GraphTrainingOptions.SubgraphMethod.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.SubgraphSize.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.SubgraphSize.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.WalkLength.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.WalkLength.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.FrontierSize.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.FrontierSize.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.MaxFrontierDegree.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.MaxFrontierDegree.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.SampleCoverage.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.SampleCoverage.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.StepsPerEpoch.get -> int?
+AiDotNet.Models.Options.GraphTrainingOptions.StepsPerEpoch.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.CustomSampler.get -> AiDotNet.Interfaces.IGraphSampler?
+AiDotNet.Models.Options.GraphTrainingOptions.CustomSampler.set -> void
+AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.WholeGraph = 0 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.Neighbors = 1 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.NeighborsWithRepeats = 2 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.Clusters = 3 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.RandomSubgraph = 4 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSamplerType.Custom = 5 -> AiDotNet.Enums.GraphSamplerType
+AiDotNet.Enums.GraphSubgraphMethod
+AiDotNet.Enums.GraphSubgraphMethod.Nodes = 0 -> AiDotNet.Enums.GraphSubgraphMethod
+AiDotNet.Enums.GraphSubgraphMethod.Edges = 1 -> AiDotNet.Enums.GraphSubgraphMethod
+AiDotNet.Enums.GraphSubgraphMethod.RandomWalks = 2 -> AiDotNet.Enums.GraphSubgraphMethod
+AiDotNet.Enums.GraphSubgraphMethod.Frontier = 3 -> AiDotNet.Enums.GraphSubgraphMethod
+AiDotNet.Data.Structures.GraphTopology
+AiDotNet.Data.Structures.GraphTopology.GraphTopology(int nodeCount, System.Collections.Generic.IReadOnlyList<int>! targets, System.Collections.Generic.IReadOnlyList<int>! sources) -> void
+AiDotNet.Data.Structures.GraphTopology.NodeCount.get -> int
+AiDotNet.Data.Structures.GraphTopology.EdgeCount.get -> int
+AiDotNet.Data.Structures.GraphTopology.GetNeighbors(int node) -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Data.Structures.GraphSample
+AiDotNet.Data.Structures.GraphSample.GraphSample(System.Collections.Generic.IReadOnlyList<int>! nodes, System.Collections.Generic.IReadOnlyList<int>! scoredNodes) -> void
+AiDotNet.Data.Structures.GraphSample.Nodes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Data.Structures.GraphSample.ScoredNodes.get -> System.Collections.Generic.IReadOnlyList<int>!
+AiDotNet.Data.Structures.GraphSample.Edges.get -> System.Collections.Generic.IReadOnlyList<(int Target, int Source)>?
+AiDotNet.Data.Structures.GraphSample.Edges.set -> void
+AiDotNet.Data.Structures.GraphSample.EdgeWeights.get -> System.Collections.Generic.IReadOnlyList<double>?
+AiDotNet.Data.Structures.GraphSample.EdgeWeights.set -> void
+AiDotNet.Data.Structures.GraphSample.LossWeights.get -> System.Collections.Generic.IReadOnlyList<double>?
+AiDotNet.Data.Structures.GraphSample.LossWeights.set -> void
+AiDotNet.Interfaces.IGraphSampler
+AiDotNet.Interfaces.IGraphSampler.SampleEpoch(AiDotNet.Data.Structures.GraphTopology! graph, System.Collections.Generic.IReadOnlyList<int>! trainingNodes, int epoch, System.Random! random) -> System.Collections.Generic.IEnumerable<AiDotNet.Data.Structures.GraphSample!>!
+AiDotNet.Interfaces.IGraphClusterer
+AiDotNet.Interfaces.IGraphClusterer.AssignClusters(AiDotNet.Data.Structures.GraphTopology! graph, int clusterCount, System.Random! random) -> System.Collections.Generic.IReadOnlyList<int>!

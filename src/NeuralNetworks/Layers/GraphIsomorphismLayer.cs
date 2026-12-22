@@ -233,6 +233,8 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
 
     GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
 
+    bool IDirectedGraphLayer.CountsWeights => true;
+
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
@@ -377,7 +379,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
                 break;
             case GraphPooling.Mean:
                 var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
-                var count = Engine.TensorAddScalar(Engine.ReduceSum(adjacency, [2], keepDims: true), NumOps.One);
+                var count = Engine.TensorAddScalar(GraphNeighborhood<T>.Degrees(adjacency), NumOps.One);
                 pooled = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
                 break;
             default:

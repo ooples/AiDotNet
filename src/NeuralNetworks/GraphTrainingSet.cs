@@ -1,6 +1,8 @@
 using AiDotNet.Data;
 using AiDotNet.Data.Graph;
 using AiDotNet.Data.Structures;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks;
@@ -17,11 +19,12 @@ namespace AiDotNet.NeuralNetworks;
 internal sealed class GraphTrainingSet<T>
 {
     private const double HeldOutShare = 0.15;
+    private const int DefaultClusterCount = 50;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly List<Part> _graphs;
+    private readonly List<GraphStep<T>> _graphs;
     private readonly GraphTrainingOptions _options;
-    private readonly Func<Tensor<T>, Tensor<T>> _graphForSampling;
+    private readonly IReadOnlyList<ILayer<T>> _layers;
 
     // The order of the batches and the sampled neighbours of the current epoch. Each epoch draws from its own numbers, so
     // that a search can repeat a run and a run can continue at any epoch.
@@ -35,22 +38,24 @@ internal sealed class GraphTrainingSet<T>
     private readonly bool _hideTestNodesInValidation;
 
     // What training sees of a single graph: its features, connections and labels, and the rows whose labels count.
-    private readonly Part? _trainingGraph;
+    private readonly GraphStep<T>? _trainingGraph;
 
-    private Part? _withoutTestNodes;
-    private Part? _samplingGraph;
-    private int[] _samplingNodes = [];
-    private GraphNeighborSampler<T>? _sampler;
+    private GraphStep<T>? _withoutTestNodes;
+    // The rows of the caller's graph that training sees, or null for all of them.
+    private readonly int[]? _trainingGraphNodes;
+
+    private Sampling? _sampling;
 
     internal GraphTrainingSet(
         IReadOnlyList<GraphData<T>> graphs, GraphTrainingOptions options, int? modelSeed, bool hideHeldOutNodes,
-        bool wholeGraphs, Tensor<T>? graphLabels, Func<Tensor<T>, Tensor<T>> graphForSampling)
+        bool wholeGraphs, Tensor<T>? graphLabels, IReadOnlyList<ILayer<T>> layers)
     {
         if (graphs.Count == 0) throw new InvalidOperationException("The graph data loader holds no graphs.");
-        if (wholeGraphs && options.NodeBatchSize is not null)
+        if (wholeGraphs && options.SamplerInUse != GraphSamplerType.WholeGraph)
         {
             throw new NotSupportedException(
-                $"{nameof(GraphTrainingOptions.NodeBatchSize)} trains on some of the nodes, but this model predicts whole graphs.");
+                $"{(options.Sampler is null ? nameof(options.NodeBatchSize) : $"{nameof(options.Sampler)} = {options.Sampler}")} trains "
+                + "on some of the nodes, but this model predicts whole graphs.");
         }
 
         if (wholeGraphs && graphs.Count == 1)
@@ -63,7 +68,7 @@ internal sealed class GraphTrainingSet<T>
         // Asked for by the caller, not taken from the paper: then the test nodes do not take part in validation either.
         _hideTestNodesInValidation = options.HideHeldOutNodes == true;
         _options = options;
-        _graphForSampling = graphForSampling;
+        _layers = layers;
         Seed = options.Seed ?? modelSeed ?? RandomHelper.CreateSecureRandom().Next();
         _random = RandomHelper.CreateSeededRandom(Seed);
         _graphs = graphs.Select((graph, index) => Read(graph, index, graphs.Count, wholeGraphs, graphLabels)).ToList();
@@ -86,9 +91,25 @@ internal sealed class GraphTrainingSet<T>
         else
         {
             (_train, _validation, _test) = SplitNodes(graphs[0], _graphs[0].Features.Shape[0]);
-            _trainingGraph = hideHeldOutNodes
-                ? WithoutNodes(_graphs[0], _validation.Concat(_test))
-                : new Part(_graphs[0].Features, _graphs[0].Graph, _graphs[0].Labels, _train, _graphs[0].Sizes);
+            if (hideHeldOutNodes)
+            {
+                _trainingGraphNodes = Without(_graphs[0], _validation.Concat(_test));
+                _trainingGraph = PartOf(_graphs[0], _trainingGraphNodes);
+            }
+            else
+            {
+                _trainingGraph = new GraphStep<T>(_graphs[0].Features, _graphs[0].Graph, _graphs[0].Labels, _train, _graphs[0].Sizes);
+            }
+        }
+
+        if (options.ClusterAssignments is not { } assignments) return;
+        if (HasSeveralGraphs)
+            throw new NotSupportedException($"{nameof(options.ClusterAssignments)} is for one graph, but the loader holds several.");
+        if (assignments.Count != _graphs[0].Features.Shape[0])
+        {
+            throw new ArgumentException(
+                $"{nameof(options.ClusterAssignments)} has {assignments.Count} entries, but the graph has {_graphs[0].Features.Shape[0]} nodes.",
+                nameof(options));
         }
     }
 
@@ -98,7 +119,7 @@ internal sealed class GraphTrainingSet<T>
     internal bool HasSeveralGraphs => _graphs.Count > 1;
 
     /// <summary>Whether a step takes a batch of whole graphs.</summary>
-    internal bool BatchesGraphs => HasSeveralGraphs && _options.NodeBatchSize is null;
+    internal bool BatchesGraphs => HasSeveralGraphs && _options.SamplerInUse == GraphSamplerType.WholeGraph;
 
     /// <summary>The nodes of one graph, or the graphs of several, in each split.</summary>
     internal (int Training, int Validation, int Test) SplitSizes => (_train.Length, _validation.Length, _test.Length);
@@ -114,50 +135,275 @@ internal sealed class GraphTrainingSet<T>
 
     internal bool HasTest => _test.Length > 0;
 
-    internal long StepsPerEpoch(int graphBatchSize)
+    /// <summary>The steps of an epoch, or 1 for a sampler of the user, who decides it.</summary>
+    internal long StepsPerEpoch(int graphBatchSize) => _options.SamplerInUse switch
     {
-        long items = _options.NodeBatchSize is not null
-            ? HasSeveralGraphs ? _train.Sum(index => (long)_graphs[index].Features.Shape[0]) : _train.Length
-            : HasSeveralGraphs ? _train.Length : 1;
-        int size = _options.NodeBatchSize ?? (HasSeveralGraphs ? graphBatchSize : 1);
-        return (items + size - 1) / size;
-    }
+        GraphSamplerType.WholeGraph => HasSeveralGraphs ? Batches(_train.Length, graphBatchSize) : 1,
+        GraphSamplerType.Neighbors or GraphSamplerType.NeighborsWithRepeats => Batches(ForSampling().Nodes.Length, _options.NodeBatchSize ?? 1),
+        GraphSamplerType.Clusters => Batches(ForSampling().Clusters.Length, _options.ClustersPerBatch ?? 1),
+        GraphSamplerType.RandomSubgraph => GraphSubgraphSampler<T>.StepsPerEpoch(_options, ForSampling().Nodes.Length),
+        _ => 1,
+    };
+
+    private static long Batches(long items, int size) => (items + size - 1) / size;
 
     /// <summary>The batches of one epoch.</summary>
     /// <param name="epoch">The epoch, counted from 0. The same epoch always gives the same batches.</param>
-    /// <param name="graphBatchSize">Graphs per step when there are several and no node batches.</param>
+    /// <param name="graphBatchSize">Graphs per step when there are several and no sampler.</param>
     /// <param name="neighborsPerHop">The sampled neighbours per hop, the hop next to the batch's nodes first.</param>
-    internal IEnumerable<Part> Batches(int epoch, int graphBatchSize, int[] neighborsPerHop)
+    internal IEnumerable<GraphStep<T>> Batches(int epoch, int graphBatchSize, int[] neighborsPerHop)
     {
         _random = RandomHelper.CreateSeededRandom(unchecked((Seed * 31) + ((epoch + 1) * (int)0x9E3779B1u)));
-        if (_options.NodeBatchSize is int nodeBatch)
+        return _options.SamplerInUse switch
         {
-            if (_samplingGraph is null)
+            GraphSamplerType.WholeGraph => _trainingGraph is not null ? [_trainingGraph] : Chunks(_train, graphBatchSize).Select(Join),
+            GraphSamplerType.Neighbors or GraphSamplerType.NeighborsWithRepeats => NeighborBatches(ForSampling(), neighborsPerHop),
+            GraphSamplerType.Clusters => ClusterBatches(ForSampling()),
+            GraphSamplerType.RandomSubgraph => RandomSubgraphs(ForSampling(), epoch),
+            _ => CustomBatches(ForSampling(), epoch),
+        };
+    }
+
+    private IEnumerable<GraphStep<T>> NeighborBatches(Sampling sampling, int[] neighborsPerHop)
+    {
+        bool joinRepeats = GraphModelGraph<T>.CountsWeights(_layers);
+        foreach (var targets in Chunks(sampling.Nodes, _options.NodeBatchSize ?? 1))
+        {
+            var (nodes, graph) = _options.SamplerInUse == GraphSamplerType.Neighbors
+                ? sampling.Neighbors.Sample(targets, neighborsPerHop, _random)
+                : sampling.Neighbors.SampleWithRepeats(targets, neighborsPerHop, _random, joinRepeats);
+            // The batch's own nodes come first. A sampled neighbour is only aggregated: its label is not used.
+            yield return Step(sampling, nodes, graph, Enumerable.Range(0, targets.Length).ToArray());
+        }
+    }
+
+    private IEnumerable<GraphStep<T>> ClusterBatches(Sampling sampling)
+    {
+        foreach (var clusters in Chunks(Enumerable.Range(0, sampling.Clusters.Length).ToArray(), _options.ClustersPerBatch ?? 1))
+        {
+            var nodes = clusters.SelectMany(cluster => sampling.Clusters[cluster]).ToArray();
+            var labelled = sampling.LabelledRows(nodes);
+            // Clusters without a training node have nothing to learn from.
+            if (labelled.Length > 0) yield return Step(sampling, nodes, sampling.Edges.Part(nodes), labelled);
+        }
+    }
+
+    private IEnumerable<GraphStep<T>> RandomSubgraphs(Sampling sampling, int epoch)
+    {
+        var sampler = sampling.Subgraphs ?? throw new InvalidOperationException("The subgraph sampler was not created.");
+        int steps = GraphSubgraphSampler<T>.StepsPerEpoch(_options, sampling.Nodes.Length);
+        for (int step = 0; step < steps; step++)
+        {
+            var nodes = sampler.ForStep(((long)epoch * steps) + step, _random);
+            var labelled = sampling.LabelledRows(nodes);
+            // Edges and frontiers can miss every training node when the held-out nodes are in the graph.
+            if (labelled.Length == 0) continue;
+            var graph = sampling.Edges.Part(nodes);
+            if (sampler.NodeWeights is not { } nodeWeights || sampler.EdgeCorrections is not { } edgeCorrections)
             {
-                _samplingGraph = _trainingGraph ?? Join(_train);
-                _samplingNodes = _samplingGraph.LabelledRows ?? Enumerable.Range(0, _samplingGraph.Features.Shape[0]).ToArray();
-                _sampler = new GraphNeighborSampler<T>(_graphForSampling(_samplingGraph.Graph));
+                yield return Step(sampling, nodes, graph, labelled);
+                continue;
             }
 
-            var source = _samplingGraph;
-            var sampler = _sampler ?? throw new InvalidOperationException("The neighbour sampler was not created.");
-            foreach (var targets in Chunks(_samplingNodes, nodeBatch))
-            {
-                var (nodes, graph) = sampler.Sample(targets, neighborsPerHop, _random);
-                // The batch's own nodes come first. A sampled neighbour is only aggregated: its label is not used.
-                yield return new Part(
-                    BatchGather.Rows(source.Features, nodes), graph, BatchGather.Rows(source.Labels, nodes),
-                    Enumerable.Range(0, targets.Length).ToArray(), [nodes.Length], isSampled: true);
-            }
+            yield return Step(
+                sampling, nodes, graph, labelled, GraphStepSource<T>.Column(labelled.Select(row => nodeWeights[nodes[row]])),
+                GraphStepSource<T>.Create(sampling.Graph, sampling.Edges, nodes, edgeCorrections, sampling.WeightSums));
         }
-        else if (_trainingGraph is not null)
+    }
+
+    private IEnumerable<GraphStep<T>> CustomBatches(Sampling sampling, int epoch)
+    {
+        var sampler = _options.CustomSampler ?? throw new InvalidOperationException($"{nameof(_options.CustomSampler)} is not set.");
+        var samples = sampler.SampleEpoch(sampling.Topology, Array.AsReadOnly(sampling.Nodes), epoch, _random)
+            ?? throw Rejected(sampler, "returned null.");
+        bool isEmpty = true;
+        foreach (var sample in samples)
         {
-            yield return _trainingGraph;
+            isEmpty = false;
+            yield return CustomStep(sampling, sampler, sample ?? throw Rejected(sampler, "returned a null sample."));
+        }
+
+        if (isEmpty) throw Rejected(sampler, "returned no steps.");
+    }
+
+    private static GraphStep<T> CustomStep(Sampling sampling, IGraphSampler sampler, GraphSample sample)
+    {
+        int nodeCount = sampling.Edges.NodeCount;
+        var nodes = sample.Nodes.ToArray();
+        var rows = new Dictionary<int, int>();
+        foreach (int node in nodes)
+        {
+            if (node < 0 || node >= nodeCount)
+                throw Rejected(sampler, $"chose node {node}, but the nodes are numbered 0 to {nodeCount - 1}.");
+            if (rows.ContainsKey(node)) throw Rejected(sampler, $"chose node {node} twice in one step.");
+            rows.Add(node, rows.Count);
+        }
+
+        int Row(int node) => rows.TryGetValue(node, out int row)
+            ? row
+            : throw Rejected(sampler, $"uses node {node}, which is not among the nodes of the step.");
+
+        if (sample.ScoredNodes.Count == 0) throw Rejected(sampler, "scored no node in a step.");
+        if (sample.ScoredNodes.Distinct().Count() != sample.ScoredNodes.Count) throw Rejected(sampler, "scored a node twice in one step.");
+        foreach (int node in sample.ScoredNodes)
+        {
+            Row(node);
+            if (!sampling.IsTrainingNode(node))
+                throw Rejected(sampler, $"scored node {node}, which is not a training node.");
+        }
+
+        if (sample.LossWeights is { } lossWeights
+            && (lossWeights.Count != sample.ScoredNodes.Count || lossWeights.Any(weight => double.IsNaN(weight) || double.IsInfinity(weight))))
+        {
+            throw Rejected(sampler, $"needs one finite loss weight for each of the {sample.ScoredNodes.Count} scored nodes.");
+        }
+
+        return Step(
+            sampling, nodes, CustomGraph(sampling, sampler, sample, Row), sample.ScoredNodes.Select(Row).ToArray(),
+            sample.LossWeights is null ? null : GraphStepSource<T>.Column(sample.LossWeights));
+    }
+
+    private static Tensor<T> CustomGraph(Sampling sampling, IGraphSampler sampler, GraphSample sample, Func<int, int> row)
+    {
+        if (sample.Edges is not { } edges)
+        {
+            if (sample.EdgeWeights is not null) throw Rejected(sampler, $"set {nameof(sample.EdgeWeights)} without {nameof(sample.Edges)}.");
+            return sampling.Edges.Part(sample.Nodes.ToArray());
+        }
+
+        double[] weights;
+        if (sample.EdgeWeights is { } own)
+        {
+            if (own.Count != edges.Count || own.Any(weight => double.IsNaN(weight) || double.IsInfinity(weight)))
+                throw Rejected(sampler, $"needs one finite weight for each of the {edges.Count} connections.");
+            weights = own.ToArray();
         }
         else
         {
-            foreach (var batch in Chunks(_train, graphBatchSize))
-                yield return Join(batch);
+            weights = edges.Select(edge => sampling.Edges.WeightOf(edge.Target, edge.Source)
+                ?? throw Rejected(
+                    sampler, $"used a connection from node {edge.Source} to node {edge.Target}, which the graph does not have. "
+                    + $"Set {nameof(sample.EdgeWeights)} to add connections.")).ToArray();
+        }
+
+        return GraphEdges<T>.Matrix(sample.Nodes.Count, edges.Select((edge, index) => (row(edge.Target), row(edge.Source), weights[index])));
+    }
+
+    private static InvalidOperationException Rejected(object part, string problem) => new($"{part.GetType().Name} {problem}");
+
+    private static GraphStep<T> Step(
+        Sampling sampling, int[] nodes, Tensor<T> graph, int[] labelled, Tensor<T>? rowWeights = null, GraphStepSource<T>? source = null)
+        => new(
+            BatchGather.Rows(sampling.Source.Features, nodes), graph, BatchGather.Rows(sampling.Source.Labels, nodes), labelled, [nodes.Length])
+        {
+            IsDirected = true, RowWeights = rowWeights, Source = source,
+        };
+
+    // Everything the samplers read, prepared once. Its random numbers come from the seed only.
+    private Sampling ForSampling()
+    {
+        if (_sampling is not null) return _sampling;
+        var random = RandomHelper.CreateSeededRandom(unchecked((Seed * 31) + (int)0x85EBCA6Bu));
+        var source = _trainingGraph ?? Join(_train);
+        var sampling = new Sampling(source, GraphModelGraph<T>.ForSampling(_layers, source.Graph));
+        switch (_options.SamplerInUse)
+        {
+            case GraphSamplerType.NeighborsWithRepeats:
+                sampling.Neighbors.KeepNeighbors(_options.MaxNeighborsKept ?? GraphTrainingOptions.DefaultMaxNeighborsKept, random);
+                sampling.KeepConnectedNodes();
+                break;
+            case GraphSamplerType.Clusters:
+                sampling.Clusters = Clusters(sampling, random);
+                break;
+            case GraphSamplerType.RandomSubgraph:
+                sampling.Subgraphs = new GraphSubgraphSampler<T>(sampling.Edges, sampling.Nodes, _options, random);
+                break;
+        }
+
+        return _sampling = sampling;
+    }
+
+    private int[][] Clusters(Sampling sampling, Random random)
+    {
+        int count = _options.ClusterCount ?? DefaultClusterCount;
+        int nodes = sampling.Edges.NodeCount;
+        IReadOnlyList<int> assigned;
+        if (_options.ClusterAssignments is { } own)
+        {
+            assigned = _trainingGraphNodes is null ? own : _trainingGraphNodes.Select(node => own[node]).ToArray();
+            if (_options.ClusterCount is null) count = own.Max() + 1;
+        }
+        else if (_options.Clusterer is { } clusterer)
+        {
+            assigned = clusterer.AssignClusters(sampling.Topology, count, random) ?? throw Rejected(clusterer, "returned null.");
+            if (assigned.Count != nodes)
+                throw Rejected(clusterer, $"returned {assigned.Count} numbers, but the training graph has {nodes} nodes.");
+            if (assigned.Any(cluster => cluster < 0 || cluster >= count))
+                throw Rejected(clusterer, $"returned a cluster outside 0 to {count - 1}.");
+        }
+        else
+        {
+            count = Math.Min(count, nodes);
+            assigned = GraphClusterPartitioner.Assign(sampling.Edges.Targets(), sampling.Edges.Neighbors, nodes, count, random);
+        }
+
+        var clusters = Enumerable.Range(0, count).Select(_ => new List<int>()).ToArray();
+        for (int node = 0; node < nodes; node++) clusters[assigned[node]].Add(node);
+        return clusters.Select(cluster => cluster.ToArray()).ToArray();
+    }
+
+    // The training graph as the samplers see it.
+    private sealed class Sampling
+    {
+        private readonly HashSet<int> _trainingNodes;
+        private GraphTopology? _topology;
+        private double[]? _weightSums;
+
+        internal Sampling(GraphStep<T> source, Tensor<T> graph)
+        {
+            Source = source;
+            Graph = graph;
+            Edges = new GraphEdges<T>(graph);
+            Nodes = source.LabelledRows ?? Enumerable.Range(0, Edges.NodeCount).ToArray();
+            _trainingNodes = new HashSet<int>(Nodes);
+            Neighbors = new GraphNeighborSampler<T>(Edges);
+        }
+
+        internal GraphStep<T> Source { get; }
+
+        /// <summary>The graph whose rows list the nodes each node collects from.</summary>
+        internal Tensor<T> Graph { get; }
+
+        internal GraphEdges<T> Edges { get; }
+
+        internal GraphNeighborSampler<T> Neighbors { get; }
+
+        /// <summary>The training nodes.</summary>
+        internal int[] Nodes { get; private set; }
+
+        internal int[][] Clusters { get; set; } = [];
+
+        internal GraphSubgraphSampler<T>? Subgraphs { get; set; }
+
+        internal GraphTopology Topology => _topology ??= Edges.Topology();
+
+        internal double[] WeightSums => _weightSums ??= Edges.WeightSums();
+
+        internal bool IsTrainingNode(int node) => _trainingNodes.Contains(node);
+
+        internal int[] LabelledRows(int[] nodes)
+            => Enumerable.Range(0, nodes.Length).Where(row => IsTrainingNode(nodes[row])).ToArray();
+
+        /// <summary>The program of the GraphSAGE authors does not learn from training nodes without neighbours.</summary>
+        internal void KeepConnectedNodes()
+        {
+            Nodes = Nodes.Where(node => Edges.Degree(node) > 0).ToArray();
+            if (Nodes.Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"{nameof(GraphSamplerType)}.{nameof(GraphSamplerType.NeighborsWithRepeats)} leaves out training nodes without "
+                    + "neighbours, and none has any.");
+            }
         }
     }
 
@@ -179,9 +425,8 @@ internal sealed class GraphTrainingSet<T>
             if (split == GraphSplit.Validation && _hideTestNodesInValidation && _test.Length > 0)
             {
                 // The validation nodes keep their order, so their rows only move up past the hidden ones.
-                var hidden = new HashSet<int>(_test);
                 chosen = _validation.OrderBy(node => node).Select(node => node - _test.Count(other => other < node)).ToArray();
-                graph = _withoutTestNodes ??= WithoutNodes(graph, hidden);
+                graph = _withoutTestNodes ??= PartOf(graph, Without(graph, _test));
             }
 
             var predictions = predict(graph.Features, graph.Graph);
@@ -194,49 +439,33 @@ internal sealed class GraphTrainingSet<T>
             Stack(chosen.Select(index => predict(_graphs[index].Features, _graphs[index].Graph)).ToList()));
     }
 
-    // The graph of the remaining nodes. A hidden node leaves no feature, label or connection behind.
-    private Part WithoutNodes(Part full, IEnumerable<int> hiddenNodes)
+    private static int[] Without(GraphStep<T> full, IEnumerable<int> hiddenNodes)
     {
-        int nodes = full.Features.Shape[0];
         var hidden = new HashSet<int>(hiddenNodes);
-        var kept = Enumerable.Range(0, nodes).Where(node => !hidden.Contains(node)).ToArray();
-        var adjacency = full.Graph.ToVector().ToArray();
-        var values = new T[checked(kept.Length * kept.Length)];
-        for (int row = 0; row < kept.Length; row++)
-        {
-            for (int column = 0; column < kept.Length; column++)
-                values[(row * kept.Length) + column] = adjacency[(kept[row] * nodes) + kept[column]];
-        }
+        return Enumerable.Range(0, full.Features.Shape[0]).Where(node => !hidden.Contains(node)).ToArray();
+    }
 
+    // The graph of some of the nodes. The others leave no feature, label or connection behind.
+    private GraphStep<T> PartOf(GraphStep<T> full, int[] kept)
+    {
         var labelled = new HashSet<int>(_train);
-        return new Part(
-            BatchGather.Rows(full.Features, kept),
-            new Tensor<T>([kept.Length, kept.Length], new Vector<T>(values)),
-            BatchGather.Rows(full.Labels, kept),
+        return new GraphStep<T>(
+            BatchGather.Rows(full.Features, kept), new GraphEdges<T>(full.Graph).Part(kept), BatchGather.Rows(full.Labels, kept),
             Enumerable.Range(0, kept.Length).Where(row => labelled.Contains(kept[row])).ToArray(), [kept.Length]);
     }
 
     private IEnumerable<int[]> Chunks(int[] items, int size)
     {
         var order = (int[])items.Clone();
-        if (_options.Shuffle != false) Shuffle(order);
+        if (_options.Shuffle != false) GraphSampling.Shuffle(order, _random);
         for (int start = 0; start < order.Length; start += size)
             yield return order.Skip(start).Take(size).ToArray();
-    }
-
-    private void Shuffle(int[] items)
-    {
-        for (int i = items.Length - 1; i > 0; i--)
-        {
-            int swap = _random.Next(i + 1);
-            (items[i], items[swap]) = (items[swap], items[i]);
-        }
     }
 
     private (int[] Train, int[] Validation, int[] Test) Split(int count)
     {
         var order = Enumerable.Range(0, count).ToArray();
-        Shuffle(order);
+        GraphSampling.Shuffle(order, _random);
         int heldOut = count < 3 ? 0 : Math.Max(1, (int)Math.Round(count * HeldOutShare));
         return (order.Skip(2 * heldOut).ToArray(), order.Take(heldOut).ToArray(), order.Skip(heldOut).Take(heldOut).ToArray());
     }
@@ -269,7 +498,7 @@ internal sealed class GraphTrainingSet<T>
         return Enumerable.Range(0, nodes).Where(node => !EqualityComparer<T>.Default.Equals(values[node], zero)).ToArray();
     }
 
-    private static Part Read(GraphData<T> graph, int index, int count, bool wholeGraphs, Tensor<T>? graphLabels)
+    private static GraphStep<T> Read(GraphData<T> graph, int index, int count, bool wholeGraphs, Tensor<T>? graphLabels)
     {
         string name = count == 1 ? "The graph" : $"Graph {index}";
         var features = graph.NodeFeatures;
@@ -286,7 +515,7 @@ internal sealed class GraphTrainingSet<T>
                 $"{name} needs an adjacency matrix of shape [{nodes}, {nodes}]; got [{string.Join(", ", adjacency.Shape.ToArray())}].");
         }
 
-        return new Part(features, adjacency, labels, null, [nodes]);
+        return new GraphStep<T>(features, adjacency, labels, null, [nodes]);
     }
 
     private static Tensor<T> NodeLabels(GraphData<T> graph, int nodes, string name)
@@ -351,11 +580,11 @@ internal sealed class GraphTrainingSet<T>
     }
 
     // One graph whose blocks are the given graphs, with no connection between them.
-    private Part Join(int[] graphs)
+    private GraphStep<T> Join(int[] graphs)
     {
         if (graphs.Length == 1) return _graphs[graphs[0]];
         var parts = graphs.Select(index => _graphs[index]).ToList();
-        return new Part(
+        return new GraphStep<T>(
             Stack(parts.Select(part => part.Features).ToList()),
             GraphModelGraph<T>.JoinBlocks(parts.Select(part => part.Graph).ToList()),
             Stack(parts.Select(part => part.Labels).ToList()),
@@ -378,22 +607,6 @@ internal sealed class GraphTrainingSet<T>
         return new Tensor<T>([values.Length / width, width], new Vector<T>(values));
     }
 
-    /// <summary>One graph with its labels, as a step or a prediction takes it.</summary>
-    internal sealed class Part(Tensor<T> features, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] sizes, bool isSampled = false)
-    {
-        internal Tensor<T> Features { get; } = features;
-        internal Tensor<T> Graph { get; } = graph;
-        internal Tensor<T> Labels { get; } = labels;
-
-        /// <summary>The nodes whose labels count, or null for all of them.</summary>
-        internal int[]? LabelledRows { get; } = labelledRows;
-
-        /// <summary>The number of nodes of each graph joined into this one.</summary>
-        internal int[] Sizes { get; } = sizes;
-
-        /// <summary>Whether the graph was drawn by the neighbour sampler, whose rows list the nodes each node collects from.</summary>
-        internal bool IsSampled { get; } = isSampled;
-    }
 }
 
 /// <summary>Which nodes of a <see cref="GraphTrainingSet{T}"/> are meant.</summary>

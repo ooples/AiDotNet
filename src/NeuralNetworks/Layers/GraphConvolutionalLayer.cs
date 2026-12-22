@@ -373,6 +373,8 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
 
     GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
 
+    bool IDirectedGraphLayer.CountsWeights => true;
+
     object IGraphPreparingLayer<T>.PreparationKey => Preparation;
 
     Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)

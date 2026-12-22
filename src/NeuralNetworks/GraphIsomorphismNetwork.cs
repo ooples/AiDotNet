@@ -506,8 +506,8 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
     private int[]? _labelledRows;
     private int[]? _stepGraphSizes;
 
-    // Whether the rows of the current step's graph already list the nodes each node collects from.
-    private bool _graphIsDirected;
+    // The graph of the current step when the caller of TrainOnGraphStep chose it, or null.
+    private GraphStep<T>? _graphStep;
 
     private void TrainStep(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows, int[]? graphSizes)
     {
@@ -548,7 +548,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
             [
                 GraphModelGraph<T>.Objective(
                     Layers, Parameters, nodes, graph, nodeLabels, _labelledRows, features => Run(features, null, equalGraphs), loss,
-                    _graphIsDirected),
+                    _graphStep),
             ];
         }
 
@@ -556,7 +556,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
             ? target.Reshape([sizes.Length, target.Length / sizes.Length])
             : target;
         var data = new List<Tensor<T>> { nodes, labels, membership };
-        var graphs = new GraphStepGraphs<T>(Layers, graph, _graphIsDirected, data);
+        var graphs = new GraphStepGraphs<T>(Layers, graph, _graphStep, data);
         return
         [
             new AiDotNet.Training.TrainingObjective<T>(
@@ -638,7 +638,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
 
     Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
 
-    int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+    IReadOnlyList<ILayer<T>> IGraphTrainable<T>.GetNetworkLayers() => Layers;
 
     int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => null;
 
@@ -647,22 +647,19 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>, IGrap
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
-    void IGraphTrainable<T>.TrainOnGraphStep(
-        Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes, bool graphIsDirected)
+    void IGraphTrainable<T>.TrainOnGraphStep(GraphStep<T> step)
     {
-        _cachedAdjacencyMatrix = graph;
-        _graphIsDirected = graphIsDirected;
+        _cachedAdjacencyMatrix = step.Graph;
+        _graphStep = step;
         try
         {
-            TrainStep(nodeFeatures, labels, labelledRows, graphSizes);
+            TrainStep(step.Features, step.Labels, step.LabelledRows, step.Sizes);
         }
         finally
         {
-            _graphIsDirected = false;
+            _graphStep = null;
         }
     }
-
-    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
     T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
         => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);

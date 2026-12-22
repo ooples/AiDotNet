@@ -36,7 +36,12 @@ def data():
     return features, labels, neighbors
 
 
-def official_case(source, aggregator, concat, weight_decay):
+def official_case(source, aggregator, concat, weight_decay, table=None, positions=None, batch=None):
+    """Three training steps. Without a table every node has the four neighbours of data().
+
+    table: each node's kept neighbours. positions: the columns each hop takes from it, in place of a random shuffle.
+    batch: the nodes to learn from.
+    """
     import tensorflow
     tf = tensorflow.compat.v1
     tf.disable_v2_behavior()
@@ -66,6 +71,8 @@ def official_case(source, aggregator, concat, weight_decay):
 
     tf.set_random_seed(3)
     features, labels, neighbors = data()
+    neighbors = neighbors if table is None else table
+    batch = np.arange(NODES) if batch is None else np.array(batch)
     placeholders = {
         "labels": tf.placeholder(tf.float32, (None, CLASSES), "labels"),
         "batch": tf.placeholder(tf.int32, (None,), "batch1"),
@@ -74,8 +81,13 @@ def official_case(source, aggregator, concat, weight_decay):
     }
     adjacency = tf.Variable(tf.constant(neighbors, dtype=tf.int32), trainable=False)
     sampler = UniformNeighborSampler(adjacency)
-    infos = [SAGEInfo("node", sampler, len(OFFSETS), HIDDEN), SAGEInfo("node", sampler, len(OFFSETS), HIDDEN)]
-    model = SupervisedGraphsage(CLASSES, placeholders, features, adjacency, np.full(NODES, len(OFFSETS)), infos,
+    sizes = [len(OFFSETS)] * 2
+    if positions is not None:
+        hops = iter(positions)
+        sampler = lambda inputs: tf.gather(tf.nn.embedding_lookup(adjacency, inputs[0]), next(hops), axis=1)
+        sizes = [len(hop) for hop in reversed(positions)]
+    infos = [SAGEInfo("node", sampler, size, HIDDEN) for size in sizes]
+    model = SupervisedGraphsage(CLASSES, placeholders, features, adjacency, np.full(NODES, neighbors.shape[1]), infos,
                                 concat=concat, aggregator_type=aggregator, model_size="small", sigmoid_loss=False,
                                 identity_dim=0)
     order = []
@@ -89,7 +101,7 @@ def official_case(source, aggregator, concat, weight_decay):
     order += [model.node_pred.vars["weights"], model.node_pred.vars["bias"]]
     assert len(order) == len(tf.trainable_variables())
 
-    feed = {placeholders["batch"]: np.arange(NODES), placeholders["labels"]: labels, placeholders["batch_size"]: NODES}
+    feed = {placeholders["batch"]: batch, placeholders["labels"]: labels[batch], placeholders["batch_size"]: len(batch)}
     gradients = tf.gradients(model.loss, order)
     with tf.Session() as session:
         session.run(tf.global_variables_initializer())

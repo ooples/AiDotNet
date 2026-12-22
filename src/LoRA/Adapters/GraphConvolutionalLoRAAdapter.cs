@@ -149,6 +149,9 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
             ? directed.AggregationDirection
             : AiDotNet.Enums.GraphAggregationDirection.EdgeTargets;
 
+    /// <inheritdoc/>
+    bool IDirectedGraphLayer.CountsWeights => _graphBaseLayer is IDirectedGraphLayer { CountsWeights: true };
+
     object IGraphPreparingLayer<T>.PreparationKey => GraphNeighborhood<T>.PreparationKey(_graphBaseLayer);
 
     Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)

@@ -269,6 +269,8 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
 
     GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
 
+    bool IDirectedGraphLayer.CountsWeights => !HasLstm;
+
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
     {
@@ -429,7 +431,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         {
             // One mean over the node and its neighbours, one weight matrix.
             var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
-            var count = Engine.TensorAddScalar(Engine.ReduceSum(adjacency, [2], keepDims: true), NumOps.One);
+            var count = Engine.TensorAddScalar(GraphNeighborhood<T>.Degrees(adjacency), NumOps.One);
             var mean = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
             combined = BatchedMatMul3Dx2D(mean, EffectiveSelfWeights, batchSize, numNodes, _inputFeatures, BranchFeatures);
         }

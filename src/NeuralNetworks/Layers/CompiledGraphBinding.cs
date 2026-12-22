@@ -56,6 +56,7 @@ internal struct CompiledBindingTracker
 internal static class GraphStepAdjacency<T>
 {
     [System.ThreadStatic] private static IReadOnlyList<Tensor<T>>? t_current;
+    [System.ThreadStatic] private static Tensor<T>? t_degrees;
 
     /// <summary>True when <paramref name="adjacency"/> is an adjacency of the current training step.</summary>
     public static bool IsStepData(Tensor<T>? adjacency)
@@ -69,21 +70,39 @@ internal static class GraphStepAdjacency<T>
         return false;
     }
 
+    /// <summary>
+    /// [nodes, 1]: what a mean over neighbours divides by while the step runs on a sampled part whose connections were
+    /// corrected for the sampling, or null for the sum of the connections themselves.
+    /// </summary>
+    public static Tensor<T>? Degrees => t_degrees;
+
     /// <summary>Marks <paramref name="adjacency"/> as step data until the returned scope is disposed.</summary>
     public static Scope Enter(Tensor<T> adjacency) => Enter(new[] { adjacency });
 
     /// <summary>Marks every graph of a step whose layers use different ones.</summary>
-    public static Scope Enter(IReadOnlyList<Tensor<T>> adjacencies)
+    public static Scope Enter(IReadOnlyList<Tensor<T>> adjacencies, Tensor<T>? degrees = null)
     {
-        var previous = t_current;
+        var scope = new Scope(t_current, t_degrees);
         t_current = adjacencies;
-        return new Scope(previous);
+        t_degrees = degrees;
+        return scope;
     }
 
     public readonly struct Scope : System.IDisposable
     {
         private readonly IReadOnlyList<Tensor<T>>? _previous;
-        internal Scope(IReadOnlyList<Tensor<T>>? previous) => _previous = previous;
-        public void Dispose() => t_current = _previous;
+        private readonly Tensor<T>? _previousDegrees;
+
+        internal Scope(IReadOnlyList<Tensor<T>>? previous, Tensor<T>? previousDegrees)
+        {
+            _previous = previous;
+            _previousDegrees = previousDegrees;
+        }
+
+        public void Dispose()
+        {
+            t_current = _previous;
+            t_degrees = _previousDegrees;
+        }
     }
 }

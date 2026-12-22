@@ -80,8 +80,8 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
     // The rows of the target that the current step scores; null for all.
     private int[]? _labelledRows;
 
-    // Whether the rows of the current step's graph already list the nodes each node collects from.
-    private bool _graphIsDirected;
+    // The graph of the current step when the caller of TrainOnGraphStep chose it, or null.
+    private GraphStep<T>? _graphStep;
 
     /// <summary>Creates the network with the sizes of the paper's Cora experiment.</summary>
     public GraphNeuralNetwork()
@@ -421,7 +421,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
 
     Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
 
-    int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
+    IReadOnlyList<ILayer<T>> IGraphTrainable<T>.GetNetworkLayers() => Layers;
 
     int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => null;
 
@@ -430,22 +430,19 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
-    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes,
-        bool graphIsDirected)
+    void IGraphTrainable<T>.TrainOnGraphStep(GraphStep<T> step)
     {
-        _cachedAdjacencyMatrix = graph;
-        _graphIsDirected = graphIsDirected;
+        _cachedAdjacencyMatrix = step.Graph;
+        _graphStep = step;
         try
         {
-            TrainRows(nodeFeatures, labels, labelledRows);
+            TrainRows(step.Features, step.Labels, step.LabelledRows);
         }
         finally
         {
-            _graphIsDirected = false;
+            _graphStep = null;
         }
     }
-
-    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
     T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
         => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
@@ -484,7 +481,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IGraphInfe
             GraphModelGraph<T>.Objective(
                 Layers,
                 () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
-                nodes, GraphFor(nodes), target, _labelledRows, RunLayers, loss, _graphIsDirected),
+                nodes, GraphFor(nodes), target, _labelledRows, RunLayers, loss, _graphStep),
         ];
     }
 

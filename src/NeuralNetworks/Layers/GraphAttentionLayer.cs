@@ -113,6 +113,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
     GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
 
+    bool IDirectedGraphLayer.CountsWeights => false;
+
     object IGraphPreparingLayer<T>.PreparationKey => Preparation;
 
     Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)
