@@ -242,7 +242,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         ETSformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -264,7 +264,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -297,7 +297,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
         ETSformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         options ??= new ETSformerOptions<T>();
         _options = options;
@@ -314,7 +314,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;

@@ -238,8 +238,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         ILossFunction<T>? lossFunction = null,
         FEDformerOptions<T>? options = null)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
-               1.0)
+               lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
+               0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -276,7 +276,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             session = new InferenceSession(onnxModelPath);
             OnnxSession = session;
             _optimizer = optimizer ?? CreatePaperOptimizer();
-            _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+            _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
         catch
@@ -319,8 +319,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         ILossFunction<T>? lossFunction = null,
         FEDformerOptions<T>? options = null)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
-               1.0)
+               lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
+               0.0)
     {
         options ??= new FEDformerOptions<T>();
 
@@ -362,7 +362,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         _dropout = options.Dropout;
 
         _optimizer = optimizer ?? CreatePaperOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
     }
@@ -521,6 +521,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             {
                 InitialLearningRate = _options.LearningRate,
                 UseAMSGrad = false,
+                EnableGradientClipping = false,
             });
 
     /// <summary>

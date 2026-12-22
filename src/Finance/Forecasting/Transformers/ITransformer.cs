@@ -270,8 +270,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         ILossFunction<T>? lossFunction = null,
         ITransformerOptions<T>? options = null)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
-               1.0)
+               lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
+               0.0)
     {
         // Validate ONNX model path
         if (string.IsNullOrWhiteSpace(onnxModelPath))
@@ -308,8 +308,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             // would use its own default instead and LearningRate would be configuration that
             // nothing reads — the defect that diverged MusicFlamingo's training.
             _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
-            _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? CreateForecastOptimizer(_options.LearningRate);
+            _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
         catch
@@ -369,8 +369,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         ILossFunction<T>? lossFunction = null,
         ITransformerOptions<T>? options = null)
         : base(architecture,
-               lossFunction ?? new MeanSquaredErrorLoss<T>(),
-               1.0)
+               lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
+               0.0)
     {
         options ??= new ITransformerOptions<T>();
 
@@ -397,8 +397,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? CreateForecastOptimizer(_options.LearningRate);
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
     }

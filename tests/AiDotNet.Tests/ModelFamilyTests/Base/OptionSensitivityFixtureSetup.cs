@@ -239,6 +239,11 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
 
+        // A forecaster's training budget configures the optimizer it trains with; one Train call is one step whatever
+        // the budget, so Predict and the parameters cannot show it.
+        if (network is AiDotNet.Finance.Base.ForecastingModelBase<T> forecaster && option is "Epochs" or "BatchSize")
+            task = OptionSensitivityHarness.Combine(task, ObserveTrainingBudget(forecaster));
+
         if (network is AiDotNet.Video.Segmentation.XMem<T> xmem && option == "MemoryTopK")
             task = OptionSensitivityHarness.Combine(task, ObserveXMemMemoryReadout(xmem, input));
 
@@ -396,6 +401,13 @@ internal static class OptionSensitivityFixtureSetup
         var waveform = new Tensor<T>(new[] { samples });
         waveform = Shaped(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(SineRamp<T>(waveform.Length, 0.13, 0.4), CosineRamp<T>(waveform.Length, 0.37, 0.2)), waveform.Shape.ToArray());
         return waveform;
+    }
+
+    private static long ObserveTrainingBudget<T>(AiDotNet.Finance.Base.ForecastingModelBase<T> forecaster)
+    {
+        var options = forecaster.TrainingOptimizer?.GetOptions();
+        int batchSize = options is AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> adam ? adam.BatchSize : 0;
+        return OptionSensitivityHarness.Fingerprint(new double[] { options?.MaxIterations ?? 0, batchSize });
     }
 
     private static long ObserveTask<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option,

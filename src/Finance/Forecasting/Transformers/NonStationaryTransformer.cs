@@ -288,7 +288,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         NonStationaryTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentNullException(nameof(onnxModelPath));
@@ -325,8 +325,8 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? CreateForecastOptimizer(_options.LearningRate);
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
         LastLoss = NumOps.Zero;
     }
 
@@ -348,7 +348,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         NonStationaryTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         var opts = options ?? new NonStationaryTransformerOptions<T>();
         var errors = opts.Validate();
@@ -378,8 +378,8 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? CreateForecastOptimizer(_options.LearningRate);
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
         LastLoss = NumOps.Zero;
 
         InitializeLayers();

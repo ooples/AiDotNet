@@ -288,7 +288,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+    ?? CreateForecastOptimizer(_options.LearningRate, gradientClipNorm: 1.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -338,7 +338,7 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+    ?? CreateForecastOptimizer(_options.LearningRate, gradientClipNorm: 1.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;

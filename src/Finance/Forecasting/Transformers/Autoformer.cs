@@ -141,7 +141,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         AutoformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentNullException(nameof(onnxModelPath));
@@ -155,7 +155,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateForecastOptimizer(_options.LearningRate, epochs: _options.Epochs, batchSize: _options.BatchSize);
     }
 
     /// <summary>
@@ -171,7 +171,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         AutoformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         _options = options ?? new AutoformerOptions<T>();
         Options = _options;
@@ -181,7 +181,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateForecastOptimizer(_options.LearningRate, epochs: _options.Epochs, batchSize: _options.BatchSize);
         InitializeLayers();
     }
 

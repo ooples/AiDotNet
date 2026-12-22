@@ -125,7 +125,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         _likelihood = Validate(_options);
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateForecastOptimizer(_options.LearningRate, gradientClipNorm: 1.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
         SetBaseTrainOptimizer(_optimizer);
     }
 
@@ -153,7 +153,7 @@ public partial class DeepAR<T> : ForecastingModelBase<T>, ITrainingObjectiveProv
         _likelihood = Validate(_options);
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateForecastOptimizer(_options.LearningRate, gradientClipNorm: 1.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
         SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }

@@ -208,7 +208,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         NHiTSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -225,7 +225,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -260,7 +260,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         NHiTSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         options ??= new NHiTSOptions<T>();
         _options = options;
@@ -272,7 +272,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -298,7 +298,10 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
                 this,
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = options.LearningRate
+                    InitialLearningRate = options.LearningRate,
+                    MaxIterations = options.Epochs,
+                    BatchSize = options.BatchSize,
+                    EnableGradientClipping = false,
                 }));
     }
 

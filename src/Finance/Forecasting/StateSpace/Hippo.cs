@@ -222,7 +222,7 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         HippoOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentNullException(nameof(onnxModelPath));
@@ -234,9 +234,9 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         _options = options ?? new HippoOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer();
+    ?? CreateForecastOptimizer(null);
         SetBaseTrainOptimizer(_optimizer);
 
         _contextLength = _options.ContextLength;
@@ -275,14 +275,14 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         HippoOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         _useNativeMode = true;
         _options = options ?? new HippoOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer();
+    ?? CreateForecastOptimizer(null);
         SetBaseTrainOptimizer(_optimizer);
 
         _contextLength = _options.ContextLength;

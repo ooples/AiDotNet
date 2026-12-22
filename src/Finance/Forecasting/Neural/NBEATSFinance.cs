@@ -259,7 +259,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         NBEATSModelOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -276,7 +276,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -311,7 +311,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         NBEATSModelOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 1.0)
     {
         options ??= new NBEATSModelOptions<T>();
         _options = options;
@@ -323,7 +323,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -811,6 +811,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
                 this,
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
+                    MaxIterations = _options.Epochs,
                     BatchSize = _options.BatchSize,
                     InitialLearningRate = _options.LearningRate,
                     Beta1 = _options.OptimizerBeta1,

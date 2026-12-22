@@ -270,6 +270,8 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
+                MaxIterations = _options.Epochs,
+                BatchSize = _options.BatchSize,
                 InitialLearningRate = _options.LearningRate
             });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
@@ -321,6 +323,8 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
+                MaxIterations = _options.Epochs,
+                BatchSize = _options.BatchSize,
                 InitialLearningRate = _options.LearningRate
             });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
