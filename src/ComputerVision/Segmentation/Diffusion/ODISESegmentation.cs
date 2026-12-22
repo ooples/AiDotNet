@@ -219,11 +219,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     /// <summary>The network configuration the options describe; the paper's with the default options.</summary>
     /// <param name="o">The options.</param>
     /// <param name="classes">The class count.</param>
-    /// <param name="channels">The input channels (RGB only).</param>
     /// <param name="textDim">The class-name embedding width: the text encoder's, or CLIP's joint width without one.</param>
-    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int channels = 3, int? textDim = null)
+    internal static ODISEConfiguration Configuration(ODISESegmentationOptions o, int classes, int? textDim = null)
     {
-        if (channels != 3) throw new ArgumentException("ODISE reads RGB images.", nameof(channels));
         return new ODISEConfiguration
         {
             ImageSize = o.ImageSize,
@@ -392,8 +390,13 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
 
             _encoderLayerEnd = Architecture.Layers.Count;
         }
+        else if (_channels != 3)
+        {
+            // Stable Diffusion's VAE and CLIP read RGB; supplied layers read whatever they were built for.
+            throw new ArgumentException($"ODISE's diffusion backbone reads RGB images, but the architecture has {_channels} input channels.");
+        }
 
-        var configuration = _configuration ?? Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
+        var configuration = _configuration ?? Configuration(_options, _numClasses, _textEncoder?.TextEmbeddingDimension);
         var random = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         Tensor<T> classes;
         if (_textEncoder is not null)
