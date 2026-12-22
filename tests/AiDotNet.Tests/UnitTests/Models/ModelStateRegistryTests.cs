@@ -235,6 +235,25 @@ public sealed class ModelStateRegistryTests
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(new DayOfWeek[0])]
+    [InlineData(new[] { DayOfWeek.Friday, DayOfWeek.Monday, DayOfWeek.Friday })]
+    public void DeclareOptions_KeepsAListOfChoices(DayOfWeek[]? days)
+    {
+        var restored = new ListOptions { Days = [DayOfWeek.Sunday], Label = "old" };
+        RoundTripOptions(new ListOptions { Days = days, Label = "new" }, restored, out var commit, out _);
+        commit();
+        Assert.Equal(days, restored.Days);
+        Assert.Equal("new", restored.Label);
+    }
+
+    public sealed class ListOptions
+    {
+        public IReadOnlyList<DayOfWeek>? Days { get; set; }
+        public string Label { get; set; } = string.Empty;
+    }
+
     private static TOptions RoundTripOptions<TOptions>(
         TOptions source, TOptions destination, out Action commit, out bool hasFallibleCommit)
         where TOptions : class

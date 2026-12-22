@@ -2666,8 +2666,8 @@ public sealed class ModelStateRegistry<T>
     /// the same contract.
     /// </para>
     /// <para>
-    /// SCALARS ONLY, DELIBERATELY. Settings that are objects -- a regularization strategy, a kernel,
-    /// a delegate -- are reproduced by the constructor that built them, and writing them here would
+    /// SCALARS AND READ-ONLY LISTS OF ENUM VALUES ONLY, DELIBERATELY. Settings that are objects -- a
+    /// regularization strategy, a kernel, a delegate -- are reproduced by the constructor that built them, and writing them here would
     /// mean a second, weaker copy of what the clone plan already does properly. Restricting the scope
     /// is not the same as dropping state silently: the boundary is a property's type, it is the same
     /// on both sides of the round-trip, and it is stated here rather than discovered from a wrong
@@ -2721,7 +2721,7 @@ public sealed class ModelStateRegistry<T>
                     {
                         string propertyName = r.ReadString();
                         byName.TryGetValue(propertyName, out var target);
-                        var value = ReadScalarOption(r, target?.PropertyType);
+                        var value = ReadScalarOption(r, propertyName == SetOptionsEntry ? typeof(string) : target?.PropertyType);
                         if (propertyName == SetOptionsEntry) setOptionNames = value as string ?? string.Empty;
                         if (options is not null && target is not null) assignments.Add((target, value));
                     }
@@ -2785,7 +2785,7 @@ public sealed class ModelStateRegistry<T>
     private static List<System.Reflection.PropertyInfo> ScalarOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType))
+            .Where(p => IsCarriedScalar(p.PropertyType) || CarriedListItem(p.PropertyType) is not null)
             .OrderBy(p => p.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -2796,6 +2796,12 @@ public sealed class ModelStateRegistry<T>
             || bare == typeof(int) || bare == typeof(long) || bare == typeof(double)
             || bare == typeof(float) || bare == typeof(bool) || bare == typeof(string);
     }
+
+    // The enum of a setting that is a read-only list of choices, one for each layer for example, or null for other types.
+    private static Type? CarriedListItem(Type type)
+        => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IReadOnlyList<>) && type.GetGenericArguments()[0].IsEnum
+            ? type.GetGenericArguments()[0]
+            : null;
 
     // Each value is TAGGED with its own type. The reader must be able to consume a value it has
     // nowhere to put -- an options object that is null, or a setting that no longer exists -- and
@@ -2815,6 +2821,7 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionFloat = 5;
     private const byte OptionString = 6;
     private const byte OptionEnum = 7;
+    private const byte OptionEnumList = 8;
 
     private static void WriteScalarOption(BinaryWriter w, object? value)
     {
@@ -2827,6 +2834,12 @@ public sealed class ModelStateRegistry<T>
             case double v: w.Write(OptionDouble); w.Write(v); break;
             case float v: w.Write(OptionFloat); w.Write(v); break;
             case string v: w.Write(OptionString); w.Write(v); break;
+            case System.Collections.IEnumerable v:
+                var items = v.Cast<object>().ToArray();
+                w.Write(OptionEnumList);
+                w.Write(items.Length);
+                foreach (var item in items) w.Write(Convert.ToInt64(item, System.Globalization.CultureInfo.InvariantCulture));
+                break;
             // An enum travels as its underlying integer, so renaming a member does not move values.
             default:
                 w.Write(OptionEnum);
@@ -2848,25 +2861,47 @@ public sealed class ModelStateRegistry<T>
             OptionFloat => r.ReadSingle(),
             OptionString => r.ReadString(),
             OptionEnum => r.ReadInt64(),
+            OptionEnumList => ReadEnumList(r),
             _ => throw new InvalidOperationException(
                 $"An options payload carries an unknown value tag {tag}."),
         };
 
         if (value is null || target is null) return null;
 
+        if (value is long[] list)
+        {
+            if (CarriedListItem(target) is not { } item) return null;
+            var choices = Array.CreateInstance(item, list.Length);
+            for (int i = 0; i < list.Length; i++) choices.SetValue(ToEnum(item, list[i]), i);
+            return choices;
+        }
+
         var bare = Nullable.GetUnderlyingType(target) ?? target;
         if (bare.IsEnum)
         {
-            // Enum.ToObject requires the value to have the enum's actual underlying CLR type on
-            // newer runtimes. The payload deliberately normalizes every enum to Int64, so convert
-            // it back before constructing the enum (byte-backed options exposed this regression).
-            var underlying = Enum.GetUnderlyingType(bare);
-            var converted = Convert.ChangeType(
-                value, underlying, System.Globalization.CultureInfo.InvariantCulture);
-            return Enum.ToObject(bare, converted);
+            return ToEnum(bare, value);
         }
 
         return Convert.ChangeType(value, bare, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static long[] ReadEnumList(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        if (count < 0) throw new InvalidOperationException($"An options payload carries a list of {count} values.");
+        var values = new List<long>();
+        for (int i = 0; i < count; i++) values.Add(r.ReadInt64());
+        return values.ToArray();
+    }
+
+    private static object ToEnum(Type type, object value)
+    {
+        // Enum.ToObject requires the value to have the enum's actual underlying CLR type on
+        // newer runtimes. The payload deliberately normalizes every enum to Int64, so convert
+        // it back before constructing the enum (byte-backed options exposed this regression).
+        var converted = Convert.ChangeType(
+            value, Enum.GetUnderlyingType(type), System.Globalization.CultureInfo.InvariantCulture);
+        return Enum.ToObject(type, converted);
     }
 
     /// <summary>Declares an integer vector, such as a set of selected feature indices.</summary>
