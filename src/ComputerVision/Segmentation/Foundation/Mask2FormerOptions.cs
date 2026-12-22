@@ -30,6 +30,13 @@ public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.I
     /// </summary>
     internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
 
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -49,6 +56,7 @@ public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.I
         WeightDecay = other.WeightDecay;
         MaxGradientNorm = other.MaxGradientNorm;
         ArchitectureOverride = other.ArchitectureOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -105,12 +113,17 @@ public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.I
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        ArchitectureScale?.Validate();
+    }
 
     /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
     void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
     {
         var copy = (Mask2FormerOptions)source;
         ArchitectureOverride = copy.ArchitectureOverride;
+        ArchitectureScale = copy.ArchitectureScale;
     }
 }

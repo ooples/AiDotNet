@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -535,5 +535,101 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(new[] { 1, 2 }, result.ObjectIds);
         Assert.Equal(new[] { 2, Size, Size }, result.Masks.Shape.ToArray());
         Assert.All(result.Masks.ToArray(), v => Assert.True((!double.IsNaN(v) && !double.IsInfinity(v)) && v >= 0 && v <= 1));
+    }
+
+    // ---- Model sizes: each size resolves to its published configuration through the static configuration path (no
+    // network is built), and the test scale keeps the sizes distinct (the generated option fixtures build them scaled).
+
+    private static string Describe(MultiScaleBackboneConfiguration b)
+        => $"{b.Kind} widths [{string.Join(",", b.Kind == MultiScaleBackboneKind.ResNet ? b.ResNetWidths : b.Widths)}] depths [{string.Join(",", b.Depths)}]"
+            + (b.Kind == MultiScaleBackboneKind.Swin ? $" heads [{string.Join(",", b.Heads)}] window {b.WindowSize}" : string.Empty)
+            + (b.Kind == MultiScaleBackboneKind.ResNet ? $" bottleneck {b.Bottleneck}" : string.Empty);
+
+    private static readonly ArchitectureScale TestScale = new(16, 3);
+
+    [Theory]
+    [InlineData(Mask2FormerModelSize.R50, "ResNet widths [64,128,256,512] depths [3,4,6,3] bottleneck True")]
+    [InlineData(Mask2FormerModelSize.R101, "ResNet widths [64,128,256,512] depths [3,4,23,3] bottleneck True")]
+    [InlineData(Mask2FormerModelSize.SwinTiny, "Swin widths [96,192,384,768] depths [2,2,6,2] heads [3,6,12,24] window 7")]
+    [InlineData(Mask2FormerModelSize.SwinSmall, "Swin widths [96,192,384,768] depths [2,2,18,2] heads [3,6,12,24] window 7")]
+    [InlineData(Mask2FormerModelSize.SwinBase, "Swin widths [128,256,512,1024] depths [2,2,18,2] heads [4,8,16,32] window 12")]
+    [InlineData(Mask2FormerModelSize.SwinLarge, "Swin widths [192,384,768,1536] depths [2,2,18,2] heads [6,12,24,48] window 12")]
+    public void Mask2Former_EachModelSize_ResolvesToItsPublishedConfiguration(Mask2FormerModelSize size, string backbone)
+    {
+        // facebookresearch/Mask2Former configs: the size's backbone; every size shares the 256-wide pixel decoder (6
+        // MSDeformAttn layers, 1024 FFN, 8 heads) and the 9-layer masked-attention decoder (2048 FFN, 8 heads).
+        var c = Mask2Former<double>.PaperConfiguration(size, 133, 100, 512, 512);
+        Assert.Equal(backbone, Describe(c.Backbone));
+        Assert.Equal((256, 6, 1024, 8, 9, 2048, 8), (c.Dim, c.EncoderLayers, c.EncoderFeedForward, c.EncoderHeads, c.DecoderLayers, c.FeedForward, c.Heads));
+    }
+
+    [Fact]
+    public void Mask2Former_TestScale_KeepsEveryModelSizeDistinct()
+    {
+        var sizes = (Mask2FormerModelSize[])Enum.GetValues(typeof(Mask2FormerModelSize));
+        var scaled = sizes.Select(s => Mask2Former<double>.PaperConfiguration(s, 4, 5, Size, Size).Scaled(TestScale)).ToArray();
+        Assert.Equal(sizes.Length, scaled.Select(c => Describe(c.Backbone)).Distinct().Count());
+        foreach (var c in scaled)
+        {
+            Assert.Equal((16, 2, 64, 3, 128), (c.Dim, c.EncoderLayers, c.EncoderFeedForward, c.DecoderLayers, c.FeedForward));
+            if (c.Backbone.Kind == MultiScaleBackboneKind.Swin)
+                Assert.All(c.Backbone.Widths.Zip(c.Backbone.Heads, (w, h) => w / h), perHead => Assert.Equal(2, perHead));
+        }
+
+        // ResNet keeps the variant's block counts and divides torchvision's widths (checkpoint layout unchanged at 1).
+        var r101 = Mask2Former<double>.PaperConfiguration(Mask2FormerModelSize.R101, 4, 5, Size, Size).Scaled(TestScale).Backbone;
+        Assert.Equal((16, 4), (r101.WidthDivisor, r101.ResNetStemWidth));
+        Assert.Equal(new[] { 3, 4, 23, 3 }, r101.Depths);
+        Assert.Equal(new[] { 16, 32, 64, 128 }, r101.Channels);
+        Assert.Equal(new[] { 256, 512, 1024, 2048 }, Mask2Former<double>.PaperConfiguration(Mask2FormerModelSize.R101, 4, 5, Size, Size).Backbone.Channels);
+    }
+
+    [Theory]
+    [InlineData(XDecoderModelSize.Tiny, "Swin widths [96,192,384,768] depths [2,2,6,2] heads [3,6,12,24] window 7")]
+    [InlineData(XDecoderModelSize.Base, "Swin widths [128,256,512,1024] depths [2,2,18,2] heads [4,8,16,32] window 12")]
+    [InlineData(XDecoderModelSize.Large, "Swin widths [192,384,768,1536] depths [2,2,18,2] heads [6,12,24,48] window 12")]
+    public void XDecoder_EachModelSize_ResolvesToItsPublishedConfiguration(XDecoderModelSize size, string backbone)
+    {
+        // microsoft/X-Decoder configs: the size's FocalT/Swin backbone with the 512-wide transformer-encoder pixel decoder
+        // (6 layers), the 9-layer decoder and the 512-wide text space.
+        var c = XDecoder<double>.PaperConfiguration(size, 133, 101, 512, 512);
+        Assert.Equal(backbone, Describe(c.Backbone));
+        Assert.Equal((512, 6, 9, 512), (c.Hidden, c.EncoderLayers, c.DecoderLayers, c.TextDim));
+        var scaled = ((XDecoderModelSize[])Enum.GetValues(typeof(XDecoderModelSize)))
+            .Select(s => Describe(XDecoder<double>.PaperConfiguration(s, 4, 6, Size, Size).Scaled(TestScale).Backbone));
+        Assert.Equal(Enum.GetValues(typeof(XDecoderModelSize)).Length, scaled.Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(OMGSegModelSize.Base, "ConvNeXt widths [128,256,512,1024] depths [3,3,27,3]", 640)]
+    [InlineData(OMGSegModelSize.Large, "ConvNeXt widths [192,384,768,1536] depths [3,3,27,3]", 768)]
+    public void OMGSeg_EachModelSize_ResolvesToItsPublishedConfiguration(OMGSegModelSize size, string backbone, int textDim)
+    {
+        // OMG-Seg's omg_convl / omg_convb configs: the CLIP ConvNeXt trunk and its text-space width.
+        var c = OMGSeg<double>.PaperConfiguration(size, 133, 300);
+        Assert.Equal(backbone, Describe(c.Backbone));
+        Assert.Equal(textDim, OMGSeg<double>.TextDim(size));
+        Assert.Equal((256, 6, 9), (c.Dim, c.EncoderLayers, c.DecoderLayers));
+        var scaled = ((OMGSegModelSize[])Enum.GetValues(typeof(OMGSegModelSize)))
+            .Select(s => Describe(OMGSeg<double>.PaperConfiguration(s, 4, 5).Scaled(TestScale).Backbone));
+        Assert.Equal(Enum.GetValues(typeof(OMGSegModelSize)).Length, scaled.Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(EoMTModelSize.Small, 384, 12, 6, 3)]
+    [InlineData(EoMTModelSize.Base, 768, 12, 12, 3)]
+    [InlineData(EoMTModelSize.Large, 1024, 24, 16, 4)]
+    public void EoMT_EachModelSize_ResolvesToItsPublishedConfiguration(EoMTModelSize size, int width, int depth, int heads, int queryBlocks)
+    {
+        // tue-mps/eomt configs/dinov2/coco/panoptic: the DINOv2 ViT-S/B/L with EoMT's query blocks.
+        var c = EoMT<double>.Configuration(new EoMTOptions { ModelSize = size }, 640, 640, 3);
+        Assert.Equal((width, depth, heads, queryBlocks, 16), (c.EmbedDim, c.Depth, c.Heads, c.QueryBlocks, c.PatchSize));
+
+        // The test scale narrows and shortens each size and keeps its heads, so the three stay distinct.
+        var scaled = ((EoMTModelSize[])Enum.GetValues(typeof(EoMTModelSize)))
+            .Select(s => EoMT<double>.Configuration(new EoMTOptions { ModelSize = s, ArchitectureScale = TestScale }, Size, Size, 3))
+            .Select(e => (e.EmbedDim, e.Depth, e.Heads, e.QueryBlocks)).ToArray();
+        Assert.Equal(scaled.Length, scaled.Distinct().Count());
+        Assert.All(scaled, e => Assert.True(e.EmbedDim % e.Heads == 0 && e.QueryBlocks <= e.Depth));
     }
 }

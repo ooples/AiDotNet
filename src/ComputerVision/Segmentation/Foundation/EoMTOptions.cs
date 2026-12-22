@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -47,6 +47,7 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
         Depth = other.Depth;
         Heads = other.Heads;
         QueryBlocks = other.QueryBlocks;
+        ArchitectureScale = other.ArchitectureScale;
         AttentionMaskAnnealingStartSteps = other.AttentionMaskAnnealingStartSteps is null ? null : (int[])other.AttentionMaskAnnealingStartSteps.Clone();
         AttentionMaskAnnealingEndSteps = other.AttentionMaskAnnealingEndSteps is null ? null : (int[])other.AttentionMaskAnnealingEndSteps.Clone();
         AnnealingPower = other.AnnealingPower;
@@ -65,6 +66,13 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
 
     /// <summary>The last blocks that see the queries (L2); null takes <see cref="ModelSize"/>'s (3, 3, 4).</summary>
     internal int? QueryBlocks { get; set; }
+
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
 
     /// <summary>The training step at which each query block's attention-mask annealing starts; null takes the official
     /// COCO panoptic 640 schedule (ViT-L: 14782, 29564, 44346, 59128; ViT-S/B: 14782, 36955, 59128).</summary>
@@ -103,6 +111,7 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
     public void Validate()
     {
         ValidateCore();
+        ArchitectureScale?.Validate();
         if (DropRate != 0)
             throw new ArgumentException("EoMT's official encoder applies no dropout: DropRate must be 0.", nameof(DropRate));
         if (EmbedDim is <= 0 || Depth is <= 0 || Heads is <= 0 || QueryBlocks is <= 0)
@@ -126,5 +135,6 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
         Depth = copy.Depth;
         Heads = copy.Heads;
         QueryBlocks = copy.QueryBlocks;
+        ArchitectureScale = copy.ArchitectureScale;
     }
 }
