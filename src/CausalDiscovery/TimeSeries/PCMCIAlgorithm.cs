@@ -18,9 +18,13 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 /// <para>
 /// <b>Algorithm:</b>
 /// <list type="number">
-/// <item>PC₁: For each variable, identify candidate lagged parents using iterative CI tests</item>
-/// <item>MCI: Test X(t-τ) → Y(t) conditioned on parents of both X and Y</item>
+/// <item>PC₁: For each variable, drop lagged candidates that are independent of it given the strongest other ones</item>
+/// <item>MCI: Test X(t-τ) → Y(t) for every τ from 0 to the maximum lag, conditioned on the parents of both X(t-τ) and
+/// Y(t)</item>
 /// </list>
+/// The tests, defaults and results are those of tigramite's <c>PCMCI.run_pcmci</c> with its <c>ParCorr</c> test. A
+/// lagged link points forward in time. The direction of a link at lag 0 is not identified: it is reported with
+/// circles at both ends (PCMCI+ orients such links). A link's weight is its signed MCI partial correlation.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> PCMCI is designed for time series where you want to know which
@@ -44,7 +48,11 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 [ResearchPaper("Detecting and Quantifying Causal Associations in Large Nonlinear Time Series Datasets", "https://doi.org/10.1126/sciadv.aau4996", Year = 2019, Authors = "Jakob Runge, Peer Nowack, Marlene Kretschmer, Seth Flaxman, Dino Sejdinovic")]
 public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
 {
-    private double _alpha = 0.05;
+    /// <summary>Significance level of the condition selection (tigramite's <c>pc_alpha</c>).</summary>
+    private const double SelectionAlpha = 0.2;
+
+    private readonly double _alpha = 0.05;
+    private readonly int _maxConditioningSetSize = int.MaxValue;
 
     /// <inheritdoc/>
     public override string Name => "PCMCI";
@@ -52,131 +60,76 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
+    /// <summary>Initializes PCMCI with optional configuration.</summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05) is the level of the MCI tests,
+    /// <see cref="CausalDiscoveryOptions.MaxLag"/> (default 1) the longest lag, and
+    /// <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit) bounds the condition selection.
+    /// </param>
     public PCMCIAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        MaxLag = 1;
         ApplyTimeSeriesOptions(options);
-        if (options?.SignificanceLevel.HasValue == true) _alpha = options.SignificanceLevel.Value;
+        if (options?.SignificanceLevel is double alpha)
+        {
+            if (!(alpha > 0 && alpha < 1))
+                throw new ArgumentOutOfRangeException(nameof(options), "SignificanceLevel must be between 0 and 1.");
+            _alpha = alpha;
+        }
+
+        if (options?.MaxConditioningSetSize is int size)
+        {
+            if (size < 0)
+                throw new ArgumentOutOfRangeException(nameof(options), "MaxConditioningSetSize must not be negative.");
+            _maxConditioningSetSize = size;
+        }
     }
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
-
-        int effectiveN = n - MaxLag;
-        if (effectiveN < 2 * d) return ReportLagged(NewLaggedGraph(d));
-
-        // One tensor copy of the data shared by every partial-correlation test.
-        var x = Tensor<T>.FromMatrix(data);
-
-        // Step 1: PC condition selection — find candidate parents for each variable.
-        // Uses the PC algorithm's iterative conditioning set size expansion:
-        // test with conditioning set size 0, then 1, then 2, etc.
-        // This prevents over-conditioning where all edges are removed because
-        // perfectly correlated variables become conditionally independent when
-        // conditioned on all other variables simultaneously.
-        var candidateParents = new HashSet<(int var, int lag)>[d];
-        for (int j = 0; j < d; j++)
-        {
-            candidateParents[j] = [];
-            // Initialize with all lagged variables
-            for (int i = 0; i < d; i++)
-                for (int lag = 1; lag <= MaxLag; lag++)
-                    candidateParents[j].Add((i, lag));
-
-            // Iterate over conditioning set sizes (PC algorithm approach)
-            for (int condSize = 0; condSize < candidateParents[j].Count; condSize++)
-            {
-                var toRemove = new List<(int var, int lag)>();
-                var currentParents = new List<(int var, int lag)>(candidateParents[j]);
-
-                foreach (var (pVar, pLag) in currentParents)
-                {
-                    // Build conditioning set: pick `condSize` other parents (excluding current)
-                    var otherParents = currentParents.Where(p => p != (pVar, pLag)).ToList();
-                    if (otherParents.Count < condSize) continue;
-
-                    // Use first condSize parents as conditioning set
-                    var condSet = new HashSet<(int var, int lag)>(otherParents.Take(condSize));
-
-                    double partCorr = ComputeLaggedPartialCorrelation(
-                        x, j, pVar, pLag, condSet, effectiveN);
-
-                    double pValue = FisherZTestPValue(partCorr, effectiveN, condSet.Count);
-
-                    if (pValue > _alpha) // not significant → conditionally independent → remove
-                    {
-                        toRemove.Add((pVar, pLag));
-                    }
-                }
-
-                foreach (var item in toRemove)
-                    candidateParents[j].Remove(item);
-
-                // Stop if no candidates left or conditioning set size exceeds remaining candidates
-                if (candidateParents[j].Count <= condSize + 1)
-                    break;
-            }
-        }
-
-        // Step 2: MCI tests — test with conditioning on parents of BOTH source and target
         var lagged = NewLaggedGraph(d);
-        bool hasEdges = false;
-        for (int j = 0; j < d; j++)
+
+        // Every test uses the same samples t = 2 MaxLag .. n - 1, so that each conditioning variable exists.
+        int samples = data.Rows - 2 * MaxLag;
+        if (samples < 3) return ReportLagged(lagged);
+
+        // Column lag * d + variable of the statistics is that variable, lag steps back.
+        int columns = d * (2 * MaxLag + 1);
+        var series = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var windows = new double[samples * columns];
+        for (int t = 0; t < samples; t++)
+            for (int lag = 0; lag <= 2 * MaxLag; lag++)
+                Array.Copy(series, (t + 2 * MaxLag - lag) * d, windows, t * columns + lag * d, d);
+        var statistics = new GaussianStatistics(windows, samples, columns);
+
+        var parents = new List<int>[d];
+        for (int target = 0; target < d; target++) parents[target] = SelectParents(statistics, target, d);
+
+        for (int target = 0; target < d; target++)
         {
-            foreach (var (pVar, pLag) in candidateParents[j])
+            for (int source = 0; source < d; source++)
             {
-                // MCI conditioning set: parents of Y (excluding current link) ∪ parents of X
-                var mciCondSet = new HashSet<(int var, int lag)>(candidateParents[j]);
-                mciCondSet.Remove((pVar, pLag));
-
-                // Add parents of the source variable
-                foreach (var parent in candidateParents[pVar])
-                    mciCondSet.Add(parent);
-
-                double partCorr = ComputeLaggedPartialCorrelation(
-                    x, j, pVar, pLag, mciCondSet, effectiveN);
-
-                double pValue = FisherZTestPValue(partCorr, effectiveN, mciCondSet.Count);
-
-                if (pValue <= _alpha && partCorr != 0) // significant causal link X_pVar(t - pLag) -> X_j(t)
+                for (int lag = 0; lag <= MaxLag; lag++)
                 {
-                    // The summary graph aggregates across lags with the maximum |partial correlation|.
-                    lagged.SetLink(pVar, j, pLag, Math.Abs(partCorr), pValue);
-                    hasEdges |= pVar != j;
-                }
-            }
-        }
+                    // The two directions of a link at lag 0 are the same test.
+                    if (lag == 0 && source >= target) continue;
 
-        // Fallback: With deterministic or near-deterministic data, conditioning on
-        // correlated parents makes all partial correlations zero, removing all edges.
-        // In this case, use unconditional lagged cross-correlation to detect relationships.
-        if (!hasEdges)
-        {
-            int offset = n - effectiveN;
-            for (int i = 0; i < d; i++)
-            {
-                for (int j = i + 1; j < d; j++)
-                {
-                    double maxCorr = 0;
-                    int bestSource = i, bestTarget = j, bestLag = 1;
+                    int cause = lag * d + source;
+                    var given = parents[target].Where(p => p != cause)
+                        .Union(parents[source].Select(p => p + lag * d)).ToArray();
+                    double value = statistics.PartialCorrelation(cause, target, given, given.Length);
 
-                    for (int lag = 1; lag <= MaxLag; lag++)
-                    {
-                        // Build source(t-lag) and target(t) vectors
-                        double corr = Math.Abs(SeriesCorrelation(
-                            LaggedSeries(x, i, lag, offset, effectiveN), LaggedSeries(x, j, 0, offset, effectiveN)));
-                        if (corr > maxCorr) { maxCorr = corr; bestSource = i; bestTarget = j; bestLag = lag; }
+                    // Undefined when the conditions determine one of the two: no link can be shown.
+                    if (double.IsNaN(value) || value == 0) continue;
+                    double p = GaussianStatistics.StudentPValue(value, samples, given.Length);
+                    if (p > _alpha) continue;
 
-                        // Also check reverse direction
-                        corr = Math.Abs(SeriesCorrelation(
-                            LaggedSeries(x, j, lag, offset, effectiveN), LaggedSeries(x, i, 0, offset, effectiveN)));
-                        if (corr > maxCorr) { maxCorr = corr; bestSource = j; bestTarget = i; bestLag = lag; }
-                    }
-
-                    if (maxCorr >= 0.1)
-                        lagged.SetLink(bestSource, bestTarget, bestLag, maxCorr);
+                    if (lag == 0)
+                        lagged.SetLink(source, target, 0, value, p, EdgeEndpoint.Circle, EdgeEndpoint.Circle);
+                    else
+                        lagged.SetLink(source, target, lag, value, p);
                 }
             }
         }
@@ -185,82 +138,38 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
     }
 
     /// <summary>
-    /// Computes partial correlation between target(t) and source(t-lag) conditioned on a set of
-    /// lagged parent variables, using OLS residualization.
+    /// The PC₁ condition selection: the lagged columns that stay dependent on <paramref name="target"/> given the
+    /// 0, 1, 2, ... strongest other candidates, strongest first. Strength is the smallest |partial correlation| so far.
     /// </summary>
-    private double ComputeLaggedPartialCorrelation(Tensor<T> x,
-        int target, int source, int lag, HashSet<(int var, int lag)> condSet, int effectiveN)
+    private List<int> SelectParents(GaussianStatistics statistics, int target, int d)
     {
-        int n = x.Shape[0];
-        int offset = n - effectiveN;
+        var parents = new List<int>();
+        for (int source = 0; source < d; source++)
+            for (int lag = 1; lag <= MaxLag; lag++)
+                parents.Add(lag * d + source);
 
-        // Build target and source vectors
-        // offset = MaxLag, lag <= MaxLag, so the source rows offset + t - lag are always >= 0
-        var targetVals = LaggedSeries(x, target, 0, offset, effectiveN);
-        var sourceVals = LaggedSeries(x, source, lag, offset, effectiveN);
-
-        if (condSet.Count == 0)
+        var strength = parents.ToDictionary(p => p, _ => double.PositiveInfinity);
+        for (int size = 0; size <= _maxConditioningSetSize && size < parents.Count; size++)
         {
-            // No conditioning: compute simple Pearson correlation
-            return SeriesCorrelation(sourceVals, targetVals);
+            var kept = new List<int>();
+            foreach (int parent in parents)
+            {
+                var given = parents.Where(p => p != parent).Take(size).ToArray();
+                double value = statistics.PartialCorrelation(parent, target, given, size);
+
+                // An undefined value is no evidence of independence.
+                if (!double.IsNaN(value))
+                {
+                    strength[parent] = Math.Min(strength[parent], Math.Abs(value));
+                    if (GaussianStatistics.StudentPValue(value, statistics.Samples, size) > SelectionAlpha) continue;
+                }
+
+                kept.Add(parent);
+            }
+
+            parents = kept.OrderByDescending(p => strength[p]).ToList();
         }
 
-        // Build conditioning matrix (each column is a lagged conditioning variable; rows outside the data are 0)
-        var condColumns = condSet.Select(c => LaggedSeries(x, c.var, c.lag, offset, effectiveN).Reshape(new[] { effectiveN, 1 }));
-        var condMatrix = Engine.TensorConcatenate(condColumns.ToArray(), 1);
-
-        // Residualize both target and source on conditioning set via OLS
-        var residTarget = OlsResidualSeries(condMatrix, targetVals, false, 1e-10, MatrixDecompositionType.Lu);
-        var residSource = OlsResidualSeries(condMatrix, sourceVals, false, 1e-10, MatrixDecompositionType.Lu);
-
-        return SeriesCorrelation(residSource, residTarget);
-    }
-
-    /// <summary>
-    /// Computes a two-sided p-value from a partial correlation using the Fisher z-transform.
-    /// z = arctanh(r) * sqrt(n - k - 3), where k is the conditioning set size.
-    /// Under H0 (conditional independence), z ~ N(0,1).
-    /// </summary>
-    private static double FisherZTestPValue(double partialCorrelation, int n, int condSetSize)
-    {
-        int dof = n - condSetSize - 3;
-        if (dof < 1) return 1.0; // insufficient samples
-
-        // Fisher z-transform: z = arctanh(r)
-        // Clamp to avoid infinity at ±1
-        double r = Math.Max(-0.9999, Math.Min(0.9999, partialCorrelation));
-        double z = 0.5 * Math.Log((1 + r) / (1 - r)); // arctanh
-
-        // Test statistic: z * sqrt(dof)
-        double testStat = Math.Abs(z) * Math.Sqrt(dof);
-
-        // Two-sided p-value from standard normal: p = 2 * (1 - Φ(|testStat|))
-        return 2.0 * NormalCdfComplement(testStat);
-    }
-
-    /// <summary>
-    /// Computes 1 - Φ(x) for the standard normal distribution using the Abramowitz and Stegun approximation.
-    /// Maximum error: 7.5e-8.
-    /// </summary>
-    private static double NormalCdfComplement(double x)
-    {
-        if (x < 0) return 1.0 - NormalCdfComplement(-x);
-
-        // Abramowitz and Stegun formula 26.2.17
-        const double p = 0.2316419;
-        const double b1 = 0.319381530;
-        const double b2 = -0.356563782;
-        const double b3 = 1.781477937;
-        const double b4 = -1.821255978;
-        const double b5 = 1.330274429;
-
-        double t = 1.0 / (1.0 + p * x);
-        double t2 = t * t;
-        double t3 = t2 * t;
-        double t4 = t3 * t;
-        double t5 = t4 * t;
-
-        double phi = Math.Exp(-0.5 * x * x) / Math.Sqrt(2.0 * Math.PI);
-        return phi * (b1 * t + b2 * t2 + b3 * t3 + b4 * t4 + b5 * t5);
+        return parents;
     }
 }

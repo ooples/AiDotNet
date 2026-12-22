@@ -143,7 +143,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (3).
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PC, FCI and
+    /// PCMCI, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Limits the size of conditioning sets tested in PC/FCI algorithms.
@@ -250,7 +251,7 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (3).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods
