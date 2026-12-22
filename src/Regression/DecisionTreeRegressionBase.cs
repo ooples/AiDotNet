@@ -357,6 +357,9 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// </remarks>
     protected abstract void CalculateFeatureImportances(int featureCount);
 
+    // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.
+    private const int SavedFormatVersion = 1;
+
     /// <summary>
     /// Serializes the decision tree model to a byte array for storage or transmission.
     /// </summary>
@@ -395,6 +398,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         ModelPersistenceGuard.EnforceBeforeSerialize();
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
+        SavedModelFormat.Write(writer, SavedFormatVersion);
         // Serialize options
         writer.Write(Options.MaxDepth);
         writer.Write(Options.MinSamplesSplit);
@@ -454,9 +458,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
+        SavedModelFormat.Check(modelData, GetType(), SavedFormatVersion);
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         using var ms = new MemoryStream(modelData);
         using var reader = new BinaryReader(ms);
+        SavedModelFormat.Skip(reader);
         // Deserialize options
         Options.MaxDepth = reader.ReadInt32();
         Options.MinSamplesSplit = reader.ReadInt32();
@@ -1081,7 +1087,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
 
             Deserialize(data);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidDataException)
         {
             throw new InvalidOperationException($"Failed to load or deserialize model from file '{filePath}'.", ex);
         }

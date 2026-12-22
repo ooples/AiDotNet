@@ -113,6 +113,38 @@ public class TreeRegressionReferenceTests
         Assert.Throws<ArgumentException>(() => model.WithParameters(parameters.GetSubVector(0, parameters.Length - 1)));
     }
 
+    public static IEnumerable<object[]> SavedModels() => Ensembles().Append(new object[] { "tree" });
+
+    [Theory]
+    [MemberData(nameof(SavedModels))]
+    public void Model_saved_by_an_earlier_version_is_refused_with_the_reason(string kind)
+    {
+        var (x, y) = Data("plain_data");
+        ITreeBasedRegression<double> model = kind == "tree" ? new DecisionTreeRegression<double>() : CreateEnsemble(kind);
+        model.Train(x, y);
+        double[] expected = model.Predict(x).ToArray();
+        byte[] old = EarlierVersionPayload();
+
+        var error = Assert.Throws<InvalidDataException>(() => model.Deserialize(old));
+        Assert.Contains("saved by an earlier AiDotNet version", error.Message);
+        Assert.Contains("Train the model again", error.Message);
+
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".model");
+        try
+        {
+            File.WriteAllBytes(path, old);
+            Assert.Contains("saved by an earlier AiDotNet version",
+                Assert.Throws<InvalidDataException>(() => model.LoadModel(path)).Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        // The refused load left the fitted model as it was.
+        Assert.Equal(expected, model.Predict(x).ToArray());
+    }
+
     [Fact]
     public void Boosting_subsample_follows_the_seed()
     {
@@ -162,6 +194,25 @@ public class TreeRegressionReferenceTests
 
             Assert.Equal(new[] { 1f, 2f }, tree.Predict(x).ToArray());
         }
+    }
+
+    // The layout before the format header: depth, minimum split size, whole-number max features (-1 for NaN), seed
+    // (-1 for none), criterion, importances.
+    private static byte[] EarlierVersionPayload()
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(10);
+            writer.Write(2);
+            writer.Write(1);
+            writer.Write(-1);
+            writer.Write((int)SplitCriterion.VarianceReduction);
+            writer.Write(1);
+            writer.Write(1.0);
+        }
+
+        return stream.ToArray();
     }
 
     private static AsyncDecisionTreeRegressionBase<double> CreateEnsemble(string kind) => kind switch
