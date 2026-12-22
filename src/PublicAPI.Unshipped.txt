@@ -30109,3 +30109,8 @@ AiDotNet.TimeSeries.SARIMAModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.Tim
 AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
 *REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.get -> bool
 *REMOVED*AiDotNet.Models.Options.ARIMAOptions<T>.FitIntercept.set -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
+override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
