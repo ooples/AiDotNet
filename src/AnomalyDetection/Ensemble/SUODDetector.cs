@@ -56,8 +56,6 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     private List<(T Min, T Max)>? _trainingScoreRanges;
     [Buffer]
     private Matrix<T>? _projectionMatrix;
-    [Buffer]
-    private Matrix<T>? _trainingData;
 
     /// <summary>
     /// Gets whether random projection is used.
@@ -95,7 +93,6 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        _trainingData = X;
         Matrix<T> processedData = X;
 
         // Apply random projection if enabled and beneficial

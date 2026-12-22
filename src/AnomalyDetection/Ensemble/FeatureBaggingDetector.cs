@@ -57,8 +57,6 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     private readonly CombinationMethod _combination;
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<int[]>? _featureSubsets;
-    [Buffer]
-    private Matrix<T>? _trainingData;
 
     /// <summary>
     /// Gets the number of estimators.
@@ -118,7 +116,6 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        _trainingData = X;
         int nFeatures = X.Columns;
         int subsetSize = Math.Max(1, (int)(nFeatures * _maxFeatures));
 

@@ -41,7 +41,7 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// Outlier Ensembles." SDM.
 /// </para>
 /// <para>
-/// <b>Saved files contain training rows</b> whenever a base detector keeps them, as the neighbour-based ones do. Do not share
+/// <b>Saved files contain the training rows:</b> the region around a new row is found among them. Do not share
 /// a saved detector when its training data is private.
 /// </para>
 /// </remarks>
