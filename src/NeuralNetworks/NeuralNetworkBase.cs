@@ -44,7 +44,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterChunkSource<T>,
     AiDotNet.Models.Parameters.IParameterMaterializationSource,
-    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle
+    AiDotNet.Models.Parameters.IParameterSurfaceLifecycle,
+    IGradientPresenceSource
 {
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
@@ -27901,9 +27902,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return result;
     }
 
+    [AiDotNet.Attributes.Scratch] private List<(int Length, bool HasGradient)>? _lastGradientRuns;
+
+    /// <inheritdoc />
+    IReadOnlyList<(int Length, bool HasGradient)>? IGradientPresenceSource.LastGradientRuns => _lastGradientRuns;
+
     /// <inheritdoc />
     public virtual Vector<T> ComputeGradients(Tensor<T> input, Tensor<T> target, ILossFunction<T>? lossFunction = null)
     {
+        _lastGradientRuns = null;
+
         // Pluggable credit-assignment rule (Feedback Alignment, Direct Feedback Alignment, Sign-Symmetric,
         // or a custom ICreditRule<T>). When configured with a non-backprop rule, the per-layer error routing
         // is replaced (via local tape VJPs) while the forward pass, optimizer, batching and scheduler are
@@ -28052,6 +28060,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         var destination = flatGradients.AsWritableSpan();
         T zero = NumOps.Zero;
         int writeOffset = 0;
+        var gradientRuns = new List<(int Length, bool HasGradient)>(chunks.Count);
         foreach (var chunk in chunks)
         {
             // Size from the PAYLOAD but resolve the gradient by the SOURCE: they are the same
@@ -28065,6 +28074,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             {
                 grad.Contiguous().AsSpan().CopyTo(destination.Slice(writeOffset, grad.Length));
                 writeOffset += grad.Length;
+                gradientRuns.Add((grad.Length, true));
             }
             else
             {
@@ -28074,8 +28084,10 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 // type.
                 destination.Slice(writeOffset, paramTensor.Length).Fill(zero);
                 writeOffset += paramTensor.Length;
+                gradientRuns.Add((paramTensor.Length, false));
             }
         }
+        _lastGradientRuns = gradientRuns;
         return flatGradients;
     }
 
