@@ -1846,7 +1846,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // convergence tests to smoke level for every Fp32 member (see the Fp32-gated block that
         // emits TrainingIterations=2 / MemorizationTaskIterations=2), so these must NOT also be
         // listed in HeavyTrainingTimeoutClassNames — that would double-emit the override properties.
-        "PANNs", "PANNsModel", "PSRT", "OneFormer",
+        // OneFormer is NOT floated: its fixture is the CI-scale Swin (widths 8-64, one block a stage), not the
+        // paper's Swin-L that once overran the gate, and at <float> its finite-difference gradient check is
+        // rounding noise (loss deltas ~5e-6 on 1.39; the central difference drifted from -1.7e-2 to -1.8e-3
+        // across the step ladder) while Mask2Former, the same network with a tiny Swin at <double>, passes it.
+        "PANNs", "PANNsModel", "PSRT",
         // IART: PSRT-recurrent's SwinIRFM passes with an implicit warp; floated for the same reason as PSRT.
         "IART",
         // RealViformer: a recurrent transformer U-Net per frame plus a discriminator step.
