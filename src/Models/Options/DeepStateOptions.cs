@@ -228,13 +228,13 @@ public class DeepStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to include a trend component.
     /// </summary>
-    /// <value>True to include trend, defaulting to true.</value>
+    /// <value>True to include trend, defaulting to false, as in GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Trend captures long-term direction (growth or decline).
-    /// Disable for stationary data that fluctuates around a constant mean.
+    /// Turn it on for data that grows or declines steadily. The level alone can also drift, but more slowly.
     /// </para>
     /// </remarks>
-    public bool UseTrend { get; set; } = true;
+    public bool UseTrend { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether to include seasonality components.

@@ -165,8 +165,8 @@ public class FinanceForecasterReferenceTests
 
         var levelOnly = SmallDeepState(new[] { 4 }, trend: false, seasonality: false);
         Assert.Equal(1, levelOnly.StateDimension);
-        // Level, trend, 24 hours of the day and 7 days of the week.
-        Assert.Equal(33, new DeepState<double>(Arch(1, 3), new DeepStateOptions<double> { HiddenDimension = 4 }).StateDimension);
+        // The defaults, as in GluonTS: a level, 24 hours of the day and 7 days of the week, no trend.
+        Assert.Equal(32, new DeepState<double>(Arch(1, 3), new DeepStateOptions<double> { HiddenDimension = 4 }).StateDimension);
     }
 
     [Fact]
