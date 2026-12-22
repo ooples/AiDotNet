@@ -11,6 +11,16 @@ namespace AiDotNet.Helpers;
 internal static class GpuTensorHelper
 {
     /// <summary>
+    /// Whether GPU kernels would silently reduce <typeparamref name="T"/> to single precision: true for <c>double</c>,
+    /// unless the caller chose speed over precision with a <see cref="GpuExecutionPolicyScope"/> or an
+    /// <see cref="AutocastScope"/>.
+    /// </summary>
+    public static bool NarrowsToSinglePrecision<T>() =>
+        typeof(T) == typeof(double)
+        && !AutocastScope.IsEnabled
+        && GpuExecutionPolicyScope.EffectivePolicyFor(typeof(double)).AccuracyMode == GpuAccuracyMode.PreserveInputType;
+
+    /// <summary>
     /// Creates a GPU-resident tensor by uploading a CPU tensor's data to the GPU.
     /// Replaces: new GpuTensor&lt;T&gt;(backend, tensor, role)
     /// </summary>

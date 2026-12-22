@@ -1387,7 +1387,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         if (_gammaGradient == null || _betaGradient == null)
             throw new InvalidOperationException("UpdateParameters cannot be called before Backward. No gradients available.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 

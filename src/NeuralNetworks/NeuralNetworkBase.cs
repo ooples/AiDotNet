@@ -706,14 +706,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This combines layer support with GPU engine availability.
+    /// This combines layer support with GPU engine availability. It is false for <c>double</c>, which the GPU
+    /// kernels would compute in single precision.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> Check this before calling TrainBatchGpu(). If false,
     /// use the standard TrainBatch() method instead.
     /// </para>
     /// </remarks>
-    public virtual bool CanTrainOnGpu => SupportsGpuTraining && AiDotNetEngine.Current is DirectGpuTensorEngine;
+    public virtual bool CanTrainOnGpu => SupportsGpuTraining && AiDotNetEngine.Current is DirectGpuTensorEngine
+        && !GpuTensorHelper.NarrowsToSinglePrecision<T>();
 
     /// <summary>
     /// Gets the GPU tensor engine when available, or null if not using GPU.
@@ -2624,7 +2626,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // activations stay on the GPU between layers. No intermediate is disposed here: a layer may keep its
         // input for its backward pass, and the per-layer GPU overrides that managed their own buffers computed
         // different outputs from Forward, which is why they were removed.
-        var current = gpuEngine.UploadToGpu(input, GpuTensorRole.Activation);
+        // A double input is not uploaded: the upload would reduce it to single precision, and the engine computes
+        // double on the CPU.
+        var current = GpuTensorHelper.NarrowsToSinglePrecision<T>()
+            ? input
+            : gpuEngine.UploadToGpu(input, GpuTensorRole.Activation);
         foreach (var layer in Layers)
             current = layer.Forward(current);
         return current;
@@ -2663,9 +2669,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     public virtual Tensor<T> ForwardDeferred(Tensor<T> input)
     {
         // Check if we have a DirectGpuTensorEngine
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
+        if (Engine is not DirectGpuTensorEngine gpuEngine || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
-            // Fall back to regular predict if no GPU engine
+            // Fall back to regular predict without a GPU engine, and for double, which the device would narrow
             return Predict(input);
         }
 
@@ -2781,9 +2787,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     public virtual async Task<Tensor<T>> ForwardDeferredAsync(Tensor<T> input, CancellationToken cancellationToken = default)
     {
         // Check if we have a DirectGpuTensorEngine
-        if (Engine is not DirectGpuTensorEngine gpuEngine)
+        if (Engine is not DirectGpuTensorEngine gpuEngine || GpuTensorHelper.NarrowsToSinglePrecision<T>())
         {
-            // Fall back to regular predict if no GPU engine
+            // Fall back to regular predict without a GPU engine, and for double, which the device would narrow
             return Predict(input);
         }
 
@@ -2961,6 +2967,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 Engine.GetType().Name);
         }
 
+        // The context stores single precision, so a double tensor stays where it is and the engine computes it on the CPU.
+        Tensor<T> ToContext(Tensor<T> tensor) => GpuTensorHelper.NarrowsToSinglePrecision<T>()
+            ? tensor
+            : ctx.Upload(tensor, GpuTensorRole.Activation);
+
         // Use context's size threshold for GPU decision
         int inputElements = input.Data.Length;
 
@@ -2968,11 +2979,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         {
             // Context says stay on CPU - wrap result in GPU tensor for API consistency
             var cpuResult = Predict(input);
-            return ctx.Upload(cpuResult, GpuTensorRole.Activation);
+            return ToContext(cpuResult);
         }
 
         // Upload input to GPU using context (tracked in registry)
-        Tensor<T> current = ctx.Upload(input, GpuTensorRole.Activation);
+        Tensor<T> current = ToContext(input);
 
         try
         {
@@ -2999,7 +3010,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                     var cpuOutput = layer.Forward(cpuInput);
 
                     // Upload result back using context
-                    current = ctx.Upload(cpuOutput, GpuTensorRole.Activation);
+                    current = ToContext(cpuOutput);
                 }
             }
 
