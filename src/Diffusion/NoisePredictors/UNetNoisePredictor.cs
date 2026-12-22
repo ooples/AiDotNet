@@ -956,6 +956,30 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     }
 
     /// <summary>
+    /// Predicts noise and hands over the features one decoder level produces, at diffusers' <c>up_blocks[level]</c>: after
+    /// the level's residual and attention blocks and its upsampler, if it has one.
+    /// </summary>
+    /// <param name="noisySample">The noisy latent.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">Optional cross-attention conditioning.</param>
+    /// <param name="level">The decoder level, 0 the coarsest.</param>
+    /// <returns>The predicted noise and the features [batch, channels, height, width].</returns>
+    internal (Tensor<T> Noise, Tensor<T> Features) PredictNoiseWithDecoderFeatures(
+        Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, int level)
+    {
+        if (noisySample is null) throw new ArgumentNullException(nameof(noisySample));
+        EnsureLayersInitialized();
+        int levels = _decoderStack.Count(block => block.Upsample is not null) + 1;
+        if (level < 0 || level >= levels)
+            throw new ArgumentOutOfRangeException(nameof(level), level, $"This U-Net has {levels} decoder levels, 0 to {levels - 1}.");
+        Tensor<T>? features = null;
+        var noise = PredictNoiseWithControl(noisySample, timestep, conditioning, null, null, null,
+            // A copy: later layers may reuse the buffer.
+            (found, output) => { if (found == level) features = output.Clone(); });
+        return (noise, features ?? throw new InvalidOperationException($"Decoder level {level} produced no features."));
+    }
+
+    /// <summary>
     /// The encoder's blocks and the middle block's width: the shapes a control branch's residuals must have. The
     /// U-Net's skip connections are the input convolution's output (<see cref="BaseChannels"/> wide, full resolution)
     /// followed by every encoder block's output, so a control branch gives one residual for the input convolution and
@@ -985,7 +1009,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private Tensor<T> PredictNoiseWithControl(
         Tensor<T> noisySample, int timestep, Tensor<T>? conditioning,
         IReadOnlyList<Tensor<T>>? skipResiduals, Tensor<T>? middleResidual,
-        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform)
+        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform, Action<int, Tensor<T>>? onDecoderLevel = null)
     {
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
@@ -1002,7 +1026,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             var timeEmbed = ProjectTimeEmbedding(GetTimestepEmbedding(timestep));
             conditioning = ConditionTimeEmbedding(noisySample, conditioning, null, ref timeEmbed);
             var (output, skips) = ForwardUNetWithSkips(
-                noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform);
+                noisySample, timeEmbed, conditioning, skipResiduals, middleResidual, inputFeatureTransform, onDecoderLevel);
             SaveForwardState(skips, timeEmbed);
 
             _lastOutput = output;
@@ -1583,7 +1607,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     private (Tensor<T> output, List<Tensor<T>> skips) ForwardUNetWithSkips(
         Tensor<T> x, Tensor<T> timeEmbed, Tensor<T>? conditioning,
         IReadOnlyList<Tensor<T>>? skipResiduals = null, Tensor<T>? middleResidual = null,
-        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform = null)
+        Func<Tensor<T>, Tensor<T>>? inputFeatureTransform = null, Action<int, Tensor<T>>? onDecoderLevel = null)
     {
         if (_inputConv == null || _outputConv == null)
             throw new InvalidOperationException("Convolutional layers not initialized.");
@@ -1624,12 +1648,14 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             x = AddResidual(x, middleResidual, "middle-block residual");
 
         var skipIdx = skips.Count - 1;
+        int decoderLevel = 0;
         for (int i = 0; i < _decoderStack.Count; i++)
         {
             var block = _decoderStack[i];
             if (block.Upsample != null)
             {
                 x = block.Upsample.Forward(x);
+                onDecoderLevel?.Invoke(decoderLevel++, x);
             }
             else
             {
@@ -1642,6 +1668,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
             }
         }
 
+        onDecoderLevel?.Invoke(decoderLevel, x);
         x = _outputConv.Forward(ApplyOutputNorm(x));
         return (x, skips);
     }

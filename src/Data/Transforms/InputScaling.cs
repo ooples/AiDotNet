@@ -136,13 +136,12 @@ internal sealed class InputScaling
 
     private (double Lowest, double Highest, bool Finite) Range<T>(Tensor<T> input, int width)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var values = input.Contiguous().AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(input.Contiguous().AsSpan());
         double lowest = double.PositiveInfinity, highest = double.NegativeInfinity;
         for (int i = 0; i < values.Length; i++)
         {
             if (!IsScaledColumn(i, width)) continue;
-            double value = numOps.ToDouble(values[i]);
+            double value = values[i];
             if (double.IsNaN(value) || double.IsInfinity(value)) return (lowest, highest, false);
             if (value < lowest) lowest = value;
             if (value > highest) highest = value;
@@ -153,13 +152,11 @@ internal sealed class InputScaling
 
     private bool OnlyWholeNumbers<T>(Tensor<T> input, int width)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var values = input.Contiguous().AsSpan();
+        var values = ConversionsHelper.ToDoubles<T>(input.Contiguous().AsSpan());
         for (int i = 0; i < values.Length; i++)
         {
             if (!IsScaledColumn(i, width)) continue;
-            double value = numOps.ToDouble(values[i]);
-            if (value != Math.Floor(value)) return false;
+            if (values[i] != Math.Floor(values[i])) return false;
         }
 
         return true;
@@ -168,13 +165,12 @@ internal sealed class InputScaling
     // In double and rounded once, as the loaders do it, so an image gives the same values either way.
     private Tensor<T> Divide<T>(Tensor<T> input, int width)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var result = input.Contiguous().AsSpan().ToArray();
+        var result = ConversionsHelper.ToDoubles<T>(input.Contiguous().AsSpan());
         for (int i = 0; i < result.Length; i++)
         {
-            if (IsScaledColumn(i, width)) result[i] = numOps.FromDouble(numOps.ToDouble(result[i]) / 255.0);
+            if (IsScaledColumn(i, width)) result[i] /= 255.0;
         }
 
-        return new Tensor<T>(result, input.Shape.ToArray());
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(result), input.Shape.ToArray());
     }
 }

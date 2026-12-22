@@ -108,4 +108,7 @@ public class SpERTNER<T> : SpanBasedNERBase<T>
 
     /// <inheritdoc />
     protected override Tensor<T> BuildTrainingTargets(Tensor<T> labels, int seqLen) => BuildSpanGridTargets(labels, seqLen);
+
+    /// <inheritdoc />
+    private protected override bool PaperSamplesNegatives => true;
 }
