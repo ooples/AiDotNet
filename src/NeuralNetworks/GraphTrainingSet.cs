@@ -22,7 +22,10 @@ internal sealed class GraphTrainingSet<T>
     private readonly List<Part> _graphs;
     private readonly GraphTrainingOptions _options;
     private readonly Func<Tensor<T>, Tensor<T>> _graphForSampling;
-    private readonly Random _random;
+
+    // The order of the batches and the sampled neighbours of the current epoch. Each epoch draws from its own numbers, so
+    // that a search can repeat a run and a run can continue at any epoch.
+    private Random _random;
 
     // Node rows when there is one graph, graph numbers when there are several.
     private readonly int[] _train;
@@ -61,8 +64,8 @@ internal sealed class GraphTrainingSet<T>
         _hideTestNodesInValidation = options.HideHeldOutNodes == true;
         _options = options;
         _graphForSampling = graphForSampling;
-        int? seed = options.Seed ?? modelSeed;
-        _random = seed is int value ? RandomHelper.CreateSeededRandom(value) : RandomHelper.CreateSecureRandom();
+        Seed = options.Seed ?? modelSeed ?? RandomHelper.CreateSecureRandom().Next();
+        _random = RandomHelper.CreateSeededRandom(Seed);
         _graphs = graphs.Select((graph, index) => Read(graph, index, graphs.Count, wholeGraphs, graphLabels)).ToList();
         foreach (var graph in _graphs)
         {
@@ -89,7 +92,20 @@ internal sealed class GraphTrainingSet<T>
         }
     }
 
+    /// <summary>The seed of the split, the order and the sampling: the caller's, the model's or a random one.</summary>
+    internal int Seed { get; }
+
     internal bool HasSeveralGraphs => _graphs.Count > 1;
+
+    /// <summary>Whether a step takes a batch of whole graphs.</summary>
+    internal bool BatchesGraphs => HasSeveralGraphs && _options.NodeBatchSize is null;
+
+    /// <summary>The nodes of one graph, or the graphs of several, in each split.</summary>
+    internal (int Training, int Validation, int Test) SplitSizes => (_train.Length, _validation.Length, _test.Length);
+
+    internal int FeatureCount => _graphs[0].Features.Shape[1];
+
+    internal int OutputCount => _graphs[0].Labels.Shape[1];
 
     /// <summary>The only graph, or null when there are several.</summary>
     internal Tensor<T>? SingleGraph => HasSeveralGraphs ? null : _graphs[0].Graph;
@@ -108,10 +124,12 @@ internal sealed class GraphTrainingSet<T>
     }
 
     /// <summary>The batches of one epoch.</summary>
+    /// <param name="epoch">The epoch, counted from 0. The same epoch always gives the same batches.</param>
     /// <param name="graphBatchSize">Graphs per step when there are several and no node batches.</param>
     /// <param name="neighborsPerHop">The sampled neighbours per hop, the hop next to the batch's nodes first.</param>
-    internal IEnumerable<Part> Batches(int graphBatchSize, int[] neighborsPerHop)
+    internal IEnumerable<Part> Batches(int epoch, int graphBatchSize, int[] neighborsPerHop)
     {
+        _random = RandomHelper.CreateSeededRandom(unchecked((Seed * 31) + ((epoch + 1) * (int)0x9E3779B1u)));
         if (_options.NodeBatchSize is int nodeBatch)
         {
             if (_samplingGraph is null)
