@@ -279,6 +279,11 @@ public partial class ODISE<T> : Common.PanopticSegmentationBase<T>, ITrainingObj
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesSetPredictionLoss;
+
     /// <summary>ODISE's set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
     {

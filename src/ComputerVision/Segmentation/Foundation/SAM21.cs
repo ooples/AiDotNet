@@ -409,7 +409,8 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients));
+            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients),
+                configured: ConfiguredStepOptimizer);
         }
         finally
         {

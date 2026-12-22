@@ -340,6 +340,11 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         return true;
     }
 
+    /// <inheritdoc />
+    // Without held-out selection and without a shortfall head, the rule above is the standard step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _options.ValidationFraction > 0 || HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+
     /// <summary>
     /// The held-out score an iterate is selected on: with a shortfall head, the configured quantile loss of the VaR head
     /// plus a strictly consistent Fissler-Ziegel score of the shortfall head; otherwise the quantile loss of the VaR

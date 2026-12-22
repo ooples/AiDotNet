@@ -421,6 +421,11 @@ public partial class NonAttentiveTacotron<T> : TtsModelBase<T>, IAcousticModel<T
     }
 
     /// <inheritdoc />
+    // Train refuses token/mel pairs when the model needs more supervision than they carry.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => RequiredSupervision != TtsSupervision.None;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

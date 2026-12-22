@@ -376,7 +376,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var random = TrainingRandom;
         var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
         LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-            () => Core.BatchLoss(windows, training: true, random), optimizer,
+            () => Core.BatchLoss(windows, training: true, random), ResolveCustomStepOptimizer(optimizer),
             onGradients: gradients => PublishParameterGradients(gradients));
         return true;
     }

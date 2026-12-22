@@ -294,6 +294,11 @@ public partial class TransformerTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITr
     }
 
     /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expectedOutput)
+        => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>Self-aligning through encoder–decoder attention, so a token/mel pair is the whole supervision.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {

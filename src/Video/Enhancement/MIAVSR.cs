@@ -363,6 +363,10 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         base.OnTrainingStepEnded(succeeded);
     }
 
+    /// <inheritdoc />
+    // The flow network joins after a number of steps.
+    private protected override bool StepHooksChangeTraining => true;
+
     // How many step entry points (Train, TrainWithGradientAccumulation) are on the stack; a training forward
     // outside any is a step of its own.
     private int _stepDepth;

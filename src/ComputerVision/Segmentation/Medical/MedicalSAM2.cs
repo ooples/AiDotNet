@@ -330,7 +330,8 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank);
+            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank,
+                configured: ConfiguredStepOptimizer);
         }
         finally
         {

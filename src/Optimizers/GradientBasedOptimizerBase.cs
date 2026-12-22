@@ -1566,6 +1566,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         GradientOptions = options;
         _currentMomentum = GradientOptions.InitialMomentum;
         _previousGradient = Vector<T>.Empty();
+        _loopVelocities.Clear();
         _lastComputedGradients = Vector<T>.Empty();
         LossFunction = options.LossFunction;
         GradientCache = options.GradientCache;
@@ -2010,6 +2011,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TInput X,
         TOutput y)
     {
+        RequireObjectiveIsTrained(solution, X, y);
         using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
         // A neural network trains with only the regularization its caller chose, on every path: its own step, the
         // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
@@ -2673,6 +2675,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         var xBatch = InputHelper<T, TInput>.GetBatch(xTrain, batchIndices);
         var yBatch = InputHelper<T, TOutput>.GetBatch(yTrain, batchIndices);
 
+        RequireObjectiveIsTrained(solution, xBatch, yBatch);
         var gradient = gradientComputable.ComputeGradients(xBatch, yBatch, LossFunction);
         _lastComputedGradients = gradient;
         return gradient;
@@ -2696,6 +2699,56 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     protected virtual bool SupportsModelOwnStep => false;
 
+    /// <summary>
+    /// Whether this optimizer's batch loop calls <see cref="TryModelOwnStep"/> and its <see cref="Step"/> is its whole update,
+    /// so a network can train its own objective with it. Weaker than <see cref="SupportsModelOwnStep"/>, which also promises
+    /// that a compiled plan may stand in for <see cref="Step"/>.
+    /// </summary>
+    private protected virtual bool CanStepOwnObjective => SupportsModelOwnStep || AppliesMomentumInLoop;
+
+    /// <summary>
+    /// Whether every update has to run <see cref="Step"/>, because it keeps state a compiled plan does not hand back.
+    /// </summary>
+    internal virtual bool RequiresEagerStep => _loopMomentumInStep;
+
+    /// <summary>
+    /// Whether this optimizer's batch loop accumulates the options' momentum over the flat gradient, outside
+    /// <see cref="Step"/>. During a network's own step there is no flat gradient, so <see cref="Step"/> accumulates it.
+    /// </summary>
+    private protected virtual bool AppliesMomentumInLoop => false;
+
+    private bool _loopMomentumInStep;
+
+    private readonly Dictionary<Tensor<T>, Tensor<T>> _loopVelocities = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    // v <- mu * v + g for each parameter, which then steps on v: ApplyMomentum, tensor by tensor.
+    private void AccumulateLoopMomentum(TapeStepContext<T> context)
+    {
+        SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
+        if (context.Gradients is not Dictionary<Tensor<T>, Tensor<T>> gradients)
+            throw new InvalidOperationException($"{GetType().Name} cannot add momentum to this step's gradients.");
+        T momentum = NumOps.FromDouble(_currentMomentum);
+        foreach (var parameter in context.Parameters)
+        {
+            if (!gradients.TryGetValue(parameter, out var gradient) || gradient is null) continue;
+            if (_loopVelocities.TryGetValue(parameter, out var velocity) && velocity.Length == gradient.Length)
+            {
+                Engine.TensorMultiplyScalarInPlace(velocity, momentum);
+                Engine.TensorAddInPlace(velocity, velocity._shape.SequenceEqual(gradient._shape)
+                    ? gradient : Engine.Reshape(gradient, velocity._shape));
+            }
+            else
+            {
+                // An owned copy: the gradient's storage belongs to the step's arena.
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                    velocity = new Tensor<T>(gradient.ToArray(), gradient.Shape.ToArray());
+                _loopVelocities[parameter] = velocity;
+            }
+
+            gradients[parameter] = velocity;
+        }
+    }
+
     private int _suppressModelBatchEnd;
 
     /// <summary>How many facade batches ran as the network's own step (diagnostics and tests).</summary>
@@ -2714,6 +2767,35 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>Why the most recent facade batch did not run as the network's own step, or null if it did.</summary>
     internal string? LastModelStepDeclineReason { get; private set; }
+
+    /// <summary>
+    /// The flat gradient minimizes <see cref="LossFunction"/> between the prediction and the target. Stops before the first
+    /// such step for a network that has a training objective of its own, unless the caller chose the loss.
+    /// </summary>
+    private void RequireObjectiveIsTrained(IFullModel<T, TInput, TOutput> solution, TInput x, TOutput y)
+    {
+        if (x is not Tensor<T> input || y is not Tensor<T> target) return;
+        if (UnwrapNetwork(solution) is not { } network) return;
+
+        string setting = GetType().Name + (LastModelStepDeclineReason is { } reason ? ": " + reason : " does not take the model's own step");
+        bool chosenLoss = GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction);
+        if (chosenLoss && _reportedChosenLoss) return;
+        if (network.DescribeIgnoredObjective(input, target, setting) is not { } refusal) return;
+        if (!chosenLoss) throw new NotSupportedException(refusal);
+
+        _reportedChosenLoss = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"{network.GetType().Name} has a training objective of its own. It is trained on {LossFunction.GetType().Name} "
+            + "instead, the loss chosen in the optimizer's options. Leave LossFunction unset to train the model's own objective.");
+    }
+
+    private bool _reportedChosenLoss;
+
+    private static NeuralNetworks.NeuralNetworkBase<T>? UnwrapNetwork(IFullModel<T, TInput, TOutput> model)
+    {
+        while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        return model as NeuralNetworks.NeuralNetworkBase<T>;
+    }
 
     private bool Decline(string reason)
     {
@@ -2738,13 +2820,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected bool TryModelOwnStep(IFullModel<T, TInput, TOutput> solution, TInput x, TOutput y)
     {
-        if (!SupportsModelOwnStep) return Decline("optimizer not verified for the model step");
         if (solution is not NeuralNetworks.NeuralNetworkBase<T> network) return Decline("solution is not a NeuralNetworkBase");
+        // The flat path only knows the plain prediction error. A network that may train on anything else takes its own step
+        // with every setting that step applies, including those a standard network still sends down the flat path.
+        bool ownObjective = network.MayTrainOwnObjective;
+        if (!(ownObjective ? CanStepOwnObjective : SupportsModelOwnStep)) return Decline("optimizer not verified for the model step");
         if (x is not Tensor<T> xTensor || y is not Tensor<T> yTensor) return Decline("batch is not tensors");
         if (this is not IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> self) return Decline("optimizer is not a tensor optimizer");
         // L2 is applied identically by the network's step (before clipping, fused or eager); other regularizers keep the
         // flat path for now.
-        if (Regularization is not null && Regularization is not RegularizationNs.NoRegularization<T, TInput, TOutput>
+        if (!ownObjective && Regularization is not null && Regularization is not RegularizationNs.NoRegularization<T, TInput, TOutput>
             && Regularization is not RegularizationNs.L2Regularization<T, TInput, TOutput>)
             return Decline("regularization " + Regularization.GetType().Name + " has no model-step form yet");
         if (_mixedPrecisionContext is not null) return Decline("mixed-precision loss scaling");
@@ -2753,11 +2838,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double optimizerClip = !GradientOptions.EnableGradientClipping ? 0.0
             : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm ? GradientOptions.MaxGradientNorm
             : double.NaN;
-        if (double.IsNaN(optimizerClip)) return Decline("by-value gradient clipping");
+        bool clipsByValue = double.IsNaN(optimizerClip);
+        if (clipsByValue && !ownObjective) return Decline("by-value gradient clipping");
         if (Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP") == "0") return Decline("AIDOTNET_FACADE_MODEL_STEP=0");
 
         // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
-        double effectiveClip = optimizerClip;
+        double effectiveClip = clipsByValue ? 0.0 : optimizerClip;
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
@@ -2765,14 +2851,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         using var __netClipScope = network.ScopeMaxGradNormOverride(effectiveClip);
         try
         {
-            GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
+            // Clipping by value is applied by this optimizer's own Step, from its options as they are.
+            GradientOptions.EnableGradientClipping = clipsByValue || effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
-            if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
-                return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
+            _loopMomentumInStep = AppliesMomentumInLoop;
+            network.TrainStepWithOptimizer(xTensor, yTensor, self);
         }
         finally
         {
+            _loopMomentumInStep = false;
             GradientOptions.EnableGradientClipping = savedOptEnableClip;
             GradientOptions.MaxGradientNorm = savedOptMaxNorm;
             _suppressModelBatchEnd--;
@@ -4349,6 +4437,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 if (ComputeGradientNormEveryStep && !GradientsClippedAhead && !(TapeStepGradientClipNorm > 0.0))
                     TapeClipNormThreadCache.LastPreClipNormSq = MonitoringGlobalGradientSquaredNorm(context);
                 if (!ClipsGradientsInStepCore && !GradientsClippedAhead) ApplyConfiguredTapeGradientClipping(context);
+                if (_loopMomentumInStep) AccumulateLoopMomentum(context);
                 StepWithParameterCounts(context);
                 ApplyLearningRateGroups(learningRateGroups);
                 gpuStepBatch.Commit();

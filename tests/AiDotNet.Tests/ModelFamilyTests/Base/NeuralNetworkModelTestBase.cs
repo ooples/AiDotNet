@@ -1566,6 +1566,114 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     }
 
     /// <summary>
+    /// Why this model's step under an outer optimizer may differ from its <c>Train</c>, or null when it must not. State the
+    /// reason; the comparison is skipped only for a model that names one.
+    /// </summary>
+    protected virtual string? OuterOptimizerStepExemption => null;
+
+    /// <summary>
+    /// AiModelBuilder trains a network by letting its optimizer drive the network's step. That step must be the one
+    /// <c>Train</c> takes: from the same weights, batch and random seed, both end at the same weights. Models with their own
+    /// learning rule, objective, target preparation or training hooks used to learn the plain prediction error there.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task OuterOptimizerStep_ShouldTrainLikeTrain()
+    {
+        await Task.Yield();
+        if (OuterOptimizerStepExemption is not null) return;
+
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var probe = CreateNetwork();
+        if (probe is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(probe)) return;
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var target = CreateLossCompatibleTarget(probe, ShapeCheckedOutputShape, rng);
+
+        var (direct, directError) = TrainedParameters(input, target, outerOptimizer: false);
+        var (driven, drivenError) = TrainedParameters(input, target, outerOptimizer: true);
+        if (directError is not null)
+        {
+            Assert.True(drivenError is not null && drivenError.GetType() == directError.GetType(),
+                $"Train refuses this batch ({directError.GetType().Name}: {directError.Message}), the outer optimizer's step "
+                + (drivenError is null ? "trained on it." : $"ended with {drivenError.GetType().Name}: {drivenError.Message}"));
+            return;
+        }
+
+        Assert.True(drivenError is null, $"Train takes this batch, the outer optimizer's step refused it: {drivenError}");
+        string? difference = DescribeParameterDifference(direct, driven);
+        if (difference is null) return;
+
+        var (repeated, _) = TrainedParameters(input, target, outerOptimizer: false);
+        string? unstable = DescribeParameterDifference(direct, repeated);
+        Assert.Fail(unstable is null
+            ? $"The outer optimizer's step trained other weights than Train: {difference}"
+            : $"Two runs of Train from the same start already differ, so this model is not reproducible: {unstable}");
+    }
+
+    private (List<double[]> Parameters, Exception? Error) TrainedParameters(Tensor<T> input, Tensor<T> target, bool outerOptimizer)
+    {
+        using var created = CreateNetwork();
+        var network = (NeuralNetworkBase<T>)created;
+        network.SetTrainingMode(false);
+        try
+        {
+            // Sizes the lazy layers, whose first weights then come from the network's own seed.
+            network.Predict(input);
+        }
+        catch (InvalidOperationException)
+        {
+            // A model whose inference needs training first sizes its layers in its first step.
+        }
+
+        var optimizer = new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(network,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-3, Seed = 5 });
+        try
+        {
+            if (!outerOptimizer) network.SetBaseTrainOptimizer(optimizer);
+            for (int step = 0; step < 3; step++)
+            {
+                if (!outerOptimizer)
+                    network.Train(input, target);
+                else
+                    network.TrainStepWithOptimizer(input, target, optimizer);
+            }
+        }
+        catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            return (new List<double[]>(), error);
+        }
+
+        var parameters = new List<double[]>();
+        foreach (var chunk in network.GetParameterChunks())
+        {
+            var values = new double[chunk.Length];
+            for (int i = 0; i < values.Length; i++) values[i] = ConvertToDouble(chunk[i]);
+            parameters.Add(values);
+        }
+
+        return (parameters, null);
+    }
+
+    private static string? DescribeParameterDifference(List<double[]> expected, List<double[]> actual)
+    {
+        if (expected.Count != actual.Count) return $"{expected.Count} parameter tensors against {actual.Count}";
+        double tolerance = typeof(T) == typeof(double) ? 1e-9 : 1e-5;
+        for (int tensor = 0; tensor < expected.Count; tensor++)
+        {
+            if (expected[tensor].Length != actual[tensor].Length)
+                return $"tensor {tensor} has {expected[tensor].Length} values against {actual[tensor].Length}";
+            for (int i = 0; i < expected[tensor].Length; i++)
+            {
+                double wanted = expected[tensor][i], got = actual[tensor][i];
+                if (wanted.Equals(got) || Math.Abs(wanted - got) <= tolerance * Math.Max(1.0, Math.Abs(wanted))) continue;
+                return $"tensor {tensor}, value {i}: {wanted:G9} against {got:G9}";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Fused-path audit (opt-in: <c>AIDOTNET_FUSED_AUDIT=&lt;file&gt;</c>). Trains three steps and appends one tab-separated
     /// line to the file: the model, whether the fused compiled session committed, and the gate or session reason when
     /// it did not. Records, never asserts: it lists every family that falls off the compiled path and why.

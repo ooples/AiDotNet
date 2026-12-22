@@ -234,6 +234,10 @@ public partial class PSRT<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
     }
 
     /// <inheritdoc />
+    // Prediction uses the average of the trained weights.
+    private protected override bool StepHooksChangeTraining => true;
+
+    /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);

@@ -1405,6 +1405,10 @@ public partial class InstantNGP<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBa
             UpdateOccupancyGrid();
     }
 
+    /// <inheritdoc />
+    // The occupancy grid follows the trained density.
+    private protected override bool StepHooksChangeTraining => true;
+
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
