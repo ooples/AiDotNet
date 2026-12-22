@@ -162,7 +162,7 @@ public class ArimaExactFitReviewTests
 
         var near = Fit(y).Forecast(new Vector<double>(y), 5);
         var far = Fit(shifted).Forecast(new Vector<double>(shifted), 5);
-        for (int h = 0; h < 5; h++) Assert.Equal(near[h], far[h] - shift, 4);
+        for (int h = 0; h < 5; h++) Assert.Equal(near[h], far[h] - shift, 5e-5);
     }
 
     [Fact]

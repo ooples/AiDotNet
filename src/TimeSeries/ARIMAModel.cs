@@ -156,6 +156,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0).Sum());
     }
 
+    // Nothing but a constant: the prediction is the same at every time, whatever came before.
+    internal bool IsConstant =>
+        _arCoefficients.Length + _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
+        && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0;
+
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {
@@ -410,6 +415,11 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             int first = fit.Form.Degree + fit.Form.P + fit.Form.SeasonalP * fit.Form.Period;
             ComputeAnomalyThreshold(ArimaEstimation.ToVector<T>(
                 Enumerable.Range(0, series.Length).Skip(first).Where(t => !double.IsNaN(series[t])).Select(t => series[t] - fitted[t]).ToArray()));
+
+            // A perfect fit leaves only rounding errors, and one rounding error above the others is not an anomaly.
+            double precision = typeof(T) == typeof(Half) ? 9.8e-4 : typeof(T) == typeof(float) ? 1.2e-7 : 2.3e-16;
+            double rounding = 16.0 * precision * series.Where(value => !double.IsNaN(value)).Max(value => Math.Abs(value));
+            if (NumOps.ToDouble(_anomalyThreshold) < rounding) _anomalyThreshold = NumOps.FromDouble(rounding);
         }
     }
 
