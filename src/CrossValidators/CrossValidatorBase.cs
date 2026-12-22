@@ -129,6 +129,49 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         IOptimizer<T, TInput, TOutput> optimizer)
         => WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer));
 
+    // Fits the configured preparation on a fold's training rows; null when nothing is configured.
+    private Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? _prepareFold;
+    private bool _foldsPrepared;
+
+    /// <summary>
+    /// Cross-validates on unprepared rows and fits the preparation on the training rows of every fold, so that a fold's
+    /// held-out rows never influence it.
+    /// </summary>
+    internal static CrossValidationResult<T, TInput, TOutput> Validate(
+        ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IOptimizer<T, TInput, TOutput> optimizer, Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? prepareFold)
+    {
+        if (prepareFold is null) return validator.Validate(model, X, y, optimizer);
+        if (validator is CrossValidatorBase<T, TInput, TOutput> known)
+        {
+            known._prepareFold = prepareFold;
+            known._foldsPrepared = false;
+            try
+            {
+                var result = known.Validate(model, X, y, optimizer);
+                if (known._foldsPrepared || result.FoldResults.Count == 0) return result;
+            }
+            finally
+            {
+                known._prepareFold = null;
+            }
+        }
+
+        throw new NotSupportedException(
+            $"{validator.GetType().Name} cannot fit the configured preprocessing on each fold's training rows. Derive it " +
+            $"from {nameof(CrossValidatorBase<T, TInput, TOutput>)} and call {nameof(PerformCrossValidation)}.");
+    }
+
+    private protected Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? FoldPreparation => _prepareFold;
+
+    private protected PreparedFold<T, TInput, TOutput> PrepareFold(TInput trainingFeatures, TOutput trainingTargets)
+    {
+        _foldsPrepared = true;
+        return _prepareFold is null
+            ? new PreparedFold<T, TInput, TOutput>(trainingFeatures, trainingTargets)
+            : _prepareFold(trainingFeatures, trainingTargets);
+    }
+
     /// <summary>
     /// Runs a training that binds the optimizer to other models, and gives the optimizer its own model back afterwards.
     /// </summary>
@@ -198,15 +241,15 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // optimizer; the outer fold (XValidation/yValidation above) is used only for scoring below.
             var (innerTrainIndices, innerValIndices) = SplitForOptimizer(trainIndices);
 
-            var XOptTrain = InputHelper<T, TInput>.GetBatch(X, innerTrainIndices);
-            var yOptTrain = InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices);
-            var XOptVal = InputHelper<T, TInput>.GetBatch(X, innerValIndices);
-            var yOptVal = InputHelper<T, TOutput>.GetBatch(y, innerValIndices);
+            var prepared = PrepareFold(
+                InputHelper<T, TInput>.GetBatch(X, innerTrainIndices), InputHelper<T, TOutput>.GetBatch(y, innerTrainIndices));
+            var XOptVal = prepared.Features(InputHelper<T, TInput>.GetBatch(X, innerValIndices));
+            var yOptVal = prepared.Targets(InputHelper<T, TOutput>.GetBatch(y, innerValIndices));
 
             var optimizationInput = new OptimizationInputData<T, TInput, TOutput>
             {
-                XTrain = XOptTrain,
-                YTrain = yOptTrain,
+                XTrain = prepared.TrainingFeatures,
+                YTrain = prepared.TrainingTargets,
                 XValidation = XOptVal,
                 YValidation = yOptVal,
                 XTest = XOptVal,
@@ -247,18 +290,18 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // NeuralNetworkBase.PredictInBatches when the model is a tensor
             // NN and falls through to the unchunked Predict for closed-form
             // / tree / linear models.
-            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, XTrain);
-            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, XValidation);
+            var trainingPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, prepared.Features(XTrain));
+            var validationPredictions = NeuralBatchHelper.PredictMaybeBatched(foldModel, prepared.Features(XValidation));
             evaluationTimer.Stop();
             var evaluationTime = evaluationTimer.Elapsed;
 
             var featureImportance = foldModel.GetModelMetadata().FeatureImportance;
 
             // Convert predictions to Vector<T> for metrics calculation
-            var trainingPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(trainingPredictions);
-            var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(yTrain);
-            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(validationPredictions);
-            var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(yValidation);
+            var trainingPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredPredictions(trainingPredictions));
+            var trainingActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredTargets(yTrain));
+            var validationPredictionsVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredPredictions(validationPredictions));
+            var validationActualVector = ConversionsHelper.ConvertToVector<T, TOutput>(prepared.ScoredTargets(yValidation));
 
             var featureCount = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -276,7 +319,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                 null,  // clusteringMetrics
                 trainIndices,  // Pass the training indices for this fold
                 validationIndices  // Pass the validation indices for this fold
-            );
+            )
+            {
+                Preparation = prepared,
+            };
 
             foldResults.Add(foldResult);
             foldIndex++;

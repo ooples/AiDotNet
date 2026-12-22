@@ -2433,7 +2433,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Cross-validation runs on the FULL prepared data, not the train partition: it does its own
+    /// Cross-validation runs on ALL the rows, not the train partition, and prepares them per fold: it does its own
     /// per-fold splitting, so handing it an already-split partition would nest one split inside
     /// another and shrink every fold. It runs after the main fit so the returned model is the one
     /// the caller asked for — the cross-validation reports how that configuration generalizes rather
@@ -2452,7 +2452,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
-        TInput preparedX, TOutput preparedY,
+        TInput x, TOutput y,
         IOptimizer<T, TInput, TOutput>? optimizer)
     {
         var untrained = _untrainedForFolds ?? _model;
@@ -2464,8 +2464,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(
-                untrained, preparedX, preparedY, CreateFoldOptimizer(untrained, optimizer));
+            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+                _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation());
         }
         catch (Exception ex)
         {
@@ -5603,21 +5603,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Apply data preparation (SMOTE, outlier removal, etc.) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (XTrain is Matrix<T> trainMatrix && yTrain is Vector<T> trainVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(trainMatrix, trainVector);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-                else if (XTrain is Tensor<T> trainTensor && yTrain is Tensor<T> trainYTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(trainTensor, trainYTensor);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-            }
+            (XTrain, yTrain) = ResampleTrainingRows(XTrain, yTrain);
 
             // TARGET scaling (ConfigureTargetScaling): fit on TRAINING targets only, transform val/test
             // into the same scaled space so in-build metrics compare like-with-like. Predict inverse-
@@ -6994,7 +6980,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);
