@@ -75,6 +75,7 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
         ModelSize = other.ModelSize;
         UseAdaptivePatching = other.UseAdaptivePatching;
         NumFeatures = other.NumFeatures;
+        QuantileLevels = (double[]?)other.QuantileLevels?.Clone();
     }
 
     /// <summary>
@@ -175,5 +176,20 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public bool? UseAdaptivePatching { get; set; }
+
+    /// <summary>
+    /// Gets or sets the quantile levels the model is trained on.
+    /// </summary>
+    /// <value>Defaults to null: a point forecaster, as published by default.</value>
+    /// <remarks>
+    /// <para>
+    /// Levels build the published quantile head and train it with the pinball loss, for example 0.1, 0.2, ..., 0.9. There
+    /// must be an odd number of them, with 0.5 in the middle.
+    /// </para>
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. Only the levels listed here can be requested from <c>Forecast</c>.
+    /// </para>
+    /// </remarks>
+    public double[]? QuantileLevels { get; set; }
 
 }
