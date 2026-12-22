@@ -9,6 +9,7 @@
     every active run with the live state instead.
 
     Never cancelled: a run of an open pull request's head commit, a push run of master's tip, the newest master push run,
+    a push run whose newer push run does not itself run every test (that would leave its code untested),
     the newest nightly run (only a newer nightly replaces a nightly; pushes and age do not), and a merged pull request's
     Build & SonarCloud run (a master push may reuse its results; cancel-superseded-merged-runs.yml decides about those).
     Anything that cannot be read is left alone.
@@ -56,14 +57,23 @@ function Get-PullRequestVerdict {
 }
 
 # Why a Build & SonarCloud run of master is outdated, or $null. $Newest: the newest run of master started by the same
-# event, finished or not.
+# event, finished or not. $NewestTestsAll: that run executes every test, so it also tests the code of the runs before it.
 function Get-MasterVerdict {
-    param($Run, $Newest, [string] $Tip)
+    param($Run, $Newest, [string] $Tip, [bool] $NewestTestsAll)
     if ($null -eq $Newest -or $Run.event -cnotin @('push', 'schedule') -or $Run.event -cne $Newest.event) { return $null }
     # A re-run keeps its creation time, so a retried old push is older than the push that replaced it.
     if ((ConvertTo-Instant $Run.created_at) -ge (ConvertTo-Instant $Newest.created_at)) { return $null }
-    if ($Run.event -ceq 'push' -and $Run.head_sha -ceq $Tip) { return $null }
+    if ($Run.event -ceq 'push' -and ($Run.head_sha -ceq $Tip -or -not $NewestTestsAll)) { return $null }
     return "master has a newer $($Run.event) run, $($Newest.id) for $($Newest.head_sha.Substring(0, 9))"
+}
+
+# Whether a push run executes every test, from its own state and its jobs. Not once it ended without passing: its tests
+# may never have started.
+function Test-RunsEveryTest {
+    param($Run, [AllowEmptyCollection()] [object[]] $Jobs)
+    if ($Run.status -ceq 'completed' -and $Run.conclusion -cne 'success') { return $false }
+    return @($Jobs | Where-Object { $_.name -ceq 'Resolve certified PR validation' } | ForEach-Object { $_.steps } |
+        Where-Object { $_.name -ceq 'Run every test' -and $_.conclusion -ceq 'success' }).Count -gt 0
 }
 
 if ($SelfTest) {
@@ -96,7 +106,15 @@ if ($SelfTest) {
     Assert-Verdict 'another workflow of a merged PR' $true (& $pr (New-Run 1 $a 'pull_request' $old '.github/workflows/codacy.yml') (New-Pull 1 'closed' $a $old))
     Assert-Verdict 'the close workflow itself' $false (& $pr (New-Run 1 $a 'pull_request' $old $closeWorkflows[0]) (New-Pull 1 'closed' $a))
     $newest = New-Run 9 $c 'push' $now.AddHours(-2).ToString('o')
-    $master = { param($Run, $Newer = $newest) Get-MasterVerdict -Run $Run -Newest $Newer -Tip $c }
+    $master = { param($Run, $Newer = $newest, $TestsAll = $true) Get-MasterVerdict -Run $Run -Newest $Newer -Tip $c -NewestTestsAll $TestsAll }
+    # A code commit's run, then a documentation push: replaced only when that push runs every test.
+    $resolver = { param($Conclusion) [pscustomobject]@{ name = 'Resolve certified PR validation'; steps = @([pscustomobject]@{ name = 'Run every test'; conclusion = $Conclusion }) } }
+    $running = [pscustomobject]@{ status = 'in_progress'; conclusion = $null }
+    $docs = { param($State, $Jobs) & $master (New-Run 1 $a 'push') $newest (Test-RunsEveryTest $State @($Jobs)) }
+    Assert-Verdict 'code, then a docs push that skips the tests' $false (& $docs $running (& $resolver 'skipped'))
+    Assert-Verdict 'code, then a docs push that has not decided yet' $false (& $docs $running @())
+    Assert-Verdict 'code, then a docs push that runs every test' $true (& $docs $running (& $resolver 'success'))
+    Assert-Verdict 'code, then a full run that was cancelled' $false (& $docs ([pscustomobject]@{ status = 'completed'; conclusion = 'cancelled' }) (& $resolver 'success'))
     Assert-Verdict 'a retried old push' $true (& $master (New-Run 1 $a 'push'))
     Assert-Verdict 'the newest push' $false (& $master $newest)
     Assert-Verdict 'a retry of the tip' $false (& $master (New-Run 1 $c 'push'))
@@ -154,12 +172,17 @@ if ($masterRuns.Count -gt 0) {
     $newest = @{}
     foreach ($trigger in 'push', 'schedule') {
         # Not paginated: the runs come newest first, and only the first is needed.
-        $json = gh api "repos/$Repository/actions/workflows/sonarcloud.yml/runs?branch=master&event=$trigger&per_page=1" --jq '.workflow_runs[] | {id, event, head_sha, created_at} | tojson'
+        $json = gh api "repos/$Repository/actions/workflows/sonarcloud.yml/runs?branch=master&event=$trigger&per_page=1" --jq '.workflow_runs[] | {id, event, head_sha, created_at, status, conclusion} | tojson'
         if ($LASTEXITCODE -ne 0) { throw "Could not read the newest $trigger run of master." }
         $newest[$trigger] = if ($json) { $json | ConvertFrom-Json } else { $null }
     }
+    $testsAll = $false
+    if ($newest['push'] -and @($masterRuns | Where-Object { $_.event -ceq 'push' -and $_.id -ne $newest['push'].id }).Count -gt 0) {
+        $testsAll = Test-RunsEveryTest $newest['push'] @(Get-Api "repos/$Repository/actions/runs/$($newest['push'].id)/jobs?per_page=100" `
+                '.jobs[] | {name, steps: [.steps[]? | {name, conclusion}]} | tojson')
+    }
     foreach ($run in $masterRuns) {
-        $reason = Get-MasterVerdict -Run $run -Newest $newest[$run.event] -Tip $tip
+        $reason = Get-MasterVerdict -Run $run -Newest $newest[$run.event] -Tip $tip -NewestTestsAll $testsAll
         if ($reason) { $outdated.Add([pscustomobject]@{ Run = $run; Reason = $reason }) }
     }
 }

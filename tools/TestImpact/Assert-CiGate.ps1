@@ -32,6 +32,9 @@ param(
     # caller says whether this run owes it; the shard selector's requires_shards and requires_tests decide.
     [string] $RequiresNet471Tests = 'false',
     [string] $Net471TestsResult = 'skipped',
+    # On a push: the newest earlier commit of the branch with test results, and its run.
+    [string] $LastTestedSha = '',
+    [string] $LastTestedRunUrl = '',
     [string] $SummaryFile = ''
 )
 
@@ -251,6 +254,13 @@ if ($gateStage -eq [CiGateStage]::Complete) {
 }
 [void] $summary.Add('')
 [void] $summary.Add($(if ($failed.Count -eq 0) { '**Gate PASSED**' } else { '**Gate FAILED**' }))
+if ($failed.Count -eq 0 -and $gateStage -eq [CiGateStage]::Complete -and -not $requiresRuntimeValidation) {
+    # A green check on such a run says nothing about the code, so it says that itself.
+    $notTested = 'No tests ran: this change reaches none.' + $(if ($LastTestedSha) { " Last tested commit: $($LastTestedSha.Substring(0, 10)), $LastTestedRunUrl" })
+    [void] $summary.Add('')
+    [void] $summary.Add("**$notTested**")
+    Write-Host "::notice title=Tests not run::$notTested"
+}
 if ($onlyIncomplete) {
     [void] $summary.Add('')
     [void] $summary.Add("No required job reported a failure: $($incomplete.Count) did not run to completion " +

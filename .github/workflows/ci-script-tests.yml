@@ -9,6 +9,7 @@ on:
       - 'tools/CommitLint/**'
       - 'commitlint.config.mjs'
       - 'tools/TestImpact/Stop-OutdatedRuns.ps1'
+      - 'tools/TestImpact/Resolve-CiValidationReuse.ps1'
       - '.github/workflows/cancel-outdated-runs.yml'
       - '.github/workflows/ci-script-tests.yml'
       - '.github/workflows/commitlint.yml'
@@ -49,3 +50,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./tools/TestImpact/Stop-OutdatedRuns.ps1 -SelfTest
+
+      - name: Master validation reuse self-test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tools/TestImpact/Resolve-CiValidationReuse.ps1 -SelfTest

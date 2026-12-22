@@ -372,6 +372,12 @@ $blockedStep = Get-StepBlock -JobBlock $resolver -Step 'Block superseded or unve
 Assert-Contract ($blockedStep.Contains("if: steps.resolve.outputs.blocked == 'true'") -and
     $blockedStep.Contains('exit 1') -and -not $blockedStep.Contains('continue-on-error: true')) `
     'superseded push must explicitly block dependent validation without looking green'
+# Stop-OutdatedRuns.ps1 finds this step by name to tell whether a push run tests the code of the runs it replaces.
+$everyTestStep = Get-StepBlock -JobBlock $resolver -Step 'Run every test'
+Assert-Contract ($everyTestStep.Contains("if: steps.resolve.outputs.full_matrix == 'true'") -and
+    $validation.Contains('FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}') -and
+    $validation.Contains("`$eventCanReduce  = `$env:FULL_MATRIX -cne 'true' -and (")) `
+    'a push after untested code can skip or select tests, or does not say that it runs them all'
 Assert-Contract ($validation.Contains("(github.event_name == 'push' && github.run_attempt > 1 && format('push-retry-{0}', github.run_id))")) `
     'push retry concurrency must not cancel newer branch validation'
 Assert-Contract ($resolveStep.Contains('./tools/TestImpact/Resolve-CiValidationReuse.ps1')) `

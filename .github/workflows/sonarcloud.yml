@@ -154,6 +154,11 @@ jobs:
       import_run_id: ${{ steps.resolve.outputs.import_run_id || steps.defaults.outputs.import_run_id }}
       import_sha: ${{ steps.resolve.outputs.import_sha || steps.defaults.outputs.import_sha }}
       import_shards: ${{ steps.resolve.outputs.import_shards || steps.defaults.outputs.import_shards }}
+      # 'true' on a push after code no run has tested: every test runs, nothing is reused or selected.
+      full_matrix: ${{ steps.resolve.outputs.full_matrix || 'false' }}
+      # The newest earlier commit of the branch with test results, for a run that itself needs no tests.
+      last_tested_sha: ${{ steps.resolve.outputs.last_tested_sha }}
+      last_tested_run_id: ${{ steps.resolve.outputs.last_tested_run_id }}
       # Where select-shards runs: a JSON runs-on value (Resolve-ControlRunsOn.ps1), '"ubuntu-latest"' when unset.
       control_runs_on: ${{ steps.control-route.outputs.control_runs_on }}
 
@@ -270,6 +275,11 @@ jobs:
         run: |
           echo '::error::Push is superseded or its branch tip could not be verified. Dependent work is disabled; this is not passing validation.'
           exit 1
+
+      # Stop-OutdatedRuns.ps1 reads this step's conclusion: only a run that has it may replace an older push run.
+      - name: Run every test
+        if: steps.resolve.outputs.full_matrix == 'true'
+        run: echo '::notice::An earlier commit of this branch holds untested code, so this run executes every test.'
 
       - name: Report resolver fallback
         if: steps.resolve.outcome == 'failure'
@@ -1287,6 +1297,7 @@ jobs:
           # second parent is this head and diffs against its first parent - the base actually tested.
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # Post-merge delta reuse (validation-source): re-run only these, import these.
+          FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}
           DELTA_MODE: ${{ needs.validation-source.outputs.delta_mode }}
           PARTIAL_SHARDS: ${{ needs.validation-source.outputs.partial_shards }}
           IMPORT_SHARDS: ${{ needs.validation-source.outputs.import_shards }}
@@ -1384,8 +1395,8 @@ jobs:
             $landing = @(((& git rev-list --parents -n 1 HEAD) -join ' ').Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
             if ($LASTEXITCODE -eq 0 -and $landing.Count -eq 3) { $changeHeadSha = $landing[2] }
           }
-          $eventCanReduce  = $eventName -eq 'pull_request' -or
-              ($eventName -eq 'push' -and -not [string]::IsNullOrEmpty($changeHeadSha))
+          $eventCanReduce  = $env:FULL_MATRIX -cne 'true' -and ($eventName -eq 'pull_request' -or
+              ($eventName -eq 'push' -and -not [string]::IsNullOrEmpty($changeHeadSha)))
           function ConvertFrom-ShardList([string] $Json) {
             if ([string]::IsNullOrWhiteSpace($Json)) { return @() }
             return @($Json | ConvertFrom-Json | ForEach-Object { [string] $_ } | Where-Object { $_ })
@@ -1435,7 +1446,8 @@ jobs:
             }
           }
           elseif (-not $eventCanReduce) {
-            Write-Host "event is '$($env:GITHUB_EVENT_NAME)' with no pull request head to scope to - running the full matrix"
+            $why = if ($env:FULL_MATRIX -ceq 'true') { 'an earlier commit holds untested code' } else { "event is '$($env:GITHUB_EVENT_NAME)' with no pull request head to scope to" }
+            Write-Host "$why - running the full matrix"
           }
           else {
             # Non-runtime classification depends only on the PR's exact base-to-head path set, so
@@ -5012,6 +5024,8 @@ jobs:
             -ValidationGateResult '${{ needs.validation-gate.result }}' `
             -PromotionResult '${{ needs.promote-ci-test-analysis.result }}' `
             -SonarResult '${{ needs.sonarcloud.result }}' `
+            -LastTestedSha '${{ needs.validation-source.outputs.last_tested_sha }}' `
+            -LastTestedRunUrl '${{ needs.validation-source.outputs.last_tested_run_id && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, needs.validation-source.outputs.last_tested_run_id) || '' }}' `
             -SummaryFile $env:GITHUB_STEP_SUMMARY
   # The aggregate analysis artifact proves that tests emitted data; it does not prove validation
   # passed. Publish a separate, run-bound certificate only after the required CI Gate succeeds.
