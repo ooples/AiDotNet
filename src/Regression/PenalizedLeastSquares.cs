@@ -219,7 +219,7 @@ internal static class PenalizedLeastSquares
         // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
         bool dual = columns > rows && ridgeSolver is null;
         var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
-        for (int k = 0; k < gram.Rows; k++) gram[k, k] += l2;
+        gram = RegressionEngineOps2.AddDiagonal(gram, l2);
         var right = dual ? targetVector : transposed.Multiply(targetVector);
 
         double[]? solution = ridgeSolver is null
@@ -245,6 +245,7 @@ internal static class PenalizedLeastSquares
     private static double[]? SolveCholesky(Matrix<double> a, Vector<double> b)
     {
         int n = a.Rows;
+        double[] entries = Tensor<double>.FromMatrix(a).ToArray();
         var lower = new double[n][];
         for (int i = 0; i < n; i++)
         {
@@ -252,14 +253,15 @@ internal static class PenalizedLeastSquares
             for (int j = 0; j < i; j++)
             {
                 var other = lower[j];
-                double sum = a[i, j];
+                double sum = entries[i * n + j];
                 for (int k = 0; k < j; k++) sum -= row[k] * other[k];
                 row[j] = sum / other[j];
             }
 
-            double pivot = a[i, i];
+            double diagonal = entries[i * n + i];
+            double pivot = diagonal;
             for (int k = 0; k < i; k++) pivot -= row[k] * row[k];
-            if (!(pivot > n * MachineEpsilon * a[i, i])) return null;
+            if (!(pivot > n * MachineEpsilon * diagonal)) return null;
             row[i] = Math.Sqrt(pivot);
             lower[i] = row;
         }
