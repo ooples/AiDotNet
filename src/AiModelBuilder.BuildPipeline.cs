@@ -3751,12 +3751,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
-                if (_knowledgeDistillationOptions?.UseEMA == true && globalStep > 0)
+                bool averagesStudent = _knowledgeDistillationOptions?.UseEMA == true;
+                bool severalGenerations = distillationGenerations > 1;
+                DistillationRunState? resumedDistillation = null;
+                if (globalStep > 0 && (averagesStudent || severalGenerations))
                 {
-                    throw new InvalidOperationException(
-                        $"Cannot resume streaming distillation at step {globalStep} with UseEMA: checkpoints do not record "
-                        + "the averaged student weights, so the resumed run would not continue the average. Restart the run "
-                        + "without ResumeFromLatestCheckpoint.");
+                    Exception? readError = null;
+                    if (distBackend is null || distBackend.Rank == 0)
+                    {
+                        try
+                        {
+                            resumedDistillation = ReadDistillationState(averagesStudent, severalGenerations);
+                        }
+                        catch (Exception ex) when (distBackend is not null)
+                        {
+                            readError = ex;
+                        }
+                    }
+
+                    if (distBackend is not null) PropagateRank0CheckpointError(distBackend, readError);
                 }
 
                 Func<TInput[], TOutput[], long, (T Loss, int Updates)>? DistillationStepFor(
@@ -3771,23 +3784,55 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         generationOptions: generationOptions);
 
                 NeuralNetworks.NeuralNetworkBase<T>? generationStudent = null;
-                Tensor<T>? generationSample = null;
+                _distillationGeneration = 0;
+                _generationTeacher = null;
+                _generationSample = null;
                 if (distillationGenerations > 1 && _knowledgeDistillationOptions is { } generationKd)
                 {
-                    if (distBackend is not null || globalStep > 0 || streamingPruning is not null || streamingQat is not null)
+                    if (distBackend is not null || streamingQat is not null)
                     {
                         throw new NotSupportedException(
-                            "SelfDistillationGenerations above 1 is not supported with a streaming run that is distributed, "
-                            + "resumed, pruned or quantization-aware: neither the weights redrawn for a generation nor its "
-                            + "teacher is part of that run's state.");
+                            "SelfDistillationGenerations above 1 is not supported with a streaming run that is distributed or "
+                            + "quantization-aware: the ranks' weights and the quantization state would not start over with a generation.");
                     }
 
                     generationStudent = GenerationStudent(_model);
-                    distillationStep = DistillationStepFor(generationKd.ForFirstGeneration(_model.Predict));
+                    if (resumedDistillation is { Generation: { } savedGeneration } resumed)
+                    {
+                        if (startEpoch / generationEpochs != savedGeneration)
+                        {
+                            throw new InvalidOperationException(
+                                $"The checkpoint was written in generation {savedGeneration + 1}, but epoch {startEpoch} is in generation "
+                                + $"{startEpoch / generationEpochs + 1} at {generationEpochs} epochs per generation. Resume with the epoch "
+                                + "count the run was started with.");
+                        }
+
+                        _distillationGeneration = savedGeneration;
+                        _generationSample = resumed.Sample;
+                        if (resumed.Teacher is { } teacherWeights)
+                        {
+                            var teacher = _model.DeepCopy();
+                            // The restored student may carry multi-token heads; its teacher was saved without them.
+                            (teacher as NeuralNetworks.NeuralNetworkBase<T>)?.DetachAuxiliaryTrainingHeads();
+                            InterfaceGuard.Parameterizable(teacher).SetParameters(teacherWeights);
+                            _generationTeacher = teacher;
+                        }
+                    }
+
+                    distillationStep = DistillationStepFor(_generationTeacher is { } resumedTeacher
+                        ? generationKd.ForNextGeneration(resumedTeacher)
+                        : generationKd.ForFirstGeneration(_model.Predict));
                 }
                 else
                 {
                     distillationStep = DistillationStepFor(null);
+                }
+
+                if (globalStep > 0) RestoreStudentWeightAverage(resumedDistillation, distBackend);
+                if ((averagesStudent || severalGenerations)
+                    && _checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> stateManager)
+                {
+                    stateManager.TrainingStateWriter = stream => WriteDistillationState(stream, severalGenerations);
                 }
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
@@ -3816,7 +3861,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
-                    if (generationStudent is not null && generationSample is not null && epoch > 0 && epoch % generationEpochs == 0
+                    if (generationStudent is not null && _generationSample is { } generationSample
+                        && epoch > startEpoch && epoch % generationEpochs == 0
                         && _knowledgeDistillationOptions is { } nextKd)
                     {
                         // The generation that just ended is finished as the run's last one is, then teaches the next.
@@ -3825,8 +3871,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         endStreamingDistillationSession?.Invoke();
                         endStreamingDistillationSession = null;
                         generationStudent.DetachAuxiliaryTrainingHeads();
-                        distillationStep = DistillationStepFor(nextKd.ForNextGeneration(BeginNextGeneration(
-                            generationStudent, _optimizer, generationSample, epoch / generationEpochs)));
+                        _distillationGeneration = epoch / generationEpochs;
+                        var teacher = BeginNextGeneration(generationStudent, _optimizer, generationSample, _distillationGeneration);
+                        _generationTeacher = teacher;
+                        distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
                     }
 
                     streamingQat?.OnEpochStart(epoch);
@@ -3945,11 +3993,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
-                        if (generationStudent is not null && generationSample is null && processedInputs.Length > 0
+                        if (generationStudent is not null && _generationSample is null && processedInputs.Length > 0
                             && processedInputs[0] is Tensor<T> firstInput
                             && TryStackTensorBatch(new[] { firstInput }, out var sampleBatch))
                         {
-                            generationSample = sampleBatch;
+                            _generationSample = sampleBatch;
                         }
 
                         // Neural network path: stack the batch into [B, …] tensors
@@ -4575,6 +4623,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
             _studentWeightAverage = null;
+            _generationTeacher = null;
+            _generationSample = null;
+            _resumedCheckpointId = null;
+            if (_checkpointManager is CheckpointManagement.CheckpointManager<T, TInput, TOutput> finishedManager)
+                finishedManager.TrainingStateWriter = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {

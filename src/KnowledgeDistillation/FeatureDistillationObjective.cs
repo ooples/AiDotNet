@@ -29,9 +29,9 @@ namespace AiDotNet.KnowledgeDistillation;
 /// </para>
 /// <para>
 /// An attention pair compares where the two layers are active, not the activations: each sample's map is the mean of the
-/// squared activations over the channels, and the term is the paper's squared distance between the maps scaled to unit
-/// length, averaged over the batch and the layers and weighted by <c>AttentionWeight</c> (the strategy's own loss by
-/// <c>1 − AttentionWeight</c>). The channel counts may differ; the positions must match.
+/// squared activations over the channels, scaled to unit length. As in the authors' code, a pair's term is the mean squared
+/// difference of the maps over the batch and the positions, and <c>AttentionWeight</c> (their β) times the sum over the
+/// pairs is added to the main loss. The channel counts may differ; the positions must match.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
@@ -67,7 +67,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     /// <param name="attentionLayers">
     /// The layers whose attention maps are matched: one name for both models, or a <c>teacher:student</c> pair.
     /// </param>
-    /// <param name="attentionWeight">The attention term's weight in [0, 1].</param>
+    /// <param name="attentionWeight">The factor β of the attention term, which is added to the main loss.</param>
     internal FeatureDistillationObjective(
         NeuralNetworkBase<T> student, Func<Tensor<T>, Tensor<T>> teacher, NeuralNetworkBase<T>? teacherNetwork,
         IEnumerable<string> layerPairs, double weight, IEnumerable<string> attentionLayers, double attentionWeight)
@@ -79,8 +79,9 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
         if (double.IsNaN(weight) || weight < 0 || weight > 1)
             throw new ArgumentOutOfRangeException(nameof(weight), weight, "FeatureWeight must be in [0, 1].");
         if (attentionLayers is null) throw new ArgumentNullException(nameof(attentionLayers));
-        if (double.IsNaN(attentionWeight) || attentionWeight < 0 || attentionWeight > 1)
-            throw new ArgumentOutOfRangeException(nameof(attentionWeight), attentionWeight, "AttentionWeight must be in [0, 1].");
+        if (double.IsNaN(attentionWeight) || double.IsInfinity(attentionWeight) || attentionWeight < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(attentionWeight), attentionWeight, "AttentionWeight must be finite and not negative.");
         _pairs = layerPairs.Select(pair => Parse(pair, attention: false))
             .Concat(attentionLayers.Select(ParseAttention)).ToArray();
         if (_pairs.Length == 0)
@@ -88,7 +89,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
                 "Feature distillation needs at least one \"teacher:student\" feature pair or attention layer.", nameof(layerPairs));
         // A term without pairs is absent, whatever its weight says.
         _featureWeight = _pairs.Any(p => !p.Attention) ? weight : 0.0;
-        _attentionWeight = _pairs.Any(p => p.Attention) ? attentionWeight : 0.0;
+        _attentionWeight = attentionWeight;
         _studentNeedsObserver = _pairs.Any(p => p.Student.StartsWith(LayerPrefix, StringComparison.Ordinal));
         _teacherNeedsObserver = _pairs.Any(p => p.Teacher.StartsWith(LayerPrefix, StringComparison.Ordinal));
         _markTrainingForward = () => _trainingCallsStart = _studentObserver?.Calls.Count ?? 0;
@@ -106,7 +107,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     }
 
     /// <inheritdoc />
-    public double MainLossWeight => (1.0 - _featureWeight) * (1.0 - _attentionWeight);
+    public double MainLossWeight => 1.0 - _featureWeight;
 
     /// <inheritdoc />
     public void BeginStep(Tensor<T> input, Tensor<T>? labels)
@@ -213,9 +214,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
 
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
-        int attentionPairs = _pairs.Count(p => p.Attention);
-        double featureShare = _featureWeight / Math.Max(1, _pairs.Length - attentionPairs);
-        double attentionShare = _attentionWeight / Math.Max(1, attentionPairs);
+        double featureShare = _featureWeight / Math.Max(1, _pairs.Count(p => !p.Attention));
         Tensor<T>? total = null;
         foreach (var (teacherName, studentName, attention) in _pairs)
         {
@@ -227,7 +226,7 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
             if (attention)
             {
                 var distance = engine.TensorMultiplyScalar(
-                    AttentionMapDistance(engine, s, t, $"{teacherName}:{studentName}"), numOps.FromDouble(attentionShare));
+                    AttentionMapDistance(engine, s, t, $"{teacherName}:{studentName}"), numOps.FromDouble(_attentionWeight));
                 total = total is null ? distance : engine.TensorAdd(total, engine.Reshape(distance, total.Shape.ToArray()));
                 continue;
             }
@@ -247,9 +246,13 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
     }
 
     /// <summary>
-    /// The batch mean of <c>‖Q_S/‖Q_S‖ − Q_T/‖Q_T‖‖²</c> over the samples' attention maps (Zagoruyko and Komodakis 2017,
-    /// eq. 2 with p = 2 and their <c>F²_sum</c> map).
+    /// The mean over samples and positions of <c>(Q_S/‖Q_S‖ − Q_T/‖Q_T‖)²</c>, with the paper's <c>F²_sum</c> maps:
+    /// <c>at_loss</c> of the authors' code (github.com/szagoruyko/attention-transfer, utils.py).
     /// </summary>
+    /// <remarks>
+    /// Equation 2 of the paper writes <c>β/2</c> and an unsquared norm, but the paper's β, "10³ divided by number of
+    /// elements in attention map and batch size", is that of the code, whose experiments run <c>--beta 1e+3</c>.
+    /// </remarks>
     private static Tensor<T> AttentionMapDistance(IEngine engine, Tensor<T> student, Tensor<T> teacher, string pair)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -268,7 +271,8 @@ internal sealed class FeatureDistillationObjective<T> : IDistillationAuxiliaryOb
             engine.ReduceSum(engine.TensorSquare(s), positions, false), engine.ReduceSum(engine.TensorSquare(t), positions, false));
         var cosine = engine.TensorDivide(dot, engine.TensorSqrt(engine.TensorAddScalar(squaredNorms, numOps.FromDouble(1e-30))));
         var distances = engine.TensorAddScalar(engine.TensorMultiplyScalar(cosine, numOps.FromDouble(-2.0)), numOps.FromDouble(2.0));
-        return engine.ReduceMean(distances, new[] { 0 }, false);
+        return engine.TensorMultiplyScalar(
+            engine.ReduceMean(distances, new[] { 0 }, false), numOps.FromDouble(1.0 / s.Shape[1]));
     }
 
     /// <summary>Each sample's mean squared activation over the channels, as <c>[samples, positions]</c>.</summary>

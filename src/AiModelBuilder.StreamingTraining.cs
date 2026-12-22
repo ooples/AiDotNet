@@ -817,7 +817,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(rank0Error).Throw();
             }
 
-            throw new IOException("Rank 0 failed while writing a distributed checkpoint.");
+            throw new IOException("Rank 0 failed while writing or reading a distributed checkpoint.");
         }
     }
 
@@ -833,6 +833,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         DistributedTraining.DistributedTapeCoordinator<T>? distCoordinator)
     {
         _resumedStreamingQatState = null;
+        _resumedCheckpointId = null;
         if (_checkpointManager is not { } checkpointManager)
         {
             throw new InvalidOperationException(
@@ -911,6 +912,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // After the model state: restoring it can rebuild the layers, which would drop draw counters restored earlier.
         RestoreStochasticCheckpointState(ReadStochasticCheckpointState(metadata), rank: 0, latest.CheckpointId);
         _resumedStreamingQatState = ReadStreamingQatState(metadata);
+        _resumedCheckpointId = latest.CheckpointId;
 
         if (model is NeuralNetworks.NeuralNetworkBase<T> restoredNn)
         {
@@ -1033,6 +1035,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     rank0RngState = System.Text.Encoding.UTF8.GetBytes(ReadStochasticCheckpointState(metadata));
                     rank0QatState = System.Text.Encoding.UTF8.GetBytes(ReadStreamingQatState(metadata) ?? string.Empty);
                     rngCheckpointId = latest.CheckpointId;
+                    _resumedCheckpointId = latest.CheckpointId;
                     hasMpScale = TryReadMpMetadata(metadata, out mpScale, out mpGrowthTracker, out mpTotalUpdates, out mpSkippedUpdates);
                     status = 1;
                 }
