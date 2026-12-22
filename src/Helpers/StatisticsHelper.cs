@@ -2099,6 +2099,10 @@ public static class StatisticsHelper<T>
     /// Weibull distribution that best describes it, using a technique called the "method of moments"
     /// followed by refinement with the Newton-Raphson method.
     /// </para>
+    /// <para>
+    /// Identical positive values are the limit of an infinite shape, with all probability at the scale. Values no Weibull
+    /// distribution can have (a mean that is not positive, a mean or variance that is not finite) give NaN for both.
+    /// </para>
     /// </remarks>
     public static (T Shape, T Scale) EstimateWeibullParameters(Vector<T> values)
     {
@@ -2108,12 +2112,10 @@ public static class StatisticsHelper<T>
 
         double meanD = Convert.ToDouble(mean);
         double varD = Convert.ToDouble(variance);
-        if (meanD <= 0.0 || varD <= 0.0 || double.IsNaN(meanD) || double.IsNaN(varD))
-        {
-            T fallbackShape = _numOps.One;
-            T fallbackScale = meanD > 0.0 ? mean : _numOps.One;
-            return (fallbackShape, fallbackScale);
-        }
+        if (!(meanD > 0.0) || !(varD >= 0.0) || double.IsInfinity(meanD) || double.IsInfinity(varD))
+            return (_numOps.FromDouble(double.NaN), _numOps.FromDouble(double.NaN));
+        if (varD == 0.0)
+            return (_numOps.FromDouble(double.PositiveInfinity), mean);
 
         // Solve R(k) - 1 = var / mean^2 where R(k) = Gamma(1 + 2/k) / Gamma(1 + 1/k)^2.
         // R(k) is strictly decreasing for k > 0 with derivative:
@@ -2195,6 +2197,9 @@ public static class StatisticsHelper<T>
     {
         // Estimate Weibull parameters
         var (shape, scale) = EstimateWeibullParameters(sample);
+
+        // Every quantile of identical values is that value.
+        if (double.IsInfinity(Convert.ToDouble(shape))) return (scale, scale);
 
         // Calculate credible intervals
         T lowerBound = _numOps.Multiply(scale, _numOps.Power(_numOps.Negate(_numOps.Log(_numOps.Subtract(_numOps.One, lowerProbability))),
@@ -2497,6 +2502,11 @@ public static class StatisticsHelper<T>
     public static (T LowerBound, T UpperBound) CalculateWeibullConfidenceIntervals(Vector<T> values, T confidenceLevel)
     {
         const int bootstrapSamples = 1000;
+
+        // Identical values have no spread to resample, and invalid ones no fit: the interval is that value, or NaN.
+        var (sampleShape, sampleScale) = EstimateWeibullParameters(values);
+        if (!HasFiniteValue(sampleShape)) return (sampleScale, sampleScale);
+
         var rng = RandomHelper.CreateSecureRandom();
         var estimates = new List<(T Shape, T Scale)>();
 
@@ -2508,8 +2518,12 @@ public static class StatisticsHelper<T>
                 bootstrapSample[j] = values[rng.Next(values.Length)];
             }
 
-            estimates.Add(EstimateWeibullParameters(bootstrapSample));
+            // A resample can hold one value only, or have no fit; it says nothing about the parameters.
+            var estimate = EstimateWeibullParameters(bootstrapSample);
+            if (HasFiniteValue(estimate.Shape)) estimates.Add(estimate);
         }
+
+        if (estimates.Count == 0) estimates.Add((sampleShape, sampleScale));
 
         var sortedShapes = estimates.Select(e => e.Shape).OrderBy(s => s).ToList();
         var sortedScales = estimates.Select(e => e.Scale).OrderBy(s => s).ToList();
@@ -2521,14 +2535,20 @@ public static class StatisticsHelper<T>
         T halfAlpha = _numOps.Divide(alpha, _numOps.FromDouble(2));
         T oneMinusHalfAlpha = _numOps.Subtract(_numOps.One, halfAlpha);
 
-        T lowerIndexT = _numOps.Multiply(_numOps.FromDouble(bootstrapSamples - 1), halfAlpha);
+        T lowerIndexT = _numOps.Multiply(_numOps.FromDouble(estimates.Count - 1), halfAlpha);
         int lowerIndex = Math.Max(0, Convert.ToInt32(_numOps.Floor(lowerIndexT)));
 
-        T upperIndexT = _numOps.Multiply(_numOps.FromDouble(bootstrapSamples - 1), oneMinusHalfAlpha);
-        int upperIndex = Math.Min(bootstrapSamples - 1, Convert.ToInt32(_numOps.Ceiling(upperIndexT)));
+        T upperIndexT = _numOps.Multiply(_numOps.FromDouble(estimates.Count - 1), oneMinusHalfAlpha);
+        int upperIndex = Math.Min(estimates.Count - 1, Convert.ToInt32(_numOps.Ceiling(upperIndexT)));
 
         return (_numOps.Multiply(sortedShapes[lowerIndex], sortedScales[lowerIndex]),
                 _numOps.Multiply(sortedShapes[upperIndex], sortedScales[upperIndex]));
+    }
+
+    private static bool HasFiniteValue(T value)
+    {
+        double number = Convert.ToDouble(value);
+        return !double.IsNaN(number) && !double.IsInfinity(number);
     }
 
     /// <summary>

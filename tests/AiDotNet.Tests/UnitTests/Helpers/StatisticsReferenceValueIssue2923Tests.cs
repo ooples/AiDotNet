@@ -20,6 +20,27 @@ public class StatisticsReferenceValueIssue2923Tests
     }
 
     [Fact]
+    public void WeibullFit_OfValuesWithoutSpread_IsThatValue()
+    {
+        var constant = new Vector<double>(new[] { 2.0, 2.0, 2.0 });
+        Assert.Equal((double.PositiveInfinity, 2.0), StatisticsHelper<double>.EstimateWeibullParameters(constant));
+        Assert.Equal((2.0, 2.0), StatisticsHelper<double>.CalculateWeibullCredibleIntervals(constant, 0.025, 0.975));
+        Assert.Equal((2.0, 2.0), StatisticsHelper<double>.CalculateWeibullConfidenceIntervals(constant, 0.95));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(-10.0)]
+    public void WeibullFit_OfValuesNoWeibullHas_IsNaN(double value)
+    {
+        var invalid = new Vector<double>(new[] { 1.0, 2.0, value });
+        Assert.Equal((double.NaN, double.NaN), StatisticsHelper<double>.EstimateWeibullParameters(invalid));
+        Assert.Equal((double.NaN, double.NaN), StatisticsHelper<double>.CalculateWeibullCredibleIntervals(invalid, 0.025, 0.975));
+        Assert.Equal((double.NaN, double.NaN), StatisticsHelper<double>.CalculateWeibullConfidenceIntervals(invalid, 0.95));
+    }
+
+    [Fact]
     public void Skewness_IsAdjustedFisherPearson()
     {
         var s = new[] { 2.1, 3.4, 1.9, 5.6, 4.4, 3.3, 2.8, 6.1, 3.9, 12.0, 0.5 };
