@@ -19,7 +19,7 @@ public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
     {
         NumClasses = 133;   // COCO panoptic
         NumQueries = 300;   // conditional queries (Wang et al. 2024, Sec. 4.1)
-        DropRate = 0.1;
+        DropRate = 0.0;   // Mask DINO's R50 configuration, which MQ-Former builds on (MODEL.MaskDINO.DROPOUT)
         ModelSize = MixedQueryTransformerModelSize.SwinBase;   // the paper's default image encoder
     }
 

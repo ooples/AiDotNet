@@ -138,7 +138,6 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// <param name="numClasses">Number of output classes (default: 133 for COCO panoptic).</param>
     /// <param name="numQueries">Number of melded queries (default: 200).</param>
     /// <param name="modelSize">Backbone size (default: R50).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -309,6 +308,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         return configuration with
         {
             Classes = options.NumClasses,
+            Dropout = options.DropRate,
             TextDim = textDim ?? (configuration.TextDim > 0 ? configuration.TextDim : ClipBaseTextDim),
         };
     }
@@ -395,7 +395,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
         return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.MaskDino);
+            Common.MaskDinoLossWeights.MaskDino, training: IsTrainingMode);
     }
 
     /// <inheritdoc/>
