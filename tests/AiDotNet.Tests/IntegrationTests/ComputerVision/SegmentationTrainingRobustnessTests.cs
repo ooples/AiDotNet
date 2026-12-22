@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.Foundation;
+﻿using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Medical;
@@ -908,7 +908,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task OMGLLaVA_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new OMGLLaVA<float>(Arch(), new DeterministicTextEncoder<float>(), options: new OMGLLaVAOptions { NumClasses = 5 });
+        using var model = new OMGLLaVA<float>(Arch(), new DeterministicTextEncoder<float>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -936,7 +936,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ODISESegmentation_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new ODISESegmentation<float>(Arch(), options: new ODISESegmentationOptions { NumClasses = 5 });
+        using var model = new ODISESegmentation<float>(Arch(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyODISE(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -1248,7 +1248,7 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ODISE_MultiStepTrain_DoesNotThrow()
     {
-        using var model = new ODISE<float>(Arch(), new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: new ODISEOptions { NumClasses = 5, ModelSize = ODISEModelSize.Base });
+        using var model = new ODISE<float>(Arch(), new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(5));
         var input = Rand(42, 1, 3, 32, 32);
         var predicted = model.Predict(input);
 
@@ -1274,4 +1274,271 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     }
 
     #endregion
+}
+
+/// <summary>
+/// Reproducibility of TransUNet's seeded rebuilds, after its NonDeterministic option-probe verdict: the first control build of every option
+/// test fingerprints differently from the second, while later untrained builds agree. This mirrors the option test's
+/// sequence (an unseeded fixture build, the seeded source build, then two seeded clone-plan rebuilds that are observed
+/// and trained) and logs, for each step, the output and parameter fingerprints, the layers that differ from a reference
+/// build, and the thread's initialization-seed state. Every seeded, untrained rebuild must then equal the reference build.
+/// </summary>
+public class SegmentationTransUNetDiagnosticTests
+{
+    private const int Seed = 1337;
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public SegmentationTransUNetDiagnosticTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+
+    private void Log(string line)
+    {
+        _output.WriteLine(line);
+        Console.WriteLine("[TransUNetDiag] " + line);
+    }
+
+    // The generated fixture's constructor (TestScaffoldGenerator, ClassName == "TransUNet").
+    private static TransUNet<double> Create() => new(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4),
+        options: new TransUNetOptions { NumClasses = 4, HiddenSize = 32, TransformerLayers = 2, AttentionHeads = 4, MlpSize = 64 });
+
+    // OptionSensitivityHarness.Seeded.
+    private static TResult Seeded<TResult>(Func<TResult> build)
+    {
+        int? previousFallback = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed;
+        var previousScope = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = Seed;
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Seed);
+            return build();
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed = previousFallback;
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(previousScope);
+        }
+    }
+
+    // OptionSensitivityHarness.Rebuild without a perturbation: a seeded shell, its options pinned, a seeded clone-plan copy.
+    private static TransUNet<double> Rebuild()
+    {
+        var shell = Seeded(Create);
+        try
+        {
+            if (shell.GetOptions() is TransUNetOptions held && held.Seed is null) held.Seed = Seed;
+            return Seeded(() => (TransUNet<double>)AiDotNet.Models.CloneEngine.CopyConfiguration(shell));
+        }
+        finally
+        {
+            shell.Dispose();
+        }
+    }
+
+    private static long Hash(IEnumerable<double> values)
+    {
+        unchecked
+        {
+            long h = (long)14695981039346656037UL;
+            foreach (var v in values) h = (h ^ BitConverter.DoubleToInt64Bits(v)) * 1099511628211L;
+            return h;
+        }
+    }
+
+    private sealed record Observation(long Output, long Parameters, long[] Layers, string[] Names);
+
+    private static Observation Observe(TransUNet<double> model, Tensor<double> input)
+    {
+        model.SetTrainingMode(false);
+        var output = Seeded(() => model.Predict(input));
+        var layers = model.Layers.Select(l => Hash(l.GetParameters().ToArray())).ToArray();
+        var names = model.Layers.Select((l, i) => $"{i}:{l.GetType().Name}(seed {(l as AiDotNet.NeuralNetworks.Layers.LayerBase<double>)?.RandomSeed?.ToString() ?? "none"})").ToArray();
+        return new Observation(Hash(output.ToArray()), Hash(model.GetParameters().ToArray()), layers, names);
+    }
+
+    // Checked after the whole sequence is logged, so a failure still shows every step.
+    private static void AssertIdenticalBuilds(Observation reference, IEnumerable<(string Step, Observation Build)> builds)
+    {
+        foreach (var (step, build) in builds)
+        {
+            Assert.True(reference.Layers.SequenceEqual(build.Layers), $"{step}: a seeded rebuild has different layer parameters.");
+            Assert.True(reference.Parameters == build.Parameters, $"{step}: a seeded rebuild has different parameters.");
+            Assert.True(reference.Output == build.Output, $"{step}: a seeded rebuild predicts a different output.");
+        }
+    }
+
+    private string State()
+    {
+        var position = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.Position;
+        return $"seedScope gen={position.Generation} drawn={position.SeedsDrawn} sequence={(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CurrentSequence is null ? "null" : "set")} "
+            + $"ambient={AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed?.ToString() ?? "null"} "
+            + $"deterministic={AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode}";
+    }
+
+    private void Report(string step, Observation o, Observation? reference)
+    {
+        Log($"{step}: output {o.Output} parameters {o.Parameters} | {State()}");
+        if (reference is null) return;
+        var differing = Enumerable.Range(0, Math.Min(o.Layers.Length, reference.Layers.Length))
+            .Where(i => o.Layers[i] != reference.Layers[i]).Select(i => o.Names[i]).ToList();
+        Log($"  vs reference: output {(o.Output == reference.Output ? "same" : "DIFFERS")}, parameters "
+            + $"{(o.Parameters == reference.Parameters ? "same" : "DIFFER")}, layers differing {differing.Count}/{o.Layers.Length}"
+            + (differing.Count > 0 ? ": " + string.Join(", ", differing.Take(20)) : string.Empty));
+    }
+
+    private void Train(TransUNet<double> model, Tensor<double> input, Tensor<double> target)
+    {
+        model.SetTrainingMode(true);
+        for (int i = 0; i < 2; i++) Seeded(() => { model.Train(input, target); return 0; });
+        model.SetTrainingMode(false);
+    }
+
+    // Static state of every type a TransUNet build touches: the model's type chain, each layer's type chain, the engine's
+    // and the seed scope. A field's entry is its value for primitives and strings, its count for collections, and its
+    // object identity otherwise, so a static cache, a lazily created default or a pool shows as a changed entry.
+    private static Dictionary<string, string> StaticState(TransUNet<double>? model)
+    {
+        var types = new HashSet<Type>();
+        void AddChain(Type? t)
+        {
+            for (; t is not null && t != typeof(object); t = t.BaseType)
+                if (!types.Add(t)) break;
+        }
+        AddChain(typeof(TransUNet<double>));
+        AddChain(typeof(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope));
+        AddChain(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.GetType());
+        AddChain(typeof(AiDotNet.Models.CloneEngine));
+        if (model is not null)
+            foreach (var layer in model.LayersIncludingComponents()) AddChain(layer.GetType());
+
+        var state = new Dictionary<string, string>();
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        foreach (var type in types)
+        {
+            if (type.ContainsGenericParameters) continue;
+            foreach (var field in type.GetFields(Flags))
+            {
+                if (field.IsLiteral) continue;
+                string entry;
+                try
+                {
+                    var value = field.GetValue(null);
+                    entry = value switch
+                    {
+                        null => "null",
+                        string text => "\"" + text + "\"",
+                        System.Collections.ICollection collection => $"{value.GetType().Name}[count {collection.Count}]",
+                        _ when value.GetType().IsPrimitive || value.GetType().IsEnum => value.ToString() ?? "?",
+                        _ => $"{value.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value)}",
+                    };
+                }
+                catch (Exception ex)
+                {
+                    entry = "unreadable " + ex.GetType().Name;
+                }
+                bool threadStatic = field.GetCustomAttributes(typeof(ThreadStaticAttribute), false).Length > 0;
+                state[$"{type.Name}.{field.Name}{(threadStatic ? " [ThreadStatic]" : string.Empty)}"] = entry;
+            }
+        }
+        return state;
+    }
+
+    private void ReportStaticChanges(string step, Dictionary<string, string> before, Dictionary<string, string> after)
+    {
+        var changed = after.Where(kv => !before.TryGetValue(kv.Key, out var old) || old != kv.Value)
+            .Select(kv => $"{kv.Key}: {(before.TryGetValue(kv.Key, out var old) ? old : "(not seen)")} -> {kv.Value}").ToList();
+        Log($"{step}: {changed.Count} static field(s) changed" + (changed.Count > 0 ? ":" : string.Empty));
+        foreach (var line in changed.Take(60)) Log("    " + line);
+    }
+
+    // Builds 1, 2 and 3 of one test, each a seeded clone-plan rebuild as the option probe makes them, with the static
+    // state each build touched. xUnit cannot guarantee this is the process's first TransUNet build; the log states the
+    // static state found at the start so an earlier build shows.
+    [Fact]
+    public void Diag_TransUNet_FirstBuildAgainstLaterBuilds()
+    {
+        var random = new Random(42);
+        var input = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < input.Length; i++) input[i] = random.NextDouble();
+
+        var start = StaticState(null);
+        Log($"first-build test start: {State()} | {start.Count} static fields; non-null: "
+            + string.Join(", ", start.Where(kv => kv.Value != "null").Select(kv => kv.Key + "=" + kv.Value).Take(40)));
+
+        var observations = new List<Observation>();
+        var previous = start;
+        for (int build = 1; build <= 3; build++)
+        {
+            using var model = Rebuild();
+            var observed = Observe(model, input);
+            observations.Add(observed);
+            Report($"build {build}", observed, build == 1 ? null : observations[0]);
+            if (build == 3) Report("build 3 vs build 2", observed, observations[1]);
+            var now = StaticState(model);
+            ReportStaticChanges($"build {build} static changes", previous, now);
+            previous = now;
+        }
+
+        AssertIdenticalBuilds(observations[0], observations.Skip(1).Select((o, i) => ($"build {i + 2}", o)));
+    }
+
+    [Fact]
+    public void Diag_TransUNet_OptionProbeBuildSequence()
+    {
+        var random = new Random(42);
+        var input = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < input.Length; i++) input[i] = random.NextDouble();
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = random.Next(4);
+        Log("start: " + State());
+
+        // (5) a seeded rebuild with no unseeded build before it in this test.
+        Observation reference;
+        using (var model = Rebuild()) reference = Observe(model, input);
+        Report("(5) rebuild, no shapeProbe", reference, null);
+        var seeded = new List<(string Step, Observation Build)>();
+        void Check(string step, Observation build)
+        {
+            Report(step, build, reference);
+            seeded.Add((step, build));
+        }
+
+        // (1) the option test's shapeProbe: an unseeded CreateNetwork, its target and control group read from it.
+        using (var shapeProbe = Create())
+        {
+            Report("(1) unseeded shapeProbe", Observe(shapeProbe, input), reference);
+        }
+
+        // (4) a seeded rebuild right after the unseeded build.
+        using (var model = Rebuild()) Check("(4) rebuild after shapeProbe", Observe(model, input));
+
+        // The harness's seeded source build (options discovery), disposed unobserved.
+        Seeded(Create).Dispose();
+
+        // (2) the first control: rebuilt, observed, trained.
+        using (var first = Rebuild())
+        {
+            Check("(2) first control", Observe(first, input));
+            Train(first, input, target);
+            Report("(2) first control after training", Observe(first, input), null);
+        }
+
+        // (3) the second control: rebuilt, observed, trained.
+        using (var second = Rebuild())
+        {
+            Check("(3) second control", Observe(second, input));
+            Train(second, input, target);
+        }
+
+        // Replays: two fresh rebuilds after the trained controls.
+        using (var a = Rebuild()) Check("replay a", Observe(a, input));
+        using (var b = Rebuild()) Check("replay b", Observe(b, input));
+
+        // A second unseeded shapeProbe, then a rebuild: does the unseeded build reset what the first control saw?
+        using (var shapeProbe = Create()) Observe(shapeProbe, input);
+        using (var model = Rebuild()) Check("(4b) rebuild after a second shapeProbe", Observe(model, input));
+        Log("end: " + State());
+        AssertIdenticalBuilds(reference, seeded);
+    }
 }

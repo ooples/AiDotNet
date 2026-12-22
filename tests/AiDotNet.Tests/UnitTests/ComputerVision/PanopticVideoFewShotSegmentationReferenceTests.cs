@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
@@ -228,31 +228,28 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     [Fact]
     public void Odise_FusesTheDiffusionClassifierWithTheClipImageClassificationOfTheMaskedQuery()
     {
-        var clip = new DeterministicVisualEncoder<double>(embeddingDimension: 2, channels: 2, imageSize: 2);
-        var model = new ODISE<double>(Architecture(2, 32, 2), new DeterministicTextEncoder<double>(2), clip, options: new ODISEOptions
-        {
-            NumClasses = 2, NumQueries = 1, PixelEmbeddingDimension = 1, NumDecoderLayers = 1, Temperature = 0.5,
-            NumAttentionHeads = 1, FeedForwardDimension = 4, InVocabularyClassNames = new[] { "class 0" },
-        });
-        // Two pixels a, b. The decoder's query has mask logits [2, -3] (its mask is {a}), class embedding (1, 0) and
-        // void similarity 0.
-        var prediction = new Mask2FormerPrediction<double>(
-            T(new[] { 1, 1, 2 }, 2, -3), T(new[] { 1, 1, 2 }, 1, 0), T(new[] { 1, 1, 1 }, 0), 1, 2);
-        var text = TextEmbeddingClassifier.NormalizeRows(T(new[] { 2, 2 }, 1, 0, 0, 1));
-        // Pixel a is pure channel 0 and b pure channel 1, so the masked image embeds to (1, 0) in CLIP space.
-        var image = T(new[] { 1, 2, 1, 2 }, 1, 0, 0, 1);
+        var clip = new DeterministicVisualEncoder<double>(embeddingDimension: 3, channels: 3, imageSize: 2);
+        var options = AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(2);
+        options.InVocabularyClassNames = new[] { "class 0" };
+        using var model = new ODISE<double>(Architecture(3, 32, 2), new DeterministicTextEncoder<double>(3), clip, options: options);
+        // Two pixels a, b. The decoder's query has mask logits [2, -3] (its mask is {a}) and the diffusion classifier's
+        // logits [2, 0] with the void logit 0 (a learned scale of 2 times the cosines [1, 0] and the null cosine 0).
+        var prediction = new Mask2FormerPrediction<double>(T(new[] { 1, 1, 2 }, 2, -3), T(new[] { 1, 1, 3 }, 2, 0, 0), 1, 2);
+        var text = TextEmbeddingClassifier.NormalizeRows(T(new[] { 2, 3 }, 1, 0, 0, 0, 1, 0));
+        // Pixel a is pure channel 0 and b pure channel 1, so the masked image embeds to (1, 0, 0) in CLIP space.
+        var image = T(new[] { 1, 3, 1, 2 }, 1, 0, 0, 1, 0, 0);
+        int encodedBefore = clip.EncodeCount;
         var weights = model.ClipWeights(new[] { "class 0", "class 1" });
 
         var (_, trained) = model.ClassifyQueries(prediction, text, weights, null);
         var (_, fused) = model.ClassifyQueries(prediction, text, weights, image);
 
-        // Diffusion logits: learned scale 1 / 0.5 = 2 times cos = [2, 0]; with the void logit 0 the training
-        // distribution is softmax([2, 0, 0]) = [0.786986, 0.106507, 0.106507].
+        // With the void logit 0 the training distribution is softmax([2, 0, 0]) = [0.786986, 0.106507, 0.106507].
         AssertValues(trained, 0.7869860, 0.1065070, 0.1065070);
         // CLIP: softmax(100 * [1, 0]) = [1, e^-100]. In-vocabulary class 0: 0.880797^0.65 * 1^0.35; novel class 1:
         // 0.119203^0.35 * (e^-100)^0.65 ~ 1e-29, so after renormalization class 0 takes all of 1 - p_void.
         AssertValues(fused, 0.8934930, 0, 0.1065070);
-        Assert.Equal(1, clip.EncodeCount);
+        Assert.Equal(encodedBefore + 1, clip.EncodeCount);
     }
 
     [Fact]
@@ -824,6 +821,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = instanceDiscriminationWeight, SemanticLossWeight = semanticWeight,
         SemanticAsppDimension = 4, SemanticAtrousRates = [1, 2], SemanticDecoderDimension = 4,
         SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose outputs keep the decoder stages and the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 1, 1],
     };
 
     /// <summary>
@@ -832,9 +831,9 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     /// PanopticDeepLabSingleDecoder + SingleHead with bias-free convolutions before BN (2C each): ASPP 1x1 4*4 + 8,
     /// atrous 3x3 rates 1 and 2 2 * (4*4*9 + 8), pooling 4*4 + 8, projection of the four branches 16*4 + 8 = 424;
     /// fusion 1 (project to 3): 4*3 + 6, depthwise 7*25 + 14, pointwise 7*4 + 8 = 243; fusion 2 (project to 2): 4*2 + 4,
-    /// 6*25 + 12, 6*4 + 8 = 206; head: depthwise 4*25 + 8, pointwise 4*4 + 8, biased classifier 4*2 + 2 = 142.
+    /// 6*25 + 12, 6*4 + 8 = 206; head: depthwise 4*25 + 8, pointwise 4*4 + 8, biased classifier over the classes plus void 4*3 + 3 = 147.
     /// </summary>
-    private const int SmallKMaXSemanticParameters = 424 + 243 + 206 + 142;
+    private const int SmallKMaXSemanticParameters = 424 + 243 + 206 + 147;
 
     [Fact]
     public void KMaXDeepLab_RegistersTheDecoderAndAddsTheAuxiliaryLosses()
@@ -1086,31 +1085,27 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     }
 
     private static ODISE<double> SmallOdise() => new(
-        Architecture(2, 32, 2), new DeterministicTextEncoder<double>(2),
-        new DeterministicVisualEncoder<double>(embeddingDimension: 2, channels: 2, imageSize: 2),
-        options: new ODISEOptions
-        {
-            NumClasses = 2, NumQueries = 2, PixelEmbeddingDimension = 4, NumDecoderLayers = 1, NumAttentionHeads = 2,
-            FeedForwardDimension = 8,
-        });
+        Architecture(3, 32, 2), new DeterministicTextEncoder<double>(3),
+        new DeterministicVisualEncoder<double>(embeddingDimension: 3, channels: 3, imageSize: 2),
+        options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(2));
 
     [Fact]
-    public void Odise_RegistersTheMask2FormerDecoderInItsParametersAndSerialization()
+    public void Odise_RegistersTheSharedNetworkInItsParametersAndSerialization()
     {
         var model = SmallOdise();
-        var input = Pattern(41, 1, 2, 32, 32);
+        var input = Pattern(41, 1, 3, 32, 32);
         var before = model.Predict(input).ToArray();
 
-        var decoder = model.GetDecoderLayers();
-        Assert.Equal(Mask2FormerTransformerDecoder.LayerCount(1), decoder.Count);
-        Assert.All(decoder, layer => Assert.Contains(layer, model.Layers));
-        Assert.Equal(SmallMask2FormerParameters(2), TapeTrainingStep<double>.CollectParameters(decoder, -1).Sum(p => p.Length));
+        // The shared ODISE network's trainable heads are model layers.
+        var network = model.Network ?? throw new InvalidOperationException("ODISE built no native network.");
+        var head = network.Heads.Embed1;
+        Assert.Contains(head, model.Layers);
 
-        // SetParameters reaches the decoder: shifting every model parameter shifts the decoder's.
-        var firstDecoderLayer = decoder[0].GetParameters().ToArray();
+        // SetParameters reaches the heads: shifting every model parameter shifts theirs.
+        var firstDecoderLayer = head.GetParameters().ToArray();
         var shifted = model.GetParameters().ToArray().Select(v => v + 0.25).ToArray();
         model.SetParameters(new Vector<double>(shifted));
-        var moved = decoder[0].GetParameters().ToArray();
+        var moved = head.GetParameters().ToArray();
         Assert.Equal(firstDecoderLayer.Length, moved.Length);
         for (int i = 0; i < moved.Length; i++) Assert.Equal(firstDecoderLayer[i] + 0.25, moved[i], 9);
 
@@ -1215,6 +1210,8 @@ public class PanopticVideoFewShotSegmentationReferenceTests
         InstanceDiscriminationLossWeight = 1.0, SemanticLossWeight = 1.0,
         SemanticAsppDimension = 4, SemanticAtrousRates = atrousRates, SemanticAsppDropRate = 0.0,
         SemanticDecoderDimension = 4, SemanticLowLevelProjections = [3, 2], SemanticHeadDimension = 4,
+        // A small pixel decoder whose outputs keep the decoder stages and the final predictor at 4 channels.
+        PixelDecoderLayers = [1, 1, 1, 1], PixelDecoderChannels = [8, 8, 1, 1],
     };
 
     private static Tensor<double> ReferenceSemanticDecoder(
@@ -1381,8 +1378,12 @@ public class PanopticVideoFewShotSegmentationReferenceTests
 
         var postTrainPredTwo = twoBranches.Predict(image).ToArray();
         var postTrainPredA = threeBranchesA.Predict(image).ToArray();
-        var postTrainPredB = threeBranchesB.Predict(image).ToArray();
         Assert.Contains(Enumerable.Range(0, postTrainPredA.Length), i => Math.Abs(postTrainPredTwo[i] - postTrainPredA[i]) > 1e-4);
-        Assert.Contains(Enumerable.Range(0, postTrainPredA.Length), i => Math.Abs(postTrainPredA[i] - postTrainPredB[i]) > 1e-4);
+        // The atrous rates belong to the training-only auxiliary semantic head (deeplab2's kMaX: ASPP on res5); they reach
+        // inference only through the shared backbone's training updates, which after one AdamW step (lr * sign(g)) can
+        // coincide. So the trained rate sets are compared where the rates act: the auxiliary semantic logits.
+        var postTrainSemanticA = threeBranchesA.AuxiliarySemanticLogits(image).ToArray();
+        var postTrainSemanticB = threeBranchesB.AuxiliarySemanticLogits(image).ToArray();
+        Assert.Contains(Enumerable.Range(0, postTrainSemanticA.Length), i => Math.Abs(postTrainSemanticA[i] - postTrainSemanticB[i]) > 1e-4);
     }
 }
