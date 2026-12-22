@@ -107,7 +107,7 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     private bool _lazyShapesResolved;
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     // The frozen CLIP text encoder that embeds the labels; null uses the fixed table. Retained so the clone plan replays
     // the text-encoder constructor.
     private readonly AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>? _textEncoder;
@@ -360,11 +360,20 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        if (_network is null) return base.CreateDefaultOptimizer();
+        if (_network is null)
+        {
+            // Supplied layers have no backbone or embedding groups to tell apart; the configured rate still applies.
+            return PaperOptimizerFactory.VerifyHandBuilt(this, CreateAdamWOptimizer(_options.LearningRate, 0.05));
+        }
+
         var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
             _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>
     /// Trains with MQ-Former's (Mask DINO's criterion) Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
