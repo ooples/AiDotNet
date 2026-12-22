@@ -148,11 +148,13 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
-        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
+        => _useNativeMode
+            ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageTrainingStep(input, expected, LossFunction, _numClasses)
+            : null;
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
-        => Encoder?.StageForward(input);
+        => _useNativeMode ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageForward(input) : null;
 
     /// <inheritdoc />
     /// <remarks>Without the mask token: no point is masked in supervised training, and a plan would decay it.</remarks>
