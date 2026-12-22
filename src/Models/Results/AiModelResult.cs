@@ -4312,6 +4312,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        updated.CausalDiscoveryResult = CausalDiscoveryResult;
         return updated;
     }
 
@@ -6056,6 +6057,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy.CausalDiscoveryResult = CausalDiscoveryResult;
         return copy;
     }
 
@@ -6306,6 +6308,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 LoRAConfiguration = deserializedObject.LoRAConfiguration;
                 CrossValidationResult = deserializedObject.CrossValidationResult;
                 AutoMLSummary = deserializedObject.AutoMLSummary;
+                CausalDiscoveryResult = deserializedObject.CausalDiscoveryResult;
                 // The redacted evolution summary round-trips with the payload. The program result and the
                 // engine's typed run result do not: both are [JsonIgnore], the first because it carries
                 // model-generated source and the second because its genome type is not known here, so a

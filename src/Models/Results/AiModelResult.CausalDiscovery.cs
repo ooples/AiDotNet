@@ -27,7 +27,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// </list>
     /// </para>
     /// </remarks>
-    [JsonIgnore]
+    [JsonProperty]
     public CausalDiscoveryResult<T>? CausalDiscoveryResult { get; internal set; }
 
     /// <summary>
