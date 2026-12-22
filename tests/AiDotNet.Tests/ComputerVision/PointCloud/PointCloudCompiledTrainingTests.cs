@@ -860,14 +860,14 @@ public class PointCloudCompiledTrainingTests
         }
     }
 
-    /// <summary>A branch that holds its head as a child: the walk that sizes lazy layers ahead of a forward leaves the child alone.</summary>
+    /// <summary>A branch that learns its input width from its first input, so nothing can size its head before a forward reaches it.</summary>
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
     private sealed class HeadBranch : LayerBase<double>, IShapeContract
     {
         private readonly FullyConnectedLayer<double> _head;
 
-        internal HeadBranch(FullyConnectedLayer<double> head) : base(new[] { 2 }, new[] { 1 })
+        internal HeadBranch(FullyConnectedLayer<double> head) : base(new[] { -1 }, new[] { 1 })
         {
             _head = head;
             RegisterSubLayer(head);
