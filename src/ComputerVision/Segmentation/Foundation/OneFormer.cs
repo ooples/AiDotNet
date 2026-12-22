@@ -215,7 +215,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
             var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
                 ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
             return PaperOptimizerFactory.VerifyHandBuilt(this,
-                _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+                _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
         }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,

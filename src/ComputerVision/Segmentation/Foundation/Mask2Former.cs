@@ -177,7 +177,7 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
             var solver = new Common.DetectronSolver(_options.LearningRate, _options.WeightDecay, BackboneMultiplier: 0.1,
                 ClipValue: _options.MaxGradientNorm, NoNormDecay: true, NoEmbeddingDecay: true);
             return PaperOptimizerFactory.VerifyHandBuilt(this,
-                _network.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+                _network.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
         }
 
         return PaperOptimizerFactory.VerifyHandBuilt(this,

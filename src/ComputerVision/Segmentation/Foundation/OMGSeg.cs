@@ -227,7 +227,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         if (_network is null) return base.CreateDefaultOptimizer();
         var solver = new Common.DetectronSolver(1e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
         return PaperOptimizerFactory.VerifyHandBuilt(this,
-            _network.Image.CreateSolver(solver, CollectTrainableParameters(), Layers, LayersIncludingComponents()));
+            _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
     }
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
