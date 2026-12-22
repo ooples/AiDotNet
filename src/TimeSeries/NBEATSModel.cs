@@ -97,7 +97,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
     /// it once) while the forward pass applies it once per block position, as the reference N-BEATS-I does.
     /// </summary>
     private int[] _blockSequence = Array.Empty<int>();
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // Normalization statistics computed during training

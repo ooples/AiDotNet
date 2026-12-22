@@ -28,7 +28,7 @@ public class DFPOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOpt
         // search or a trust radius). Clipping the gradient breaks that: the Newton system and the s/y pairs then
         // describe a different function. SciPy and torch.optim.LBFGS never clip; opt in explicitly if wanted.
         EnableGradientClipping = false;
-        MaxIterations = 1000;
+        DefaultMaxIterations = 1000;
     }
 
     /// <summary>

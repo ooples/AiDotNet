@@ -833,12 +833,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             };
         int rows = studentInputs.Shape.Length > 0 ? studentInputs.Shape[0] : 0;
         int targetRows = studentTargets.Shape.Length > 0 ? studentTargets.Shape[0] : 0;
-        int batchSize = Math.Max(1, validatedKd.BatchSize);
-        int epochs = optimizer.GetOptions()?.MaxIterations ?? validatedKd.Epochs;
+        int batchSize = DistillationBatchSize(validatedKd);
+        // Without an optimizer to configure them, the distillation options are where epochs and rate are set.
+        bool optimizerSetsTraining = _optimizer is not null;
+        int epochs = (optimizerSetsTraining ? null : validatedKd.ConfiguredEpochs)
+            ?? optimizer.GetOptions()?.MaxIterations ?? validatedKd.Epochs;
         // Epochs are reported counting through the generations; early stopping counts within one.
         int firstEpoch = checked(generation * epochs);
         int totalEpochs = checked(generations * epochs);
-        double effectiveLr = optimizer.GetOptions()?.InitialLearningRate ?? validatedKd.LearningRate;
+        double effectiveLr = (optimizerSetsTraining ? null : validatedKd.ConfiguredLearningRate)
+            ?? optimizer.GetOptions()?.InitialLearningRate ?? validatedKd.LearningRate;
         T lr = numOps.FromDouble(effectiveLr);
 
         var nnStudent = student as NeuralNetworks.NeuralNetworkBase<T>;
@@ -878,7 +882,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
-        bool validates = heldOut is not null && (stopsEarly || epochBridge is not null);
+        string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
+        var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
+        int trainedEpoch = 0;
+        bool validates = heldOut is not null && (stopsEarly || epochBridge is not null || bestEpoch is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null || (stopsEarly && !validates);
         // ComputeGradients leaves its loss on a network trained by backpropagation. Any other student's gradients carry
         // no loss, so reporting one costs a prediction per batch.
@@ -1111,6 +1118,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
+                trainedEpoch = firstEpoch + epoch + 1;
+                if (nnStudent is not null && optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> { LearningRateScheduler: not null } scheduled)
+                {
+                    scheduled.OnEpochEnd(numOps.ToDouble(ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent)));
+                }
+
                 if (reportEpochLoss || validates)
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
@@ -1119,6 +1132,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
                             : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
                         : epochLoss;
+                    if (fullStudent is not null)
+                    {
+                        bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), () => weightAverage is null
+                            ? SnapshotModelState(fullStudent)
+                            : weightAverage.Run(() => SnapshotModelState(fullStudent)));
+                    }
+
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
                     var epochMetrics = TakeEpochMetrics(monitoredLoss);
                     if (epochBridge is not null && !epochBridge.OnEpoch(firstEpoch + epoch, totalEpochs, epochLoss, epochMetrics))
@@ -1155,6 +1175,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 bool last = stopRequested || generation + 1 == generations;
                 multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport || !last);
             }
+        }
+
+        if (bestEpoch is { Epoch: > 0 } && fullStudent is not null)
+        {
+            bestEpoch.Restore(fullStudent, trainedEpoch);
+            _returnedEpoch = bestEpoch.Epoch;
+        }
+        else if (trainedEpoch > 0 && (stopRequested || generation + 1 == generations))
+        {
+            ReportLastEpoch(trainedEpoch, lastEpochReason ?? "no epoch had a finite validation score.");
         }
 
         return !stopRequested;
@@ -3328,6 +3358,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         var profilerSession = CreateProfilerSession();
         using var profilerScope = profilerSession?.Scope(nameof(BuildStreamingSupervisedAsync));
+        ResetTrainingReport();
         ValidateLossAttributionConfiguration();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.StreamingSupervised);
         RejectTrainingConfigurationUnsupportedOnStreaming();
@@ -3376,6 +3407,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Push configured training components into the model/optimizer, exactly as the in-memory path does.
         // The streaming path previously skipped this, so ConfigureLossFunction / ConfigureLearningRateScheduler
         // were silently ignored whenever a streaming loader was used.
+        AdoptModelOptimizer();
         PromoteStreamingOptimizerForRegularization();
         EnsureStreamingCheckpointsCanBeWritten();
         ApplyConfiguredLossFunction();
@@ -3457,7 +3489,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // model's Train(batch) call dispatches through TrainWithTape →
         // Optimizer.Step(TapeStepContext), which is the supported path.
         var optimizerOptions = _optimizer?.GetOptions();
-        int epochs = optimizerOptions?.MaxIterations ?? 100;
+        long? recipeSteps = ApplyTrainingLength(
+            optimizerOptions,
+            StepsPerEpoch(
+                StepsPerEpoch(rawLoader.SampleCount, rawLoader.BatchSize),
+                Math.Max(1, _streamingTrainingOptions?.GradientAccumulationSteps ?? 1)),
+            lengthSetElsewhere: _streamingTrainingOptions?.MaxSteps is not null);
+        int epochs = optimizerOptions?.MaxIterations ?? _knowledgeDistillationOptions?.ConfiguredEpochs ?? 100;
         // Born-again distillation trains the student once per generation, for that many epochs each.
         int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
         int generationEpochs = Math.Max(1, epochs);
@@ -3483,6 +3521,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         try
         {
             var streamingOptions = _streamingTrainingOptions;
+            if (recipeSteps is not null)
+            {
+                streamingOptions = streamingOptions is null
+                    ? new StreamingTrainingOptions<T, TInput, TOutput>()
+                    : new StreamingTrainingOptions<T, TInput, TOutput>(streamingOptions);
+                streamingOptions.MaxSteps = recipeSteps;
+            }
+
+            string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
+            var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
             bool rankInvariant = streamingOptions?.RankInvariantGradients == true;
             if (distCoordinator is not null && !distCoordinator.RanksAgree(rankInvariant ? 1 : 0))
@@ -3532,6 +3580,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Per-epoch callback + abort-tracking state for the streaming loop.
             var streamingStart = DateTime.UtcNow;
             int streamingLastEpoch = 0;
+            int trainedEpoch = 0;
             T streamingLastLoss = numOps.Zero;
 
             // Step-level state (StreamingTrainingOptions from ConfigureDataLoader). A "step" is one optimizer update (across
@@ -4125,7 +4174,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             var gboTrain = _optimizer as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
                             if (gboTrain is not null && nn is NeuralNetworks.NeuralNetworkBase<T> nnBaseForOpt)
                             {
-                                nnBaseForOpt.SetBaseTrainOptimizer(gboTrain);
+                                InstallTrainingOptimizer(nnBaseForOpt, gboTrain);
                             }
 
                             if ((gradientAccumulationSteps > 1 || (distCoordinator is not null && !compiledDistributedStep))
@@ -4237,6 +4286,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                         stepLoss = ComputeRunningMeanLoss(sampleLossSum, inputArray.Length);
                                     }
                                 }
+                            }
+                        }
+                        else if (_trainsWithModelOptimizer && distBackend is not { WorldSize: > 1 }
+                            && gradientAccumulationSteps <= 1
+                            && _model is IOwnTrainingSetup<T> ownSetup
+                            && (object)processedInputs is Tensor<T>[] ownInputs && (object)processedOutputs is Tensor<T>[] ownTargets)
+                        {
+                            // A diffusion model or VAE outside NeuralNetworkBase: its Train takes the step.
+                            var ownQatStep = streamingQat?.BeginStep(_model);
+                            T ownLossSum = numOps.Zero;
+                            int ownUpdates = 0;
+                            void TrainOwn(Tensor<T> batchX, Tensor<T> batchY)
+                            {
+                                ownSetup.Train(batchX, batchY);
+                                ownLossSum = AddLossScalars(ownLossSum, ownSetup.GetLastLoss());
+                                ownUpdates++;
+                            }
+
+                            try
+                            {
+                                if (TryStackTensorBatch(ownInputs, out var ownBatchX) && ownBatchX is not null
+                                    && TryStackTensorBatch(ownTargets, out var ownBatchY) && ownBatchY is not null)
+                                {
+                                    TrainOwn(ownBatchX, ownBatchY);
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < ownInputs.Length; i++) TrainOwn(ownInputs[i], ownTargets[i]);
+                                }
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, ownQatStep);
+                            }
+
+                            if (ownUpdates > 0)
+                            {
+                                epochLoss = AddLossScalars(epochLoss, ownLossSum);
+                                stepLoss = ComputeRunningMeanLoss(ownLossSum, ownUpdates);
+                                stepHasLoss = true;
+                                stepUpdates = ownUpdates;
+                                epochBatches += ownUpdates;
                             }
                         }
                         else if (gradientModelDistributed && distBackend is not null && distLoader is not null)
@@ -4493,10 +4584,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // A resumed epoch whose remaining batches were all skipped trained nothing; don't report it as an epoch.
                     if (epochBatches == 0 && epoch == startEpoch && (resumeSkipBatches > 0 || resumeSkipSamples > 0))
                     {
+                        // A checkpoint written on the epoch's last step holds the state before the epoch ended.
+                        if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> resumedOptimizer
+                            && resumedOptimizer.CurrentEpoch == epoch
+                            && resumedOptimizer.LearningRateScheduler is not null)
+                        {
+                            EndStreamingEpoch(AverageAcrossRanks(
+                                distBackend, hasValidationLoss && lastValidationLoss is { } resumedLoss ? resumedLoss : streamingLastLoss));
+                        }
+
                         continue;
                     }
 
-                    EndStreamingGradientModelEpoch();
                     totalLoss = numOps.Add(totalLoss, epochLoss);
                     totalBatches += epochBatches;
 
@@ -4505,7 +4604,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         ? numOps.Divide(epochLoss, numOps.FromDouble(epochBatches))
                         : numOps.Zero;
                     streamingLastEpoch = epoch;
+                    trainedEpoch = epoch + 1;
                     streamingLastLoss = avgEpochLoss;
+                    if (bestEpoch is not null && streamingOptions is { ValidationLoader: not null })
+                    {
+                        // Each generation of born-again distillation trains a new student, so only its own epochs compete.
+                        if (epoch % generationEpochs == 0) bestEpoch = new BestEpoch();
+                        if (lastValidatedStep != globalStep)
+                        {
+                            lastValidatedStep = globalStep;
+                            lastValidationLoss = await EvaluateStreamingValidationAsync(
+                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
+                            hasValidationLoss = true;
+                        }
+
+                        if (lastValidationLoss is { } epochScore && _model is { } trained)
+                        {
+                            var averaged = _studentWeightAverage;
+                            bestEpoch.Offer(trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)),
+                                () => averaged is null
+                                    ? SnapshotModelState(trained)
+                                    : averaged.Run(() => SnapshotModelState(trained)));
+                        }
+                    }
+
+                    // The held-out loss when training computes one. Every rank ends the epoch on the same value, so a
+                    // plateau schedule cuts the rate on all of them.
+                    EndStreamingEpoch(AverageAcrossRanks(
+                        distBackend, hasValidationLoss && lastValidationLoss is { } epochValidationLoss ? epochValidationLoss : avgEpochLoss));
                     _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
                     stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
 
@@ -4569,8 +4695,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Final held-out evaluation, unless the last step was just evaluated.
                 if (streamingOptions?.ValidationLoader is not null
+                    && lastValidatedStep != globalStep
                     && (streamingOptions.ValidateEveryNSteps == 0
-                    || (globalStep % streamingOptions.ValidateEveryNSteps != 0 && lastValidatedStep != globalStep)))
+                    || globalStep % streamingOptions.ValidateEveryNSteps != 0))
                 {
                     lastValidationLoss = await EvaluateStreamingValidationAsync(
                         streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
@@ -4627,6 +4754,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         _trainingMonitor.EndSession(streamingMonitorSessionId);
                     }
                 }
+            }
+
+            if (bestEpoch is { Epoch: > 0 })
+            {
+                bestEpoch.Restore(_model, trainedEpoch);
+                _returnedEpoch = bestEpoch.Epoch;
+            }
+            else if (trainedEpoch > 0)
+            {
+                ReportLastEpoch(trainedEpoch, lastEpochReason ?? "no epoch had a finite validation score.");
             }
 
             // Structured pruning ends with training, before any post-training stage.
@@ -4806,29 +4943,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private bool ShouldUseDirectSupervisedNeuralTraining(IFullModel<T, TInput, TOutput> model)
     {
-        // Route a Transformer<T> to the DIRECT in-memory neural-training path
-        // (TrainTensorNeuralNetworkRows → model.Train) ONLY when mixed-precision or
-        // checkpoint-safe memory settings are configured — those settings are consumed on the
-        // in-memory supervised path, not by the optimizer's Optimize loop, so a transformer that
-        // requests them must go there.
-        //
-        // A PLAIN transformer (no MP / no memory config) trains correctly on the standard
-        // OPTIMIZER path: AdamOptimizer.Optimize does real gradient descent
-        // (CalculateGradient → IGradientComputable.ComputeGradients tape backprop → Adam
-        // UpdateSolution per minibatch/epoch), and respects the configured BatchSize, LR
-        // schedulers, early-stopping and convergence settings. VERIFIED with a correct metric
-        // (held-out top-1 accuracy on genuinely-learnable tasks): the optimizer path takes a
-        // transformer from chance to ~100% on an order-invariant classification task and to
-        // ~89% (ceiling ~90%) on a position-dependent next-token task. An earlier report that a
-        // plain transformer "failed to learn" through the facade was a MEASUREMENT artifact —
-        // the streamed MSE-fitness value and a double-softmaxed perplexity, not real learning —
-        // NOT a training-path defect. So there is no need to force transformers off the optimizer
-        // path; doing so would forfeit the optimizer's batching / scheduler / early-stop
-        // machinery for the plain case.
-        if (model is not NeuralNetworks.NeuralNetworkBase<T>
-            || typeof(TInput) != typeof(Tensor<T>)
-            || typeof(TOutput) != typeof(Tensor<T>)
-            || (_mixedPrecisionConfig is null && _memoryConfig is null))
+        // The direct loop (TrainTensorNeuralNetworkRows) calls the network's own Train on each batch. It runs:
+        // - with no configured optimizer: the network trains with its own optimizer, schedule, epochs and batch size
+        //   (AdoptModelOptimizer), and only its own Train steps every optimizer a model with several of them has;
+        // - when mixed-precision or memory settings are configured, which the network's Train reads and an optimizer's
+        //   Optimize loop does not;
+        // - for a network with LoRA adapters or weights sized on its first forward, which an optimizer's Optimize loop
+        //   cannot start from: the loop steps the configured gradient optimizer through Train.
+        // A configured gradient optimizer without those settings runs its own Optimize loop instead: mini-batches,
+        // schedule, early stopping and best-epoch selection.
+        if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>)
+            || model is not IOwnTrainingSetup<T>)
+        {
+            return false;
+        }
+
+        if (!_trainsWithModelOptimizer
+            && (model is not NeuralNetworks.NeuralNetworkBase<T>
+                || (_mixedPrecisionConfig is null && _memoryConfig is null && _loraConfiguration is null
+                    && CanInitializeParameters(model))))
         {
             return false;
         }
@@ -4854,6 +4987,114 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return false;
     }
 
+    /// <summary>
+    /// Whether the build trains the network with its own optimizer because none was configured. The builder's
+    /// optimizer field then holds the model's for the length of the build (<see cref="AdoptModelOptimizer"/>).
+    /// </summary>
+    private bool _trainsWithModelOptimizer;
+
+    private Action? _restoreModelOptimizer;
+
+    private IFullModel<T, TInput, TOutput>? _modelOptimizerOwner;
+
+    /// <summary>
+    /// The rows of one distillation step: the configured size, else the student's own when it trains with its own setup.
+    /// </summary>
+    private int DistillationBatchSize(KnowledgeDistillationOptions<T, TInput, TOutput> distillation)
+        => Math.Max(1, distillation.ConfiguredBatchSize is null && _trainsWithModelOptimizer
+            ? ResolveConfiguredDirectBatchSize(distillation.BatchSize)
+            : distillation.BatchSize);
+
+    /// <summary>
+    /// With no configured optimizer, makes a neural network train as one network with its own setup: the optimizer,
+    /// schedule, epochs and batch size its options or paper recipe declare. Every stage that reads the builder's
+    /// optimizer (schedule, regularization, checkpoints, tuning, distributed training) then acts on that one.
+    /// </summary>
+    /// <remarks>
+    /// Distillation's own epochs, batch size and rate win when they are set; federated clients train for the configured
+    /// local epochs. A model that fits completely in its own Train has no epochs. Called again after a step that may
+    /// replace the model (AutoML).
+    /// </remarks>
+    private void AdoptModelOptimizer()
+    {
+        if (_trainsWithModelOptimizer && ReferenceEquals(_modelOptimizerOwner, _model)) return;
+        ReleaseModelOptimizer();
+        if (_optimizer is not null
+            || _model is IDirectFitModel { FitsInTrain: true }
+            || _model is not IOwnTrainingSetup<T> network
+            || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>))
+        {
+            return;
+        }
+
+        bool declaresOptimizer = network.DeclaresTrainingOptimizer;
+        if (network.ResolveTrainingOptimizer() is not IOptimizer<T, TInput, TOutput> own)
+        {
+            return;
+        }
+
+        // Values the build changes on the model's own options (federated training also sets them on the options its
+        // clients share) go back when it ends.
+        var options = own.GetOptions();
+        int? maxIterations = options.ConfiguredMaxIterations;
+        bool useEarlyStopping = options.UseEarlyStopping;
+        double initialLearningRate = options.InitialLearningRate;
+        var adam = options as AdamOptimizerOptions<T, TInput, TOutput>;
+        int adamBatchSize = adam?.BatchSize ?? 0;
+        Action? restoreLearningRate = null;
+        _restoreModelOptimizer = () =>
+        {
+            restoreLearningRate?.Invoke();
+            options.ConfiguredMaxIterations = maxIterations;
+            options.UseEarlyStopping = useEarlyStopping;
+            options.InitialLearningRate = initialLearningRate;
+            if (adam is not null) adam.BatchSize = adamBatchSize;
+        };
+
+        // A model without an optimizer of its own declares no batch size either, so the data loader's applies.
+        if (!declaresOptimizer && adam is not null && LoaderBatchSize() is int loaderBatch) adam.BatchSize = loaderBatch;
+
+        if (_knowledgeDistillationOptions is { } distillation)
+        {
+            if (distillation.ConfiguredEpochs is int epochs) options.MaxIterations = epochs;
+            if (distillation.ConfiguredLearningRate is double rate)
+            {
+                if (own is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
+                    restoreLearningRate = gradientOptimizer.UseConstantLearningRate(rate);
+                else
+                    options.InitialLearningRate = rate;
+            }
+        }
+
+        _optimizer = own;
+        _modelOptimizerOwner = _model;
+        _trainsWithModelOptimizer = true;
+    }
+
+    /// <summary>Clears an adopted optimizer: the next build may train another model.</summary>
+    private void ReleaseModelOptimizer()
+    {
+        ReleaseTrainingLength();
+        if (!_trainsWithModelOptimizer) return;
+        _restoreModelOptimizer?.Invoke();
+        _restoreModelOptimizer = null;
+        _optimizer = null;
+        _modelOptimizerOwner = null;
+        _trainsWithModelOptimizer = false;
+    }
+
+    /// <summary>
+    /// Makes <paramref name="network"/> train with <paramref name="optimizer"/>. Its own optimizer is left in place
+    /// rather than marked as configured, so the network may still switch to a smaller one when memory runs out.
+    /// </summary>
+    private void InstallTrainingOptimizer(
+        NeuralNetworks.NeuralNetworkBase<T> network, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (_trainsWithModelOptimizer && ReferenceEquals(network.ResolveTrainingOptimizer(), optimizer)) return;
+        network.SetBaseTrainOptimizer(optimizer);
+    }
+
     private int ResolveConfiguredDirectBatchSize(int defaultBatchSize)
     {
         if (_optimizer?.GetOptions() is { } optOptions
@@ -4863,6 +5104,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return optBatch;
         }
 
+        return LoaderBatchSize() ?? defaultBatchSize;
+    }
+
+    private int? LoaderBatchSize()
+    {
         if (_dataLoader is IStreamingDataLoader<T, TInput, TOutput> streamingLoader && streamingLoader.BatchSize > 0)
         {
             return streamingLoader.BatchSize;
@@ -4875,24 +5121,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return loaderBatch;
         }
 
-        return defaultBatchSize;
+        return null;
     }
 
     private OptimizationResult<T, TInput, TOutput> TrainTensorNeuralNetworkRows(
         IFullModel<T, TInput, TOutput> model,
-        INeuralNetwork<T> neuralNetwork,
+        IOwnTrainingSetup<T> neuralNetwork,
         Tensor<T> xTrain,
         Tensor<T> yTrain,
         int epochs,
         EpochProgressBridge? epochBridge = null,
         IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
-        OptimizationInputData<T, TInput, TOutput>? evaluationData = null)
+        OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
+        long? maxSteps = null)
     {
         var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
             && neuralNetwork is NeuralNetworks.NeuralNetworkBase<T> neuralNetworkBase)
         {
-            neuralNetworkBase.SetBaseTrainOptimizer(effectiveOpt);
+            InstallTrainingOptimizer(neuralNetworkBase, effectiveOpt);
         }
         var numOps = MathHelper.GetNumericOperations<T>();
         int rows = xTrain.Rank >= 1 ? xTrain.Shape[0] : 1;
@@ -4908,38 +5155,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        for (int epoch = 0; epoch < epochs; epoch++)
+        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
+        for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
-            for (int start = 0; start < rows; start += batchSize)
+            T lossSum = numOps.Zero;
+            int batches = 0;
+            for (int start = 0; start < rows && !(iterations >= maxSteps); start += batchSize)
             {
                 int end = Math.Min(start + batchSize, rows);
                 var batchRows = new int[end - start];
                 for (int j = 0; j < batchRows.Length; j++) batchRows[j] = start + j;
                 neuralNetwork.Train(GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
+                lossSum = AddLossScalars(lossSum, neuralNetwork.GetLastLoss());
+                batches++;
                 iterations++;
             }
 
-            // Drive the per-epoch callback/monitor seam so this direct supervised loop streams
-            // metrics and honors abort/cancellation uniformly with the optimizer path. Only runs
-            // when a monitor/callback is configured (bridge is null → default path untouched).
-            if (epochBridge is not null)
-            {
-                var predictions = neuralNetwork.Predict(xTrain);
-                T epochLoss = ComputeMeanSquaredError(predictions, yTrain, numOps);
-                if (!epochBridge.OnEpoch(epoch, epochLoss))
-                {
-                    break;
-                }
-            }
-
-            // The optimizer's own loop does not run on this path, so its early-stopping options are applied here.
-            if (evaluationData is not null
-                && resolvedOptimizer is OptimizerBase<T, TInput, TOutput> stoppingOptimizer
-                && stoppingOptimizer.RecordEpochAndCheckEarlyStopping(epoch, model, evaluationData))
+            T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
+            if (!run.EndEpoch(epoch, meanLoss, () => neuralNetwork.HasValidationScore
+                    ? ComputeMeanSquaredError(neuralNetwork.Predict(xTrain), yTrain, numOps)
+                    : meanLoss))
             {
                 break;
             }
         }
+
+        run.Finish();
 
         return new OptimizationResult<T, TInput, TOutput>
         {
@@ -5359,6 +5600,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Reset per-run stopping state so a second BuildAsync() on the same builder does not evaluate a
         // configured stopping criterion against loss history left over from the previous run.
         _stoppingLossHistory.Clear();
+        ResetTrainingReport();
 
         // Create profiler session if profiling is enabled
         var profilerSession = CreateProfilerSession();
@@ -5369,6 +5611,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyGpuConfiguration();
 
         // Push configured training components into the model/optimizer before anything trains.
+        AdoptModelOptimizer();
         ApplyConfiguredLossFunction();
         ApplyConfiguredLearningRateScheduler();
 
@@ -5618,7 +5861,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         ApplyConfiguredCreditRule();
 
-        // Use defaults for the optimizer if not set. ConfigureRegularization
+        // AutoML may have chosen the model since the build started.
+        AdoptModelOptimizer();
+
+        // Use defaults for the optimizer if not set; a neural network's own was adopted above. ConfigureRegularization
         // and ConfigureDistributedTraining both require gradient semantics:
         // regularization is applied in GradientBasedOptimizerBase, and DDP
         // synchronizes gradients before applying an update. In those configured
@@ -5685,6 +5931,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             optimizer = new NormalOptimizer<T, TInput, TOutput>(_model);
         }
+
+        // Federated clients train for the configured local epochs.
+        long? recipeSteps = ApplyTrainingLength(
+            optimizer.GetOptions(),
+            StepsPerEpoch((long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32)),
+            lengthSetElsewhere: _federatedLearningOptions is not null);
 
         // Wire ConfigureCaching through to the optimizer's in-training caches (gradient + model-eval).
         // ConfigureCaching stored a CacheConfig on the builder but nothing consumed it, so the bounded
@@ -6997,12 +7249,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     };
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
-                    && model is INeuralNetwork<T> neuralNetwork
+                    && model is IOwnTrainingSetup<T> neuralNetwork
                     && XTrain is Tensor<T> neuralX
                     && yTrain is Tensor<T> neuralY)
                 {
                     int epochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer, optimizationInputData);
+                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer, optimizationInputData, recipeSteps);
                     // Direct training reports no evaluation, so configured regression/classification metrics would
                     // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
                     int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);
@@ -7044,6 +7296,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizationResult = finalOptimizer.Optimize(optimizationInputData);
                 }
             }
+            // An optimizer's own loop tracks its best epoch itself.
+            var trainingOptimizer = finalOptimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded
+                ? sharded.WrappedOptimizer
+                : finalOptimizer;
+            if (_returnedEpoch is null
+                && trainingOptimizer is IGradientBasedOptimizer<T, TInput, TOutput>
+                    and OptimizerBase<T, TInput, TOutput> { ReturnedEpoch: int optimizerEpoch })
+            {
+                _returnedEpoch = optimizerEpoch;
+            }
+
             trainingDispatchCompleted = true;
         }
         finally

@@ -123,16 +123,23 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     /// To convert predictions back to the original scale, we need to "undo" this differencing,
     /// and these stored values help with that process.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _differenced;
 
     /// <summary>The regression errors over training, on the differenced scale: the ARMA forecast starts from them.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingErrors = Vector<T>.Empty();
 
     /// <summary>The last DifferenceOrder rows of the training regressors, row by row, to difference the future ones.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _exogenousTail = Vector<T>.Empty();
+
+    /// <summary>
+    /// The training regressors, one row per observation: replaced coefficients leave different regression errors. Empty
+    /// in a model loaded from a checkpoint that did not keep them, whose errors stay as they were fitted.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private Matrix<T> _trainingRegressors = new Matrix<T>(0, 0);
 
     /// <summary>
     /// The differencing order the stored coefficients, errors and regressor tail were fitted with, or -1 when no fit
@@ -161,11 +168,10 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     /// <see cref="AutoRegressiveTrend.ConstantAndLinear"/>, empty (no slope) otherwise.
     /// </summary>
     /// <remarks>
-    /// A named buffer rather than a fitted parameter, so the flat parameter vector keeps the layout it had before
-    /// the slope existed: a vector or checkpoint from that layout still lines up field for field. The serialized
-    /// state format (<see cref="CurrentStateFormat"/>) records which layout a checkpoint was written in.
+    /// The slope is one value of the parameter vector when the model has one and adds nothing to it otherwise. The
+    /// serialized state format (<see cref="CurrentStateFormat"/>) records whether a checkpoint can hold it.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _trendSlope = Vector<T>.Empty();
 
     /// <summary>Marks the start of ARIMAX's state-format block ("ARXF").</summary>
@@ -427,15 +433,8 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         _arCoefficients = ArimaEstimation.ToVector<T>(ar);
         _maCoefficients = ArimaEstimation.ToVector<T>(ma);
 
-        var errors = new double[w.Length];
-        for (int t = 0; t < w.Length; t++)
-        {
-            errors[t] = w[t];
-            for (int j = 0; j < columns.Length; j++) errors[t] -= beta[j] * columns[j][t];
-        }
-
-        _trainingErrors = ArimaEstimation.ToVector<T>(errors);
         _differenced = y.Clone();
+        _trainingRegressors = x.Clone();
         var tail = new double[d * k];
         for (int j = 0; j < k; j++)
         {
@@ -444,6 +443,50 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         }
         _exogenousTail = ArimaEstimation.ToVector<T>(tail);
         _fittedDifferenceOrder = d;
+        _trainingErrors = RegressionErrors(d);
+    }
+
+    /// <summary>
+    /// What the current intercept, slope and regression coefficients leave of the differenced training series.
+    /// </summary>
+    private Vector<T> RegressionErrors(int d)
+    {
+        double[] polynomial = ArimaEstimation.DifferencingPolynomial(d, 0, 0);
+        double[] errors = ArimaEstimation.ApplyDifferencing(ArimaEstimation.ToDoubles(_differenced), polynomial);
+        double intercept = NumOps.ToDouble(_intercept);
+        double slope = _trendSlope.Length > 0 ? ArimaEstimation.ToDoubles(_trendSlope)[0] : 0.0;
+        for (int t = 0; t < errors.Length; t++) errors[t] = errors[t] - intercept - slope * (t + 1);
+
+        double[] beta = ArimaEstimation.ToDoubles(_exogenousCoefficients);
+        for (int j = 0; j < beta.Length; j++)
+        {
+            double[] column = ArimaEstimation.ApplyDifferencing(ArimaEstimation.ToDoubles(_trainingRegressors.GetColumn(j)), polynomial);
+            for (int t = 0; t < errors.Length; t++) errors[t] -= beta[j] * column[t];
+        }
+
+        return ArimaEstimation.ToVector<T>(errors);
+    }
+
+    /// <summary>
+    /// Recomputes the regression errors for the restored coefficients: the forecast starts from them, so errors of the
+    /// previous coefficients would mix two models.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_differenced.Length > 0 && _trainingRegressors.Rows == _differenced.Length
+            && _trainingRegressors.Columns == _exogenousCoefficients.Length)
+        {
+            _trainingErrors = RegressionErrors(
+                _fittedDifferenceOrder >= 0 ? _fittedDifferenceOrder : Math.Max(0, _arimaxOptions.DifferenceOrder));
+        }
+    }
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _trainingRegressors = new Matrix<T>(0, 0);
     }
     /// <summary>
     /// Updates model parameters after fitting.
@@ -754,6 +797,7 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
         _differenced = new Vector<T>(0);
         _trainingErrors = Vector<T>.Empty();
         _exogenousTail = Vector<T>.Empty();
+        _trainingRegressors = new Matrix<T>(0, 0);
         _fittedDifferenceOrder = -1;
 
         // Reset the deterministic terms

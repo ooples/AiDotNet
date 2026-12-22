@@ -673,6 +673,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.TensorsOperationProfile = _tensorsOperationProfile;
         }
         AttachLossAttribution(result);
+        result.ReturnedEpoch = _returnedEpoch;
+        result.TrainingNotices = _trainingNotices.ToArray();
         return result;
     }
 

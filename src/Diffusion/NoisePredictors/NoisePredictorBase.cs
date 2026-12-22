@@ -29,7 +29,7 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// extend this base class.
 /// </para>
 /// </remarks>
-public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModelShape,
+public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTrainingSetup<T>, IModelShape,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
@@ -2521,11 +2521,36 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     public virtual void Train(Tensor<T> input, Tensor<T> expectedOutput)
     {
         ThrowIfDisposed();
-        // Compute gradients and apply them
         var gradients = ComputeGradients(input, expectedOutput, LossFunction);
-        var learningRate = NumOps.FromDouble(1e-4);
-        ApplyGradients(gradients, learningRate);
+        SetParameters(GetOrCreateTrainingOptimizer().UpdateParameters(GetParameters(), gradients));
     }
+
+    private AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>? _trainingOptimizer;
+
+    // Adam at a fixed 1e-4, as DDPM (Ho et al. 2020) trains its predictor.
+    private AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
+        => _trainingOptimizer ??= new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = 1e-4,
+                UseAdaptiveBetas = false,
+                UseAdaptiveLearningRate = false,
+                UseAMSGrad = false,
+            });
+
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer => false;
+
+    // Predict needs a timestep, so a predictor on its own cannot be scored.
+    bool IOwnTrainingSetup<T>.HasValidationScore => false;
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => GetOrCreateTrainingOptimizer();
+
+    // ComputeGradients returns no loss.
+    T IOwnTrainingSetup<T>.GetLastLoss() => NumOps.Zero;
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => _trainingOptimizer?.OnEpochEnd();
 
     /// <inheritdoc />
     /// <remarks>

@@ -98,7 +98,10 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         if (other is null) throw new ArgumentNullException(nameof(other));
 
         Seed = other.Seed;
-        MaxIterations = other.MaxIterations;
+        // Only a length that was set: copying the default would make it count as the caller's choice.
+        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        DefaultMaxIterations = other.DefaultMaxIterations;
+        RestoreBestModel = other.RestoreBestModel;
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;

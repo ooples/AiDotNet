@@ -30311,3 +30311,11 @@ AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.set -> void
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.get -> int[]!
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.set -> void
 override AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.get -> bool
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!

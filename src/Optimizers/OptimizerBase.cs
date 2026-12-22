@@ -1719,6 +1719,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         if (FitnessCalculator.IsBetterFitness(currentResult.Fitness, bestResult.Fitness))
         {
+            _bestChanged = true;
             bestResult.Solution = currentResult.Solution;
             bestResult.Fitness = currentResult.Fitness;
             bestResult.FitDetectionResult = currentResult.FitDetectionResult;
@@ -1768,6 +1769,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     /// <summary>Set by <see cref="RestartBestSolutionTracking"/>: the next evaluated step becomes the best outright.</summary>
     private bool _restartBestSolution;
+
+    // Whether the best solution changed since the last recorded iteration.
+    private bool _bestChanged;
+
+    /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
+    internal int? ReturnedEpoch { get; private set; }
 
     /// <summary>
     /// Makes the next evaluated step the best solution regardless of earlier ones, so best-epoch tracking starts over.
@@ -1849,9 +1856,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var bestSolution = bestStepData.Solution;
         // A restart takes the next FINITE step: a diverged step never replaces a recorded best, so the restart stays
         // pending and the comparison below keeps the current best (a non-finite score never wins it).
+        // With RestoreBestModel off, a gradient optimizer returns its last finite epoch instead.
         if (bestSolution is null || bestStepData.IsUninitializedPlaceholder
-            || _restartBestSolution && IsFiniteFitness(currentStepData.FitnessScore))
+            || (_restartBestSolution || !Options.RestoreBestModel && this is IGradientBasedOptimizer<T, TInput, TOutput>)
+                && IsFiniteFitness(currentStepData.FitnessScore))
         {
+            _bestChanged = true;
             _restartBestSolution = false;
             RestartRefusedNonFiniteCandidate = false;
             bestStepData.Solution = currentStepData.Solution;
@@ -2129,6 +2139,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         }
 
         _historyHoldsLosses = isLoss;
+        if (_bestChanged) ReturnedEpoch = iteration + 1;
+        _bestChanged = false;
 
         IterationHistoryList.Add(new OptimizationIterationInfo<T>
         {
@@ -2377,6 +2389,10 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             settings is { } own ? (own.Patience, own.MinDelta) : null);
     }
 
+    // The best fitness RecordEpochAndCheckEarlyStopping scored in the current run.
+    private T? _directBest;
+    private bool _hasDirectBest;
+
     /// <summary>
     /// Scores a model trained outside <see cref="Optimize"/> after one epoch, records the score and applies the same
     /// stopping rules as the optimizer's own loop.
@@ -2384,19 +2400,24 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <param name="epoch">The zero-based epoch that has just finished.</param>
     /// <param name="model">The model being trained. It is evaluated in inference mode and not changed.</param>
     /// <param name="inputData">The data splits the fitness calculator scores.</param>
+    /// <param name="onBest">Called when this epoch scores best so far, or null when nobody keeps the best epoch.</param>
     /// <returns>True if training should stop.</returns>
     /// <remarks>
-    /// Does nothing when early stopping is off, so such a run does not pay for the evaluation.
+    /// Does nothing when early stopping is off and <paramref name="onBest"/> is null, so such a run does not pay for the
+    /// evaluation.
     /// </remarks>
     internal bool RecordEpochAndCheckEarlyStopping(
         int epoch,
         IFullModel<T, TInput, TOutput> model,
-        OptimizationInputData<T, TInput, TOutput> inputData)
+        OptimizationInputData<T, TInput, TOutput> inputData,
+        Action? onBest = null)
     {
-        if (!Options.UseEarlyStopping)
+        if (!Options.UseEarlyStopping && onBest is null)
         {
             return false;
         }
+
+        if (epoch == 0) _hasDirectBest = false;
 
         var network = model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         bool wasTraining = network?.IsTrainingMode ?? false;
@@ -2413,6 +2434,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         {
             network?.SetTrainingMode(wasTraining);
         }
+
+        if (IsFiniteFitness(fitness)
+            && (!_hasDirectBest || _directBest is not { } best || FitnessCalculator.IsBetterFitness(fitness, best)))
+        {
+            _hasDirectBest = true;
+            _directBest = fitness;
+            onBest?.Invoke();
+        }
+
+        if (!Options.UseEarlyStopping) return false;
 
         // A fitness left over from an earlier Optimize call must not stand in for this epoch's.
         _hasObservedFitness = false;
