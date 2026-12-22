@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
@@ -26,6 +27,7 @@ public class SigLIP2TextConditionerOptions : TextConditionerOptions, IClipTextOp
     /// gets built, not merely how it is labelled.
     /// </para>
     /// </remarks>
+    [PaperDefault(SigLIP2Variant.Base, Source = "google-research/big_vision, README_siglip2.md: the smallest text encoder released. Neither the paper nor the release names a default.")]
     public SigLIP2Variant Variant { get; set; } = SigLIP2Variant.Base;
 
     /// <summary>

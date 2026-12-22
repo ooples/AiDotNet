@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Models.Options;
@@ -26,6 +27,7 @@ public class SigLIPTextConditionerOptions : TextConditionerOptions, IClipTextOpt
     /// gets built, not merely how it is labelled.
     /// </para>
     /// </remarks>
+    [PaperDefault(SigLIPVariant.Base, Source = "google-research/big_vision, configs/proj/image_text/siglip_lit_coco.py: get_config defaults to img='B/16'. The paper names no default.")]
     public SigLIPVariant Variant { get; set; } = SigLIPVariant.Base;
 
     /// <summary>

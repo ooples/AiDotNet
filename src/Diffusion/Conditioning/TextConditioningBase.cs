@@ -225,7 +225,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// <inheritdoc />
     public virtual Tensor<T> Tokenize(string text)
     {
-        var result = Tokenizer.Encode(text, BuildEncodingOptions());
+        var result = Tokenizer.Encode(PrepareText(text), BuildEncodingOptions());
         return BuildTokenTensor(new List<TokenizationResult> { result });
     }
 
@@ -233,7 +233,7 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     public virtual Tensor<T> TokenizeBatch(string[] texts)
     {
         Guard.NotNull(texts);
-        var resultList = Tokenizer.EncodeBatch(new List<string>(texts), BuildEncodingOptions());
+        var resultList = Tokenizer.EncodeBatch(texts.Select(PrepareText).ToList(), BuildEncodingOptions());
         return BuildTokenTensor(resultList);
     }
 
@@ -248,13 +248,16 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     {
         var options = BuildEncodingOptions();
         options.Padding = false;
-        var ids = Tokenizer.Encode(text, options).TokenIds;
+        var ids = Tokenizer.Encode(PrepareText(text), options).TokenIds;
         int count = Math.Min(ids.Count, MaxSequenceLength);
         if (count == 0) return null;
         var packed = new int[count];
         ids.CopyTo(0, packed, 0, count);
         return new Tensor<int>(new[] { 1, count }, new Vector<int>(packed)).Cast<T>();
     }
+
+    /// <summary>What the published model does to a prompt before its tokenizer reads it. Nothing, unless overridden.</summary>
+    private protected virtual string PrepareText(string text) => text;
 
     /// <summary>
     /// Per-conditioner encoding options. Subclasses can override to alter
