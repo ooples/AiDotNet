@@ -239,6 +239,10 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
 
+        // DiffSeg's merge options act on segments; the probe's per-pixel noise image has none to merge (see DiffSegOptionFixture).
+        if (network is AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T> diffSeg)
+            task = OptionSensitivityHarness.Combine(task, DiffSegOptionFixture.Observe(diffSeg));
+
         if (network is AiDotNet.Video.Segmentation.XMem<T> xmem && option == "MemoryTopK")
             task = OptionSensitivityHarness.Combine(task, ObserveXMemMemoryReadout(xmem, input));
 
@@ -3011,38 +3015,50 @@ internal static class OptionSensitivityFixtureSetup
 }
 
 /// <summary>
-/// Gives the option probe's DiffSeg the kind of U-Net the method is defined on. DiffSeg is training-free: it reads the
-/// self-attention of Stable Diffusion's PRETRAINED U-Net, and its options (the anchor grid, the KL merge thresholds, the
-/// k-means refinement and the timestep) act on that attention. A freshly built U-Net is degenerate input for them in two
-/// ways, so every option looked insensitive although the model reads each one:
+/// Gives the option probe's DiffSeg the kind of U-Net and image the method is defined on. DiffSeg is training-free: it
+/// reads the self-attention of Stable Diffusion's PRETRAINED U-Net on a natural image, and its options (the anchor grid,
+/// the KL merge thresholds, the k-means refinement and the timestep) act on that attention. A freshly built U-Net on the
+/// probe's per-pixel noise is degenerate input for them, so every merge option looked insensitive although the model
+/// reads each one:
 /// <list type="bullet">
-/// <item>Its self-attention is nearly uniform (small random query/key projections), so every pair of tokens lies within
-/// every threshold of each other: all anchors merge into one segment, whose weights are the uniform row with or without
-/// refinement, for any anchor count or threshold.</item>
+/// <item>Its attention logits are small random bilinear forms of strongly correlated token features (the noise image
+/// passes a random VAE, the 0.18215 latent scaling and GroupNorm), and the maps are head-averaged and mixed across two
+/// resolutions, so the pairwise symmetric KL of the attention rows stays far below the 0.45-2.9 thresholds the probe
+/// tries. Every anchor then merges into one segment, whose weights are the uniform row after k-means for any anchor
+/// grid or threshold, and with one segment refinement is a no-op too. A fixed sharpening factor (the previous fixture
+/// scaled every projection by 2, logits by 4) leaves the rows in that regime.</item>
 /// <item>Each residual block's second convolution starts at zero (LDM's zero_module), so the time embedding never reaches
 /// the attention and the timestep cannot act.</item>
 /// </list>
-/// The fixture replaces those two untrained properties with trained-like ones, identically (seeded) for the control and
-/// every perturbed build: the zero-initialized residual-block parameters draw small seeded values, and the
-/// self-attention projections are sharpened so the attention maps separate tokens as a trained U-Net's do.
+/// The fixture replaces those untrained properties with trained-like ones, identically (seeded, by one procedure on one image) for
+/// the control and every perturbed build: the zero-initialized residual-block parameters draw small seeded values, and
+/// the self-attention query/key projections are scaled by the logit temperature at which the reference merge (every
+/// token an anchor, the paper's 0.9 thresholds, no refinement) of a four-region image first splits into
+/// <see cref="TargetSegments"/> segments, so map-to-map KL distances straddle the thresholds as a trained U-Net's do on
+/// an image of that many objects. The probe also observes DiffSeg on that image, where segments exist to be merged.
 /// </summary>
 internal static class DiffSegOptionFixture
 {
-    // Each self-attention projection is scaled by this factor, so the attention logits scale by its square.
-    private const double AttentionSharpening = 2.0;
-
     // The half-width of the uniform draw for zero-initialized residual-block parameters (PyTorch's default bound for
     // a 3x3 convolution over 32-64 channels is 0.04-0.06).
     private const double ResidualBound = 0.05;
+
+    // The four-region image's object count: the calibration temperature is where the reference merge reaches it.
+    private const int TargetSegments = 4;
+
+    // The searched range of the attention-logit multiplier (natural log) and its bisection steps.
+    private const double MinLogTemperature = -2.0;
+    private const double MaxLogTemperature = 10.0;
+    private const int CalibrationSteps = 8;
 
     internal static void Prepare<T>(AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T> model)
     {
         if (!model.UseNativeMode) return;
         var network = model.Network;
         var ops = MathHelper.GetNumericOperations<T>();
+        var image = Image<T>(network.Configuration.ImageSize);
         // One forward sizes the lazily shaped projections, so their parameters exist before they are rewritten.
-        int size = network.Configuration.ImageSize;
-        network.AttentionMaps(new Tensor<T>(new[] { 1, 3, size, size }));
+        network.AttentionMaps(image);
 
         var random = RandomHelper.CreateSeededRandom(OptionSensitivityHarness.FixedSeed);
         var resnets = network.Down.SelectMany(block => block.Resnets)
@@ -3053,16 +3069,80 @@ internal static class DiffSegOptionFixture
                 ? ops.FromDouble((2 * random.NextDouble() - 1) * ResidualBound)
                 : value);
 
+        // attn1 of each transformer block (self before cross), the attention DiffSeg reads; [0] is W_q, [1] is W_k.
         var transformers = network.Down.SelectMany(block => block.Attentions)
             .Concat(new[] { network.MidAttention })
             .Concat(network.Up.SelectMany(block => block.Attentions));
+        var selfAttentions = new List<AiDotNet.Diffusion.NoisePredictors.DiffusionAttentionLayer<T>>();
         foreach (var transformer in transformers)
         {
-            // attn1 of each transformer block (self before cross), the attention DiffSeg reads.
             var attentions = transformer.GetSubLayers().OfType<AiDotNet.Diffusion.NoisePredictors.DiffusionAttentionLayer<T>>().ToList();
-            for (int i = 0; i < attentions.Count; i += 2)
-                Rewrite(attentions[i], value => ops.Multiply(value, ops.FromDouble(AttentionSharpening)));
+            for (int i = 0; i < attentions.Count; i += 2) selfAttentions.Add(attentions[i]);
         }
+        var originals = selfAttentions.Select(layer => layer.GetTrainableParameters().Take(2)
+            .Select(w => w.ToArray().Select(v => ops.ToDouble(v)).ToArray()).ToArray()).ToList();
+
+        // Scales the logits q.k by exp(logTemperature): W_q and W_k each by its square root.
+        void SetTemperature(double logTemperature)
+        {
+            double factor = Math.Exp(logTemperature / 2);
+            for (int l = 0; l < selfAttentions.Count; l++)
+            {
+                var weights = selfAttentions[l].GetTrainableParameters();
+                for (int w = 0; w < 2; w++)
+                {
+                    var span = weights[w].Data.Span;
+                    for (int i = 0; i < originals[l][w].Length; i++) span[i] = ops.FromDouble(originals[l][w][i] * factor);
+                }
+                selfAttentions[l].SetParameters(selfAttentions[l].GetParameters());
+            }
+        }
+
+        int Segments(double logTemperature)
+        {
+            SetTemperature(logTemperature);
+            var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+            var aggregated = AiDotNet.ComputerVision.Segmentation.Common.DiffSegAttentionMerging.Aggregate(
+                engine, network.AttentionMaps(image), 0, out int side);
+            AiDotNet.ComputerVision.Segmentation.Common.DiffSegAttentionMerging.MergeWeights(
+                AiDotNet.ComputerVision.Segmentation.Common.ParameterFreeSegmentation.Host(aggregated), side, side,
+                refine: false, out int count, anchorsPerSide: side);
+            return count;
+        }
+
+        // Bisection for the smallest temperature whose merge reaches the target count (the count grows with it).
+        double low = MinLogTemperature, high = MaxLogTemperature;
+        if (Segments(low) >= TargetSegments) high = low;
+        else if (Segments(high) < TargetSegments) low = high;
+        for (int step = 0; step < CalibrationSteps && high > low; step++)
+        {
+            double middle = (low + high) / 2;
+            if (Segments(middle) >= TargetSegments) high = middle;
+            else low = middle;
+        }
+        SetTemperature(high);
+    }
+
+    /// <summary>The probe's observation of DiffSeg on the four-region image the fixture is calibrated on.</summary>
+    internal static long Observe<T>(AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T> model)
+    {
+        if (!model.UseNativeMode) return 0;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var output = model.Predict(Image<T>(model.Network.Configuration.ImageSize));
+        return OptionSensitivityHarness.Fingerprint(output.ToArray().Select(v => ops.ToDouble(v)));
+    }
+
+    // Four quadrants of distinct flat colours in [0, 1]: red, green, blue and grey.
+    private static Tensor<T> Image<T>(int size)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        double[][] colours = { new[] { 0.9, 0.1, 0.1 }, new[] { 0.1, 0.9, 0.1 }, new[] { 0.1, 0.1, 0.9 }, new[] { 0.5, 0.5, 0.5 } };
+        var data = new T[3 * size * size];
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    data[(c * size + y) * size + x] = ops.FromDouble(colours[(y < size / 2 ? 0 : 2) + (x < size / 2 ? 0 : 1)][c]);
+        return new Tensor<T>(new[] { 1, 3, size, size }, new Vector<T>(data));
     }
 
     private static void Rewrite<T>(AiDotNet.NeuralNetworks.Layers.LayerBase<T> layer, System.Func<T, T> map)
