@@ -32,6 +32,9 @@ param(
     # caller says whether this run owes it; the shard selector's requires_shards and requires_tests decide.
     [string] $RequiresNet471Tests = 'false',
     [string] $Net471TestsResult = 'skipped',
+    # The lists of known problems may only shrink (tools/ModelDone/Compare-KnownProblems.ps1). Compared on pull requests.
+    [string] $RequiresKnownProblems = 'false',
+    [string] $KnownProblemsResult = 'skipped',
     [string] $SummaryFile = ''
 )
 
@@ -126,6 +129,9 @@ $verdictIsEnforced = ConvertTo-RequiredBoolean $VerdictEnforced 'VerdictEnforced
 $requiresPaperFidelityNow = ConvertTo-RequiredBoolean $RequiresPaperFidelity 'RequiresPaperFidelity'
 $requiresNet471TestsNow = ConvertTo-RequiredBoolean $RequiresNet471Tests 'RequiresNet471Tests'
 
+$requiresKnownProblemsNow = ConvertTo-RequiredBoolean $RequiresKnownProblems 'RequiresKnownProblems'
+$knownProblems = ConvertTo-CiJobConclusion $KnownProblemsResult 'known-problem-lists'
+
 $source = ConvertTo-CiJobConclusion $SourceResult 'validation-source'
 $select = ConvertTo-CiJobConclusion $SelectResult 'select-shards'
 $build = ConvertTo-CiJobConclusion $BuildResult 'build'
@@ -204,6 +210,11 @@ else {
             }
         }
     }
+}
+
+# Outside the reuse switch: reused test evidence says nothing about what this change added to a list.
+if ($gateStage -eq [CiGateStage]::Complete -and $requiresKnownProblemsNow) {
+    Add-RequiredSuccess $requirements 'known-problem-lists' $knownProblems
 }
 
 # Kept outside the reuse switch: neither FullReuse nor a diagnostic report can satisfy a GPU

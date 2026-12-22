@@ -1055,6 +1055,14 @@ foreach ($job in @('validation-gate', 'select-shards') + $expensiveJobs) {
     Assert-Contract ($gate -match "(?m)^\s+- $([Regex]::Escape($job))\s*$") `
         "CI Gate does not depend on expensive job '$job', so its failure cannot block validation"
 }
+$knownProblemLists = Get-JobBlock -WorkflowText $validation -Job 'known-problem-lists'
+Assert-Contract ($gate -match '(?m)^\s+- known-problem-lists\s*$' -and
+    $gate.Contains('-RequiresKnownProblems ''${{ github.event_name == ''pull_request'' }}''') -and
+    $gate.Contains('-KnownProblemsResult ''${{ needs.known-problem-lists.result }}''')) `
+    'CI Gate does not require the known-problem comparison on pull requests'
+Assert-Contract ($knownProblemLists.Contains('runs-on: ubuntu-latest') -and
+    $knownProblemLists.Contains("git show 'HEAD^1:tools/ModelDone/Compare-KnownProblems.ps1'")) `
+    'the known-problem comparison must run on a hosted runner with the base commit''s rules'
 Assert-Contract ($gate.Contains('./tools/TestImpact/Assert-CiGate.ps1')) `
     'the complete CI boundary bypasses the typed gate policy'
 Assert-Contract ($gate.Contains('-ReuseScope ''${{ needs.validation-source.outputs.reuse_scope }}''')) `

@@ -1230,6 +1230,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Test-impact end-to-end proof failed' }
           ./tools/TestImpact/Test-CiGateModes.ps1
           if ($LASTEXITCODE -ne 0) { throw 'CI Gate mode proof failed' }
+          ./tools/ModelDone/Test-CompareKnownProblems.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Known-problem list proof failed' }
           ./tools/TestImpact/Test-CiWorkloads.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Workload partition proof failed' }
           ./tools/TestImpact/Test-CiPolicyImpact.ps1
@@ -4960,6 +4962,35 @@ jobs:
   # always() means this runs even when a dependency failed -- that is the point, since a skipped
   # required check reads as unsatisfied and blocks the PR without ever saying why. Here the result
   # is decided explicitly below and printed, so a red gate names the job that caused it.
+  # A list of known problems may only get shorter. Runs on every pull request, whatever the change reaches, on a hosted
+  # runner. The rules come from the base commit, so a pull request cannot loosen the check that judges it.
+  known-problem-lists:
+    name: Known-problem lists only shrink
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the merge commit and its parents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Compare the lists with the base commit
+        shell: pwsh
+        run: |
+          $checker = Join-Path $env:RUNNER_TEMP 'Compare-KnownProblems.ps1'
+          $rules = @(git show 'HEAD^1:tools/ModelDone/Compare-KnownProblems.ps1' 2>$null)
+          if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllLines($checker, [string[]] $rules) }
+          else {
+            Write-Host 'The base commit has no checker yet; using this change''s own.'
+            Copy-Item -LiteralPath 'tools/ModelDone/Compare-KnownProblems.ps1' -Destination $checker
+          }
+          & $checker -BaseCommit 'HEAD^1' -HeadCommit 'HEAD' -SummaryFile $env:GITHUB_STEP_SUMMARY
+          exit $LASTEXITCODE
+
   ci-gate:
     name: CI Gate
     # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
@@ -4982,6 +5013,7 @@ jobs:
       - promote-ci-test-analysis
       - sonarcloud
       - required-gpu-contracts
+      - known-problem-lists
 
 
     steps:
@@ -5001,6 +5033,8 @@ jobs:
             -ValidationGateResult '${{ needs.validation-gate.result }}' `
             -PromotionResult '${{ needs.promote-ci-test-analysis.result }}' `
             -SonarResult '${{ needs.sonarcloud.result }}' `
+            -RequiresKnownProblems '${{ github.event_name == 'pull_request' }}' `
+            -KnownProblemsResult '${{ needs.known-problem-lists.result }}' `
             -SummaryFile $env:GITHUB_STEP_SUMMARY
   # The aggregate analysis artifact proves that tests emitted data; it does not prove validation
   # passed. Publish a separate, run-bound certificate only after the required CI Gate succeeds.
