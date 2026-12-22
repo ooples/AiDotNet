@@ -83,11 +83,11 @@ public class AdamPathDivergenceH6DiagnosticTests
     private static AdamOptimizer<float, Vector<float>, Vector<float>> MakeOptimizer()
     {
         // Adam ctor signature is (model, options); model can be null when we drive
-        // the optimizer directly through UpdateParameters / Step without ever
+        // the optimizer directly through Step without ever
         // calling Optimize (which is what the diagnostic does).
         //
         // SCOPE NOTE (review #1364): this diagnostic-class suite intentionally
-        // compares only raw UpdateParameters / Step math; model-backed
+        // compares only the raw joined-vector and per-tensor Step math; model-backed
         // UpdateSolution / Optimize replace-vs-mutate semantics are
         // documented as a separate suspect not exercised here. H6 was
         // refuted in this suite by showing the two raw paths produce
@@ -113,14 +113,13 @@ public class AdamPathDivergenceH6DiagnosticTests
             fixedGrad[i] = (float)(rng.NextDouble() * 2 - 1);
         }
 
-        // -------- Path A: flat-Adam via UpdateParameters (Vector<T>, Vector<T>) --------
+        // -------- Path A: Adam on the joined parameter vector --------
         var optA = MakeOptimizer();
-        // UpdateParameters is the public Vector-based entry; AdamOptimizer
-        // wires it to the same math UpdateSolution does (same _m, _v, _t,
-        // same Engine op chain). It does NOT require an IFullModel scaffold.
+        // The joined step is what UpdateSolution runs for a model that holds its
+        // parameters in one vector. It does NOT require an IFullModel scaffold.
         var paramsA = new Vector<float>((float[])initialParams.Clone());
         var gradA = new Vector<float>((float[])fixedGrad.Clone());
-        var updatedA = optA.UpdateParameters(paramsA, gradA);
+        var updatedA = optA.StepJoined(paramsA, gradA);
 
         // -------- Path B: per-tensor Adam via Step(TapeStepContext) --------
         var optB = MakeOptimizer();
@@ -190,13 +189,13 @@ public class AdamPathDivergenceH6DiagnosticTests
             for (int i = 0; i < n; i++) grads[t][i] = (float)(rng.NextDouble() * 2 - 1);
         }
 
-        // Path A: drive UpdateParameters across numSteps with the same grad sequence.
+        // Path A: drive the joined step across numSteps with the same grad sequence.
         var optA = MakeOptimizer();
         var paramsA = new Vector<float>((float[])initialParams.Clone());
         for (int t = 0; t < numSteps; t++)
         {
             var gradA = new Vector<float>((float[])grads[t].Clone());
-            paramsA = optA.UpdateParameters(paramsA, gradA);
+            paramsA = optA.StepJoined(paramsA, gradA);
         }
 
         // Path B: drive Step across numSteps with the same grad sequence.
@@ -258,7 +257,7 @@ public class AdamPathDivergenceH6DiagnosticTests
 
         var optA = MakeOptimizer();
         var paramsA = new Vector<float>((float[])initialParams.Clone());
-        var updatedA = optA.UpdateParameters(paramsA, new Vector<float>((float[])fixedGrad.Clone()));
+        var updatedA = optA.StepJoined(paramsA, new Vector<float>((float[])fixedGrad.Clone()));
 
         var optB = MakeOptimizer();
         var paramTensorB = new Tensor<float>(new[] { n }, new Vector<float>((float[])initialParams.Clone()));

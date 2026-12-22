@@ -246,12 +246,6 @@ namespace AiDotNet.NeuralNetworks
         /// </summary>
         protected override Tensor<T> PredictEager(Tensor<T> input) => Forward(input);
 
-        private void UpdateParameters(List<Tensor<T>> gradients)
-        {
-            ClipGradients(gradients);
-            _optimizer.UpdateParameters(Layers);
-        }
-
         /// <summary>
         /// Turns text into a robust embedding vector using both word and subword information.
         /// </summary>

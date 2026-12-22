@@ -177,6 +177,7 @@
     <Compile Include="../AiDotNet.Tests/TextToSpeech/OpenVoiceObjectiveReferenceTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/OpenVoiceTrainingIntegrationTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/TorchLstmCellReferenceTests.cs" />
+    <Compile Include="../AiDotNet.Tests/TestUtilities/JoinedStepExtensions.cs" />
     <Compile Include="../AiDotNet.Tests/TestInfrastructure/IsolateTrialStateAttribute.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/AlbertGradientReferenceTests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/VoiceboxPhoneFrontEndTests.cs" />

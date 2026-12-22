@@ -910,9 +910,16 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (xSelected is not Tensor<T> x || ySelected is not Tensor<T> y)
             return false;
 
+        double evalScale = data.XTrain is Tensor<T> xTrain && !ReferenceEquals(xTrain, x) && x.Length > 0 && xTrain.Length > 0
+            ? (double)xTrain.Length / x.Length
+            : 1.0;
+
         var nn = input.Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
         bool wasTraining = nn?.IsTrainingMode ?? false;
         nn?.SetTrainingMode(false);
+        using System.IDisposable? evalScaleScope = evalScale != 1.0
+            ? AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.ScopeEvaluationCorpusScale(evalScale)
+            : null;
         try
         {
             T objective = provider.EvaluateTrainingObjective(x, provider.ResolveTrainingTarget(x, y));
@@ -1946,6 +1953,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         ModelCache.ClearCache();
         ResetAdaptiveParameters();
+        ResetSolverState();
+    }
+
+    /// <summary>
+    /// Clears what a second-order or splitting method remembers from its earlier steps (curvature, directions, duals).
+    /// </summary>
+    private protected virtual void ResetSolverState()
+    {
     }
 
     /// <summary>
@@ -2420,7 +2435,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         var commitDeclared = AiDotNet.Models.ModelStateEnvelope.Stage(
-            DeclaredState, data, out var inner, out bool declaredFallible);
+            DeclaredState, data, out var inner, out bool declaredFallible, out bool declaredComplete);
 
         using MemoryStream ms = new(inner);
         using BinaryReader reader = new(ms);
@@ -2458,6 +2473,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             ValidateRestoredOptions(options);
         }
 
+        // A checkpoint written before some state was saved does not carry it. That state starts over instead of keeping
+        // what this instance held, which would mix two trainings.
+        Action commitState = declaredComplete ? commitDeclared : () =>
+        {
+            Reset();
+            commitDeclared();
+        };
+
         // A subclass that overrides DeserializeAdditionalData reads AND applies in one step, in stream order, after the
         // options. Its restore keeps that sequential order and is always protected by the rollback snapshot.
         if (OverridesDeserializeAdditionalData())
@@ -2466,7 +2489,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             long bodyStart = ms.Position;
             return new StagedRestore(options, () =>
             {
-                commitDeclared();
+                commitState();
                 AdoptRestoredOptions(options);
                 using var replay = new MemoryStream(body);
                 replay.Position = bodyStart;
@@ -2479,7 +2502,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         var commitExtension = StageExtensionData(reader, out bool extensionFallible);
         return new StagedRestore(options, () =>
         {
-            commitDeclared();
+            commitState();
             AdoptRestoredOptions(options);
             commitExtension();
         }, declaredFallible || extensionFallible);
@@ -2773,6 +2796,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     internal bool WarmStartFromBoundModel { get; set; }
 
     /// <summary>
+    /// Called at the start of every optimization run, before <paramref name="model"/> becomes the working solution.
+    /// </summary>
+    private protected virtual void OnWorkingSolutionInitializing(IFullModel<T, TInput, TOutput> model)
+    {
+    }
+
+    /// <summary>
     /// Initializes a random solution by computing lower and upper bounds from training data.
     /// </summary>
     /// <param name="trainingData">The training data used to compute bounds.</param>
@@ -2833,6 +2863,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 
         var model = RequireModel();
+        OnWorkingSolutionInitializing(model);
         var parameterizable = InterfaceGuard.Parameterizable(model);
 
         // Decision trees, meta classifiers, untrained clustering models, etc.:

@@ -202,13 +202,6 @@ public partial class PIDNet<T> : Common.SemanticSegmentationBase<T>
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
 
-    /// <summary>
-    /// The objective's selections (OHEM's hard pixels, the boundary-attention pixels and the boundary labels) are read
-    /// from each step's values on the host, which a compiled training plan would replay as constants, so this model
-    /// trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc/>
     /// <remarks>A single image's class-index mask <c>[H, W]</c> gains the batch axis with the image, and class indices
     /// must name a class or be the ignored label.</remarks>

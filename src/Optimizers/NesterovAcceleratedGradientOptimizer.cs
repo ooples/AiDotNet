@@ -35,7 +35,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     /// <remarks>
     /// <para>
     /// Maps to <see cref="Tensors.Engines.Compilation.OptimizerType.SGDMomentum"/> with the Nesterov flag
-    /// set, which runs exactly the three lines <see cref="Step"/> and <see cref="UpdateParameters"/> run:
+    /// set, which runs exactly the three lines <see cref="Step"/> runs:
     /// <c>v = mu*v + g; update = g + mu*v; p -= lr*update</c>.
     /// </para>
     /// <para>
@@ -74,18 +74,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     /// <summary>Read from the single instance OptimizerBase.Options holds, so there is
     /// no second copy that could disagree with it.</summary>
     private NesterovAcceleratedGradientOptimizerOptions<T, TInput, TOutput> _options => (NesterovAcceleratedGradientOptimizerOptions<T, TInput, TOutput>)Options;
-
-    /// <summary>
-    /// The velocity vector used in the NAG algorithm.
-    /// </summary>
-    private Vector<T>? _velocity;
-
-    /// <summary>
-    /// The parameter delta subtracted by the most recent flat-vector update (lr * (g + momentum * v) in
-    /// <see cref="UpdateParameters"/>, the velocity in the legacy non-network path), so
-    /// <see cref="ReverseUpdate"/> can add exactly that delta back.
-    /// </summary>
-    private Vector<T>? _lastAppliedStep;
 
     /// <summary>
     /// Initializes a new instance of the NesterovAcceleratedGradientOptimizer class.
@@ -198,7 +186,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _velocity = new Vector<T>(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
         InitializeAdaptiveParameters();
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
@@ -208,32 +195,9 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                var lookaheadSolution = GetLookaheadSolution(currentSolution);
-                var gradient = CalculateGradient(lookaheadSolution, xBatch, yBatch);
-
-                IFullModel<T, TInput, TOutput> newSolution;
-                if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
-                {
-                    // #1413 CONSOLIDATION: NN solutions route through the
-                    // base tape path, which expects the RAW (lookahead)
-                    // gradient — Step's SGD-with-momentum kernel applies
-                    // momentum bookkeeping per-parameter. Forwarding the
-                    // already-momentum-accumulated _velocity would double-
-                    // apply momentum (the base path would treat velocity
-                    // AS the gradient and then accumulate again on top),
-                    // breaking NAG dynamics for neural-net training.
-                    newSolution = base.UpdateSolution(currentSolution, gradient);
-                }
-                else
-                {
-                    // Legacy non-NN path: accumulate momentum into
-                    // _velocity here and subtract from params in
-                    // UpdateSolution.
-                    _velocity = UpdateVelocity(gradient);
-                    _lastAppliedStep = _velocity.Clone();
-                    newSolution = UpdateSolution(currentSolution, _velocity);
-                }
-                currentSolution = newSolution;
+                // The step itself looks ahead: the parameters it returns are already the lookahead point.
+                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
+                currentSolution = UpdateSolution(currentSolution, gradient);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);
@@ -264,148 +228,23 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     }
 
     /// <summary>
-    /// Calculates the lookahead solution based on the current solution and velocity.
+    /// Takes one momentum step from the current solution.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method computes a predicted future position of the solution, which is a key aspect of the NAG algorithm.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like looking ahead to where you think you'll be after your next move, based on your current position and how fast you're moving (velocity).
-    /// </para>
-    /// </remarks>
-    /// <param name="currentSolution">The current solution.</param>
-    /// <returns>A predicted future solution.</returns>
-    private IFullModel<T, TInput, TOutput> GetLookaheadSolution(IFullModel<T, TInput, TOutput> currentSolution)
-    {
-        // === Vectorized NAG Lookahead using IEngine (Phase B: US-GPU-015) ===
-        // lookahead = params - momentum * velocity
-
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var momentumVelocity = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var lookaheadCoefficients = (Vector<T>)Engine.Subtract(parameters, momentumVelocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(lookaheadCoefficients);
-    }
-
-    /// <summary>
-    /// Updates the velocity vector based on the current gradient.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method adjusts the velocity using the momentum and learning rate, incorporating the new gradient information.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like adjusting your speed and direction. You consider how fast you were going before (momentum) and the new information about the slope (gradient),
-    /// to decide how to change your movement.
-    /// </para>
-    /// </remarks>
-    /// <param name="gradient">The current gradient.</param>
-    /// <returns>The updated velocity vector.</returns>
-    private Vector<T> UpdateVelocity(Vector<T> gradient)
-    {
-        // === Vectorized NAG Velocity Update using IEngine (Phase B: US-GPU-015) ===
-        // velocity = momentum * velocity + learningRate * gradient
-
-        var momentumVelocity = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        _velocity = (Vector<T>)Engine.Add(momentumVelocity, scaledGradient);
-
-        return _velocity;
-    }
-
-    /// <summary>
-    /// Updates the current solution using the velocity vector.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method computes the new solution by applying the velocity to the current solution.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like actually making your move down the slope. You take your current position and adjust it based on your speed and direction (velocity).
-    /// </para>
-    /// </remarks>
-    /// <param name="currentSolution">The current solution.</param>
-    /// <param name="velocity">The current velocity vector.</param>
-    /// <returns>The updated solution.</returns>
+    /// <param name="currentSolution">The current model solution.</param>
+    /// <param name="velocity">The loss gradient. The step accumulates it into the velocity itself.</param>
+    /// <returns>The solution after the step.</returns>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(IFullModel<T, TInput, TOutput> currentSolution, Vector<T> velocity)
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, velocity);
         }
-        // === Vectorized NAG Update using IEngine (Phase B: US-GPU-015) ===
-        // params = params - velocity
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, velocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Nesterov Accelerated Gradient algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// NAG uses a lookahead mechanism where it evaluates the gradient at a predicted future position,
-    /// then uses that gradient to update velocity. This lookahead gives NAG better convergence properties
-    /// than standard momentum.
-    /// </para>
-    /// <para><b>For Beginners:</b> NAG is like looking ahead while skiing - you peek at the slope
-    /// ahead before making your move, which helps you make smarter adjustments to your speed and direction.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_velocity == null || _velocity.Length != parameters.Length)
-        {
-            _velocity = new Vector<T>(parameters.Length);
-        }
-
-        // Nesterov look-ahead, in the Sutskever et al. (2013) reformulation that PyTorch's
-        // nesterov=True uses:
-        //
-        //     v      = momentum*v + g
-        //     update = g + momentum*v          <- the look-ahead term
-        //     theta -= lr*update
-        //
-        // This class previously applied v = momentum*v + lr*g; theta -= v, which is CLASSICAL
-        // momentum, not Nesterov — an optimizer named for an algorithm it did not implement. The
-        // divergence was already recorded in a comment here: the CUDA nag_update kernel does the true
-        // look-ahead, so the GPU path was left unwired rather than reconcile the two. Reconciling in
-        // the other direction — making the CPU formula correct — removes the divergence AND lets this
-        // optimizer reach the fused SGDMomentum kernel with nesterov set, which implements exactly
-        // these three lines.
-        //
-        // Note lr is no longer folded into the velocity. That matters beyond tidiness: with lr inside
-        // v, a moving learning rate rescales the whole accumulated history rather than just the
-        // current step, so a schedule would silently change the meaning of the stored state.
-        // v = mu * v + g ; update = g + mu * v ; p -= lr * update
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var velocityState = _velocity.AsTensor();
-        var velocity = engine.TensorAdd(engine.TensorMultiplyScalar(velocityState, CurrentMomentum), g);
-        engine.TensorCopy(velocity, velocityState);
-        var update = engine.TensorAdd(g, engine.TensorMultiplyScalar(velocity, CurrentMomentum));
-        var step = engine.TensorMultiplyScalar(update, CurrentLearningRate);
-        _lastAppliedStep = step.AsVector();
-        return engine.TensorSubtract(parameters.AsTensor(), step).AsVector();
+        return StepJoinedSolution(currentSolution, velocity);
     }
 
     // Per-parameter velocity for tape-based NAG training
@@ -452,7 +291,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             var vel = GetOrCreateShapedOptimizerStateTensor(_tapeVelocity, param, gpuActive);
 
-            // Nesterov look-ahead, matching UpdateParameters and the fused SGDMomentum kernel's
+            // Nesterov look-ahead, matching the fused SGDMomentum kernel's
             // nesterov branch exactly:
             //     v      = momentum*v + g
             //     update = g + momentum*v
@@ -463,46 +302,6 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
             var update = Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(vel, CurrentMomentum));
             Engine.TensorSubtractInPlace(param, Engine.TensorMultiplyScalar(update, CurrentLearningRate));
         }
-    }
-
-    /// <summary>
-    /// Reverses a Nesterov Accelerated Gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after NAG update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// The forward step subtracts lr * (g + momentum * v), with v the velocity after this step, so the
-    /// reverse adds back exactly the delta the most recent update applied. This method must be called
-    /// immediately after UpdateParameters, before another update replaces that delta.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a NAG update by adding
-    /// back the exact step the update took.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_lastAppliedStep is null || _lastAppliedStep.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "NAG optimizer has no recorded step. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // original = updated + the delta the last update subtracted
-        return (Vector<T>)Engine.Add(updatedParameters, _lastAppliedStep);
     }
 
     /// <summary>
@@ -597,59 +396,9 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for velocity state.
-    /// </summary>
-    private IGpuBuffer? _gpuVelocity;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes NAG optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuVelocity != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuVelocity = backend.AllocateBuffer(zeros);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the NAG kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuVelocity == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.NagUpdate(
-            parameters,
-            gradients,
-            (_gpuVelocity ?? throw new InvalidOperationException("_gpuVelocity is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)NumOps.ToDouble(CurrentMomentum),
-            0.0f, // NAG doesn't have weight decay in these options
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuVelocity?.Dispose();
-        _gpuVelocity = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }
