@@ -65,7 +65,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// <summary>
     /// The gradient from the previous iteration.
     /// </summary>
-    [Scratch]
+    [AiDotNet.Attributes.Buffer]
     private new Vector<T> _previousGradient;
 
     /// <summary>
@@ -356,6 +356,14 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T>? _previousParameters;
+
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _inverseHessian = Matrix<T>.Empty();
+        _previousGradient = Vector<T>.Empty();
+        _previousParameters = null;
+    }
 
     /// <summary>
     /// Updates parameters using the DFP algorithm with inverse Hessian approximation.

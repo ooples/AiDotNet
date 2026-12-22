@@ -462,6 +462,13 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
     }
 
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _previousDirection = null;
+        _previousGradient = Vector<T>.Empty();
+    }
+
     /// <summary>
     /// Applies one Fletcher-Reeves conjugate-gradient step to a flat parameter vector.
     /// </summary>

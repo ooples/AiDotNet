@@ -428,6 +428,14 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
         context.SetFlatParameters(updated);
     }
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _learningRates = Vector<T>.Empty();
+        _momentums = Vector<T>.Empty();
+        _previousUpdate = Vector<T>.Empty();
+    }
+
     /// <summary>
     /// Applies one full coordinate sweep to a flat parameter vector, using per-coordinate learning rates and
     /// per-coordinate momentum.

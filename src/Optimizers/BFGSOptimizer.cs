@@ -331,6 +331,14 @@ public partial class BFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _inverseHessian = null;
+        _previousGradient = null;
+        _previousParameters = null;
+    }
+
     /// <summary>
     /// Updates parameters using the BFGS algorithm with inverse Hessian approximation.
     /// </summary>

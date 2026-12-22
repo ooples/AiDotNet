@@ -499,6 +499,13 @@ public partial class ADMMOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         context.SetFlatParameters(updated);
     }
 
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _z = Vector<T>.Empty();
+        _u = Vector<T>.Empty();
+    }
+
     /// <summary>
     /// Applies one linearized-ADMM iteration to a flat parameter vector.
     /// </summary>
