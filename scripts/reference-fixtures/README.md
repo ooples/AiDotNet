@@ -147,7 +147,7 @@ python -m venv .venv-ref
 
 ## Histogram gradient boosting, option by option
 
-`hist_gradient_boosting.py` writes
+`hist_gradient_boosting.py` (which also needs lightgbm 4.7.0) writes
 `tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/hist_gradient_boosting_reference.json`: scikit-learn's
 raw scores for `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier`, one option at a time, with missing
 values, categories, ties, sample weights and constraints. Feature sampling and held-out rows are random, so for those it

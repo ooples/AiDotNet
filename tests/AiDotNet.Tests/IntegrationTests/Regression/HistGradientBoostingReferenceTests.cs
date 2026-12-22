@@ -134,6 +134,7 @@ public class HistGradientBoostingReferenceTests
             Assert.Null(Value("MaxDepth"));
             Assert.Equal(31, Value("MaxLeafNodes"));
             Assert.Equal(20, Value("MinSamplesLeaf"));
+            Assert.Equal(0.0, Value("L1Regularization"));
             Assert.Equal(0.0, Value("L2Regularization"));
             Assert.Equal(1.0, Value("MaxFeatures"));
             Assert.Null(Value("UseEarlyStopping"));
@@ -289,7 +290,7 @@ public class HistGradientBoostingReferenceTests
     {
         new object[] { "MaxBins", 1 }, new object[] { "MaxBins", 70_000 }, new object[] { "NumberOfIterations", 0 },
         new object[] { "LearningRate", 0.0 }, new object[] { "MaxDepth", 0 }, new object[] { "MaxLeafNodes", 1 },
-        new object[] { "MinSamplesLeaf", 0 }, new object[] { "L2Regularization", -1.0 }, new object[] { "MaxFeatures", 0.0 },
+        new object[] { "MinSamplesLeaf", 0 }, new object[] { "L1Regularization", -1.0 }, new object[] { "L2Regularization", -1.0 }, new object[] { "MaxFeatures", 0.0 },
         new object[] { "MaxFeatures", 1.5 }, new object[] { "ValidationFraction", 1.0 }, new object[] { "EarlyStoppingRounds", 0 },
         new object[] { "Tolerance", -1.0 }, new object[] { "NJobs", 0 }, new object[] { "CategoricalFeatures", new[] { 5 } },
         new object[] { "MonotonicConstraints", new[] { 1 } }, new object[] { "MonotonicConstraints", new[] { 2, 0, 0, 0, 0 } },

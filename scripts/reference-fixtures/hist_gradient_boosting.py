@@ -8,18 +8,22 @@ HistGradientBoostingReferenceTests. Run from the repository root with the enviro
 Each case stores scikit-learn's raw scores for the training rows and for new rows. The cases avoid every random draw
 (feature sampling, held-out rows, more than 200,000 rows), and each is refused unless five random states agree. The two
 random options are stored as distributions instead: the error on new rows for 40 random states.
+
+scikit-learn has no L1 penalty. Those cases come from the exhaustive split search below, which must equal scikit-learn
+without the penalty and LightGBM (reg_alpha) with it before anything is stored.
 """
 
 import json
 import os
 import sys
 
+import lightgbm
 import numpy as np
 import sklearn
 from scipy.special import log_expit, log_softmax
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
-PINNED = {"sklearn": "1.10.0", "numpy": "2.5.5"}
+PINNED = {"sklearn": "1.10.0", "numpy": "2.5.5", "lightgbm": "4.7.0"}
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "tests", "AiDotNet.Tests", "IntegrationTests", "Regression", "ReferenceData",
                    "hist_gradient_boosting_reference.json")
@@ -86,6 +90,87 @@ def add(name, x, y, new="new", loss="squared_error", weights=None, quantile=None
     })
 
 
+def shrink(gradient, l1):
+    return np.sign(gradient) * max(0.0, abs(gradient) - l1)
+
+
+def grow(x, gradients, hessians, l1, l2, min_leaf=20):
+    """Tries every threshold between two values of the whole feature; leaves are numbers, splits are tuples."""
+    values = [np.unique(column) for column in x.T]
+
+    def leaf_value(gradient, hessian):
+        return -shrink(gradient, l1) / (hessian + l2 + 1e-15)
+
+    def node(rows, value):
+        gradient, hessian = gradients[rows].sum(), hessians[rows].sum()
+        best_gain, best = 0.0, None
+        for f, edges in enumerate(values):
+            for low, high in zip(edges[:-1], edges[1:]):
+                threshold = low / 2 + high / 2
+                left = x[rows, f] <= threshold
+                count = left.sum()
+                if count < min_leaf or len(rows) - count < min_leaf:
+                    continue
+                g, h = gradients[rows[left]].sum(), hessians[rows[left]].sum()
+                if h < 1e-3 or hessian - h < 1e-3:
+                    continue
+                left_value, right_value = leaf_value(g, h), leaf_value(gradient - g, hessian - h)
+                gain = (shrink(gradient, l1) * value - shrink(g, l1) * left_value
+                        - shrink(gradient - g, l1) * right_value)
+                if gain > best_gain:
+                    best_gain, best = gain, (f, threshold, left, left_value, right_value)
+        if best is None:
+            return value
+        f, threshold, left, left_value, right_value = best
+        return f, threshold, node(rows[left], left_value), node(rows[~left], right_value)
+
+    return node(np.arange(len(x)), 0.0)
+
+
+def apply_tree(tree, x):
+    if not isinstance(tree, tuple):
+        return np.full(len(x), tree)
+    left = x[:, tree[0]] <= tree[1]
+    out = np.empty(len(x))
+    out[left], out[~left] = apply_tree(tree[2], x[left]), apply_tree(tree[3], x[~left])
+    return out
+
+
+def add_l1(name, y, l1, l2, binary=False, trees=12):
+    x, new = matrices["whole"], matrices["whole_new"]
+
+    def boost(l1):
+        start = np.log(y.mean() / (1 - y.mean())) if binary else y.mean()
+        train, test = np.full(len(x), start), np.full(len(new), start)
+        for _ in range(trees):
+            p = 1 / (1 + np.exp(-train))
+            g, h = (p - y, p * (1 - p)) if binary else (train - y, np.ones(len(x)))
+            tree = grow(x, g.astype(np.float32).astype(float), h.astype(np.float32).astype(float), l1, l2)
+            train, test = train + 0.1 * apply_tree(tree, x), test + 0.1 * apply_tree(tree, new)
+        return train, test
+
+    model = (HistGradientBoostingClassifier if binary else HistGradientBoostingRegressor)(
+        max_iter=trees, l2_regularization=l2, max_leaf_nodes=None).fit(x, y)
+    for scores, rows in zip(boost(0.0), (x, new)):
+        if np.abs(scores - model._raw_predict(rows)[:, 0]).max() > 1e-12:
+            sys.exit(f"{name}: the split search differs from scikit-learn without L1")
+    train, test = boost(l1)
+    if not binary:
+        # On the binary data LightGBM breaks ties between equal splits differently, with or without L1.
+        model = lightgbm.LGBMRegressor(n_estimators=trees, num_leaves=200, min_data_in_bin=1, reg_alpha=l1, reg_lambda=l2,
+                                       deterministic=True, force_col_wise=True, n_jobs=1, verbose=-1).fit(x, y)
+        for scores, rows in ((train, x), (test, new)):
+            if np.abs(scores - model.predict(rows)).max() > 1e-6:
+                sys.exit(f"{name}: the split search differs from LightGBM with L1")
+
+    cases.append({
+        "name": name, "loss": None if binary else "SquaredError", "quantile": None,
+        "options": {"NumberOfIterations": trees, "MaxLeafNodes": None, "L1Regularization": l1, "L2Regularization": l2},
+        "x": "whole", "new": "whole_new", "y": y.tolist(), "weights": None, "train": train[:, None].tolist(),
+        "test": test[:, None].tolist(), "probabilities": None, "logProbabilities": None, "iterations": trees,
+    })
+
+
 def distribution(name, y, y_new, **options):
     errors = []
     for state in range(SEEDS):
@@ -96,7 +181,7 @@ def distribution(name, y, y_new, **options):
 
 
 def main():
-    found = {"sklearn": sklearn.__version__, "numpy": np.__version__}
+    found = {"sklearn": sklearn.__version__, "numpy": np.__version__, "lightgbm": lightgbm.__version__}
     if found != PINNED:
         sys.exit(f"expected {PINNED}, found {found}")
 
@@ -187,6 +272,14 @@ def main():
         n_iter_no_change=4, tol=0.02, learning_rate=0.3)
     add("stop_on_training_loss_multiclass", "plain", three, loss="log_loss", weights=w, max_iter=100, early_stopping=True,
         validation_fraction=None, n_iter_no_change=3, tol=0.01, learning_rate=0.3)
+
+    r = np.random.RandomState(3)
+    whole = matrices["whole"] = r.randint(1, 40, (ROWS, 5)).astype(float)
+    matrices["whole_new"] = r.randint(1, 40, (NEW_ROWS, 5)).astype(float)
+    y_whole = 3 * np.sin(whole[:, 0] / 6) + 0.1 * whole[:, 1] - 0.1 * np.abs(whole[:, 2] - 20) + 0.3 * r.randn(ROWS)
+    add_l1("l1", y_whole, 2.0, 0.0)
+    add_l1("l1_and_l2", y_whole, 2.0, 3.0)
+    add_l1("l1_binary", (y_whole > np.median(y_whole)).astype(float), 2.0, 0.0, binary=True)
 
     y_new = 2 * new[:, 0] - new[:, 1] ** 2 + np.sin(3 * new[:, 2]) + new[:, 0] * new[:, 3]
     distributions = [
