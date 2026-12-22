@@ -144,19 +144,19 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     public bool EnableComplexReasoning { get; set; } = true;
 
     /// <summary>Gets or sets how strongly the source image steers the edit.</summary>
-    internal double ImageGuidanceScale { get; set; } = 1.5;
+    public double ImageGuidanceScale { get; set; } = 1.5;
 
     /// <summary>Gets or sets the sampling temperature of the answer; 0 always takes the likeliest token.</summary>
-    internal double GenerationTemperature { get; set; } = 0.7;
+    public double GenerationTemperature { get; set; } = 0.7;
 
     /// <summary>Gets or sets the share of training examples without the instruction, without the image, and without both.</summary>
-    internal double ConditionDropoutProbability { get; set; } = 0.05;
+    public double ConditionDropoutProbability { get; set; } = 0.05;
 
     /// <summary>Gets or sets the rank of the language model's LoRA branches.</summary>
-    internal int LoraRank { get; set; } = 16;
+    public int LoraRank { get; set; } = 16;
 
     /// <summary>Gets or sets the LoRA scale; a branch counts alpha / rank.</summary>
-    internal double LoraAlpha { get; set; } = 27;
+    public double LoraAlpha { get; set; } = 27;
 
     /// <summary>
     /// Gets or sets the base channel width of the denoising U-Net. Defaults to Stable Diffusion's

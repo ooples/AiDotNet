@@ -30736,3 +30736,39 @@ AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.get -> double
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.set -> void
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.get -> AiDotNet.Enums.LanguageModelTrainableScope
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.set -> void
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.PixelValueLimits.set -> void
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.TransformNewInputs.get -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.TransformNewInputs.set -> void
+AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.Automatic = 0 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.Off = 2 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.On = 1 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Models.Options.PixelValueLimits
+AiDotNet.Models.Options.PixelValueLimits.MinimumValue.get -> double
+AiDotNet.Models.Options.PixelValueLimits.PixelMaximum.get -> double
+AiDotNet.Models.Options.PixelValueLimits.PixelValueLimits(double scaledMaximum = 2, double pixelMaximum = 435, double minimumValue = -0.71) -> void
+AiDotNet.Models.Options.PixelValueLimits.ScaledMaximum.get -> double
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpanSampleRatio.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.get -> int
+AiDotNet.NER.Options.SpanBasedNEROptions.NegativeSpansPerSentence.set -> void
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.get -> bool?
+AiDotNet.NER.Options.SpanBasedNEROptions.UseNegativeSampling.set -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! firstFrameMask) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageGuidanceScale.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ImageGuidanceScale.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GenerationTemperature.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.GenerationTemperature.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ConditionDropoutProbability.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.ConditionDropoutProbability.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.get -> int
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.set -> void
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.get -> double
+AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.set -> void
