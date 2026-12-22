@@ -52,7 +52,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <c>"a photo of a {name}."</c> for each of <see cref="XDecoderOptions.ClassNames"/> (with the reference's
 /// <c>-other</c>/<c>-merged</c>/<c>-stuff</c> suffixes stripped) plus <c>"A background in coco."</c>, and the text space
 /// is the encoder's width; they are model state, kept through save/restore and clones. Deviations: Tiny's backbone is the
-/// official FocalNet-T, while Base and Large use Swin in place of FocalNet-B/L; the reference's evaluation averages each class over its 80-template ImageNet prompt
+/// official FocalNet-T and Large's the official FocalNet-L (<c>focall_unicl_lang.yaml</c>), while Base, whose official
+/// counterpart is DaViT-d3 (<c>davitd3_unicl_lang.yaml</c>), uses Swin-B; the reference's evaluation averages each class over its 80-template ImageNet prompt
 /// ensemble (and samples one template per class in training), while this encodes the single CLIP prompt above; X-Decoder's
 /// own 12-layer language encoder and the captioning path are not built (any CLIP-style <see cref="AiDotNet.VisionLanguage.Interfaces.ITextEncoder{T}"/>
 /// supplies the text embeddings); without an encoder the class embeddings are a fixed orthonormal set; and training uses
@@ -212,8 +213,11 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     /// <summary>
     /// The paper configuration (<c>segvlp_focalt_lang.yaml</c>): Tiny is the official FocalNet-T (<c>focal_dw</c>, 96,
     /// depths 2-2-6-2, focal levels and windows 3, overlapped convolutional embedding, post-norm, layer scale, scaling
-    /// modulator) on the shared FocalNet; Base and Large keep Swin-B (128, 2-2-18-2, window 12) and Swin-L (192,
-    /// 2-2-18-2, window 12); the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
+    /// modulator) on the shared FocalNet; Large is the official FocalNet-L (<c>focall_unicl_lang.yaml</c>, the released
+    /// <c>xdecoder_focall_last.pt</c>: <c>focal</c>, 192, depths 2-2-18-2, focal levels 4, windows 3, the same embedding,
+    /// post-norm, layer scale and modulator) on the shared FocalNet; Base keeps Swin-B (128, 2-2-18-2, window 12), since
+    /// its official counterpart is DaViT-d3 (<c>davitd3_unicl_lang.yaml</c>), which the library has no multi-scale build of;
+    /// the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
     /// stochastic depth is <paramref name="dropPath"/> (<c>DROP_PATH_RATE</c> 0.3, <see cref="XDecoderOptions.DropRate"/>).
     /// </summary>
     internal static XDecoderConfiguration PaperConfiguration(XDecoderModelSize size, int classes, int queries,
@@ -222,7 +226,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
         var backbone = size switch
         {
             XDecoderModelSize.Base => Common.MultiScaleBackboneConfiguration.Swin(128, new[] { 2, 2, 18, 2 }, new[] { 4, 8, 16, 32 }, 12, height, width, dropPath, channels),
-            XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
+            XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.Large() with { InputChannels = channels, DropPathRate = dropPath }),
             _ => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.SeemTiny() with { InputChannels = channels, DropPathRate = dropPath }),
         };
         return new XDecoderConfiguration { Backbone = backbone, Classes = classes, Queries = queries };

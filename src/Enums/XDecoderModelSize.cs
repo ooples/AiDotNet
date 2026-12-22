@@ -31,7 +31,7 @@ public enum XDecoderModelSize
     Base,
 
     /// <summary>
-    /// Large backbone (~307M params). Maximum accuracy for complex queries.
+    /// Large backbone: the official FocalNet-L (~206M params). Maximum accuracy for complex queries.
     /// </summary>
     Large
 }

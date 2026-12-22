@@ -581,6 +581,23 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void XDecoder_LargeConfiguration_IsOfficialFocalNetL()
+    {
+        // microsoft/X-Decoder focall_unicl_lang.yaml (the released xdecoder_focall_last.pt): focal.py FocalNet-L (192,
+        // depths 2-2-18-2, levels 4, windows 3, conv embedding, post-norm, layer scale, scaling modulator). sum(p.numel())
+        // of the official FocalNet(...) built on CPU with those settings is 205,746,936. The pixel decoder's input
+        // projections widen with the backbone (192..1536 channels: +1440 x 512 over Tiny); the decoder and classifier
+        // do not depend on it.
+        var c = XDecoder<double>.PaperConfiguration(XDecoderModelSize.Large, 133, 101, 512, 512);
+        Assert.Equal(MultiScaleBackboneKind.FocalNet, c.Backbone.Kind);
+        Assert.Equal(205_746_936, c.Backbone.ParameterCount());
+        Assert.Equal(32_193_536, c.PixelDecoderParameterCount());
+        Assert.Equal(38_730_240, c.DecoderSpec.ParameterCount());
+        Assert.Equal(276_932_857, c.ParameterCount());
+        Assert.Equal(0.3, c.Backbone.FocalConfiguration?.DropPathRate);
+    }
+
+    [Fact]
     public void XDecoder_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var configuration = new XDecoderConfiguration
