@@ -297,7 +297,8 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
         Tensor<T>? total = null;
         foreach (var prediction in Network.Forward(batched, MaskProbabilities(), _trainingRandom))
         {
-            var term = Common.MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, FullResolutionMasks(prediction, h, w), segments);
+            var term = Common.MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, FullResolutionMasks(prediction, h, w), segments,
+                Common.MaskPointSamplingSettings.Mask2Former, h, w, _trainingRandom.NextDouble);
             total = total is null ? term : Engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("EoMT produced no prediction.");

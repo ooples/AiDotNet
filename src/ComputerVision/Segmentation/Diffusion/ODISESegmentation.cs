@@ -75,7 +75,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Diffusion;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Open-Vocabulary Panoptic Segmentation with Text-to-Image Diffusion Models", "https://arxiv.org/abs/2303.04803", Year = 2023, Authors = "Xu et al.")]
-public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
+public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly ODISESegmentationOptions _options;
 
@@ -89,6 +89,16 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
+    // The decoders and heads: the network's own, or those built on a supplied backbone (then there is no network).
+    private ODISEHeads<T>? _heads;
+    // What supplied layers stand for in a derived model that offers the choice; null runs them as the network, unchecked.
+    private readonly CustomLayerRole? _customLayerRole;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
+    // The network configuration a derived model (panoptic ODISE) fixes; null derives it from the options.
+    private readonly ODISEConfiguration? _configuration;
     private HashSet<ILayer<T>>? _frozenLayers;
     private bool _lazyShapesResolved;
 
@@ -99,6 +109,9 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
 
     /// <summary>The native network, or null for custom layers or ONNX.</summary>
     internal ODISENetwork<T>? Network => _network;
+
+    /// <summary>The native decoders and heads, or null when custom layers are the whole network or for ONNX.</summary>
+    internal ODISEHeads<T>? Heads => _heads;
 
     /// <summary>
     /// ODISE's stuff/thing split: the first third of the class list is "stuff" (amorphous regions
@@ -152,6 +165,31 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
                options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
     {
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
+        options.Validate();
+        _options = options; Options = _options;
+        _lossFunction = lossFunction;
+        _usesSetPredictionLoss = lossFunction is null;
+        InitializeLayers();
+    }
+
+    /// <summary>
+    /// Builds the native network of an explicit configuration with a CLIP text encoder: the construction path the
+    /// panoptic ODISE shares.
+    /// </summary>
+    private protected ODISESegmentation(NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        ODISESegmentationOptions options,
+        ODISEConfiguration configuration,
+        CustomLayerRole customLayerRole)
+        : base(architecture, optimizer,
+               Common.IgnoreIndexCrossEntropyLoss<T>.Resolve(lossFunction, options.IgnoreIndex, options.NumClasses),
+               options.NumClasses, StuffClassCount(options.NumClasses), options.NumClasses - StuffClassCount(options.NumClasses))
+    {
+        _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+        _customLayerRole = customLayerRole;
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
@@ -236,14 +274,14 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
         Tensor<T> output;
-        if (_network is null)
+        if (_heads is null)
         {
             output = input;
             foreach (var layer in Layers) output = layer.Forward(output);
         }
         else
         {
-            var predictions = _network.Forward(input);
+            var predictions = _heads.Forward(input);
             output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
         }
         if (!hasBatch) output = RemoveBatchDimension(output);
@@ -256,21 +294,51 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
-        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_usesSetPredictionLoss || _heads is null) return false;
         if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
         TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
         return true;
     }
 
-    /// <summary>The set-prediction loss of one training batch.</summary>
-    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    /// <summary>The set-prediction loss of one training batch (point-sampled, as the reference's criterion).</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionLoss(input, expected, sampled: true);
+
+    /// <summary>
+    /// The set-prediction loss of one batch: over 12544 sampled points (training, drawing from the network's training
+    /// random source), or over every pixel (<paramref name="sampled"/> false: the deterministic value the sampled loss
+    /// estimates, which reads no random source).
+    /// </summary>
+    private Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected, bool sampled)
     {
-        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        var heads = _heads ?? throw new InvalidOperationException("The native network is not initialized.");
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, heads.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            sampled ? heads.Mask2Former.TrainingRandom : null);
     }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget)
+        => proposedTarget;
+
+    /// <summary>
+    /// The objective Train descends: the set-prediction loss of the diffusion classifier (the CLIP image branch joins
+    /// only at inference, as in NVlabs/ODISE), evaluated over every pixel so the value is deterministic; or the
+    /// configured loss when one was given. Without this, the objective read back was the configured fallback loss on
+    /// the CLIP-fused prediction, a different function from the one the optimizer minimizes.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _heads is not null && _useNativeMode
+                ? DenseSetPredictionLoss
+                : null,
+            input, target);
+
+    private Tensor<T> DenseSetPredictionLoss(Tensor<T> input, Tensor<T> expected) => SetPredictionLoss(input, expected, sampled: false);
 
     /// <summary>ODISE trains only its projections, captioner, decoders and heads; the diffusion model and CLIP stay frozen.</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
@@ -308,18 +376,24 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     /// <summary>Builds the diffusion feature extractor, the implicit captioner, the projections, the decoders and the heads.</summary>
     protected override void InitializeLayers()
     {
-        if (_options is null || _network is not null) return;
+        if (_options is null || _heads is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (_customLayerRole != CustomLayerRole.Backbone)
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                if (_customLayerRole == CustomLayerRole.WholeNetwork) CheckClassScores();
+                return;
+            }
+
+            _encoderLayerEnd = Architecture.Layers.Count;
         }
 
-        var configuration = Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
-        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        var configuration = _configuration ?? Configuration(_options, _numClasses, _channels, _textEncoder?.TextEmbeddingDimension);
+        var random = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         Tensor<T> classes;
         if (_textEncoder is not null)
         {
@@ -337,11 +411,51 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
             classes = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { configuration.TextDim, _numClasses }));
         }
         var layers = new List<LayerBase<T>>();
-        _network = new ODISENetwork<T>(Engine, layers, configuration, classes);
+        if (Layers.Count > 0)
+        {
+            var backbone = SuppliedBackbone();
+            _heads = new ODISEHeads<T>(Engine, layers, configuration, backbone, classes, random);
+            _heads.Initialize();
+            Layers.AddRange(layers);
+            return;
+        }
+
+        _network = new ODISENetwork<T>(Engine, layers, configuration, classes, random);
         _network.Initialize();
+        _heads = _network.Heads;
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }
+
+    /// <summary>
+    /// Runs the layers on a blank image of the model's size, in evaluation mode: a supplied layer's normalization
+    /// statistics must not take it in.
+    /// </summary>
+    private TResult ProbeLayers<TResult>(Func<Tensor<T>, TResult> run)
+    {
+        foreach (var layer in Layers) layer.SetTrainingMode(false);
+        try
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            using var inference = InferenceMode.Enter();
+            return run(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+        }
+        finally
+        {
+            foreach (var layer in Layers) layer.SetTrainingMode(IsTrainingMode);
+        }
+    }
+
+    private void CheckClassScores() => ProbeLayers(image =>
+    {
+        var output = image;
+        foreach (var layer in Layers) output = layer.Forward(output);
+        if (output.Rank != 4 || output.Shape[1] != _numClasses)
+            throw new ArgumentException(
+                $"The architecture's layers are the whole network (CustomLayerRole.WholeNetwork), so they must output class scores [B, {_numClasses}, H, W]; for a {_height}x{_width} image they output [{string.Join(", ", output.Shape.ToArray())}]. "
+                + "Use CustomLayerRole.Backbone for layers that produce feature maps.");
+        return true;
+    });
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
     protected override void RegisterComponents()
@@ -351,20 +465,18 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     }
 
     private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
-        => _network is null
+        => _heads is null
             ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>()
-            : _network.Mask2Former.PixelDecoder.EncoderLayers;
+            : _heads.Mask2Former.PixelDecoder.EncoderLayers;
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
     protected override void ResolveLazyLayerShapes()
     {
         if (_lazyShapesResolved) return;
-        if (_network is null) { base.ResolveLazyLayerShapes(); return; }
+        var heads = _heads;
+        if (heads is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
-        {
-            _network.Forward(new Tensor<T>(new[] { 1, _channels, _height, _width }));
-        }
+        ProbeLayers(image => heads.Forward(image));
         _lazyShapesResolved = true;
     }
 
@@ -373,16 +485,16 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
     {
         base.RegisterState(state);
         state.DeclareDoubleVector("ODISENetwork.ClassEmbeddings",
-            () => _network is null ? null : new Vector<double>(_network.ClassEmbeddings.Cast<double>().ToArray()),
+            () => _heads is null ? null : new Vector<double>(_heads.ClassEmbeddings.Cast<double>().ToArray()),
             value =>
             {
                 if (value is null) return;
                 // Fitted state: owned storage, never arena scratch.
                 using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-                var network = _network ?? throw new InvalidOperationException("The saved model has a native ODISE network but this instance has none.");
-                if (value.Length != network.ClassEmbeddings.Length)
-                    throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {network.ClassEmbeddings.Length}.");
-                network.ClassEmbeddings = new Tensor<double>(value.ToArray(), network.ClassEmbeddings.Shape.ToArray()).Cast<T>();
+                var heads = _heads ?? throw new InvalidOperationException("The saved model has ODISE's decoders but this instance has none.");
+                if (value.Length != heads.ClassEmbeddings.Length)
+                    throw new InvalidOperationException($"The saved class embeddings hold {value.Length} values; this network needs {heads.ClassEmbeddings.Length}.");
+                heads.ClassEmbeddings = new Tensor<double>(value.ToArray(), heads.ClassEmbeddings.Shape.ToArray()).Cast<T>();
             });
         // SD's empty-prompt encoding is a constant of the released text encoder, not derivable from the layers.
         state.DeclareDoubleVector("ODISENetwork.UnconditionalContext",
@@ -400,7 +512,7 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>
 
     /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-        => _network is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
+        => _heads is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input.Rank == 4 ? input : AddBatchDimension(input));
 
     /// <summary>
     /// Collects metadata describing this model's configuration.

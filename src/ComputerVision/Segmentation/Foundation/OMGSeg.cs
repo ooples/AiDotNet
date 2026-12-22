@@ -89,6 +89,10 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OMGSegNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -261,7 +265,8 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex);
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            network.Image.TrainingRandom);
     }
 
     /// <inheritdoc />
@@ -286,19 +291,25 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         int seed = _options.Seed ?? 42;
         _network = new OMGSegNetwork<T>(Engine, layers, Configuration(), TextSpaceDim(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed), supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
@@ -369,10 +380,11 @@ internal sealed class OMGSegNetwork<T>
     private readonly DenseLayer<T> _class2;
     private readonly DenseLayer<T> _class3;
 
-    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random)
+    public OMGSegNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, int textDim, Random random,
+        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration, random, suppliedBackbone);
         if (Image.Backbone is Common.ConvNeXtMultiScaleBackbone<T> convNeXt) convNeXt.InitializeLayerScale(1e-6);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
@@ -451,28 +463,8 @@ internal sealed class OMGSegNetwork<T>
 
     internal static Tensor<T> FixedClassEmbeddings(int classes, int dim, Random random)
     {
-        var rows = new double[classes][];
-        for (int k = 0; k < classes; k++)
-        {
-            var v = new double[dim];
-            for (int i = 0; i < dim; i++)
-            {
-                double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
-                v[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
-            }
-            for (int j = 0; j < (k < dim ? k : 0); j++) // orthonormal while the space has room
-            {
-                double dot = 0;
-                for (int i = 0; i < dim; i++) dot += v[i] * rows[j][i];
-                for (int i = 0; i < dim; i++) v[i] -= dot * rows[j][i];
-            }
-            double norm = Math.Sqrt(v.Sum(x => x * x));
-            for (int i = 0; i < dim; i++) v[i] /= norm;
-            rows[k] = v;
-        }
-        var table = new double[dim * (classes + 1)];
-        for (int k = 0; k < classes; k++)
-            for (int i = 0; i < dim; i++) table[i * (classes + 1) + k] = rows[k][i];
-        return new Tensor<double>(new[] { dim, classes + 1 }, new Vector<double>(table)).Cast<T>();
+        var engine = AiDotNetEngine.Current;
+        var columns = Common.TextEmbeddingClassifier.FixedUnitColumns<T>(classes, dim, random);
+        return engine.TensorConcatenate(new[] { columns, new Tensor<T>(new[] { dim, 1 }) }, 1);       // zero background column
     }
 }

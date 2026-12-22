@@ -8400,7 +8400,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "XDecoder" && model.TypeParameterCount == 1)
             {
-                // X-Decoder's default is the 512-wide Swin-T network (98M). Exercise the same backbone ->
+                // X-Decoder's default is the 512-wide FocalNet-T network. Exercise the same backbone ->
                 // transformer-encoder pixel decoder -> masked-attention decoder -> text-space classifier at test
                 // widths through the internal ArchitectureScale (#3064): the selected size's paper configuration,
                 // 16x narrower and 3x shallower, so Tiny, Base and Large stay distinct. Drop path is off.

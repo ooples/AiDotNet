@@ -15959,6 +15959,17 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     protected virtual bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target) => false;
 
+    /// <summary>
+    /// The library-internal counterpart of <see cref="TryApplyLearningRule"/>, consulted when that rule declines: a
+    /// model's own objective over a target layout only the library defines (a panoptic target carrying instance planes),
+    /// kept out of the public surface. Returns true when it took the step.
+    /// </summary>
+    /// <remarks>
+    /// Being a gradient objective, it also runs in <see cref="TryTrainStepWithOptimizer"/>, so an override steps through
+    /// <see cref="TrainWithCustomObjective"/>, which gives the caller's optimizer precedence.
+    /// </remarks>
+    private protected virtual bool TryApplyInternalLearningRule(Tensor<T> input, Tensor<T> target) => false;
+
     /// <summary>The standard gradient step on (input, target), for a learning rule that includes it.</summary>
     protected void TrainStandardStep(Tensor<T> input, Tensor<T> target)
         => RunTrainStep(input, target, optimizerOverride: null);
@@ -16033,7 +16044,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         _applyingLearningRule = true;
         try
         {
-            return TryApplyLearningRule(input, target);
+            return TryApplyLearningRule(input, target) || TryApplyInternalLearningRule(input, target);
         }
         finally
         {
@@ -22118,8 +22129,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // A model that declares its own objectives (word2vec's window pairs, GloVe's co-occurrence regression, a
             // graph model's adjacency step) trains on them here as in Train, with the caller's optimizer taking each
             // step: the standard prediction-versus-target step is not that model's objective.
+            // A model's internal objective over its own target layout (a panoptic target's instance planes) is a gradient
+            // step too, so it takes this one with the caller's optimizer; the standard step cannot read that layout.
             if (!TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: false, runLearningRule: false))
-                RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizer));
+                RunWithOptimizerStepHooks(() =>
+                {
+                    if (!TryApplyInternalLearningRule(input, expectedOutput)) RunTrainStep(input, expectedOutput, optimizer);
+                });
         }
         finally
         {

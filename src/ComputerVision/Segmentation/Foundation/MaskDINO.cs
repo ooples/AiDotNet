@@ -44,9 +44,12 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// config): a ResNet-50 (or Swin-L) backbone; the MaskDINOEncoder, a 6-layer multi-scale deformable encoder (2048-wide
 /// FFNs) over res3-res5 and one extra stride-64 level, with a one-level FPN to the stride-4 mask features; and the
 /// MaskDINODecoder, which selects 300 queries from the encoder's top proposals and refines them and their boxes through
-/// 9 deformable decoder layers, predicting sigmoid class scores and dot-product masks after each. Training here runs the
-/// semantic cross-entropy on MaskFormer's semantic inference; the denoising queries (and their label embedding) and the
-/// Hungarian box/mask losses of the paper are not implemented.
+/// 9 deformable decoder layers (their reference boxes initialized from the selected encoder masks, mask2box), predicting
+/// sigmoid class scores, dot-product masks and (look-forward-twice) boxes after
+/// each. Training without a custom loss runs the paper's criterion: Hungarian matching and focal class, mask BCE and
+/// Dice, box L1 and GIoU losses on the encoder proposals, the initial queries and every layer, plus the mask denoising
+/// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
+/// terms read 12544 points (uniform for the matcher, importance-sampled for the loss), drawn from the seeded generator.
 /// </para>
 /// </remarks>
 /// <example>
@@ -86,6 +89,10 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     // The paper's backbone, deformable pixel decoder and query decoder, held in Layers in that order.
     private readonly Common.MaskDinoNetworkConfiguration _configuration;
     private Common.MaskDinoNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
@@ -314,7 +321,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network.Forward(batched, encoderOutput: true), target, _options.NumClasses, _options.IgnoreIndex,
+        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
             Common.MaskDinoLossWeights.MaskDino);
     }
 
@@ -341,7 +348,9 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
@@ -400,18 +409,24 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     {
         if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers is { Count: > 0 })
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), suppliedBackbone: supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// cross-attention to scale across diverse datasets. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class MixedQueryTransformerOptions : PanopticSegmentationOptions
+public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public MixedQueryTransformerOptions()
@@ -36,12 +36,24 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         NumLearnableQueries = other.NumLearnableQueries;
         ArchitectureOverride = other.ArchitectureOverride;
         LearningRate = other.LearningRate;
+        ClassNames = other.ClassNames?.ToArray();
     }
+
+    /// <summary>
+    /// Gets or sets the class labels a supplied text encoder embeds (one per class, in class order), or null for
+    /// "class 0" to "class N-1". Unused without a text encoder.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> MQ-Former scores each object against the text embedding of every label, so labels
+    /// from different datasets ("person", "pedestrian", ...) can share one model.</para>
+    /// </remarks>
+    public string[]? ClassNames { get; set; }
 
     /// <summary>
     /// Gets or sets the AdamW learning rate used when the model builds its own optimizer.
@@ -76,7 +88,13 @@ public class MixedQueryTransformerOptions : PanopticSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    /// <exception cref="ArgumentException">Thrown when <see cref="ClassNames"/> is set and does not hold one name per class.</exception>
+    public void Validate()
+    {
+        ValidateCore();
+        if (ClassNames is not null && ClassNames.Length != NumClasses)
+            throw new ArgumentException($"ClassNames has {ClassNames.Length} names but NumClasses is {NumClasses}.", nameof(ClassNames));
+    }
 
     /// <summary>
     /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths

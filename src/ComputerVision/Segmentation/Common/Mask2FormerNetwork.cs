@@ -3,9 +3,11 @@ using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -20,6 +22,18 @@ internal enum MultiScaleBackboneKind
 
     /// <summary>A ConvNeXt trunk (the timm/open_clip ConvNeXt of the CLIP ConvNeXt models), stage outputs unnormalized.</summary>
     ConvNeXt,
+
+    /// <summary>A DiNAT (dilated neighborhood attention transformer) with a LayerNorm on every stage output (OneFormer's
+    /// <c>D2DiNAT</c>).</summary>
+    DiNAT,
+
+    /// <summary>The shared <see cref="FocalNetBackbone{T}"/> (X-Decoder's <c>D2FocalNet</c>), configured by
+    /// <see cref="MultiScaleBackboneConfiguration.FocalConfiguration"/>.</summary>
+    FocalNet,
+
+    /// <summary>The shared <see cref="DaViTBackbone{T}"/> (X-Decoder's <c>D2DaViT</c>), configured by
+    /// <see cref="MultiScaleBackboneConfiguration.DaViTConfiguration"/>.</summary>
+    DaViT,
 }
 
 /// <summary>
@@ -79,6 +93,21 @@ internal sealed record MultiScaleBackboneConfiguration
 
     public int MlpRatio { get; init; } = 4;
 
+    /// <summary>DiNAT: the neighborhood size of every block's attention.</summary>
+    public int KernelSize { get; init; } = 7;
+
+    /// <summary>DiNAT: the dilation of every block, per stage (null: no dilation, NAT).</summary>
+    public int[][]? Dilations { get; init; }
+
+    /// <summary>DiNAT: the initial value of the per-channel residual scales <c>gamma1</c>/<c>gamma2</c> (null: none, as
+    /// OneFormer's <c>D2DiNAT</c> builds it).</summary>
+    public double? LayerScale { get; init; }
+
+    /// <summary>DiNAT: the dilation of block <paramref name="block"/> of stage <paramref name="stage"/>; a stage deeper
+    /// than its dilation list repeats the list.</summary>
+    public int DilationOf(int stage, int block)
+        => Dilations is { } d && stage < d.Length && d[stage].Length > 0 ? d[stage][block % d[stage].Length] : 1;
+
     /// <summary>Swin stochastic-depth rate of the last block (linearly increasing from 0).</summary>
     public double DropPathRate { get; init; } = 0.3;
 
@@ -103,9 +132,34 @@ internal sealed record MultiScaleBackboneConfiguration
     /// (<see cref="WidthDivisor"/>); a Swin or ConvNeXt divides its widths and its stage depths and keeps its head counts
     /// and window, so every size stays distinct and keeps its own shape.
     /// </summary>
-    public MultiScaleBackboneConfiguration Scaled(ArchitectureScale scale) => Kind == MultiScaleBackboneKind.ResNet
-        ? this with { WidthDivisor = WidthDivisor * scale.Width }
-        : this with { Widths = Widths.Select(scale.Narrow).ToArray(), Depths = Depths.Select(scale.Shallow).ToArray() };
+    public MultiScaleBackboneConfiguration Scaled(ArchitectureScale scale)
+    {
+        if (Kind == MultiScaleBackboneKind.ResNet) return this with { WidthDivisor = WidthDivisor * scale.Width };
+        if (Kind == MultiScaleBackboneKind.FocalNet)
+        {
+            // FocalNet is built from its own configuration: narrow and shorten that, then re-derive the stage shape.
+            var focal = FocalConfiguration ?? throw new InvalidOperationException("A FocalNet backbone needs its configuration.");
+            var scaled = focal with
+            {
+                EmbedDim = scale.Narrow(focal.EmbedDim),
+                StageWidths = focal.StageWidths?.Select(scale.Narrow).ToArray(),
+                Depths = focal.Depths.Select(scale.Shallow).ToArray(),
+            };
+            return this with { FocalConfiguration = scaled, Depths = scaled.Depths, Widths = Enumerable.Range(0, 4).Select(scaled.StageChannels).ToArray() };
+        }
+        if (Kind == MultiScaleBackboneKind.DaViT)
+        {
+            // DaViT likewise; its head and group counts stay, so each keeps width / count / scale channels.
+            var davit = DaViTConfiguration ?? throw new InvalidOperationException("A DaViT backbone needs its configuration.");
+            var scaled = davit with
+            {
+                EmbedDims = davit.EmbedDims.Select(scale.Narrow).ToArray(),
+                Depths = davit.Depths.Select(scale.Shallow).ToArray(),
+            };
+            return this with { DaViTConfiguration = scaled, Depths = scaled.Depths, Widths = scaled.EmbedDims };
+        }
+        return this with { Widths = Widths.Select(scale.Narrow).ToArray(), Depths = Depths.Select(scale.Shallow).ToArray() };
+    }
 
     /// <summary>
     /// ResNet: detectron2's FrozenBatchNorm2d in the backbone (the reference R50 configurations of Mask2Former, MaskDINO
@@ -155,6 +209,24 @@ internal sealed record MultiScaleBackboneConfiguration
         DropPathRate = dropPathRate,
     };
 
+    /// <summary>FocalNet's configuration, read when <see cref="Kind"/> is <see cref="MultiScaleBackboneKind.FocalNet"/>.</summary>
+    public FocalNetConfiguration? FocalConfiguration { get; init; }
+
+    /// <summary>A FocalNet backbone (<see cref="FocalNetBackbone{T}"/>), its stage widths and depths taken from
+    /// <paramref name="focal"/>.</summary>
+    public static MultiScaleBackboneConfiguration Focal(FocalNetConfiguration focal) => new()
+    {
+        Kind = MultiScaleBackboneKind.FocalNet,
+        FocalConfiguration = focal ?? throw new ArgumentNullException(nameof(focal)),
+        InputChannels = focal.InputChannels,
+        Depths = focal.Depths,
+        Widths = Enumerable.Range(0, 4).Select(focal.StageChannels).ToArray(),
+    };
+
+    /// <summary>DaViT's configuration, read when <see cref="Kind"/> is <see cref="MultiScaleBackboneKind.DaViT"/>; set
+    /// <see cref="Depths"/> and <see cref="Widths"/> to its depths and stage widths.</summary>
+    public DaViTConfiguration? DaViTConfiguration { get; init; }
+
     /// <summary>A ConvNeXt trunk (ConvNeXt-B: 128, ConvNeXt-L: 192; depths 3-3-27-3).</summary>
     public static MultiScaleBackboneConfiguration ConvNeXt(int width, int[] depths, int inputChannels = 3) => new()
     {
@@ -190,6 +262,10 @@ internal sealed record MultiScaleBackboneConfiguration
     /// <summary>The backbone's parameter count, mirroring the construction (no classifier head).</summary>
     public long ParameterCount()
     {
+        if (Kind == MultiScaleBackboneKind.FocalNet)
+            return (FocalConfiguration ?? throw new InvalidOperationException("A FocalNet backbone needs its configuration.")).ParameterCount();
+        if (Kind == MultiScaleBackboneKind.DaViT)
+            return (DaViTConfiguration ?? throw new InvalidOperationException("A DaViT backbone needs its configuration.")).ParameterCount();
         if (Kind == MultiScaleBackboneKind.ConvNeXt)
         {
             long c0 = Widths[0];
@@ -223,8 +299,23 @@ internal sealed record MultiScaleBackboneConfiguration
             return total;
         }
 
-        long e = Widths[0];
-        long swin = (long)PatchSize * PatchSize * InputChannels * e + e + 2 * e;
+        if (Kind == MultiScaleBackboneKind.DiNAT)
+        {
+            long e = Widths[0], half = e / 2;
+            long total = 9L * InputChannels * half + half + 9 * half * e + e + 2 * e;   // ConvTokenizer: two 3x3/2 convolutions + LayerNorm
+            for (int s = 0; s < 4; s++)
+            {
+                long d = Widths[s], hidden = d * MlpRatio;
+                long block = 2 * d + NeighborhoodAttention2D<int>.ParameterCount((int)d, Heads[s], KernelSize) + 2 * d
+                    + (d * hidden + hidden) + (hidden * d + d) + (LayerScale is null ? 0 : 2 * d);
+                total += Depths[s] * block + 2 * d;                 // blocks, then the stage's output LayerNorm
+                if (s < 3) total += 9 * d * (2 * d) + 2 * (2 * d);  // ConvDownsampler: bias-free 3x3/2 convolution + LayerNorm
+            }
+            return total;
+        }
+
+        long e0 = Widths[0];
+        long swin = (long)PatchSize * PatchSize * InputChannels * e0 + e0 + 2 * e0;
         for (int s = 0; s < 4; s++)
         {
             long d = Widths[s], hidden = d * MlpRatio, table = (2L * WindowSize - 1) * (2L * WindowSize - 1);
@@ -252,8 +343,33 @@ internal static class MultiScaleBackbones
         {
             MultiScaleBackboneKind.ResNet => new ResNetMultiScaleBackbone<T>(engine, layers, c, random),
             MultiScaleBackboneKind.ConvNeXt => new ConvNeXtMultiScaleBackbone<T>(engine, layers, c),
+            MultiScaleBackboneKind.DiNAT => new DiNATMultiScaleBackbone<T>(engine, layers, c, random),
+            MultiScaleBackboneKind.FocalNet => new FocalNetMultiScaleBackbone<T>(engine, layers, c, random),
+            MultiScaleBackboneKind.DaViT => new DaViTMultiScaleBackbone<T>(engine, layers, c, random),
             _ => new SwinMultiScaleBackbone<T>(engine, layers, c),
         };
+}
+
+/// <summary>The shared <see cref="FocalNetBackbone{T}"/> as a res2..res5 backbone; its layers join the owner's list.</summary>
+internal sealed class FocalNetMultiScaleBackbone<T> : IMultiScaleBackbone<T>
+{
+    public FocalNetMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
+    {
+        var focal = c.FocalConfiguration ?? throw new ArgumentException("A FocalNet backbone needs its configuration.", nameof(c));
+        LayerBase<T> Own(LayerBase<T> layer)
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        Network = new FocalNetBackbone<T>(engine, Own, focal, random);
+        Channels = c.Channels;
+    }
+
+    public FocalNetBackbone<T> Network { get; }
+
+    public IReadOnlyList<int> Channels { get; }
+
+    public List<Tensor<T>> Forward(Tensor<T> image) => Network.Forward(image);
 }
 
 /// <summary>
@@ -457,6 +573,185 @@ internal sealed class ConvNeXtMultiScaleBackbone<T> : IMultiScaleBackbone<T>
 }
 
 /// <summary>
+/// DiNAT (Hassani &amp; Shi 2022) as OneFormer's <c>D2DiNAT</c> builds it (SHI-Labs/OneFormer
+/// oneformer/modeling/backbone/dinat.py): NAT's overlapping tokenizer (two 3x3 stride-2 convolutions and a LayerNorm),
+/// four stages of pre-norm blocks (<see cref="NeighborhoodAttention2D{T}"/> with the block's dilation, then a GELU MLP,
+/// each on a stochastic-depth residual, optionally scaled by <c>gamma1</c>/<c>gamma2</c>), a bias-free 3x3 stride-2
+/// convolution and LayerNorm between stages, and a LayerNorm on every stage's output before it is returned.
+/// </summary>
+internal sealed class DiNATMultiScaleBackbone<T> : IMultiScaleBackbone<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>One <c>NATLayer</c>.</summary>
+    internal sealed record Block(LayerNormalizationLayer<T> Norm1, NeighborhoodAttention2D<T> Attention, LayerNormalizationLayer<T> Norm2,
+        DenseLayer<T> Fc1, DenseLayer<T> Fc2, BiasFreeLinearLayer<T>? Gamma1, BiasFreeLinearLayer<T>? Gamma2, double DropPath);
+
+    private readonly IEngine _engine;
+    private readonly Random _random;
+    private readonly ConvolutionalLayer<T> _tokenizer1;
+    private readonly ConvolutionalLayer<T> _tokenizer2;
+    private readonly LayerNormalizationLayer<T> _tokenizerNorm;
+    private readonly List<List<Block>> _stages = new();
+    private readonly List<(ConvolutionalLayer<T> Reduction, LayerNormalizationLayer<T> Norm)> _downsamples = new();
+    private readonly List<LayerNormalizationLayer<T>> _outNorms = new();
+    private readonly MultiScaleBackboneConfiguration _c;
+
+    public DiNATMultiScaleBackbone(IEngine engine, List<LayerBase<T>> layers, MultiScaleBackboneConfiguration c, Random random)
+    {
+        _engine = engine;
+        _random = random;
+        _c = c;
+        Channels = c.Channels;
+        TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+
+        int e = c.Widths[0];
+        if (e % 2 != 0) throw new ArgumentException("The DiNAT embedding width must be even (the tokenizer's first convolution is half wide).", nameof(c));
+        _tokenizer1 = Own(ConvolutionalLayer<T>.WithInputDepth(c.InputChannels, e / 2, 3, 2, 1));
+        _tokenizer2 = Own(ConvolutionalLayer<T>.WithInputDepth(e / 2, e, 3, 2, 1));
+        _tokenizerNorm = Own(new LayerNormalizationLayer<T>(e, 1e-5));
+        int total = c.Depths.Sum(), index = 0;
+        for (int s = 0; s < 4; s++)
+        {
+            int d = c.Widths[s];
+            var blocks = new List<Block>();
+            for (int b = 0; b < c.Depths[s]; b++)
+            {
+                // torch.linspace(0, drop_path_rate, sum(depths)).
+                double dropPath = total > 1 ? c.DropPathRate * index / (total - 1) : 0.0;
+                var norm1 = Own(new LayerNormalizationLayer<T>(d, 1e-5));
+                var attention = new NeighborhoodAttention2D<T>(engine, layers, d, c.Heads[s], c.KernelSize, c.DilationOf(s, b), random);
+                var norm2 = Own(new LayerNormalizationLayer<T>(d, 1e-5));
+                var fc1 = Own(new DenseLayer<T>(d * c.MlpRatio));
+                var fc2 = Own(new DenseLayer<T>(d));
+                BiasFreeLinearLayer<T>? gamma1 = null, gamma2 = null;
+                if (c.LayerScale is double scale)
+                {
+                    gamma1 = Own(new BiasFreeLinearLayer<T>(1, d));
+                    gamma2 = Own(new BiasFreeLinearLayer<T>(1, d));
+                    TorchParameters.Linear(gamma1, 1, d, () => scale);
+                    TorchParameters.Linear(gamma2, 1, d, () => scale);
+                }
+                blocks.Add(new Block(norm1, attention, norm2, fc1, fc2, gamma1, gamma2, dropPath));
+                index++;
+            }
+            _stages.Add(blocks);
+            if (s < 3)
+                _downsamples.Add((Own(ConvolutionalLayer<T>.WithInputDepth(d, 2 * d, 3, 2, 1, biasMode: Enums.BiasMode.Never)),
+                    Own(new LayerNormalizationLayer<T>(2 * d, 1e-5))));
+        }
+        for (int s = 0; s < 4; s++) _outNorms.Add(Own(new LayerNormalizationLayer<T>(c.Widths[s], 1e-5)));
+    }
+
+    public IReadOnlyList<int> Channels { get; }
+
+    internal IReadOnlyList<IReadOnlyList<Block>> Stages => _stages;
+
+    public List<Tensor<T>> Forward(Tensor<T> image)
+    {
+        var x = _tokenizer2.Forward(_tokenizer1.Forward(image));                                    // [B, C, H/4, W/4]
+        int b = x.Shape[0], h = x.Shape[2], w = x.Shape[3];
+        x = Rows(_tokenizerNorm, Tokens(x));                                                          // [B, HW, C]
+        var outputs = new List<Tensor<T>>(4);
+        for (int s = 0; s < 4; s++)
+        {
+            foreach (var block in _stages[s]) x = Forward(block, x, h, w);
+            int c = Channels[s];
+            outputs.Add(_engine.TensorPermute(_engine.Reshape(Rows(_outNorms[s], x), new[] { b, h, w, c }), new[] { 0, 3, 1, 2 }));
+            if (s < 3)
+            {
+                var (reduction, norm) = _downsamples[s];
+                var map = reduction.Forward(_engine.TensorPermute(_engine.Reshape(x, new[] { b, h, w, c }), new[] { 0, 3, 1, 2 }));
+                h = map.Shape[2];
+                w = map.Shape[3];
+                x = Rows(norm, Tokens(map));
+            }
+        }
+        return outputs;
+    }
+
+    /// <summary>One <c>NATLayer</c> on <c>[B, HW, C]</c> tokens.</summary>
+    private Tensor<T> Forward(Block block, Tensor<T> x, int h, int w)
+    {
+        bool training = block.Norm1.InTrainingMode;
+        var one = new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
+        Tensor<T> Scaled(BiasFreeLinearLayer<T>? gamma, Tensor<T> y)
+            => gamma is null ? y : _engine.TensorMultiply(y, _engine.TensorBroadcastTo(
+                _engine.Reshape(gamma.Forward(one), new[] { 1, 1, y.Shape[2] }), y.Shape.ToArray()));
+
+        var attended = block.Attention.Forward(Rows(block.Norm1, x), h, w);
+        x = _engine.TensorAdd(x, DropPath(Scaled(block.Gamma1, attended), block.DropPath, training));
+        int b = x.Shape[0], n = x.Shape[1], c = x.Shape[2];
+        var hidden = ActivationHelper.ExactGelu(block.Fc1.Forward(_engine.Reshape(Rows(block.Norm2, x), new[] { b * n, c })), _engine);
+        var mlp = _engine.Reshape(block.Fc2.Forward(hidden), new[] { b, n, c });
+        return _engine.TensorAdd(x, DropPath(Scaled(block.Gamma2, mlp), block.DropPath, training));
+    }
+
+    /// <summary>timm's <c>DropPath</c>: a per-sample keep mask scaled by <c>1 / (1 - rate)</c> in training.</summary>
+    private Tensor<T> DropPath(Tensor<T> x, double rate, bool training)
+    {
+        if (!training || rate <= 0) return x;
+        var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(new[] { x.Shape[0], 1, 1 }, _random, rate);
+        return _engine.TensorMultiply(x, _engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
+    }
+
+    /// <summary>NCHW to <c>[B, HW, C]</c> tokens.</summary>
+    private Tensor<T> Tokens(Tensor<T> map)
+    {
+        int b = map.Shape[0], c = map.Shape[1], h = map.Shape[2], w = map.Shape[3];
+        return _engine.Reshape(_engine.TensorPermute(map, new[] { 0, 2, 3, 1 }), new[] { b, h * w, c });
+    }
+
+    /// <summary>A LayerNorm over the channels of <c>[B, N, C]</c> tokens.</summary>
+    private Tensor<T> Rows(LayerNormalizationLayer<T> norm, Tensor<T> x)
+    {
+        int b = x.Shape[0], n = x.Shape[1], c = x.Shape[2];
+        return _engine.Reshape(norm.Forward(_engine.Reshape(x, new[] { b * n, c })), new[] { b, n, c });
+    }
+
+    /// <summary>
+    /// Loads a DiNAT state dict under OneFormer's <c>D2DiNAT</c> names (with the checkpoint's <c>backbone.</c> prefix
+    /// stripped): <c>patch_embed.proj.0/1</c>, <c>patch_embed.norm</c>, <c>levels.i.blocks.j</c> (<c>norm1</c>,
+    /// <c>attn.qkv</c>, <c>attn.rpb</c>, <c>attn.proj</c>, <c>norm2</c>, <c>mlp.fc1</c>, <c>mlp.fc2</c>, <c>gamma1</c>,
+    /// <c>gamma2</c>), <c>levels.i.downsample.reduction/norm</c> and <c>norm0..norm3</c>.
+    /// </summary>
+    internal void LoadTorchWeights(TorchTensorSource source)
+    {
+        void Norm(LayerNormalizationLayer<T> norm, string name) => TorchParameters.LayerNorm(_engine, norm, source, $"{name}.weight", $"{name}.bias");
+        int e = _c.Widths[0];
+        TorchParameters.Conv2d(_tokenizer1, source, "patch_embed.proj.0.weight", new[] { e / 2, _c.InputChannels, 3, 3 }, "patch_embed.proj.0.bias");
+        TorchParameters.Conv2d(_tokenizer2, source, "patch_embed.proj.1.weight", new[] { e, e / 2, 3, 3 }, "patch_embed.proj.1.bias");
+        Norm(_tokenizerNorm, "patch_embed.norm");
+        for (int s = 0; s < 4; s++)
+        {
+            int d = _c.Widths[s], hidden = d * _c.MlpRatio;
+            for (int j = 0; j < _stages[s].Count; j++)
+            {
+                var block = _stages[s][j];
+                string n = $"levels.{s}.blocks.{j}";
+                Norm(block.Norm1, $"{n}.norm1");
+                block.Attention.LoadTorchWeights(source, $"{n}.attn.");
+                Norm(block.Norm2, $"{n}.norm2");
+                TorchParameters.Linear(_engine, block.Fc1, d, hidden, source, $"{n}.mlp.fc1.weight", $"{n}.mlp.fc1.bias");
+                TorchParameters.Linear(_engine, block.Fc2, hidden, d, source, $"{n}.mlp.fc2.weight", $"{n}.mlp.fc2.bias");
+                if (block.Gamma1 is not null) TorchParameters.Linear(block.Gamma1, 1, d, source, $"{n}.gamma1", new[] { d });
+                if (block.Gamma2 is not null) TorchParameters.Linear(block.Gamma2, 1, d, source, $"{n}.gamma2", new[] { d });
+            }
+            if (s < 3)
+            {
+                TorchParameters.Conv2d(_downsamples[s].Reduction, source, $"levels.{s}.downsample.reduction.weight", new[] { 2 * d, d, 3, 3 }, null);
+                Norm(_downsamples[s].Norm, $"levels.{s}.downsample.norm");
+            }
+            Norm(_outNorms[s], $"norm{s}");
+        }
+    }
+}
+
+/// <summary>
 /// The widths of Mask2Former's meta-architecture: the <c>MSDeformAttnPixelDecoder</c> (6 deformable encoder layers on
 /// res3..res5, FPN to 1/4) and the <c>MultiScaleMaskedTransformerDecoder</c> (9 layers, 100 queries), with the
 /// defaults of the official configs (Base-*.yaml and maskformer2_*.yaml).
@@ -502,6 +797,11 @@ internal sealed record Mask2FormerNetworkConfiguration
     /// <summary>Whether the pixel decoder's input projections have a bias (detectron2: yes; mmdet's <c>ConvModule</c>
     /// with GroupNorm: no).</summary>
     public bool InputProjectionBias { get; init; } = true;
+
+    /// <summary>Whether the pixel decoder builds the stride-4 FPN level and the <c>mask_features</c> projection
+    /// (Mask2Former, Mask DINO). Without it (Deformable DETR's encoder, as UNINEXT's) the decoder returns the finest
+    /// encoder level as its mask features.</summary>
+    public bool MaskFeaturePyramid { get; init; } = true;
 
     /// <summary>The number of feature levels the encoder and the masked attention use (res3, res4, res5).</summary>
     public const int Levels = 3;
@@ -554,6 +854,7 @@ internal sealed record Mask2FormerNetworkConfiguration
         for (int i = 0; i < ExtraLevels; i++) total += (i == 0 ? channels[3] : d) * d * 9 + d + 2 * d; // extra level: 3x3/2 conv + GroupNorm
         total += EncoderLevels * d;                                             // level_embed
         total += EncoderLayers * EncoderLayerParameterCount();
+        if (!MaskFeaturePyramid) return total;
         total += d * d + d;                                                     // mask_features
         total += channels[0] * d + 2 * d;                                       // lateral conv (bias-free) + GroupNorm
         total += 9 * d * d + 2 * d;                                             // output conv (bias-free) + GroupNorm
@@ -583,11 +884,11 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     private readonly ConvolutionalLayer<T>[] _inputProjections;
     private readonly GroupNormalizationLayer<T>[] _inputNorms;
     private readonly DenseLayer<T> _levelEmbed;
-    private readonly ConvolutionalLayer<T> _lateral;
-    private readonly GroupNormalizationLayer<T> _lateralNorm;
-    private readonly ConvolutionalLayer<T> _output;
-    private readonly GroupNormalizationLayer<T> _outputNorm;
-    private readonly ConvolutionalLayer<T> _maskFeatures;
+    private readonly ConvolutionalLayer<T>? _lateral;
+    private readonly GroupNormalizationLayer<T>? _lateralNorm;
+    private readonly ConvolutionalLayer<T>? _output;
+    private readonly GroupNormalizationLayer<T>? _outputNorm;
+    private readonly ConvolutionalLayer<T>? _maskFeatures;
 
     public MSDeformAttnPixelDecoder(IEngine engine, List<LayerBase<T>> layers, IReadOnlyList<int> inputChannels, Mask2FormerNetworkConfiguration c)
     {
@@ -619,6 +920,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         _levelEmbed = Own(new DenseLayer<T>(d, biasMode: Enums.BiasMode.Never));
         for (int i = 0; i < c.EncoderLayers; i++)
             EncoderLayers.Add(new DeformableEncoderLayer<T>(d, c.EncoderFeedForward, c.EncoderLevels, c.EncoderHeads, c.EncoderPoints));
+        if (!c.MaskFeaturePyramid) return;
         _maskFeatures = Own(ConvolutionalLayer<T>.WithInputDepth(d, d, 1));
         _lateral = Own(ConvolutionalLayer<T>.WithInputDepth(inputChannels[0], d, 1, biasMode: Enums.BiasMode.Never));
         _lateralNorm = Own(new GroupNormalizationLayer<T>(c.Groups, d, 1e-5));
@@ -634,7 +936,13 @@ internal sealed class MSDeformAttnPixelDecoder<T>
     /// </summary>
     /// <returns>The mask features <c>[B, D, H/4, W/4]</c> and the encoder outputs at 1/32, 1/16 and 1/8 (in that order,
     /// the order the transformer decoder cycles through) as <c>[B, D, h * w]</c>.</returns>
-    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features)
+    /// <summary>
+    /// The mask features <c>[B, D, H/4, W/4]</c> (without the FPN level: the finest encoder level) and the encoder levels,
+    /// coarsest first. <paramref name="fuse"/>, when given, transforms the flattened projected levels <c>[B, S, D]</c>
+    /// before the first encoder layer (UNINEXT's early vision-language fusion).
+    /// </summary>
+    public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Forward(IReadOnlyList<Tensor<T>> features,
+        Func<Tensor<T>, Tensor<T>>? fuse = null)
     {
         int levels = _c.EncoderLevels, extra = _c.ExtraLevels;
         int d = _c.Dim, b = features[0].Shape[0];
@@ -671,6 +979,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         var source = _engine.TensorConcatenate(sources, 1);                                       // [B, sum(HW), D]
         var positional = _engine.TensorConcatenate(positions, 1);
         var reference = ReferencePoints(shapes, b, length);
+        if (fuse is not null) source = fuse(source);
         foreach (var layer in EncoderLayers) source = layer.Forward(source, positional, reference, shapes, starts);
 
         var outputs = new List<Mask2FormerMemoryLevel<T>>(levels);
@@ -684,9 +993,13 @@ internal sealed class MSDeformAttnPixelDecoder<T>
             if (l == levels - 1) finest = _engine.Reshape(level, new[] { b, d, h, w });
         }
 
+        if (finest is null) throw new InvalidOperationException("The pixel decoder has no encoder level.");
+        if (_lateral is null || _lateralNorm is null || _output is null || _outputNorm is null || _maskFeatures is null)
+            return (finest, outputs);
+
         // The FPN level on res2: lateral + upsampled 1/8 output, then the 3x3 output convolution.
         var lateral = _lateralNorm.Forward(_lateral.Forward(features[0]));
-        var fused = _engine.TensorAdd(lateral, SpatialResampling.Resize(_engine, finest!, lateral.Shape[2], lateral.Shape[3]));
+        var fused = _engine.TensorAdd(lateral, SpatialResampling.Resize(_engine, finest, lateral.Shape[2], lateral.Shape[3]));
         var y = _engine.ReLU(_outputNorm.Forward(_output.Forward(fused)));
         return (_maskFeatures.Forward(y), outputs);
     }
@@ -725,8 +1038,9 @@ internal sealed class Mask2FormerNetwork<T>
     private readonly IEngine _engine;
     private readonly List<ILayer<T>> _decoderLayers;
 
-    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random)
-        : this(engine, layers, configuration, MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random))
+    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, Random random,
+        IMultiScaleBackbone<T>? suppliedBackbone = null)
+        : this(engine, layers, configuration, suppliedBackbone ?? MultiScaleBackbones.Create(engine, layers, configuration.Backbone, random), random)
     {
     }
 
@@ -734,14 +1048,22 @@ internal sealed class Mask2FormerNetwork<T>
     /// Builds the pixel decoder and the transformer decoder on a given backbone (ODISE's diffusion feature extractor);
     /// <see cref="Mask2FormerNetworkConfiguration.Backbone"/> is not read.
     /// </summary>
-    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, IMultiScaleBackbone<T> backbone)
+    /// <param name="engine">The engine.</param>
+    /// <param name="layers">Receives the network's layers.</param>
+    /// <param name="configuration">The configuration.</param>
+    /// <param name="backbone">The backbone.</param>
+    /// <param name="trainingRandom">The model's seeded generator, which draws the loss's sampled mask points, or null.</param>
+    public Mask2FormerNetwork(IEngine engine, List<LayerBase<T>> layers, Mask2FormerNetworkConfiguration configuration, IMultiScaleBackbone<T> backbone,
+        Random? trainingRandom = null)
     {
         _engine = engine;
+        TrainingRandom = trainingRandom;
         Configuration = configuration;
         if (configuration.Dim % configuration.Heads != 0 || configuration.Dim % configuration.EncoderHeads != 0)
             throw new ArgumentException("The attention heads must divide the hidden width.");
         Backbone = backbone ?? throw new ArgumentNullException(nameof(backbone));
-        PixelDecoderLayerStart = layers.Count;
+        // Supplied layers are in the model's list but not in this one, which follows them there.
+        PixelDecoderLayerStart = layers.Count + ((backbone as SuppliedLayersBackbone<T>)?.Layers.Count ?? 0);
         PixelDecoder = new MSDeformAttnPixelDecoder<T>(engine, layers, Backbone.Channels, configuration);
         Spec = configuration.DecoderSpec;
         _decoderLayers = Mask2FormerTransformerDecoder.CreateLayers<T>(Spec).ToList();
@@ -751,6 +1073,10 @@ internal sealed class Mask2FormerNetwork<T>
 
     public Mask2FormerNetworkConfiguration Configuration { get; }
 
+    /// <summary>The model's seeded generator (it first initializes the backbone), which draws the set-prediction loss's
+    /// sampled mask points; null for a network built on a given backbone without one.</summary>
+    internal Random? TrainingRandom { get; }
+
     public Mask2FormerDecoderSpec Spec { get; }
 
     /// <summary>The transformer decoder's layers, in <see cref="Mask2FormerDecoderSpec"/> order.</summary>
@@ -759,7 +1085,7 @@ internal sealed class Mask2FormerNetwork<T>
     public IMultiScaleBackbone<T> Backbone { get; }
 
     /// <summary>
-    /// The index in the layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
+    /// The index in the model's layer list where the pixel decoder's layers begin: a backbone built into that list ends there.
     /// </summary>
     public int PixelDecoderLayerStart { get; }
 
@@ -867,15 +1193,23 @@ internal sealed class Mask2FormerNetwork<T>
     /// CE with no-object weight 0.1, mask BCE and Dice weighted 5) summed over every prediction (deep supervision). The
     /// semantic target is turned into one segment per present class at the mask-feature resolution.
     /// </summary>
+    /// <remarks>With <paramref name="pointRandom"/>, the matcher and the mask losses read 12544 sampled points
+    /// (<see cref="MaskPointSamplingSettings.Mask2Former"/>: uniform points shared by predictions and segments for the
+    /// matching, importance sampling with oversample 3 and importance 0.75 for the losses, bilinear with
+    /// <c>align_corners=False</c>), as the reference's <c>HungarianMatcher</c> and <c>SetCriterion</c>; without it, every
+    /// pixel.</remarks>
     public static Tensor<T> SetPredictionLoss(IEngine engine, IReadOnlyList<Mask2FormerPrediction<T>> predictions, Tensor<T> target,
-        int classes, int? ignoreIndex)
+        int classes, int? ignoreIndex, Random? pointRandom = null)
     {
         var final = predictions[predictions.Count - 1];
         var segments = SemanticSegments(target, classes, final.MaskLogits.Shape[0], final.Height, final.Width, ignoreIndex);
         Tensor<T>? total = null;
         foreach (var prediction in predictions)
         {
-            var term = MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, prediction.MaskLogits, segments);
+            var term = pointRandom is null
+                ? MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, prediction.MaskLogits, segments)
+                : MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, prediction.MaskLogits, segments,
+                    MaskPointSamplingSettings.Mask2Former, prediction.Height, prediction.Width, pointRandom.NextDouble);
             total = total is null ? term : engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");

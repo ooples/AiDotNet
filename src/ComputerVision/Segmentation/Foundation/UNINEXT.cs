@@ -7,6 +7,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.VisionLanguage.Interfaces;
 using Microsoft.ML.OnnxRuntime;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -44,11 +45,34 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <b>Implementation status:</b> the native layers are UNINEXT's visual architecture (MasterBin-IIAU/UNINEXT, R50
 /// image-level config): a ResNet-50 (or Swin-L) backbone, a 6-layer multi-scale deformable encoder over four levels
 /// with a stride-4 FPN, and a Deformable DETR / DINO-style decoder that selects 900 queries from the encoder's top
-/// proposals and refines them through 6 deformable layers with per-layer box-refinement heads. Differences from the
-/// paper, which this library cannot provide: there is no BERT prompt encoder or early visual-language fusion, so
-/// objects are retrieved with a linear class head instead of prompt-embedding similarity, and masks are the dot product
-/// of a mask embedding with the stride-4 features rather than UNINEXT's CondInst dynamic-convolution mask head. The
-/// ViT-H variant is not supported.
+/// proposals (scored by a one-logit object head) and refines learnable content queries at those boxes through 6
+/// deformable layers with per-layer box-refinement heads and look-forward-twice boxes. Objects are retrieved by prompts:
+/// the prompt embeddings (the <c>textEncoder</c> constructor's encodings of <see cref="UNINEXTOptions.ClassNames"/>, or
+/// of a referring expression in <see cref="SegmentFromExpression"/>) and the projected image levels update each other in
+/// a bi-directional cross-attention early-fusion block before the encoder, and each layer scores its queries against the
+/// fused prompts (<c>VL_Align</c>) instead of a linear class head. Masks come from UNINEXT's CondInst head: a controller
+/// turns each query into the weights of three 1x1 dynamic convolutions run on a mask branch over the encoder's stride-8
+/// to -32 levels with the query's relative coordinates. An IoU branch per layer scores each box's quality, and objects are
+/// ranked by <c>sqrt(retrieval probability * IoU probability)</c>. Training follows image_joint_r50.yaml: DINO's
+/// contrastive denoising queries (100 positive and negative noised copies of the objects, labelled by the dynamic label
+/// encoder of the pooled prompts), the attention dropout of the fusion block, SimOTA's dynamic-k matching of the decoder
+/// layers (the encoder output keeps the Hungarian matcher) with every term normalized by the matched pairs, and the IoU
+/// branch's BCE loss. With a token-level encoder (<see cref="ITokenTextEncoder{T}"/>, such as
+/// <see cref="AiDotNet.VisionLanguage.Encoders.BertTextEncoder{T}"/>) the prompts are as the paper's: the class names
+/// joined into one caption <c>"name1. name2. ..."</c> (<c>coco_dataset_mapper.create_queries_and_maps</c>), its BERT
+/// last-layer token features (<c>bert_model.py</c>) fused with the padding masked out (<c>attention_mask_l</c>), pooled over
+/// the valid tokens (<c>agg_lang_feat</c>), and each class scored as the mean of its tokens' retrieval logits
+/// (<c>convert_grounding_to_od_logits</c>); a referring expression is scored by its <c>[CLS]</c> token
+/// (<c>positive_map_label_to_token = {1: [0]}</c>). An encoder that yields only a pooled embedding gives one embedding per
+/// class name (or expression), each treated as a single-token prompt (without a text encoder they are a fixed orthogonal
+/// set). Given a <see cref="AiDotNet.VisionLanguage.Encoders.BertTextEncoder{T}"/>, BERT trains with the model as the
+/// paper's (<c>FREEZE_TEXT_ENCODER = False</c>, <c>config.py</c>): UNINEXT owns a copy of it (its parameters among the
+/// model's, saved and restored with them) that re-encodes the caption on every step at <c>LANG_LR</c> 1e-5
+/// (<c>train_net.py</c> <c>build_optimizer</c>), and the class loss is the token-level sigmoid focal loss against the
+/// caption's positive map over its valid tokens (<c>loss_labelsVL</c>, <c>token_sigmoid_binary_focal_loss</c>), the
+/// mean-of-tokens class scores serving inference and the matching cost (<c>compute_cost</c>'s <c>.mean(-1)</c>).
+/// Difference from the paper: the mask loss reads every pixel of every matched query's mask. The ViT-H variant is not
+/// supported.
 /// </para>
 /// </remarks>
 /// <example>
@@ -89,11 +113,29 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // The paper's backbone, deformable pixel decoder and query decoder, held in Layers in that order.
     private readonly Common.MaskDinoNetworkConfiguration _configuration;
     private Common.MaskDinoNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
     private readonly ILossFunction<T>? _lossFunction;
     private bool _usesSetPredictionLoss => _lossFunction is null;
+    // The prompt encoder (BERT in the paper), null when the class prompts are the fixed fallback set.
+    private readonly ITextEncoder<T>? _textEncoder;
+    // The class prompts [K, Dl]: the text encoder's encodings of the class names (model state); with a token-level encoder
+    // the caption's token features [L, Dl].
+    private Tensor<T>? _classPrompts;
+    // With a token-level encoder: the caption's valid-token mask [L] and its class map [L, K] (re-derived from the encoder
+    // at construction); null for pooled prompts.
+    private Tensor<T>? _classMask;
+    private Tensor<T>? _classMap;
+    // With a BertTextEncoder: UNINEXT's own trainable BERT (its layers in Layers, trained at LANG_LR) and the caption's
+    // token ids and valid tokens, re-encoded on every forward.
+    private BertNetwork<T>? _bert;
+    private int[]? _captionIds;
+    private bool[]? _captionValid;
 
     #endregion
 
@@ -125,12 +167,37 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// with the queries so the model knows which of 10+ tasks to perform during inference.
     /// </para>
     /// </remarks>
+    // The shipped optional-argument constructor is kept (binary compatibility) beside the wider text-encoder one; without a
+    // text encoder the class prompts are a fixed orthogonal set.
+#pragma warning disable RS0027
     public UNINEXT(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UNINEXTOptions? options = null)
-        : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction)
+        : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction, null)
+    {
+    }
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Initializes UNINEXT in native (trainable) mode with a prompt encoder (BERT-base in the paper): the class prompts are
+    /// its encodings of <see cref="UNINEXTOptions.ClassNames"/>, and <see cref="SegmentFromExpression"/> encodes referring
+    /// expressions with it.
+    /// </summary>
+    /// <param name="architecture">Neural network architecture defining input dimensions.</param>
+    /// <param name="textEncoder">The prompt encoder; its embedding width sets the fusion and retrieval heads' prompt width.</param>
+    /// <param name="optimizer">Gradient-based optimizer (null: the paper's AdamW).</param>
+    /// <param name="lossFunction">Loss function (null: UNINEXT's set-prediction loss).</param>
+    /// <param name="options">Optional model options; <see cref="UNINEXTOptions.ClassNames"/> names the classes.</param>
+    public UNINEXT(
+        NeuralNetworkArchitecture<T> architecture,
+        ITextEncoder<T> textEncoder,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        ILossFunction<T>? lossFunction,
+        UNINEXTOptions? options)
+        : this(options ?? new UNINEXTOptions(), architecture, optimizer, lossFunction,
+               textEncoder ?? throw new ArgumentNullException(nameof(textEncoder)))
     {
     }
 
@@ -138,7 +205,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         UNINEXTOptions options,
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
-        ILossFunction<T>? lossFunction)
+        ILossFunction<T>? lossFunction,
+        ITextEncoder<T>? textEncoder)
 
         // The base resolves options.NumClasses/native-mode, and defaults `optimizer` LAZILY via
         // CreateDefaultOptimizer() - which is why null is passed straight through instead of
@@ -157,7 +225,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         _modelSize = options.ModelSize;
 
         _lossFunction = lossFunction;
-        _configuration = CreateConfiguration(options, _height, _width, _channels);
+        _textEncoder = textEncoder;
+        _configuration = CreateConfiguration(options, _height, _width, _channels, textEncoder?.TextEmbeddingDimension);
         InitializeLayers();
     }
 
@@ -178,6 +247,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <exception cref="ArgumentException">Thrown if the ONNX model path is null or empty.</exception>
     /// <exception cref="FileNotFoundException">Thrown if the ONNX model file is not found.</exception>
     /// <exception cref="InvalidOperationException">Thrown if the ONNX runtime fails to load the model.</exception>
+#pragma warning disable RS0027
     public UNINEXT(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -185,6 +255,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         : this(options ?? new UNINEXTOptions(), architecture, onnxModelPath)
     {
     }
+#pragma warning restore RS0027
 
     private UNINEXT(
         UNINEXTOptions options,
@@ -228,6 +299,72 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         return _useNativeMode ? Forward(input) : PredictOnnx(input);
     }
 
+    /// <summary>
+    /// Referring-expression segmentation (UNINEXT's grounding task): the expression is encoded as the only prompt, fused
+    /// with the image, and the query that retrieves it best gives the mask.
+    /// </summary>
+    /// <param name="image">The image <c>[C, H, W]</c> (or a batch of one, <c>[1, C, H, W]</c>).</param>
+    /// <param name="expression">The referring expression, e.g. "the man in the red shirt".</param>
+    /// <returns>The referred object's binary mask <c>[1, H, W]</c> (its mask logits above 0) with its confidence (the mean
+    /// mask probability) and box.</returns>
+    /// <exception cref="InvalidOperationException">The model has no text encoder or runs an ONNX model.</exception>
+    public AiDotNet.Interfaces.ReferringSegmentationResult<T> SegmentFromExpression(Tensor<T> image, string expression)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (expression is null) throw new ArgumentNullException(nameof(expression));
+        var encoder = _textEncoder ?? throw new InvalidOperationException(
+            "Referring-expression segmentation needs the prompt encoder: construct UNINEXT with a text encoder.");
+        if (!_useNativeMode) throw new InvalidOperationException("Referring-expression segmentation needs the native model.");
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = image.Rank == 4;
+        if (hasBatch && image.Shape[0] != 1) throw new ArgumentException("SegmentFromExpression takes one image.", nameof(image));
+        var batched = hasBatch ? image : AddBatchDimension(image);
+        // Evaluation mode as in Predict: BERT's dropout would otherwise draw a different encoding on every call.
+        var logits = RunInEvaluationMode(() =>
+        {
+            IReadOnlyList<Common.MaskDinoPrediction<T>> predictions;
+            if (encoder is ITokenTextEncoder<T> tokenEncoder)
+            {
+                // The expression's tokens, scored by its [CLS] token (positive_map_label_to_token = {1: [0]}); with the
+                // model's own (fine-tuned) BERT when it has one.
+                Tensor<T> tokenFeatures, tokenMask;
+                if (_bert is not null && encoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
+                {
+                    var (ids, valid) = bertEncoder.Tokenize(expression);
+                    tokenFeatures = EncodeTokenIds(_bert, ids, valid);
+                    tokenMask = TokenMask(valid);
+                }
+                else
+                {
+                    (tokenFeatures, tokenMask) = tokenEncoder.EncodeTokens(expression);
+                    ValidTokenCount(tokenMask);
+                }
+                int tokenCount = tokenFeatures.Shape[0];
+                var clsMap = new double[tokenCount];
+                clsMap[0] = 1.0;
+                var layout = new Common.PromptTokens<T>(Engine.Reshape(tokenMask, new[] { 1, tokenCount }),
+                    new Tensor<double>(clsMap, new[] { tokenCount, 1 }).Cast<T>());
+                predictions = network.Forward(batched, prompts: Engine.Reshape(tokenFeatures, new[] { 1, tokenCount, tokenFeatures.Shape[1] }), layout: layout);
+            }
+            else
+            {
+                var prompt = Common.TextEmbeddingClassifier.Encode(encoder, new[] { expression });
+                predictions = network.Forward(batched, prompts: Engine.Reshape(prompt, new[] { 1, 1, prompt.Shape[1] }));
+            }
+            var final = predictions[predictions.Count - 1];
+            // The referred object is the query with the highest score (retrieval x IoU, UNINEXT_IMG.inference).
+            var scores = Common.MaskDinoNetwork<T>.ClassScores(Engine, final).Cast<double>().ToArray();
+            int best = 0;
+            for (int q = 1; q < scores.Length; q++) if (scores[q] > scores[best]) best = q;
+            int hw = final.Height * final.Width;
+            var mask = Engine.Reshape(Engine.TensorSlice(final.MaskLogits, new[] { 0, best, 0 }, new[] { 1, 1, hw }), new[] { 1, 1, final.Height, final.Width });
+            return Engine.Reshape(AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(Engine, mask, batched.Shape[2], batched.Shape[3]),
+                new[] { 1, batched.Shape[2], batched.Shape[3] });
+        });
+
+        return Common.ReferringSegmentationBase<T>.BuildResult(Engine, NumOps, logits, 0.5, expression);
+    }
+
     #endregion
 
     #region Private Methods
@@ -237,15 +374,140 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// settings): the R50 or Swin-L backbone, the 6-layer deformable encoder over four levels and a decoder of 900
     /// queries selected from the encoder's proposals, 6 deformable layers with per-layer box refinement heads.
     /// </summary>
-    internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(UNINEXTOptions options, int height, int width, int channels = 3)
+    /// <remarks>The prompt heads follow <c>uninext/config.py</c> (<c>LANG_DIM</c> <paramref name="textDim"/>, the text encoder's width, 768 for BERT-base without one;
+    /// <c>VL_HIDDEN_DIM</c> 2048 with 8 heads; one fusion layer) and image_joint_r50.yaml (<c>LOOK_FORWARD_TWICE</c>,
+    /// <c>MIXED_SELECTION</c>, <c>STILL_CLS_FOR_ENCODER</c>, <c>USE_IOU_BRANCH</c>, <c>USE_DINO</c> with <c>DN_NUMBER</c> 100
+    /// and <c>DYNAMIC_LABEL_ENC</c>); the Deformable DETR encoder has no FPN level.</remarks>
+    internal static Common.MaskDinoNetworkConfiguration CreateConfiguration(UNINEXTOptions options, int height, int width, int channels = 3,
+        int? textDim = null)
     {
         var backbone = options.ModelSize == UNINEXTModelSize.SwinLarge
             ? Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, 0.3, channels)
             : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
-        var configuration = options.ArchitectureOverride
-            ?? Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries, decoderLayers: 6, perLayerBoxHeads: true);
+        var configuration = options.ArchitectureOverride;
+        if (configuration is null)
+        {
+            var paper = Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries, decoderLayers: 6,
+                perLayerBoxHeads: true, denoisingQueries: 100, lookForwardTwice: true, maskBoxInitialization: false);
+            configuration = paper with
+            {
+                Pixel = paper.Pixel with { MaskFeaturePyramid = false },
+                Uninext = new Common.UninextHeadConfiguration(textDim ?? BertBaseWidth, 2048, 8),
+            };
+        }
+
+        if (configuration.Uninext is null)
+            throw new ArgumentException("UNINEXT's configuration needs its prompt-retrieval heads (UninextHeadConfiguration).", nameof(options));
+        if (textDim is int promptWidth && configuration.Uninext.TextDim != promptWidth)
+            throw new ArgumentException($"The configuration's prompt width is {configuration.Uninext.TextDim} but the text encoder's is {textDim}.", nameof(options));
         return configuration with { Classes = options.NumClasses };
     }
+
+    /// <summary>BERT-base's hidden width (<c>LANG_DIM</c>), the prompt width without a text encoder.</summary>
+    private const int BertBaseWidth = 768;
+
+    /// <summary>The class prompts <c>[B, K, Dl]</c> (or the caption's tokens <c>[B, L, Dl]</c>) for a batch of
+    /// <paramref name="batch"/>.</summary>
+    private Tensor<T> ClassPrompts(int batch)
+    {
+        var prompts = _bert is not null ? EncodeCaption()
+            : _classPrompts ?? throw new InvalidOperationException("The class prompts are not initialized.");
+        int k = prompts.Shape[0], dim = prompts.Shape[1];
+        return Engine.TensorBroadcastTo(Engine.Reshape(prompts, new[] { 1, k, dim }), new[] { batch, k, dim });
+    }
+
+    /// <summary>The caption's token layout for a batch of <paramref name="batch"/>, or null for pooled class prompts.</summary>
+    private Common.PromptTokens<T>? ClassTokens(int batch)
+    {
+        if (_classMask is null) return null;
+        int l = _classMask.Shape[0];
+        return new Common.PromptTokens<T>(Engine.TensorBroadcastTo(Engine.Reshape(_classMask, new[] { 1, l }), new[] { batch, l }), _classMap);
+    }
+
+    /// <summary>
+    /// The class-name caption as UNINEXT builds it (<c>coco_dataset_mapper.create_queries_and_maps</c>: the names joined by
+    /// <c>". "</c>): its token features <c>[L, Dl]</c>, valid-token mask <c>[L]</c> and class map <c>[L, K]</c> (class
+    /// <c>k</c> averages its word pieces). The caption's word pieces are each name's followed by the separator's, after
+    /// <c>[CLS]</c>, as WordPiece splits words and punctuation independently; a caption cut short by the encoder's length,
+    /// or an encoder that tokenizes otherwise, throws rather than misplacing a class.
+    /// </summary>
+    private static (Tensor<T> Tokens, Tensor<T> Mask, Tensor<T> ClassMap) ClassCaption(ITokenTextEncoder<T> encoder, IReadOnlyList<string> names)
+    {
+        const string separator = ". ";
+        var bert = encoder as AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>;
+        // Content word pieces of a text: the tokenizer's count for BERT, else the encoder's valid tokens less [CLS] and [SEP].
+        int Pieces(string text) => bert is not null ? bert.ContentTokenCount(text) : ValidTokenCount(encoder.EncodeTokens(text).mask) - 2;
+        var (tokens, captionMask) = encoder.EncodeTokens(string.Join(separator, names));
+        return (tokens, captionMask, CaptionClassMap(tokens.Shape[0], ValidTokenCount(captionMask), names, Pieces));
+    }
+
+    /// <summary>
+    /// The number of valid tokens in an attention mask <c>[L]</c>, which must come before every padding token
+    /// (<see cref="ITokenTextEncoder{T}"/>'s layout): the class map and the [CLS] score read tokens by position.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The mask has no valid token, or a valid token after padding.</exception>
+    private static int ValidTokenCount(Tensor<T> mask)
+    {
+        var values = mask.Cast<double>().ToArray();
+        int valid = values.Count(v => v > 0.5);
+        if (valid == 0 || values.Take(valid).Any(v => v <= 0.5))
+            throw new InvalidOperationException(
+                "The token text encoder must return the [CLS] token first and pad on the right; its attention mask has padding before a valid token.");
+        return valid;
+    }
+
+    /// <summary>The class map <c>[L, K]</c> of a caption of <paramref name="length"/> tokens (<paramref name="valid"/> of
+    /// them real) built from <paramref name="names"/> joined by <c>". "</c>, given each text's word-piece count.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Host positive map of the class-name caption, built once.")]
+    private static Tensor<T> CaptionClassMap(int length, int valid, IReadOnlyList<string> names, Func<string, int> pieces)
+    {
+        const string separator = ". ";
+        int l = length, k = names.Count;
+        var counts = names.Select(pieces).ToArray();
+        for (int i = 0; i < k; i++)
+            if (counts[i] < 1) throw new ArgumentException($"The class name '{names[i]}' has no tokens.", nameof(names));
+        int separatorPieces = pieces(separator.Trim());
+        int expected = 2 + counts.Sum() + (k - 1) * separatorPieces;
+        if (valid != expected)
+            throw new InvalidOperationException(
+                $"The class-name caption has {valid} valid tokens where its names and separators make {expected}: it is longer than the "
+                + "text encoder's length (raise BertTextEncoderOptions.MaxLength) or the encoder does not tokenize words independently.");
+        var map = new double[l * k];
+        int position = 1;                                                                               // after [CLS]
+        for (int i = 0; i < k; i++)
+        {
+            for (int j = 0; j < counts[i]; j++) map[(position + j) * k + i] = 1.0 / counts[i];
+            position += counts[i] + separatorPieces;
+        }
+        return new Tensor<double>(map, new[] { l, k }).Cast<T>();
+    }
+
+    /// <summary>UNINEXT's own BERT's last hidden states <c>[L, Dl]</c> of the class-name caption (on the tape in training,
+    /// so BERT trains with the model).</summary>
+    private Tensor<T> EncodeCaption()
+    {
+        var bert = _bert ?? throw new InvalidOperationException("The model has no BERT of its own.");
+        return EncodeTokenIds(bert, _captionIds ?? throw new InvalidOperationException("The caption is not tokenized."),
+            _captionValid ?? throw new InvalidOperationException("The caption is not tokenized."));
+    }
+
+    /// <summary>The last hidden states <c>[L, Dl]</c> of token ids with their padding masked out of the attention.</summary>
+    private Tensor<T> EncodeTokenIds(BertNetwork<T> bert, int[] ids, bool[] valid)
+    {
+        int l = ids.Length;
+        var input = new int[1, l];
+        var keys = new bool[1, l];
+        for (int i = 0; i < l; i++)
+        {
+            input[0, i] = ids[i];
+            keys[0, i] = valid[i];
+        }
+        return Engine.Reshape(bert.Encode(input, attentionMask: BertNetwork<T>.KeyMask(keys)), new[] { l, bert.Configuration.Hidden });
+    }
+
+    /// <summary>The valid-token mask <c>[L]</c> of <paramref name="valid"/>.</summary>
+    private static Tensor<T> TokenMask(bool[] valid)
+        => new Tensor<double>(valid.Select(v => v ? 1.0 : 0.0).ToArray(), new[] { valid.Length }).Cast<T>();
 
     /// <inheritdoc />
     /// <remarks>
@@ -265,7 +527,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         }
         else
         {
-            var predictions = _network.Forward(input);
+            var predictions = _network.Forward(input, prompts: ClassPrompts(input.Shape[0]), layout: ClassTokens(input.Shape[0]));
             output = Common.MaskDinoNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
         }
 
@@ -292,14 +554,17 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false, SamplingOffsetMultiplier: 0.1);
+        // A fine-tuned BERT trains at LANG_LR 1e-5 (train_net.py build_optimizer: "text_encoder" keys), 1e-5 / 2e-4 of the base.
+        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false,
+            SamplingOffsetMultiplier: 0.1, LanguageMultiplier: 1e-5 / 2e-4);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
-            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
+            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bert?.OwnedLayers));
     }
 
     /// <summary>
-    /// Trains with UNINEXT's Hungarian set-prediction loss (focal class, mask and Dice, box L1 and GIoU over the encoder
-    /// output, the initial queries and every decoder layer) when no loss function was given.
+    /// Trains with UNINEXT's set-prediction loss (focal class, focal mask and Dice, box L1 and GIoU and the IoU branch's
+    /// BCE over the encoder output, every decoder layer and the denoising queries, SimOTA-matched) when no loss function
+    /// was given.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
     {
@@ -316,8 +581,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         bool hasBatch = input.Rank == 4;
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
-        return Common.MaskDinoSetLoss.Loss(network.Forward(batched, encoderOutput: true), target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.Uninext);
+        return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
+            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]), ClassTokens(batched.Shape[0]));
     }
 
     /// <inheritdoc/>
@@ -343,11 +608,13 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet;
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Pixel.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
         int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
         using (InferenceMode.Enter())
         {
-            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }));
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }), prompts: ClassPrompts(1), layout: ClassTokens(1));
         }
 
         _lazyShapesResolved = true;
@@ -398,22 +665,78 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     {
         if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers is { Count: > 0 })
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
-        if (_options.ModelSize == UNINEXTModelSize.ViTHuge && _options.ArchitectureOverride is null)
+        if (supplied is null && _options.ModelSize == UNINEXTModelSize.ViTHuge && _options.ArchitectureOverride is null)
             throw new NotSupportedException(
                 "UNINEXT's ViT-H backbone (a ViTDet simple feature pyramid over a plain ViT) is not available in this library; " +
-                "use R50 or SwinLarge, supply the backbone through Architecture.Layers, or load an ONNX model.");
+                "use R50 or SwinLarge, supply the backbone through Architecture.Layers with UNINEXTOptions.CustomLayerRole = CustomLayerRole.Backbone, or load an ONNX model.");
         var layers = new List<LayerBase<T>>();
-        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration,
-            AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        var random = _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _network = new Common.MaskDinoNetwork<T>(Engine, layers, _configuration, random, suppliedBackbone: supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
+        var names = _options.ClassNames ?? Enumerable.Range(0, _numClasses).Select(i => $"class {i}").ToArray();
+        if (names.Length != _numClasses)
+            throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");
+        int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            if (_textEncoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
+            {
+                // FREEZE_TEXT_ENCODER = False: the model trains its own copy of BERT, re-encoding the caption every step.
+                var bertLayers = new List<LayerBase<T>>();
+                _bert = bertEncoder.CreateNetwork(Engine, bertLayers);
+                Layers.AddRange(bertLayers);
+                (_captionIds, _captionValid) = bertEncoder.Tokenize(string.Join(". ", names));
+                _classMask = TokenMask(_captionValid);
+                _classMap = CaptionClassMap(_captionIds.Length, _captionValid.Count(v => v), names, bertEncoder.ContentTokenCount);
+                _classPrompts = EncodeCaption();
+            }
+            else if (_textEncoder is ITokenTextEncoder<T> tokenEncoder)
+            {
+                (_classPrompts, _classMask, _classMap) = ClassCaption(tokenEncoder, names);
+            }
+            else if (_textEncoder is not null)
+            {
+                _classPrompts = Common.TextEmbeddingClassifier.Encode(_textEncoder, names);
+            }
+            else
+            {
+                // Without a text encoder the class prompts are a fixed orthogonal set (as OMG-Seg's and ODISE's fallback).
+                var table = OMGSegNetwork<T>.FixedClassEmbeddings(_numClasses, textDim, random);
+                _classPrompts = Engine.TensorTranspose(Engine.TensorSlice(table, new[] { 0, 0 }, new[] { textDim, _numClasses }));
+            }
+        }
+    }
+
+    /// <summary>The class prompts are model state: a text encoder's output is not re-derivable without the encoder.</summary>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareDoubleVector("UNINEXT.ClassPrompts",
+            () => _classPrompts is null ? null : new Vector<double>(_classPrompts.Cast<double>().ToArray()),
+            value =>
+            {
+                if (value is null) return;
+                // Fitted state: owned storage, never arena scratch.
+                using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+                var prompts = _classPrompts ?? throw new InvalidOperationException("The saved model has class prompts but this instance has no native network.");
+                if (value.Length != prompts.Length)
+                    throw new InvalidOperationException($"The saved class prompts hold {value.Length} values; this network needs {prompts.Length}.");
+                _classPrompts = new Tensor<double>(value.ToArray(), prompts.Shape.ToArray()).Cast<T>();
+            });
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

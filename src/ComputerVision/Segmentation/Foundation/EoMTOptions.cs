@@ -15,7 +15,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// ViT-L/16 with 200 queries in its last 4 blocks, for COCO panoptic's 133 classes at 640×640.
 /// </para>
 /// </remarks>
-public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class EoMTOptions : PanopticSegmentationOptions
 {
     /// <summary>
     /// Initializes a new instance carrying EoMT's published defaults.
@@ -124,17 +124,5 @@ public class EoMTOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigu
             throw new ArgumentException("AnnealingPower must be finite and positive.", nameof(AnnealingPower));
         if (!(ObjectMaskThreshold >= 0 && ObjectMaskThreshold <= 1) || !(OverlapThreshold >= 0 && OverlapThreshold <= 1))
             throw new ArgumentException("ObjectMaskThreshold and OverlapThreshold must lie in [0, 1].");
-    }
-
-    /// <summary>Carries the internal width and depth overrides, which the property-based options copy does not see: without
-    /// them a copied configuration silently fell back to the ModelSize preset (ViT-L, 24 blocks).</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (EoMTOptions)source;
-        EmbedDim = copy.EmbedDim;
-        Depth = copy.Depth;
-        Heads = copy.Heads;
-        QueryBlocks = copy.QueryBlocks;
-        ArchitectureScale = copy.ArchitectureScale;
     }
 }

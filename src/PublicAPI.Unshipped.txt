@@ -24893,6 +24893,21 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticLowLeve
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticLowLevelProjections.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDimension.get -> int
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.set -> void
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomBackboneSegmentationOptions() -> void
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Foundation.U2SegOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.CustomLayerRole.set -> void
+AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.Backbone = 0 -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.WholeNetwork = 1 -> AiDotNet.Enums.CustomLayerRole
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.get -> string![]?
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.InVocabularyClassNames.get -> string![]?
@@ -24958,7 +24973,6 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.TrainPanoptic(AiDotNet.Ten
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.RegisterComponents() -> void
-override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
 override AiDotNet.ComputerVision.Segmentation.Common.OpenVocabSegmentationBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Common.OpenVocabSegmentationBase<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -29949,6 +29963,34 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.get -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.set -> void
+AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.ImageSegmentation = 0 -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.TemporalPropagation = 1 -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.UNINEXT(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXTOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ModelSize.get -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ModelSize.set -> void
+*REMOVED*AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.Enums.ODISEModelSize.Base = 0 -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.Enums.ODISEModelSize.Large = 1 -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEDecoderLayers(int[]! channelDims, int decoderDim, int numClasses) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.XDecoder(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions? options) -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>.MixedQueryTransformer(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions? options) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.CUPSOptions.ChannelDimensions.get -> int[]!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.CUPSOptions.ChannelDimensions.set -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.CUPSOptions.DecoderDimension.get -> int
@@ -30366,6 +30408,30 @@ override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.UsesSharedS
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+AiDotNet.VisionLanguage.Interfaces.ITokenTextEncoder<T>
+AiDotNet.VisionLanguage.Interfaces.ITokenTextEncoder<T>.EncodeTokens(string! text) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask)
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.BertTextEncoder(AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions! options) -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeTexts(string![]! texts) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]!
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.EncodeTokens(string! text) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask)
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.MaxSequenceLength.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T>.TextEmbeddingDimension.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.BertTextEncoderOptions() -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Heads.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Heads.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Hidden.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Hidden.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Layers.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Layers.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.MaxLength.get -> int
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.MaxLength.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.TokenizerPath.get -> string?
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.TokenizerPath.set -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.Validate() -> void
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.WeightsPath.get -> string?
+AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions.WeightsPath.set -> void
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumInternalNodes.get -> int
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumLeaves.get -> int
 *REMOVED*AiDotNet.Models.Options.TabNetOptions<T>.HiddenDimension.get -> int

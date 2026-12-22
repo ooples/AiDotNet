@@ -32,6 +32,7 @@ public class UniVSOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         NumQueries = other.NumQueries;
@@ -90,6 +91,22 @@ public class UniVSOptions : SegmentationModelOptions
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
     public void Validate() => ValidateSegmentationCore();
+
+    /// <summary>
+    /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the
+    /// model's backbone. Not read when the architecture supplies no layers.
+    /// </summary>
+    /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers run as a plain chain whose output is the
+    /// per-pixel class scores. <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: UniVS builds its
+    /// pixel decoder, query decoder and tracking
+    /// on the layers' feature maps <c>[B, C, H, W]</c>, of any width; missing strides are resized from the maps there are.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
+    public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;
 
     /// <summary>
     /// Replaces the paper configuration of the backbone, pixel decoder and query decoder (tests build reduced widths

@@ -43,12 +43,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// </para>
 /// <para>
 /// <b>Architecture:</b> the native model builds the official SHI-Labs/OneFormer network: the Swin-L backbone (window 12,
-/// drop path 0.3), Mask2Former's MSDeformAttn pixel decoder, the task token (a 2-layer MLP over the CLIP-BPE ids of
+/// drop path 0.3) or, for <see cref="OneFormerModelSize.DiNATLarge"/>, the DiNAT-L backbone of
+/// oneformer_dinat_large_bs16_160k.yaml (embed 192, depths 3-4-18-5, heads 6-12-24-48, 11x11 dilated neighborhood
+/// attention with the ADE20K per-block dilations, MLP ratio 2, NAT's convolutional tokenizer and downsamplers, drop
+/// path 0.3), Mask2Former's MSDeformAttn pixel decoder, the task token (a 2-layer MLP over the CLIP-BPE ids of
 /// "the task is {task}", normalized by the decoder norm), the 2-layer class transformer that turns it into the
 /// task-conditioned initial queries, and the 9-layer masked-attention decoder (250 queries, hidden 256, FFN 2048) with a
 /// linear <c>K + 1</c> class head and a 3-layer mask MLP. Prediction runs the semantic task through Mask2Former's
-/// semantic inference. The DiNAT-L variant falls back to the Swin-L layout (the library has no DiNAT), and the
-/// training-only text encoder of the query-text contrastive loss is not built.
+/// semantic inference. The training-only text encoder of the query-text contrastive loss is not built.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Jain et al., "OneFormer: One Transformer to Rule Universal Image
@@ -100,6 +102,10 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
     private readonly ILossFunction<T>? _lossFunction;
     private OneFormerNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
     private bool _lazyShapesResolved;
 
     internal bool UseNativeMode => _useNativeMode;
@@ -194,12 +200,29 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
             target is not null && target.Rank is 2 or 3 ? AddLeadingBatchDimension(target) : target);
     }
 
-    // DiNAT-L is not in the library; it falls back to the Swin-L layout of the same widths.
+    // configs/ade20k/swin/oneformer_swin_large_bs16_160k.yaml and configs/ade20k/dinat/oneformer_dinat_large_bs16_160k.yaml.
     private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(OneFormerModelSize modelSize)
+        => modelSize == OneFormerModelSize.DiNATLarge
+            ? ([192, 384, 768, 1536], [3, 4, 18, 5], 256)
+            : ([192, 384, 768, 1536], [2, 2, 18, 2], 256);
+
+    /// <summary>DiNAT-L's neighborhood size (<c>KERNEL_SIZE</c>).</summary>
+    private const int DiNATKernelSize = 11;
+
+    /// <summary>DiNAT-L's <c>MLP_RATIO</c>.</summary>
+    private const int DiNATMlpRatio = 2;
+
+    /// <summary>
+    /// DiNAT-L's per-block <c>DILATIONS</c> of the ADE20K config (oneformer_dinat_large_bs16_160k.yaml, 640 crops), the
+    /// dataset the defaults follow (150 classes, 250 queries, as the Swin-L preset).
+    /// </summary>
+    private static int[][] DiNATDilations() => new[]
     {
-        _ = modelSize;
-        return ([192, 384, 768, 1536], [2, 2, 18, 2], 256);
-    }
+        new[] { 1, 20, 1 },
+        new[] { 1, 5, 1, 10 },
+        new[] { 1, 2, 1, 3, 1, 4, 1, 5, 1, 2, 1, 3, 1, 4, 1, 5, 1, 5 },
+        new[] { 1, 2, 1, 2, 1 },
+    };
 
     /// <summary>
     /// Builds the optimizer used when the constructor was given none: detectron2's AdamW solver from the options
@@ -283,22 +306,45 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
     }
 
     /// <summary>
-    /// The paper configuration (oneformer_swin_large_bs16_160k.yaml): Swin-L (window 12, drop path 0.3), the
-    /// MSDeformAttn pixel decoder and the 9-layer decoder whose initial queries come from the task token.
+    /// The paper configuration (oneformer_swin_large_bs16_160k.yaml, or oneformer_dinat_large_bs16_160k.yaml for
+    /// <see cref="OneFormerModelSize.DiNATLarge"/>): Swin-L (window 12) or DiNAT-L, drop path 0.3, the MSDeformAttn pixel
+    /// decoder and the 9-layer decoder whose initial queries come from the task token.
     /// </summary>
     internal static Common.Mask2FormerNetworkConfiguration PaperConfiguration(int classes, int queries, int height, int width,
-        int channels = 3, double dropPath = 0.3)
+        int channels = 3, double dropPath = 0.3, OneFormerModelSize modelSize = OneFormerModelSize.SwinLarge)
         => new()
         {
-            Backbone = Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
+            Backbone = modelSize == OneFormerModelSize.DiNATLarge
+                ? DiNATBackbone(channels, height, width, GetModelConfig(modelSize).Depths, new[] { 192, 384, 768, 1536 }, new[] { 6, 12, 24, 48 }, dropPath)
+                : Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, dropPath, channels),
             Classes = classes,
             Queries = queries,
             LearnedQueryFeatures = false,
         };
 
+    /// <summary>OneFormer's <c>D2DiNAT</c> (kernel 11, MLP ratio 2, the ADE20K dilations, no layer scale).</summary>
+    private static Common.MultiScaleBackboneConfiguration DiNATBackbone(int channels, int height, int width, int[] depths, int[] widths,
+        int[] heads, double dropPath)
+        => new()
+        {
+            Kind = Common.MultiScaleBackboneKind.DiNAT,
+            InputChannels = channels,
+            ImageHeight = height,
+            ImageWidth = width,
+            Depths = depths,
+            Widths = widths,
+            Heads = heads,
+            KernelSize = DiNATKernelSize,
+            Dilations = DiNATDilations(),
+            MlpRatio = DiNATMlpRatio,
+            DropPathRate = dropPath,
+        };
+
     private Common.Mask2FormerNetworkConfiguration Configuration()
     {
-        var backbone = new Common.MultiScaleBackboneConfiguration
+        var backbone = _options.ModelSize == OneFormerModelSize.DiNATLarge
+            ? DiNATBackbone(_channels, _height, _width, _depths, _channelDims, _attentionHeads, _options.DropRate)
+            : new Common.MultiScaleBackboneConfiguration
         {
             Kind = Common.MultiScaleBackboneKind.Swin,
             InputChannels = _channels,
@@ -388,7 +434,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : AddLeadingBatchDimension(expected);
         return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched, OneFormerTask.Semantic), target,
-            _numClasses, _options.IgnoreIndex);
+            _numClasses, _options.IgnoreIndex, network.Image.TrainingRandom);
     }
 
     /// <inheritdoc />
@@ -434,24 +480,30 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         return Engine.Reshape(tensor, newShape);
     }
 
-    /// <summary>Builds the Swin backbone, the MSDeformAttn pixel decoder, the task MLP, the class transformer and the
+    /// <summary>Builds the Swin-L or DiNAT-L backbone, the MSDeformAttn pixel decoder, the task MLP, the class transformer and the
     /// masked-attention decoder.</summary>
     protected override void InitializeLayers()
     {
         if (_options is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
+        Common.IMultiScaleBackbone<T>? supplied = null;
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
             if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Architecture.Layers.Count / 2;
-            return;
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count / 2;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
 
         var layers = new List<LayerBase<T>>();
         _network = new OneFormerNetwork<T>(Engine, layers, Configuration(),
-            Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
         Layers.AddRange(layers);
-        _encoderLayerEnd = layers.Count;
+        _encoderLayerEnd = Layers.Count;
     }
 
     /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
@@ -530,10 +582,11 @@ internal sealed class OneFormerNetwork<T>
     private readonly List<LayerBase<T>> _classLayers = new();
     private readonly LayerNormalizationLayer<T> _classNorm;
 
-    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random)
+    public OneFormerNetwork(IEngine engine, List<LayerBase<T>> layers, Common.Mask2FormerNetworkConfiguration configuration, Random random,
+        Common.IMultiScaleBackbone<T>? suppliedBackbone = null)
     {
         _engine = engine;
-        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random);
+        Image = new Common.Mask2FormerNetwork<T>(engine, layers, configuration with { LearnedQueryFeatures = false }, random, suppliedBackbone);
         int d = configuration.Dim;
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
