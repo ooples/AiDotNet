@@ -50,8 +50,12 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     private readonly int _inputSize;
     private int _outputSize;
 
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Shape = "_inputSize, _outputSize")]
     private Tensor<T> _weights;
+
+    // True until a layer built with deferAllocation has its real weights: they are allocated and drawn at first use, so a
+    // language model of several billion weights can be described and counted without the memory to hold them.
+    private volatile bool _deferred;
 
     public int InputSize => _inputSize;
     public int OutputSize => _outputSize;
@@ -69,8 +73,58 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
         RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
     }
 
+    /// <summary>Creates the projection; with <paramref name="deferAllocation"/> its weights appear at first use.</summary>
+    internal BiasFreeLinearLayer(int inputSize, int outputSize, bool deferAllocation, IInitializationStrategy<T>? initialization = null)
+        : base([inputSize], [outputSize])
+    {
+        if (inputSize <= 0) throw new ArgumentOutOfRangeException(nameof(inputSize));
+        if (outputSize <= 0) throw new ArgumentOutOfRangeException(nameof(outputSize));
+        _inputSize = inputSize;
+        _outputSize = outputSize;
+        InitializationStrategy = initialization;
+        _deferred = deferAllocation;
+        _weights = new Tensor<T>(deferAllocation ? [0, 0] : [inputSize, outputSize]);
+        if (deferAllocation) return;
+        InitializeLayerWeights(_weights, inputSize, outputSize);
+        RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
+    }
+
+    /// <inheritdoc />
+    public override bool IsInitialized => !_deferred;
+
+    /// <inheritdoc />
+    protected override void EnsureInitialized()
+    {
+        EnsureWeights();
+        base.EnsureInitialized();
+    }
+
+    private void EnsureWeights()
+    {
+        if (!_deferred) return;
+        lock (InitializationLock)
+        {
+            if (!_deferred) return;
+            // A restore or a weight-sharing copy may have installed the real tensor already; it must not be drawn over.
+            if (!WeightsAlreadyAllocated(_weights, _inputSize, _outputSize))
+            {
+                _weights = AllocateLazyWeight([_inputSize, _outputSize]);
+                InitializeLayerWeights(_weights, _inputSize, _outputSize);
+            }
+            RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
+            _deferred = false;
+        }
+    }
+
     /// <summary>The weight matrix <c>[input, output]</c>.</summary>
-    internal Tensor<T> Weights => _weights;
+    internal Tensor<T> Weights
+    {
+        get
+        {
+            EnsureWeights();
+            return _weights;
+        }
+    }
 
     /// <summary>
     /// Replaces the weights with <paramref name="weights"/> of shape <c>[inputs, outputs']</c>, a narrower output width
@@ -81,6 +135,7 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
         if (weights is null) throw new ArgumentNullException(nameof(weights));
         if (weights.Rank != 2 || weights.Shape[0] != _inputSize || weights.Shape[1] <= 0)
             throw new ArgumentException($"Expected [{_inputSize}, outputs] weights, got [{string.Join(",", weights.Shape.ToArray())}].", nameof(weights));
+        EnsureWeights();
         int before = _outputSize;
         ReplaceTrainableParameter(_weights, weights, PersistentTensorRole.Weights);
         _weights = weights;
@@ -92,7 +147,7 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     [AiDotNet.Attributes.ScalarKernel("One draw of an arbitrary sampler per weight, at initialization.")]
     internal void Reinitialize(Func<double> sample)
     {
-        var weights = _weights.AsWritableSpan();
+        var weights = Weights.AsWritableSpan();
         for (int i = 0; i < weights.Length; i++) weights[i] = NumOps.FromDouble(sample());
         Engine.InvalidatePersistentTensor(_weights);
     }
@@ -104,6 +159,7 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
             throw new ArgumentException(
                 $"Expected last dimension {_inputSize}, got [{string.Join(",", input.Shape)}].",
                 nameof(input));
+        EnsureWeights();
 
         // TensorMatMul requires rank >= 2, while this layer's public shape contract
         // intentionally accepts a bare feature vector. Flatten every leading axis for
@@ -127,6 +183,7 @@ public sealed partial class BiasFreeLinearLayer<T> : LayerBase<T>, IShapeContrac
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
+        EnsureWeights();
         var gradients = GetParameterGradients();
         if (gradients.Length != _weights.Length) return;
         // w -= lr * g, written back into the same tensor.

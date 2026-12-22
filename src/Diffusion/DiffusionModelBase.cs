@@ -1617,7 +1617,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <see cref="ComputeTrainingTarget(Vector{T}, Vector{T}, int)"/> for a training batch whose element b (of
     /// <c>timesteps.Length</c> equal slices) was noised at <c>timesteps[b]</c>.
     /// </summary>
-    private Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
+    private protected Vector<T> ComputeTrainingTargetBatch(Tensor<T> cleanSamples, Vector<T> noise, int[] timesteps)
     {
         if (_scheduler is not INoiseSchedulerTrainingTarget<T>
             && _scheduler.Config.PredictionType == DiffusionPredictionType.Epsilon)

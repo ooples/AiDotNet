@@ -142,6 +142,10 @@ internal sealed record LlamaConfiguration
     /// each.</summary>
     public bool FusedLora { get; init; }
 
+    /// <summary>Whether weights are allocated and drawn at first use, by the reference initialization, instead of when the
+    /// network is built.</summary>
+    public bool DeferAllocation { get; init; }
+
     /// <summary>The rotary dimensions of each head.</summary>
     internal int RotaryDim => (int)(ResolvedHeadDim * PartialRotaryFactor);
 
@@ -234,8 +238,8 @@ internal sealed class LlamaNetwork<T>
             layers.Add(layer);
             return layer;
         }
-        BiasFreeLinearLayer<T> Linear(int inputs, int outputs) => Add(new BiasFreeLinearLayer<T>(inputs, outputs));
-        BiasFreeLinearLayer<T> Values(int count) => Add(new BiasFreeLinearLayer<T>(1, count));
+        BiasFreeLinearLayer<T> Linear(int inputs, int outputs) => Add(new BiasFreeLinearLayer<T>(inputs, outputs, c.DeferAllocation));
+        BiasFreeLinearLayer<T> Values(int count) => Add(new BiasFreeLinearLayer<T>(1, count, c.DeferAllocation));
         int hd = c.ResolvedHeadDim, kv = c.KeyValueHeads * hd, qd = c.Heads * hd;
         Lora? Adapter(LlamaLoraTargets target, int outputs, int inputs = -1)
         {
@@ -249,6 +253,7 @@ internal sealed class LlamaNetwork<T>
             }
             return new Lora(Linear(inputs < 0 ? c.Hidden : inputs, c.LoraRank), Linear(c.LoraRank, outputs), dropout);
         }
+        int firstLayer = layers.Count;
         if (c.VocabSize < 0) throw new ArgumentOutOfRangeException(nameof(configuration), "The vocabulary is 0 (none) or positive.");
         Embeddings = c.VocabSize > 0 ? Values(c.VocabSize * c.Hidden) : null;
         if (c.FusedLora && (c.LoraTargets & (LlamaLoraTargets.Query | LlamaLoraTargets.Key | LlamaLoraTargets.Value)) is not
@@ -294,6 +299,7 @@ internal sealed class LlamaNetwork<T>
         FinalNorm = c.IncludeFinalNorm ? Values(c.Hidden) : null;
         FinalNormBias = c.IncludeFinalNorm && c.LayerNorm ? Values(c.Hidden) : null;
         LmHead = c.VocabSize > 0 && c.IncludeHead && !c.TieWordEmbeddings ? Linear(c.Hidden, c.VocabSize) : null;
+        if (c.DeferAllocation) DeferInitialization(firstLayer, layers);
         // Register parameter-free dropout after all projections so enabling it does not reorder
         // initialization of the existing trainable tensors or their checkpoint parameter sequence.
         if (c.AttentionDropout > 0)
@@ -313,6 +319,28 @@ internal sealed class LlamaNetwork<T>
                 }
                 finally { LayerInitializationSeedScope.RestoreScope(enclosing); }
             }
+    }
+
+    // InitializeLikeReference's distributions, for weights that do not exist yet.
+    private void DeferInitialization(int first, List<LayerBase<T>> layers)
+    {
+        for (int i = first; i < layers.Count; i++) layers[i].InitializationStrategy = new NormalInitializationStrategy<T>(0.0, 0.02);
+        void Fill(BiasFreeLinearLayer<T>? holder, double value)
+        {
+            if (holder is not null) holder.InitializationStrategy = new ConstantInitializationStrategy<T>(value);
+        }
+        foreach (var layer in Layers)
+        {
+            foreach (var norm in new[] { layer.InputNorm, layer.PostNorm, layer.QueryNorm, layer.KeyNorm }) Fill(norm, 1.0);
+            foreach (var bias in new[] { layer.QueryBias, layer.KeyBias, layer.ValueBias, layer.InputNormBias, layer.PostNormBias }) Fill(bias, 0.0);
+            foreach (var lora in layer.Loras)
+            {
+                lora.A.InitializationStrategy = new TorchDefaultInitializationStrategy<T>();
+                Fill(lora.B, 0.0);
+            }
+        }
+        Fill(FinalNorm, 1.0);
+        Fill(FinalNormBias, 0.0);
     }
 
     public LlamaConfiguration Configuration { get; }

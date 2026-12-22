@@ -1,5 +1,3 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Enums;
 using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion;
@@ -29,14 +27,19 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// the input image and the MLLM" - so image and instruction inform each other before the diffusion
 /// model sees either.</para>
 ///
-/// <para>It therefore keeps InstructPix2Pix's StableDiffusion geometry: a 4-channel latent, and an
-/// 8-channel denoiser input where the encoded source image is concatenated to the noisy latent.</para>
+/// <para>
+/// The language model is LLaVA-1.1 7B: frozen CLIP ViT-L/14 image features, a linear projector and LLaMA with LoRA branches.
+/// It answers the instruction with 32 learned image tokens, whose states a query transformer turns into 77 text states of
+/// width 768. The interaction module then exchanges information between those and the image features, and the denoiser
+/// attends to the one and adds the other to its first features. The denoiser is Stable Diffusion 1.5's U-Net with eight
+/// input channels: the noisy latent and the latent of the source image.
+/// </para>
 ///
-/// <para><b>Why this derives from <see cref="LatentDiffusionModelBase{T}"/>.</b> It previously
-/// derived from <c>VisionLanguageModelBase</c> and folded a flat list of layers in order, which
-/// cannot express a U-Net's skip connections or timestep conditioning, and made a sampler answer to
-/// invariants that demand deterministic inference. The latent-diffusion base supplies the
-/// scheduler, the sampling loop, the channel padding and the diffusion training objective.</para>
+/// <para>
+/// A new model has random weights throughout. The paper starts from published LLaVA, CLIP and Stable Diffusion weights; edits
+/// are not useful before the model has either loaded such weights or been trained. The full language model holds about seven
+/// billion weights, which are allocated at first use.
+/// </para>
 ///
 /// <para><b>For Beginners:</b> SmartEdit edits a photo from an instruction that may need reasoning
 /// - "remove the second object from the left" rather than "make it red". A language model works out
@@ -47,10 +50,11 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// <code>
 /// // SmartEdit: complex instruction-based image editing. Every constructor argument has a default,
 /// // so the paper configuration needs none of them.
-/// var model = new SmartEdit&lt;double&gt;();
+/// var model = new SmartEdit&lt;float&gt;();
 ///
 /// // Or start from its options and change what you need.
-/// var configured = new SmartEdit&lt;double&gt;(options: new SmartEditOptions&lt;double&gt;());
+/// var configured = new SmartEdit&lt;float&gt;(options: new SmartEditOptions&lt;float&gt; { NumDiffusionSteps = 50 });
+/// var edited = configured.EditImage(image, "make the cup on the left blue");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -84,12 +88,11 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     private UNetNoisePredictor<T> _unet;
     private StandardVAE<T> _vae;
 
-    /// <summary>
-    /// The instruction path: token and position embeddings and the Bidirectional Interaction Module (depth
-    /// <c>EditHeadLayers</c>, width the U-Net's cross-attention width, because its output is the context the denoiser
-    /// attends to).
-    /// </summary>
-    private InstructionEditGuidance<T> _guidance;
+    /// <summary>The language path: LLaVA, the query transformer and the Bidirectional Interaction Module.</summary>
+    private SmartEditNetwork<T> _network;
+
+    [Scratch]
+    private bool _editTrainingWarmed;
 
     #endregion
 
@@ -110,7 +113,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;
 
-    /// <summary>Width of the MLLM decoder whose tokens the interaction module consumes.</summary>
+    /// <summary>Width of the language model whose image-token states guide the edit.</summary>
     public int EmbeddingDimension => _editOptions.DecoderDim;
 
     /// <summary>Edge length of the produced image.</summary>
@@ -149,9 +152,10 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         InitializeComponents(unet, vae, seed ?? _editOptions.Seed);
     }
 
-    [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_guidance))]
+    [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_network))]
     private void InitializeComponents(UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
     {
+        var configuration = _editOptions.LanguagePath(unet?.BaseChannels ?? PredictorSize.BaseChannels ?? _editOptions.UNetBaseChannels);
         _unet = unet ?? new UNetNoisePredictor<T>(
             architecture: Architecture,
             inputChannels: INPUT_CHANNELS,
@@ -173,9 +177,8 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
             latentScaleFactor: 0.18215,
             seed: seed);
 
-        _guidance = new InstructionEditGuidance<T>(_editOptions.VocabSize, _editOptions.MaxSequenceLength,
-            _editOptions.CrossAttentionDim, _editOptions.NumHeads, _editOptions.EditHeadLayers,
-            _editOptions.DropoutRate, taskCount: 0);
+        LayerInitializationSeedScope.ResetForModelConstruction(seed ?? Architecture?.RandomSeed);
+        _network = new SmartEditNetwork<T>(Engine, configuration);
     }
 
     /// <inheritdoc />
@@ -184,15 +187,10 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         base.RegisterComponents();
         RegisterParameterComponent(_unet);
         RegisterParameterComponent(_vae);
-        RegisterParameterComponent(_guidance.TokenEmbedding);
-        RegisterParameterComponent(_guidance.PositionEmbedding);
-        foreach (var block in _guidance.Blocks)
+        foreach (var layer in _network.FrozenLayers.Concat(_network.TrainableLayers))
         {
-            RegisterParameterComponent(block);
+            if (layer is not DropoutLayer<T>) RegisterParameterComponent(layer);
         }
-
-        // SmartEdit's guidance has no task classifier or task embedding (taskCount 0); registering those null slots
-        // left the whole parameter layout shape-deferred.
     }
 
     #endregion
@@ -208,7 +206,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     }
 
     /// <summary>
-    /// The tokenizer that matches the instruction embeddings, or null for the default lossless UTF-8 byte tokenizer
+    /// The tokenizer that matches the language model's token table, or null for the default lossless UTF-8 byte tokenizer
     /// (which needs <c>VocabSize</c> of at least 257). It is saved with the model: a reloaded or cloned model
     /// tokenizes, and so edits, exactly as this one does.
     /// </summary>
@@ -223,12 +221,12 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
         get
         {
             SyncInstructionTokenizer();
-            return _guidance.Tokenizer;
+            return _tokenizer;
         }
         set
         {
             _instructionTokenizerState = value is null ? null : InstructionTokenizerState.From(value);
-            _guidance.Tokenizer = value;
+            _tokenizer = value;
             _appliedTokenizerState = _instructionTokenizerState;
         }
     }
@@ -237,87 +235,236 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     // Deserialize and Clone.
     private InstructionTokenizerState? _instructionTokenizerState;
 
-    // The state the guidance's tokenizer was built from; a restore replaces _instructionTokenizerState, and the next
+    // The tokenizer in use, and the state it was built from; a restore replaces _instructionTokenizerState, and the next
     // use rebuilds the tokenizer from it.
+    [Scratch]
+    private ITokenizer? _tokenizer;
+
     [Scratch]
     private InstructionTokenizerState? _appliedTokenizerState;
 
     private void SyncInstructionTokenizer()
     {
         if (ReferenceEquals(_appliedTokenizerState, _instructionTokenizerState)) return;
-        _guidance.Tokenizer = _instructionTokenizerState?.ToTokenizer();
+        _tokenizer = _instructionTokenizerState?.ToTokenizer();
         _appliedTokenizerState = _instructionTokenizerState;
     }
 
-    // The source latent and instruction of the edit being trained; null outside TrainEdit.
-    private (Tensor<T> SourceLatent, string Instruction)? _editTraining;
+    /// <inheritdoc />
+    /// <remarks>
+    /// The paper's second stage: the denoiser, the query transformer, the interaction module, the new tokens and the language
+    /// model's LoRA branches. CLIP, the projector, the language model's own weights and the VAE stay as they are.
+    /// </remarks>
+    protected override object TrainingParameterRoot => new object[] { _unet, _network.TrainableLayers };
 
     /// <summary>
-    /// One training step on an edit example: <paramref name="editedImage"/> is noised and denoised conditioned on
-    /// <paramref name="sourceImage"/> (concatenated latent channels) and <paramref name="instruction"/>
-    /// (cross-attention), as InstructPix2Pix trains (Brooks et al. 2023, Sec. 3.2). The instruction tokens are
-    /// encoded on the gradient tape, so the step trains the instruction embeddings and blocks with the denoiser.
+    /// One training step on an edit example, the paper's second stage: the language model learns to answer
+    /// <paramref name="instruction"/> with the image tokens (cross-entropy), and the denoiser learns to turn
+    /// <paramref name="sourceImage"/> into <paramref name="editedImage"/> guided by their states (noise-prediction error).
+    /// Both losses have weight one.
     /// </summary>
-    /// <param name="sourceImage">The image before the edit, <c>[3,H,W]</c> or <c>[B,3,H,W]</c>.</param>
+    /// <param name="sourceImage">The image before the edit, <c>[3,H,W]</c> or <c>[B,3,H,W]</c>, in [-1, 1].</param>
     /// <param name="instruction">The editing instruction.</param>
-    /// <param name="editedImage">The image after the edit, <c>OutputImageSize</c> square, same layout.</param>
+    /// <param name="editedImage">The image after the edit, in the same layout.</param>
     /// <remarks>
-    /// The source image is encoded with the VAE's distribution mode outside the tape; the VAE is not trained by
-    /// this step. Train(input, expectedOutput) on its own trains the unconditioned denoiser only.
+    /// <para>
+    /// For classifier-free guidance 5% of the examples drop the instruction, 5% the source image and 5% both. Every example
+    /// draws one of the 30 wordings of the official data. The VAE and CLIP run without gradients.
+    /// </para>
+    /// <para>
+    /// <c>Train(input, expectedOutput)</c> has no instruction to read, so it trains the denoiser alone, without guidance.
+    /// </para>
     /// </remarks>
     public void TrainEdit(Tensor<T> sourceImage, string instruction, Tensor<T> editedImage)
     {
         if (sourceImage is null) throw new ArgumentNullException(nameof(sourceImage));
         if (instruction is null) throw new ArgumentNullException(nameof(instruction));
         if (editedImage is null) throw new ArgumentNullException(nameof(editedImage));
+        var source = Batched(sourceImage, nameof(sourceImage));
+        var target = Batched(editedImage, nameof(editedImage));
+        int batch = source.Shape[0];
+        if (target.Shape[0] != batch) throw new ArgumentException("Give one edited image per source image.", nameof(editedImage));
         SyncInstructionTokenizer();
-        _guidance.Tokenize(instruction);
 
-        Tensor<T> sourceLatent;
+        var conversations = new SmartEditConversation[batch];
+        for (int row = 0; row < batch; row++)
+        {
+            conversations[row] = SmartEditConversation.Create(instruction, RandomGenerator.Next(SmartEditConversation.TemplateCount), _tokenizer, _network);
+            RequireRoom(conversations[row], conversations[row].Answer.Length);
+        }
+
+        Tensor<T> sourceLatent, targetLatent;
+        var features = new Tensor<T>[batch];
         using (new NoGradScope<T>())
-            sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, sourceImage, _editOptions.OutputImageSize);
+        {
+            sourceLatent = _vae.Encode(Resized(source, _editOptions.OutputImageSize), sampleMode: false);
+            targetLatent = EncodeToLatent(Resized(target, _editOptions.OutputImageSize), sampleMode: true);
+            for (int row = 0; row < batch; row++) features[row] = ImageFeatures(source, row);
+            if (!_editTrainingWarmed)
+            {
+                // The weights must exist before the trainable ones are collected.
+                var (states, _) = _network.ReadAnswer(conversations[0].Before, features[0], conversations[0].After, conversations[0].Answer);
+                var (text, image) = _network.Guide(states, features[0], sourceLatent.Shape[2], sourceLatent.Shape[3]);
+                _ = Denoise(Engine.TensorNarrow(targetLatent, 0, 0, 1), Engine.TensorNarrow(sourceLatent, 0, 0, 1), 0, text, image);
+                InvalidateTrainableParametersCache();
+                _editTrainingWarmed = true;
+            }
+        }
 
-        _editTraining = (sourceLatent, instruction);
+        var timesteps = new int[batch];
+        var dropText = new bool[batch];
+        var dropImage = new bool[batch];
+        double share = _editOptions.ConditionDropoutProbability;
+        for (int row = 0; row < batch; row++)
+        {
+            timesteps[row] = RandomGenerator.Next(Scheduler.Config.TrainTimesteps);
+            // The official masks: below 2p the instruction is dropped, from p to 3p the image, so p to 2p drops both.
+            double draw = RandomGenerator.NextDouble();
+            dropText[row] = draw < 2 * share;
+            dropImage[row] = draw >= share && draw < 3 * share;
+        }
+        var noise = new Tensor<T>(targetLatent.Shape.ToArray());
+        SeededNoiseTensors.WriteNextGaussian(noise.AsWritableSpan(), RandomGenerator);
+        var noisy = InstructionEditGuidance<T>.AddNoise(Engine, Scheduler, targetLatent, noise, timesteps);
+        var wanted = new Tensor<T>(targetLatent.Shape.ToArray(), ComputeTrainingTargetBatch(targetLatent, noise.ToVector(), timesteps));
+        int answered = conversations.Sum(conversation => conversation.Answer.Length);
+
+        bool training = _network.Training;
+        _network.Training = true;
         try
         {
-            Train(editedImage, editedImage);
+            StepWithCustomLoss(() =>
+            {
+                Tensor<T>? answerLoss = null;
+                var predictions = new Tensor<T>[batch];
+                for (int row = 0; row < batch; row++)
+                {
+                    var conversation = conversations[row];
+                    var (states, loss) = _network.ReadAnswer(conversation.Before, features[row], conversation.After, conversation.Answer);
+                    answerLoss = answerLoss is null ? loss : Engine.TensorAdd(answerLoss, loss);
+                    var (text, image) = _network.Guide(states, features[row], sourceLatent.Shape[2], sourceLatent.Shape[3]);
+                    var latent = Engine.TensorNarrow(sourceLatent, 0, row, 1);
+                    predictions[row] = Denoise(Engine.TensorNarrow(noisy, 0, row, 1),
+                        dropImage[row] ? new Tensor<T>(latent.Shape.ToArray()) : latent, timesteps[row],
+                        dropText[row] ? _network.NullText : text, image);
+                }
+                var difference = Engine.TensorSubtract(batch == 1 ? predictions[0] : Engine.TensorConcatenate(predictions, 0), wanted);
+                var editLoss = Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorMultiply(difference, difference), null),
+                    NumOps.FromDouble(1.0 / difference.Length));
+                return answerLoss is null ? editLoss
+                    : Engine.TensorAdd(editLoss, Engine.TensorMultiplyScalar(answerLoss, NumOps.FromDouble(1.0 / answered)));
+            });
         }
         finally
         {
-            _editTraining = null;
+            _network.Training = training;
         }
     }
 
-    /// <inheritdoc />
-    protected override Tensor<T> PredictTrainingNoise(
-        Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput) =>
-        _editTraining is { } edit
-            ? _guidance.TrainingPrediction(Engine, _unet, noisySample, timesteps, edit.SourceLatent, edit.Instruction)
-            : base.PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
-
     /// <summary>Edits <paramref name="image"/> according to <paramref name="instruction"/>.</summary>
+    /// <param name="image">The image in [-1, 1], <c>[3,H,W]</c> or <c>[B,3,H,W]</c>.</param>
+    /// <param name="instruction">The editing instruction.</param>
+    /// <returns>The edited image, <c>OutputImageSize</c> square, in the layout of <paramref name="image"/>.</returns>
+    /// <remarks>
+    /// The language model writes its answer first and the denoiser then runs with guidance for the instruction and for the
+    /// source image (Brooks et al. 2023, Eq. 3). The same model, image and instruction give the same edit.
+    /// </remarks>
     public Tensor<T> EditImage(Tensor<T> image, string instruction)
     {
-        if (image is null)
-            throw new ArgumentNullException(nameof(image));
-        if (instruction is null)
-            throw new ArgumentNullException(nameof(instruction));
-
-        // Both inputs condition every step (InstructPix2Pix, Sec. 3.2): the source latent is concatenated to the
-        // noisy latent as the U-Net's extra input channels, and the denoiser cross-attends to the interaction-module output
-        // computed from the instruction tokens. Previously the interaction-module output was discarded, the instruction was never
-        // tokenized and sampling started from noise alone, so every image and instruction gave the same result.
-        // The whole edit, instruction encoding included, runs with dropout off; the previous modes come back even if
-        // encoding or sampling throws.
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (instruction is null) throw new ArgumentNullException(nameof(instruction));
+        var source = Batched(image, nameof(image));
         SyncInstructionTokenizer();
-        using var evaluation = _guidance.EvaluationMode();
-        var sourceLatent = InstructionEditGuidance<T>.SourceLatent(Engine, _vae, image, _editOptions.OutputImageSize);
-        var (guidance, nullGuidance) = _guidance.Encode(Engine, instruction, sourceLatent.Shape[0]);
-        var edited = GenerateConditioned(sourceLatent.Shape.ToArray(), _editOptions.NumDiffusionSteps, seed: null,
-            standardNoise: null, InstructionEditGuidance<T>.GuidedPrediction(Engine, _unet, sourceLatent, guidance,
-                nullGuidance, _editOptions.GuidanceScale));
-        var decoded = DecodeFromLatent(edited);
-        return image.Rank == 3 ? Engine.Reshape(decoded, new[] { decoded.Shape[1], decoded.Shape[2], decoded.Shape[3] }) : decoded;
+        var conversation = SmartEditConversation.Create(instruction, template: 0, _tokenizer, _network);
+        // Without reasoning the model writes no words of its own: the image tokens follow the question directly.
+        int answerLength = _editOptions.EnableComplexReasoning ? _editOptions.MaxGenerationLength : 0;
+        RequireRoom(conversation, _network.Configuration.ImageTokens);
+
+        using var noGrad = new NoGradScope<T>();
+        bool training = _network.Training;
+        _network.Training = false;
+        try
+        {
+            int batch = source.Shape[0];
+            var sourceLatent = _vae.Encode(Resized(source, _editOptions.OutputImageSize), sampleMode: false);
+            var random = RandomHelper.CreateSeededRandom(_editOptions.Seed ?? 0);
+            var texts = new Tensor<T>[batch];
+            var images = new Tensor<T>[batch];
+            for (int row = 0; row < batch; row++)
+            {
+                var features = ImageFeatures(source, row);
+                var states = _network.GenerateImageStates(conversation.Before, features, conversation.After, conversation.EndToken,
+                    answerLength, _editOptions.GenerationTemperature, random);
+                (texts[row], images[row]) = _network.Guide(states, features, sourceLatent.Shape[2], sourceLatent.Shape[3]);
+            }
+            Tensor<T> Stack(Tensor<T>[] rows) => rows.Length == 1 ? rows[0] : Engine.TensorConcatenate(rows, 0);
+            var decoded = DecodeFromLatent(Sample(sourceLatent, Stack(texts), Stack(images)));
+            return image.Rank == 3 ? Engine.Reshape(decoded, new[] { decoded.Shape[1], decoded.Shape[2], decoded.Shape[3] }) : decoded;
+        }
+        finally
+        {
+            _network.Training = training;
+        }
+    }
+
+    // InstructPix2Pix's three predictions in one batch: instruction and image, image alone, neither. The interaction module's
+    // image features go into all three, as in the official pipeline.
+    private Tensor<T> Sample(Tensor<T> sourceLatent, Tensor<T> text, Tensor<T> image)
+    {
+        int batch = sourceLatent.Shape[0];
+        Tensor<T> Three(Tensor<T> a, Tensor<T> b, Tensor<T> c) => Engine.TensorConcatenate(new[] { a, b, c }, 0);
+        var nothing = _network.NullText;
+        if (batch > 1) nothing = Engine.TensorBroadcastTo(nothing, text.Shape.ToArray());
+        var texts = Three(text, nothing, nothing);
+        var sources = Three(sourceLatent, sourceLatent, new Tensor<T>(sourceLatent.Shape.ToArray()));
+        var images = Three(image, image, image);
+        return GenerateConditioned(sourceLatent.Shape.ToArray(), _editOptions.NumDiffusionSteps, seed: null, standardNoise: null,
+            (noisy, timestep) =>
+            {
+                var predictions = Denoise(Three(noisy, noisy, noisy), sources, timestep, texts, images);
+                var full = Engine.TensorNarrow(predictions, 0, 0, batch);
+                var imageOnly = Engine.TensorNarrow(predictions, 0, batch, batch);
+                var neither = Engine.TensorNarrow(predictions, 0, 2 * batch, batch);
+                Tensor<T> Step(Tensor<T> to, Tensor<T> from, double scale) =>
+                    Engine.TensorMultiplyScalar(Engine.TensorSubtract(to, from), NumOps.FromDouble(scale));
+                return Engine.TensorAdd(neither, Engine.TensorAdd(Step(full, imageOnly, GuidanceScale),
+                    Step(imageOnly, neither, _editOptions.ImageGuidanceScale)));
+            });
+    }
+
+    private Tensor<T> Denoise(Tensor<T> noisy, Tensor<T> sourceLatent, int timestep, Tensor<T> text, Tensor<T> image) =>
+        _unet.PredictNoiseWithInputFeatureTransform(Engine.TensorConcatenate(new[] { noisy, sourceLatent }, 1), timestep, text,
+            features => Engine.TensorAdd(features, image));
+
+    private Tensor<T> ImageFeatures(Tensor<T> images, int row) => _network.ImageFeatures(_network.ClipInput(
+        Engine.TensorNarrow(images, 0, row, 1), _editOptions.ImageMean, _editOptions.ImageStd));
+
+    private void RequireRoom(SmartEditConversation conversation, int answer)
+    {
+        int length = conversation.Before.Length + _network.ImagePositions + conversation.After.Length + answer;
+        if (length > _editOptions.MaxSequenceLength)
+            throw new ArgumentException(
+                $"The conversation about this instruction takes {length} tokens, {_network.ImagePositions} of them for the image; "
+                + $"MaxSequenceLength is {_editOptions.MaxSequenceLength}. Shorten the instruction or raise MaxSequenceLength.");
+    }
+
+    private Tensor<T> Batched(Tensor<T> image, string name)
+    {
+        if (image.Rank == 3 && image.Shape[0] == 3) return Engine.Reshape(image, new[] { 1, 3, image.Shape[1], image.Shape[2] });
+        return image.Rank == 4 && image.Shape[1] == 3
+            ? image
+            : throw new ArgumentException("Expected RGB images [3, height, width] or [batch, 3, height, width].", name);
+    }
+
+    private Tensor<T> Resized(Tensor<T> image, int side) => image.Shape[2] == side && image.Shape[3] == side
+        ? image
+        : ComputerVision.Segmentation.SpatialResampling.ResizeBicubicAntialias(Engine, image, side, side);
+
+    /// <summary>Loads the language path from a state dict with the official model's names.</summary>
+    internal void LoadLanguagePath(ModelLoading.TorchTensorSource source)
+    {
+        _network.Load(source);
+        InvalidateTrainableParametersCache();
     }
 
     #endregion
@@ -327,6 +474,9 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     // the result back to LatentChannels.
 
     #region Metadata
+
+    /// <inheritdoc />
+    public override double GuidanceScale => _editOptions.GuidanceScale;
 
     /// <inheritdoc />
     public override ModelOptions GetOptions() => _editOptions;
@@ -345,7 +495,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
             Complexity = ParameterCount
         };
 
-        metadata.SetProperty("architecture", "sd-8ch-input-mllm-bim");
+        metadata.SetProperty("architecture", "sd15-8ch-input-llava-qformer-bim");
         metadata.SetProperty("interactionModuleLayers", _editOptions.EditHeadLayers);
         metadata.SetProperty("crossAttentionDim", _editOptions.CrossAttentionDim);
         metadata.SetProperty("paper", "arXiv:2312.06739");
