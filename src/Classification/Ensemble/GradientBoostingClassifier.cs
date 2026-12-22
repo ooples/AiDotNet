@@ -261,7 +261,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
                     Seed = _random.Next()
                 });
                 tree.TrainOnColumns(columns, gradient[k], rows);
-                AccumulateImportances(tree.FeatureImportances, importances);
+                AccumulateImportances(tree.ImpurityDecreases(importances.Length), importances);
                 tree.RefitLeaves(columns, rows, gradient[k], hessian[k], leafScale);
                 stage[k] = tree;
             }
@@ -378,11 +378,9 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         for (int i = 0; i < destination.Length; i++) destination[i] += scale * source[i];
     }
 
-    private static void AccumulateImportances(Vector<T> treeImportances, double[] importances)
+    private static void AccumulateImportances(double[] treeImportances, double[] importances)
     {
-        var values = DecisionTreeRegression<T>.ToDoubles(treeImportances);
-        int count = Math.Min(values.Length, importances.Length);
-        for (int f = 0; f < count; f++) importances[f] += values[f];
+        for (int f = 0; f < importances.Length; f++) importances[f] += treeImportances[f];
     }
 
     /// <summary>A sample of <paramref name="size"/> distinct rows (a partial Fisher-Yates shuffle of a copy).</summary>
