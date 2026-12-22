@@ -75,6 +75,10 @@ public partial class SiDModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>Samples without guidance: SiD does not incorporate it (Zhou et al. 2024, arXiv 2406.01561, introduction).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;

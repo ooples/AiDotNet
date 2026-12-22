@@ -152,6 +152,10 @@ public partial class ImagenModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Saharia et al. 2022 (arXiv 2205.11487): the text embeddings are zeroed with 10 % probability.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

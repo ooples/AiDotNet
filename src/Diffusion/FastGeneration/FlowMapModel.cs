@@ -75,6 +75,10 @@ public partial class FlowMapModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;

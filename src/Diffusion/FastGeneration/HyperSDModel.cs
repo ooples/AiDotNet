@@ -79,6 +79,10 @@ public partial class HyperSDModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
+    /// <remarks>Samples without guidance: Ren et al. 2024 (arXiv 2404.13686), qualitative results, "No CFG".</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
     /// <inheritdoc />
     public override int LatentChannels => LATENT_CHANNELS;

@@ -155,6 +155,10 @@ public partial class SANAModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>NVlabs/Sana, Sana_1600M_img1024.yaml: class_dropout_prob = 0.1.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -484,7 +485,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <summary>The share of captions a training step replaces by the unconditional text, for classifier-free guidance.</summary>
-    private protected virtual double CaptionDropoutProbability => 0.0;
+    private protected virtual double CaptionDropoutProbability =>
+        (DiffusionOptions as TextToImage.TextToImageOptions<T>)?.UnconditionalProbability ?? DefaultUnconditionalProbability;
+
+    /// <summary>The share of captions the next training step drops.</summary>
+    internal double TrainingCaptionDropout => CaptionDropoutProbability;
+
+    /// <summary>The rate <see cref="CaptionDropoutProbability"/> has unless the options set one.</summary>
+    private protected virtual double DefaultUnconditionalProbability => 0.0;
 
     // Token ids have at most a batch axis and a token axis; an image or latent to pair them with has at least three axes. The
     // input of a step without captions is itself the sample, so it has the target's rank.

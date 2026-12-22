@@ -346,7 +346,9 @@ public partial class StableDiffusion15Model<T> : LatentDiffusionModelBase<T>
         return own.Published?.CreateScheduler(own) ?? new PNDMScheduler<T>(own.CreateSchedulerConfig());
     }
 
-    private protected override double CaptionDropoutProbability => Settings.UnconditionalProbability;
+    /// <inheritdoc />
+    /// <remarks>Stable Diffusion v1-5 model card: 10 % dropping of the text-conditioning.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
 
     #endregion
 

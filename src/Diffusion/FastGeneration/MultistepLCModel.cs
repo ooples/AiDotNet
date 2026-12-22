@@ -87,6 +87,10 @@ public partial class MultistepLCModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Takes the guidance scale as an input instead of an unconditional prediction: Luo et al. 2023 (arXiv 2310.04378), one-stage guided distillation.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

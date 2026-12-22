@@ -115,6 +115,10 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>PixArt-alpha/PixArt-sigma, PixArt_xl2_internal.py: class_dropout_prob = 0.1.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

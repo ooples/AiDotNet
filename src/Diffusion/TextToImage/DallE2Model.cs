@@ -143,6 +143,10 @@ public partial class DallE2Model<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Ramesh et al. 2022 (arXiv 2204.06125), decoder: the caption is dropped 50 % of the time.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.5;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

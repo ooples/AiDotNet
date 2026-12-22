@@ -114,6 +114,14 @@ public partial class EDiffIModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Balaji et al. 2022 (arXiv 2211.01324), table 7: a rate per text encoder.</remarks>
+    private protected override double DefaultUnconditionalProbability => new EDiffIOptions<T>().RateFor(Conditioner);
+
+    private protected override double CaptionDropoutProbability => DiffusionOptions is EDiffIOptions<T> own
+        ? own.RateFor(Conditioner)
+        : base.CaptionDropoutProbability;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />
@@ -142,17 +150,12 @@ public partial class EDiffIModel<T> : LatentDiffusionModelBase<T>
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.0001,
-                BetaEnd = 0.02,
-                BetaSchedule = BetaSchedule.Linear
-            },
+            options ?? new EDiffIOptions<T>(),
             scheduler ?? new DDPMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             architecture)
     {
         _conditioner = conditioner;
+        if (options is EDiffIOptions<T> own) own.RateFor(conditioner);
         InitializeLayers(unet, vae, seed);
     }
 

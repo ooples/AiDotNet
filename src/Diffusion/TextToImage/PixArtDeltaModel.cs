@@ -115,6 +115,10 @@ public partial class PixArtDeltaModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Samples without guidance: the PixArt-LCM-XL-2-1024-MS model card uses guidance_scale 0.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

@@ -30422,6 +30422,25 @@ AiDotNet.Diffusion.Conditioning.DistilledT5TextConditionerOptions.TeacherLayers.
 AiDotNet.Diffusion.TextToImage.SDXLRefiner<T>.SDXLRefiner(AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>! refinerUNet, AiDotNet.Interfaces.IVAEModel<T>! vae, AiDotNet.Interfaces.INoiseScheduler<T>! scheduler, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null, AiDotNet.Diffusion.TextToImage.SDXLRefinerOptions? options = null) -> void
 *REMOVED*AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipLEncoder, AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<T>! clipGEncoder, AiDotNet.Diffusion.Conditioning.T5TextConditioner<T>! t5Encoder) -> void
 AiDotNet.Diffusion.Conditioning.TripleTextConditioner<T>.TripleTextConditioner(AiDotNet.Interfaces.IConditioningModule<T>? clipLEncoder, AiDotNet.Interfaces.IConditioningModule<T>? clipGEncoder, AiDotNet.Interfaces.IConditioningModule<T>? t5Encoder) -> void
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.EDiffIOptions() -> void
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.EDiffIOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.ClipUnconditionalProbability.get -> double
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.ClipUnconditionalProbability.set -> void
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.T5UnconditionalProbability.get -> double
+AiDotNet.Diffusion.TextToImage.EDiffIOptions<T>.T5UnconditionalProbability.set -> void
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.HunyuanDiTOptions() -> void
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.HunyuanDiTOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.ClipUnconditionalProbability.get -> double
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.ClipUnconditionalProbability.set -> void
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.T5UnconditionalProbability.get -> double
+AiDotNet.Diffusion.TextToImage.HunyuanDiTOptions<T>.T5UnconditionalProbability.set -> void
+AiDotNet.Diffusion.TextToImage.TextToImageOptions<T>
+AiDotNet.Diffusion.TextToImage.TextToImageOptions<T>.TextToImageOptions() -> void
+AiDotNet.Diffusion.TextToImage.TextToImageOptions<T>.TextToImageOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.TextToImage.TextToImageOptions<T>.UnconditionalProbability.get -> double?
+AiDotNet.Diffusion.TextToImage.TextToImageOptions<T>.UnconditionalProbability.set -> void
 AiDotNet.Diffusion.TextToImage.SDXLOptions<T>
 AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions() -> void
 AiDotNet.Diffusion.TextToImage.SDXLOptions<T>.SDXLOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
@@ -30582,5 +30601,3 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.get -> AiD
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options() -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
-AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.UnconditionalProbability.get -> double
-AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.UnconditionalProbability.set -> void
