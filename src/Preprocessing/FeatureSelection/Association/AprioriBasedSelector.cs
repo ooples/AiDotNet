@@ -140,7 +140,8 @@ public class AprioriBasedSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>,
             engine.TensorAddScalar(spread, PreprocessingTensorOps.Tolerance<TC>(1e-10)),
             PreprocessingTensorOps.Filled(new[] { 1, p }, ops.One));
         var scaled = engine.TensorMultiplyScalar(engine.TensorDivide(engine.TensorSubtract(x, min), range), ops.FromDouble(bins));
-        var bin = engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1));
+        // Not below 0: an engine that rounds the column minimum (GPU, single precision) can put it above the smallest value.
+        var bin = engine.TensorMax(engine.TensorMin(engine.TensorFloor(scaled), ops.FromDouble(bins - 1)), ops.Zero);
         var number = engine.TensorEquals(scaled, scaled);
         var isNumber = number.Cast<int>();
         var offsets = new Tensor<int>(Enumerable.Range(0, p).Select(j => j * bins).ToArray(), new[] { 1, p });
