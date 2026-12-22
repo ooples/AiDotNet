@@ -30,7 +30,7 @@ namespace AiDotNetTests.IntegrationTests.Training;
 /// model or its scores fails the build with its own exception, a report that fails is named in
 /// <see cref="AiModelResult{T, TInput, TOutput}.TrainingNotices"/>, and a cancellation always passes through.
 /// </summary>
-public class BuilderFailedStepTests
+public partial class BuilderFailedStepTests
 {
     private const string Reason = "the step's own error";
 
