@@ -89,7 +89,7 @@ public class AsyncSGDOptimizer<T, TInput, TOutput> : ShardedOptimizerBase<T, TIn
         int allowStaleness = 0)
         : base(wrappedOptimizer, config)
     {
-        // Async SGD's synchronized path applies averaged GRADIENTS via ApplyGradients, so a non-gradient
+        // Async SGD's synchronized path applies averaged GRADIENTS in one optimizer step, so a non-gradient
         // optimizer cannot participate. Reject it at construction instead of silently skipping the
         // distributed gradient synchronization at training time.
         if (wrappedOptimizer is not IGradientBasedOptimizer<T, TInput, TOutput>)

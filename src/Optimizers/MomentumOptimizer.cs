@@ -83,23 +83,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     private MomentumOptimizerOptions<T, TInput, TOutput> _options => (MomentumOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Stores the current velocity vector for each parameter in the model.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The velocity vector represents the direction and magnitude of parameter updates in the previous iteration.
-    /// It's used to add momentum to the optimization process, helping to accelerate convergence and overcome
-    /// local minima.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like keeping track of how fast and in which direction your ball is currently rolling.
-    /// For each part of your model (each parameter), it remembers both the speed and direction of movement.
-    /// This "memory" helps the ball maintain its course through small bumps and roll faster in consistent directions.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _velocity;
-
-    /// <summary>
     /// Initializes a new instance of the MomentumOptimizer class.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -205,7 +188,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        _velocity = new Vector<T>(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
         // Clear the tape-side velocity so a reused optimizer instance starts a new
         // run with fresh momentum instead of bleeding the previous run's.
         _tapeVelocity.Clear();
@@ -225,28 +207,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
 
-                IFullModel<T, TInput, TOutput> newSolution;
-                if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
-                {
-                    // #1413 CONSOLIDATION: NN solutions route through the
-                    // base tape path, which expects RAW gradients (Step
-                    // applies its own momentum bookkeeping per-parameter
-                    // via the SGD-with-momentum kernel). Forwarding the
-                    // already-momentum-accumulated _velocity would double-
-                    // apply momentum — the base path would treat velocity
-                    // AS the gradient and then accumulate again on top.
-                    newSolution = base.UpdateSolution(currentSolution, gradient);
-                }
-                else
-                {
-                    // Legacy non-NN path: accumulate momentum into
-                    // _velocity here and subtract from params in
-                    // UpdateSolution.
-                    _velocity = UpdateVelocity(gradient);
-                    newSolution = UpdateSolution(currentSolution, _velocity);
-                }
-
-                currentSolution = newSolution;
+                currentSolution = UpdateSolution(currentSolution, gradient);
             }
 
             // Evaluate after processing all batches in the epoch
@@ -278,108 +239,23 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     }
 
     /// <summary>
-    /// Updates the velocity vector based on the current gradient and momentum.
+    /// Takes one momentum step from the current solution.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method calculates the new velocity by combining the previous velocity (scaled by the momentum)
-    /// with the current gradient (scaled by the learning rate).
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like updating how fast and in what direction your ball is rolling. It takes into account
-    /// both where the ball was heading before (momentum) and the current slope it's on (gradient).
-    /// </para>
-    /// </remarks>
-    /// <param name="gradient">The current gradient vector.</param>
-    /// <returns>The updated velocity vector.</returns>
-    private Vector<T> UpdateVelocity(Vector<T> gradient)
-    {
-        // === Vectorized Momentum Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated gradient updates
-        // velocity = momentum * velocity + learningRate * gradient
-
-        var momentumScaled = (Vector<T>)Engine.Multiply((_velocity ?? throw new InvalidOperationException("_velocity is null where it is required.")), CurrentMomentum);
-        var gradientScaled = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        _velocity = (Vector<T>)Engine.Add(momentumScaled, gradientScaled);
-
-        return _velocity;
-    }
-
-    /// <summary>
-    /// Updates the current solution based on the calculated velocity.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method applies the velocity to the current solution, adjusting each coefficient accordingly.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like determining the ball's new position after it has rolled. You're using the ball's
-    /// speed and direction (velocity) to figure out where it ends up.
-    /// </para>
-    /// </remarks>
     /// <param name="currentSolution">The current model solution.</param>
-    /// <param name="velocity">The current velocity vector.</param>
-    /// <returns>An updated symbolic model with improved coefficients.</returns>
+    /// <param name="velocity">The loss gradient. The step accumulates it into the velocity itself.</param>
+    /// <returns>The solution after the step.</returns>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(IFullModel<T, TInput, TOutput> currentSolution, Vector<T> velocity)
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, velocity);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated parameter updates
-        // params = params - velocity
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, velocity);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Momentum optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the Momentum update rule by maintaining a velocity vector that accumulates
-    /// a weighted average of past gradients. The velocity combines the previous velocity (scaled by momentum)
-    /// with the current gradient (scaled by learning rate).
-    /// </para>
-    /// <para><b>For Beginners:</b> This method applies Momentum to adjust parameters. Like a ball rolling
-    /// down a hill, it remembers its previous direction and speed (velocity) and combines it with the
-    /// current slope (gradient) to determine where to go next. This helps the optimizer move faster
-    /// in consistent directions and resist getting stuck in small bumps.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_velocity == null || _velocity.Length != parameters.Length)
-        {
-            _velocity = new Vector<T>(parameters.Length);
-        }
-
-        // velocity = momentum * velocity + lr * gradient; parameters -= velocity
-        var velocity = Engine.Add(
-            Engine.Multiply(_velocity, CurrentMomentum),
-            Engine.Multiply(gradient, CurrentLearningRate));
-        velocity.AsSpan().CopyTo(_velocity.AsWritableSpan());
-
-        return Engine.Subtract(parameters, velocity);
+        return StepJoinedSolution(currentSolution, velocity);
     }
 
 
@@ -518,7 +394,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     }
 
     /// <summary>
-    /// Resets the legacy vector, per-parameter tape, and device-resident velocity state.
+    /// Resets the legacy vector, and per-parameter tape velocity state.
     /// </summary>
     /// <remarks>
     /// The base reset restores shared optimizer state, but momentum history belongs to this optimizer.
@@ -527,9 +403,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     public override void Reset()
     {
         base.Reset();
-        _velocity = null;
         _tapeVelocity.Clear();
-        DisposeGpuState();
         InitializeAdaptiveParameters();
     }
 
@@ -628,112 +502,12 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         return $"{baseKey}_Momentum_{_options.InitialMomentum}_{_options.InitialLearningRate}";
     }
 
-    /// <summary>
-    /// Reverses a momentum-based gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For momentum optimizer, the forward update is:
-    /// 1. velocity_new = momentum * velocity_old + learning_rate * gradient
-    /// 2. params_new = params_old - velocity_new
-    ///
-    /// To reverse: params_old = params_new + velocity_new
-    ///
-    /// This requires access to the current velocity state, which is maintained by the optimizer.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like rewinding your ball-rolling experiment. Given where the ball ended up (updated parameters)
-    /// and how fast it was moving (velocity), we can figure out where it started from.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied (not used directly for momentum reversal)</param>
-    /// <returns>Original parameters before the gradient update</returns>
-    /// <exception cref="ArgumentNullException">If parameters or gradients are null</exception>
-    /// <exception cref="ArgumentException">If parameter and gradient sizes do not match</exception>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // If velocity is not initialized, fall back to vanilla SGD reversal
-        if (_velocity == null || _velocity.Length != updatedParameters.Length)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // === Vectorized Reverse Momentum Update (Phase B: US-GPU-015) ===
-        // Reverse momentum update: params_old = params_new + velocity_new
-        // The velocity was applied as: params_new = params_old - velocity
-        // So: params_old = params_new + velocity
-        return (Vector<T>)Engine.Add(updatedParameters, _velocity);
-    }
-
     #region GPU Optimizer Support
-
-    /// <summary>
-    /// GPU buffer for velocity state.
-    /// </summary>
-    private IGpuBuffer? _gpuVelocity;
 
     /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes Momentum optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuVelocity != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuVelocity = backend.AllocateBuffer(zeros);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the SGD with momentum kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuVelocity == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.SgdMomentumUpdate(
-            parameters,
-            gradients,
-            (_gpuVelocity ?? throw new InvalidOperationException("_gpuVelocity is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)NumOps.ToDouble(CurrentMomentum),
-            0.0f, // Basic momentum doesn't have weight decay
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuVelocity?.Dispose();
-        _gpuVelocity = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }

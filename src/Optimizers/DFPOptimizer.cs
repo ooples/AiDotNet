@@ -65,7 +65,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// <summary>
     /// The gradient from the previous iteration.
     /// </summary>
-    [Scratch]
+    [AiDotNet.Attributes.Buffer]
     private new Vector<T> _previousGradient;
 
     /// <summary>
@@ -352,10 +352,18 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     }
 
     /// <summary>
-    /// The parameters from the previous iteration for UpdateParameters method.
+    /// The parameters from the previous iteration for SolverStep.
     /// </summary>
     [AiDotNet.Attributes.TrainableParameter]
     private Vector<T>? _previousParameters;
+
+    /// <inheritdoc />
+    private protected override void ResetSolverState()
+    {
+        _inverseHessian = Matrix<T>.Empty();
+        _previousGradient = Vector<T>.Empty();
+        _previousParameters = null;
+    }
 
     /// <summary>
     /// Updates parameters using the DFP algorithm with inverse Hessian approximation.
@@ -369,7 +377,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
     /// typically converges faster than standard gradient descent.
     /// </para>
     /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
+    private Vector<T> SolverStep(Vector<T> parameters, Vector<T> gradient)
     {
         if (parameters.Length != gradient.Length)
         {
@@ -412,7 +420,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
             }
         }
 
-        // Ensure learning rate is initialized (guard against calling UpdateParameters before Optimize)
+        // Ensure learning rate is initialized (guard against calling SolverStep before Optimize)
         if (NumOps.Equals(_adaptiveLearningRate, NumOps.Zero))
         {
             _adaptiveLearningRate = NumOps.FromDouble(_options.InitialLearningRate);
@@ -440,22 +448,6 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
         return direction;
     }
 
-    /// <summary>
-    /// Updates parameters using GPU-accelerated DFP.
-    /// </summary>
-    /// <remarks>
-    /// DFP is a quasi-Newton method that approximates the inverse Hessian.
-    /// GPU implementation is not yet available due to the complexity of maintaining
-    /// the dense inverse Hessian approximation matrix across GPU memory.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated DFP is not yet implemented. DFP requires maintaining a dense inverse Hessian " +
-            "approximation which is memory-intensive and complex to update on GPU. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
@@ -468,7 +460,7 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
 
         var pv = context.GetFlatParameters();
         var gv = context.GetFlatGradients();
-        var updated = UpdateParameters(pv, gv);
+        var updated = SolverStep(pv, gv);
         context.SetFlatParameters(updated);
 
         // Nocedal and Wright, section 6.1. The method gives a direction; the step length along it is the line search's job, and a

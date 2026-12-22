@@ -306,9 +306,12 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
             }
             var nq = Engine.TensorAbs(Engine.ReduceSum(Engine.TensorMultiply(n, qt), new[] { 2 }, keepDims: false));
             var normalizer = Engine.TensorMax(nq, Engine.TensorExp(Engine.TensorNegate(m)));
-            factors[t] = Engine.TensorDivide(normalizer, Engine.TensorAddScalar(normalizer, eps));
+            factors[t] = Engine.Reshape(Engine.TensorDivide(normalizer, Engine.TensorAddScalar(normalizer, eps)),
+                new[] { batchSize, 1, _numHeads, 1 });
         }
-        var factor = Engine.Reshape(Engine.TensorStack(factors, 1), new[] { batchSize, seqLen, _numHeads, 1 });
+        // Concatenated, not stacked: the stack's backward hands each step a strided slice of the gradient that is made
+        // contiguous on the host, a readback per training step on a GPU; the concatenation's slices on the device.
+        var factor = Engine.TensorConcatenate(factors, 1);
         var perHead = Engine.Reshape(hidden, new[] { batchSize, seqLen, _numHeads, _headDimension });
         return Engine.Reshape(Engine.TensorMultiply(perHead, Engine.TensorBroadcastTo(factor, perHead._shape)),
             new[] { batchSize, seqLen, _modelDimension });
@@ -354,7 +357,11 @@ public partial class ExtendedLSTMLayer<T> : LayerBase<T>, IShapeContract
         // gates rescaled by a running stabilizer m_t, i.e. states scaled by exp(-m_t), which leaves the ratio C q / n q
         // unchanged but turns the lower bound into max(|n q|, exp(m_t)): the output depended on the stabilizer. The
         // official kernels bound the stabilized states at exp(-m_t), which is the same as bounding these at 1.
-        var hidden = Engine.XLstmScanForward(q, k, v, Engine.TensorExp(HeadGate(inputLogits)),
+        // The scan's backward returns its gradients as views into one device buffer. ApplyNormalizerEpsilon also uses q
+        // and k, and adding a partial view to a second contribution runs on the host, so the scan reads q and k through
+        // an identity scale: its backward materializes each view on the device before the two contributions are summed.
+        var hidden = Engine.XLstmScanForward(Engine.TensorMultiplyScalar(q, NumOps.One),
+            Engine.TensorMultiplyScalar(k, NumOps.One), v, Engine.TensorExp(HeadGate(inputLogits)),
             HeadGate(forget), HeadGate(outputGate), _numHeads);
         hidden = ApplyNormalizerEpsilon(hidden, q, k, HeadGate(inputLogits), HeadGate(forget), batchSize, seqLen);
         var output = Engine.Reshape(Engine.TensorAdd(Engine.TensorMatMul(

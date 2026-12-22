@@ -254,12 +254,34 @@ public partial class OnlineSGDRegressor<T> : OnlineLearningModelBase<T>
     {
         // scikit-learn SGDRegressor defaults: max_iter=1000, tol=1e-3, n_iter_no_change=5.
         const int maxIter = 1000;
-        const double tol = 1e-3;
         const int nIterNoChange = 5;
 
         double bestLoss = double.PositiveInfinity;
         int noImprovementEpochs = 0;
         var targets = ConversionsHelper.ToDoubles<T>(y.AsSpan());
+
+        double yMean = 0.0;
+        for (int i = 0; i < targets.Length; i++) yMean += targets[i];
+        yMean /= Math.Max(1, targets.Length);
+
+        double targetVariance = 0.0;
+        for (int i = 0; i < targets.Length; i++)
+        {
+            double diff = targets[i] - yMean;
+            targetVariance += diff * diff;
+        }
+        targetVariance /= Math.Max(1, targets.Length);
+
+        // Initialize the intercept at the target mean on a fresh SquaredError fit so shifting targets
+        // by a constant c produces identical centered residuals from step 0 (exact translation equivariance).
+        if (SampleCount == 0 && _fitIntercept && _lossType == SGDLossType.SquaredError)
+        {
+            _bias = NumOps.FromDouble(yMean);
+        }
+
+        // Scale the early-stopping tolerance with target variance so multiplying targets by a scalar k
+        // (which scales MSE by k^2) stops at the exact same epoch (exact scaling equivariance).
+        double tol = targetVariance > 0.0 ? 1e-3 * targetVariance : 1e-3;
 
         for (int epoch = 0; epoch < maxIter; epoch++)
         {

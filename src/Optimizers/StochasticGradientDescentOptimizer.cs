@@ -255,22 +255,14 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized SGD Update using IEngine ===
-        // Phase B: US-GPU-015 - GPU-accelerated gradient updates
-        // params = params - learningRate * gradient
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var updatedCoefficients = (Vector<T>)Engine.Subtract(parameters, scaledGradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
 
@@ -366,18 +358,5 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
                 Engine.TensorSubtractInPlace(param, update);
             }
         }
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using vanilla SGD.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        backend.SgdUpdate(
-            parameters,
-            gradients,
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            0.0f, // No weight decay for basic SGD
-            parameterCount);
     }
 }

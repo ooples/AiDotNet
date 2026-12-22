@@ -71,28 +71,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     private AdagradOptimizerOptions<T, TInput, TOutput> _options => (AdagradOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Stores the sum of squared gradients for each parameter during optimization.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector accumulates the squared gradients for each parameter throughout the optimization process.
-    /// It's used to adapt the learning rate individually for each parameter - parameters with larger
-    /// accumulated gradients will have smaller learning rates and vice versa.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like the optimizer's memory of how much each part of the solution
-    /// has changed over time.
-    /// 
-    /// Imagine you're learning different subjects:
-    /// - For subjects you've practiced a lot (large accumulated gradients), you take smaller learning steps
-    /// - For subjects you've rarely practiced (small accumulated gradients), you take larger learning steps
-    /// 
-    /// This helps the optimizer focus more on the parts of the solution that haven't received much attention,
-    /// which is especially useful when some parameters are more important than others or appear less frequently.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _accumulatedSquaredGradients;
-
-    /// <summary>
     /// Initializes a new instance of the AdagradOptimizer class.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -210,7 +188,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _accumulatedSquaredGradients = new Vector<T>(InterfaceGuard.Parameterizable(currentSolution).GetParameters().Length);
         // Clear the tape-side accumulator so a reused optimizer instance starts a
         // new run with fresh Adagrad state instead of bleeding the previous run's.
         _tapeAccSqGrad.Clear();
@@ -225,7 +202,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
             {
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                UpdateAccumulatedSquaredGradients(gradient);
                 var newSolution = UpdateSolution(currentSolution, gradient);
                 currentSolution = newSolution;
             }
@@ -258,32 +234,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     }
 
     /// <summary>
-    /// Updates the accumulated squared gradients used in the Adagrad algorithm.
-    /// </summary>
-    /// <param name="gradient">The current gradient vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates the accumulated squared gradients by adding the square of each gradient component.
-    /// These accumulated values are used to adapt the learning rate for each parameter.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like updating the optimizer's memory of past improvements.
-    /// 
-    /// For each piece of the solution:
-    /// 1. Square the current improvement (gradient)
-    /// 2. Add this square to the memory of past improvements
-    /// 
-    /// This memory helps the optimizer decide how much to change each part of the solution in future steps.
-    /// Parts with a history of larger improvements will get smaller changes, and vice versa.
-    /// </para>
-    /// </remarks>
-    private void UpdateAccumulatedSquaredGradients(Vector<T> gradient)
-    {
-        // === Vectorized using IEngine (Phase B: US-GPU-015) ===
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        _accumulatedSquaredGradients = (Vector<T>)Engine.Add((_accumulatedSquaredGradients ?? throw new InvalidOperationException("_accumulatedSquaredGradients is null where it is required.")), gradSquared);
-    }
-
-    /// <summary>
     /// Updates the current solution using the Adagrad update rule.
     /// </summary>
     /// <param name="currentSolution">The current solution model.</param>
@@ -309,83 +259,14 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Adagrad Update using IEngine (Phase B: US-GPU-015) ===
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Calculate adaptive learning rates: lr / (sqrt(accSqGrad) + eps)
-        var sqrtAccSqGrad = (Vector<T>)Engine.Sqrt((_accumulatedSquaredGradients ?? throw new InvalidOperationException("_accumulatedSquaredGradients is null where it is required.")));
-        var epsilonVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(sqrtAccSqGrad, epsilonVec);
-        var currentLrVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, CurrentLearningRate);
-        var adaptiveLearningRates = (Vector<T>)Engine.Divide(currentLrVec, denominator);
-
-        // Calculate updates: adaptiveLr * gradient
-        var updates = (Vector<T>)Engine.Multiply(adaptiveLearningRates, gradient);
-
-        // Update parameters: params - updates
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, updates);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the Adagrad optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the Adagrad update rule by accumulating squared gradients for each parameter
-    /// and using them to adapt the learning rate individually. Parameters with larger accumulated gradients
-    /// receive smaller learning rates, and vice versa.
-    /// </para>
-    /// <para><b>For Beginners:</b> Adagrad adjusts the learning rate for each parameter based on how much
-    /// it has changed in the past. Parameters that have received many large updates get smaller future updates,
-    /// while rarely-updated parameters get larger updates. This helps focus learning on less frequent features.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_accumulatedSquaredGradients == null || _accumulatedSquaredGradients.Length != parameters.Length)
-        {
-            _accumulatedSquaredGradients = new Vector<T>(parameters.Length);
-        }
-
-        // === Vectorized Adagrad Update using IEngine (Phase B: US-GPU-015) ===
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Accumulate squared gradients: accSqGrad = accSqGrad + gradient^2
-        // Whole-vector engine ops with scalar operands (no broadcast constant vectors); the
-        // accumulator is updated in place.
-        //
-        // Duchi et al. 2011:
-        //   accSqGrad += g*g ;  out = p - (lr / (sqrt(accSqGrad) + eps)) * g
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var acc = _accumulatedSquaredGradients.AsTensor();
-        engine.TensorAddInPlace(acc, engine.TensorMultiply(g, g));
-
-        // (lr / (sqrt(acc) + eps)) * g evaluated as (lr * g) / (sqrt(acc) + eps).
-        var denominator = engine.TensorAddScalar(engine.TensorSqrt(acc), epsilon);
-        var step = engine.TensorDivide(engine.TensorMultiplyScalar(g, CurrentLearningRate), denominator);
-        return engine.TensorSubtract(parameters.AsTensor(), step).AsVector();
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter accumulated squared gradient for tape-based training
@@ -542,122 +423,12 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
         return $"{baseKey}_Adagrad_{_options.InitialLearningRate}_{_options.Epsilon}";
     }
 
-    /// <summary>
-    /// Reverses an Adagrad gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For Adagrad, the forward update is:
-    /// 1. _accumulatedSquaredGradients[i] += gradient[i]^2
-    /// 2. adaptiveLearningRate = learning_rate / (sqrt(_accumulatedSquaredGradients[i]) + epsilon)
-    /// 3. params_new = params_old - adaptiveLearningRate * gradient
-    ///
-    /// To reverse: params_old = params_new + adaptiveLearningRate * gradient
-    ///
-    /// This requires access to the accumulated squared gradients to recalculate the adaptive learning rate.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like undoing a learning step. Given where the optimizer ended up (updated parameters)
-    /// and its memory of past improvements (accumulated squared gradients), we can calculate
-    /// the exact step that was taken and figure out where it started from.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the gradient update</returns>
-    /// <exception cref="ArgumentNullException">If parameters or gradients are null</exception>
-    /// <exception cref="ArgumentException">If parameter and gradient sizes do not match</exception>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // If accumulated gradients are not initialized, fall back to vanilla SGD reversal
-        if (_accumulatedSquaredGradients == null || _accumulatedSquaredGradients.Length != updatedParameters.Length)
-        {
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        // === Vectorized Reverse Adagrad Update using IEngine (Phase B: US-GPU-015) ===
-        // Recalculate the adaptive learning rates that were used
-        var sqrtAccSqGrad = (Vector<T>)Engine.Sqrt(_accumulatedSquaredGradients);
-        var epsilonVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(sqrtAccSqGrad, epsilonVec);
-        var currentLrVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, CurrentLearningRate);
-        var adaptiveLearningRates = (Vector<T>)Engine.Divide(currentLrVec, denominator);
-
-        // Calculate the updates that were applied: adaptiveLr * gradient
-        var updates = (Vector<T>)Engine.Multiply(adaptiveLearningRates, appliedGradients);
-
-        // Reverse: params_old = params_new + updates
-        return (Vector<T>)Engine.Add(updatedParameters, updates);
-    }
-
     #region GPU Optimizer Support
-
-    /// <summary>
-    /// GPU buffer for accumulated squared gradients.
-    /// </summary>
-    private IGpuBuffer? _gpuAccumulatedGrad;
 
     /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes Adagrad optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuAccumulatedGrad != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuAccumulatedGrad = backend.AllocateBuffer(zeros);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the Adagrad kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuAccumulatedGrad == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.AdagradUpdate(
-            parameters,
-            gradients,
-            (_gpuAccumulatedGrad ?? throw new InvalidOperationException("_gpuAccumulatedGrad is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Epsilon,
-            0.0f, // Adagrad doesn't have weight decay in these options
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuAccumulatedGrad?.Dispose();
-        _gpuAccumulatedGrad = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }
