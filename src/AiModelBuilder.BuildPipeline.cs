@@ -5295,7 +5295,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // observability at all: a caller who configured ConfigureTrainingCallback saw no epochs and could not
         // stop training, even though the facade itself owns the loop and knows every epoch boundary.
         EpochProgressBridge? epochBridge = null;
-        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null)
+        _stoppingLossHistory.Clear();
+        if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null || _configuredStoppingCriterion is not null)
         {
             epochBridge = new EpochProgressBridge(
                 this, monitorSessionId: null, cancellationToken, imageEpochs,
@@ -6536,12 +6537,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // and (c) abort when a callback returns false, the caller cancels, or the monitor
         // reports a critical issue. The direct-training path (model.Train) fires the same
         // driver once for its single training pass.
-        // The per-epoch observability machinery only runs when the caller configured a training
-        // monitor and/or one or more training callbacks. When neither is present the default
+        // The per-epoch observability machinery only runs when something can watch or stop training: a
+        // monitor, a callback, a stopping criterion or a token that can be cancelled. Without any the default
         // training path is left completely untouched: no bridge allocated, no hook registered,
         // no callbacks invoked, and no per-epoch work — so its behaviour and timing are
         // byte-for-byte identical to a build without this feature.
-        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null;
+        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null
+            || _configuredStoppingCriterion is not null || cancellationToken.CanBeCanceled;
         int totalPlannedEpochs = 0;
         EpochProgressBridge? epochBridge = null;
         if (trainingObservabilityEnabled)
@@ -6802,8 +6804,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
                     // Forward the reporter's own epoch budget (progress.TotalEpochs) so the reported total reflects
                     // the model's configured epochs, not the optimizer's unrelated MaxIterations.
-                    epochReporter.TrainingEpochCallback =
-                        progress => epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
+                    // A callback the caller put on the model keeps its say.
+                    epochReporter.TrainingEpochCallback = progress =>
+                    {
+                        bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
+                        return epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss) && wanted;
+                    };
                     bridgedEpochCallback = true;
                 }
 
