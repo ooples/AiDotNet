@@ -1,5 +1,5 @@
 using AiDotNet.Attributes;
-using AiDotNet.Diffusion.Audio;
+using AiDotNet.Audio.Features;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -16,9 +16,14 @@ namespace AiDotNet.Audio.MusicAnalysis;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Onsets and Frames (Hawthorne et al., 2018) jointly predicts note onsets and frame-level
-/// activations for automatic piano transcription. The model uses CNN acoustic features with
-/// bidirectional LSTMs, trained on the MAESTRO dataset. It achieves ~90% note F1 on piano.
+/// Onsets and Frames (Hawthorne et al., 2018) predicts when each piano key is struck and which keys are sounding, from
+/// log-mel spectrogram frames. Each detector has its own convolutional acoustic model; the frame detector also reads the
+/// onset detector's output through a bidirectional LSTM. A note may only start where the onset detector agrees.
+/// </para>
+/// <para>
+/// <c>Predict</c> takes <c>[batch, frames, mels]</c>, or <c>[frames, mels]</c>, and returns the onset probabilities of the
+/// notes followed by their frame probabilities. The defaults are the network Magenta trained for the paper (4.9 million
+/// weights). Note velocities, the paper's extension, are not predicted.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Onsets and Frames is a piano-specific music transcriber. It listens
@@ -43,23 +48,26 @@ namespace AiDotNet.Audio.MusicAnalysis;
 [ModelTask(ModelTask.SignalProcessing)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.0006, ReferenceBatchSize = 8,
+                Source = "Hawthorne et al. 2018, section 4: Adam, learning rate 0.0006, batch size 8, gradient clipping at an L2 norm of 3.")]
 [ResearchPaper("Onsets and Frames: Dual-Objective Piano Transcription", "https://arxiv.org/abs/1710.11153", Year = 2018, Authors = "Curtis Hawthorne, Erich Elsen, Jialin Song, Adam Roberts, Ian Simon, Colin Raffel, Jesse Engel, Sageev Oore, Douglas Eck")]
 public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTranscriber<T>
 {
     /// <inheritdoc />
     /// <remarks>
-    /// DERIVED, not stored: PredictCore folds over Layers, and the last layer
-    /// CreateDefaultOnsetsAndFramesLayers emits is <c>DenseLayer&lt;T&gt;(numMidiNotes * 2)</c> - the
-    /// onset head and the frame head concatenated, 88 + 88 = 176. Reading NumMidiNotes (88) alone
-    /// would halve the true width; 176 appears nowhere in the options.
+    /// The onset probabilities, then the frame probabilities, of every note.
     /// </remarks>
     protected override int OutputFeatureWidth => _options.NumMidiNotes * 2;
 
     #region Fields
 
     private readonly OnsetsAndFramesOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private MelSpectrogram<T>? _melSpectrogram;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private SlaneyLogMelFrontEnd<T>? _frontEnd;
+
+    // librosa.power_to_db's default: nothing is more than 80 dB below the recording's loudest value.
+    private const double DynamicRangeDb = 80.0;
+    private const double MaxGradientNorm = 3.0;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -81,7 +89,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     /// Creates an Onsets and Frames model in ONNX inference mode.
     /// </summary>
     public OnsetsAndFrames(NeuralNetworkArchitecture<T> architecture, string modelPath, OnsetsAndFramesOptions? options = null)
-        : base(architecture)
+        : base(architecture, new OnsetsAndFramesLoss<T>((options ?? new OnsetsAndFramesOptions()).NumMidiNotes))
     {
         _options = options ?? new OnsetsAndFramesOptions();
         Options = _options;
@@ -89,8 +97,6 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels,
-            _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
         InitializeLayers();
     }
 
@@ -99,20 +105,16 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     /// </summary>
     public OnsetsAndFrames(NeuralNetworkArchitecture<T> architecture, OnsetsAndFramesOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new OnsetsAndFramesLoss<T>((options ?? new OnsetsAndFramesOptions()).NumMidiNotes))
     {
         _options = options ?? new OnsetsAndFramesOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+        // Hawthorne et al. 2018, section 4.
+        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            { InitialLearningRate = _options.LearningRate, MaxGradientNorm = MaxGradientNorm });
         base.SampleRate = _options.SampleRate;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels,
-            _options.FftSize, _options.HopLength, _options.FMin, _options.FMax, logMel: true);
         InitializeLayers();
     }
 
@@ -138,8 +140,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     public IReadOnlyList<TranscribedNote<T>> Transcribe(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var frames = GetFrameActivations(audio);
-        var onsets = GetOnsetActivations(audio);
+        var (onsets, frames) = Activations(audio);
         return ExtractNotes(frames, onsets, _options.FrameThreshold, _options.OnsetThreshold);
     }
 
@@ -153,24 +154,27 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     public Tensor<T> GetFrameActivations(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-
-        // Second half of output is frame activations
-        int noteCount = _options.NumMidiNotes;
-        return AudioEngineOps.SigmoidSegment(Engine, output, noteCount, noteCount); // sigmoid
+        return Activations(audio).Frames;
     }
 
     /// <inheritdoc />
     public Tensor<T> GetOnsetActivations(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
+        return Activations(audio).Onsets;
+    }
 
-        // First half of output is onset activations
-        int noteCount = _options.NumMidiNotes;
-        return AudioEngineOps.SigmoidSegment(Engine, output, 0, noteCount); // sigmoid
+    // One recording's onset and frame probabilities, [frames, notes] each. An ONNX encoder returns logits.
+    private (Tensor<T> Onsets, Tensor<T> Frames) Activations(Tensor<T> audio)
+    {
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank == 0 || audio.Length != audio.Shape[audio.Rank - 1])
+            throw new ArgumentException($"Expected one mono recording, got [{string.Join(",", audio.Shape.ToArray())}].", nameof(audio));
+        var features = PreprocessAudio(Engine.Reshape(audio, new[] { audio.Length }));
+        var output = IsOnnxMode && OnnxEncoder is not null ? Engine.Sigmoid(OnnxEncoder.Run(features)) : Predict(features);
+        int notes = _options.NumMidiNotes, frames = output.Length / (2 * notes);
+        var rows = Engine.Reshape(output, new[] { frames, 2 * notes });
+        return (Engine.TensorSlice(rows, new[] { 0, 0 }, new[] { frames, notes }), Engine.TensorSlice(rows, new[] { 0, notes }, new[] { frames, notes }));
     }
 
     /// <inheritdoc />
@@ -179,31 +183,61 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         double frameThreshold = 0.5, double onsetThreshold = 0.5)
     {
         ThrowIfDisposed();
-        var notes = new List<TranscribedNote<T>>();
-        double frameTimeSec = (double)_options.HopLength / _options.SampleRate;
-        int noteCount = Math.Min(_options.NumMidiNotes, Math.Min(frameActivations.Length, onsetActivations.Length));
+        if (frameActivations is null) throw new ArgumentNullException(nameof(frameActivations));
+        if (onsetActivations is null) throw new ArgumentNullException(nameof(onsetActivations));
+        int notes = _options.NumMidiNotes;
+        if (frameActivations.Length != onsetActivations.Length || frameActivations.Length % notes != 0)
+            throw new ArgumentException($"Expected onsets and frames of {notes} notes per frame, got [{string.Join(",", onsetActivations.Shape.ToArray())}] and [{string.Join(",", frameActivations.Shape.ToArray())}].", nameof(frameActivations));
+        var frames = frameActivations.Cast<double>().ToArray();
+        var onsets = onsetActivations.Cast<double>().ToArray();
+        int count = frames.Length / notes;
+        double secondsPerFrame = (double)_options.HopLength / _options.SampleRate;
+        var found = new List<(double Start, double End, int Note, double Confidence)>();
 
-        // Confidence: the mean of the onset and frame probabilities
-        T[] confidences = noteCount > 0
-            ? Engine.TensorDivideScalar(
-                Engine.TensorAdd(AudioEngineOps.FitLength(Engine, onsetActivations, noteCount), AudioEngineOps.FitLength(Engine, frameActivations, noteCount)),
-                NumOps.FromDouble(2.0)).ToArray()
-            : new T[0];
-        foreach (int note in AudioEngineOps.IndicesBothAtLeast(Engine, onsetActivations, onsetThreshold, frameActivations, frameThreshold, noteCount))
+        for (int n = 0; n < notes; n++)
         {
-            int midiNote = note + _options.MidiOffset;
-            double startTime = 0;
-            double endTime = startTime + Math.Max(_options.MinNoteDurationSec, frameTimeSec);
-
-            notes.Add(new TranscribedNote<T>
+            int start = -1;
+            bool struck = false;
+            double sum = 0;
+            for (int t = 0; t <= count; t++)
             {
-                StartTime = startTime,
-                EndTime = endTime,
-                MidiNote = midiNote,
-                Confidence = confidences[note]
-            });
+                int i = (t * notes) + n;
+                bool onset = t < count && onsets[i] > onsetThreshold;
+                bool sounding = onset || (t < count && frames[i] > frameThreshold);
+                // A note ends when it falls silent or the key is struck again.
+                if (start >= 0 && (!sounding || (onset && !struck)))
+                {
+                    double begin = start * secondsPerFrame, end = t * secondsPerFrame;
+                    if (end - begin >= _options.MinNoteDurationSec)
+                    {
+                        // Confidence: the mean of the onset's probability and the note's average frame probability.
+                        found.Add((begin, end, n + _options.MidiOffset, (onsets[(start * notes) + n] + (sum / (t - start))) / 2));
+                    }
+
+                    start = -1;
+                }
+
+                if (start < 0 && onset)
+                {
+                    start = t;
+                    sum = 0;
+                }
+
+                if (start >= 0) sum += frames[i];
+                struck = onset;
+            }
         }
-        return notes;
+
+        var ordered = found.OrderBy(note => note.Start).ThenBy(note => note.Note).ToArray();
+        if (ordered.Length == 0) return new List<TranscribedNote<T>>();
+        var confidences = new Tensor<double>(ordered.Select(note => note.Confidence).ToArray(), new[] { ordered.Length }).Cast<T>().ToArray();
+        return ordered.Zip(confidences, (note, confidence) => new TranscribedNote<T>
+        {
+            StartTime = note.Start,
+            EndTime = note.End,
+            MidiNote = note.Note,
+            Confidence = confidence,
+        }).ToList();
     }
 
     #endregion
@@ -214,7 +248,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultOnsetsAndFramesLayers(
+        else Layers.AddRange(LayerHelper<T>.CreateOnsetsAndFramesLayers(
             numMels: _options.NumMels, acousticDim: _options.AcousticModelDim,
             lstmHiddenSize: _options.LstmHiddenSize, numLstmLayers: _options.NumLstmLayers,
             numMidiNotes: _options.NumMidiNotes, dropoutRate: _options.DropoutRate));
@@ -236,13 +270,15 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
     /// <inheritdoc />
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        // Falls back to the base's guaranteed front-end rather than to the RAW WAVEFORM. Returning
-        // rawAudio here meant that whenever _melSpectrogram had not been built yet, a rank-1 signal
-        // went straight into the encoder: no time axis, no frequency axis, and the failure surfaced
-        // far away as a rank complaint from an attention layer.
-        var features = (_melSpectrogram ?? MelSpec).Forward(rawAudio);
-        RequireTimeAxis(features);
-        return features;
+        if (rawAudio is null) throw new ArgumentNullException(nameof(rawAudio));
+        _frontEnd ??= new SlaneyLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize, _options.HopLength, _options.NumMels, _options.FMin, _options.FMax);
+        int samples = rawAudio.Shape[rawAudio.Rank - 1], batch = rawAudio.Length / Math.Max(1, samples);
+        var clips = Engine.Reshape(rawAudio, new[] { batch, samples });
+        if (samples < _options.FftSize) clips = Engine.TensorConstantPad(clips, new[] { 0, _options.FftSize - samples }, NumOps.Zero);
+        var decibels = _frontEnd.LogMel(Engine, clips);
+        var floor = Engine.TensorSubtractScalar(Engine.ReduceMax(decibels, new[] { 1, 2 }, keepDims: true), NumOps.FromDouble(DynamicRangeDb));
+        var features = Engine.TensorMax(decibels, Engine.TensorBroadcastTo(floor, decibels.Shape.ToArray()));
+        return rawAudio.Rank == 1 ? Engine.Reshape(features, new[] { features.Shape[1], features.Shape[2] }) : features;
     }
 
     /// <inheritdoc />

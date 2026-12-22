@@ -35,18 +35,22 @@ public class FDYSEDOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT window size.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the hop length between FFT frames.</summary>
-    public int HopLength { get; set; } = 160;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
+    public int HopLength { get; set; } = 256;
 
     /// <summary>Gets or sets the number of mel filterbank channels.</summary>
     public int NumMels { get; set; } = 128;
 
     /// <summary>Gets or sets the minimum frequency for mel filterbank.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
     public int FMin { get; set; } = 0;
 
     /// <summary>Gets or sets the maximum frequency for mel filterbank.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only features of a recording read it. FDYSEDPaperTests.AudioOptions_ChangeTheFeatures checks it.")]
     public int FMax { get; set; } = 8000;
 
     #endregion
@@ -56,24 +60,35 @@ public class FDYSEDOptions : ModelOptions
     /// <summary>Gets or sets the model variant ("small", "base", "large").</summary>
     public string Variant { get; set; } = "base";
 
-    /// <summary>Gets or sets the number of CNN channels per block.</summary>
-    public int[] CNNChannels { get; set; } = [16, 32, 64, 128, 256];
+    /// <summary>Gets or sets the number of channels of each convolution block.</summary>
+    /// <remarks>Every block halves the mel bands, so seven of them turn 128 bands into one.</remarks>
+    public int[] CNNChannels { get; set; } = [32, 64, 128, 256, 256, 256, 256];
 
-    /// <summary>Gets or sets the embedding dimension after CNN blocks.</summary>
+    /// <summary>Gets or sets how many blocks, from the first on, also halve the number of frames.</summary>
+    public int NumTimePoolings { get; set; } = 2;
+
+    /// <summary>Gets or sets an embedding dimension that is not used.</summary>
+    [Obsolete("The recurrent layers read the last block's channels. This value is ignored.")]
     public int EmbeddingDim { get; set; } = 256;
 
-    /// <summary>Gets or sets the number of frequency dynamic convolution groups.</summary>
+    /// <summary>Gets or sets the number of basis kernels in a frequency dynamic convolution.</summary>
     /// <remarks>
-    /// <para>The frequency axis is divided into this many groups, each getting its own
-    /// dynamically generated convolution kernel.</para>
+    /// <para>Every frequency mixes these kernels into one of its own.</para>
     /// </remarks>
     public int NumFrequencyGroups { get; set; } = 4;
 
-    /// <summary>Gets or sets the frequency dynamic kernel generation hidden size.</summary>
+    /// <summary>Gets or sets what the scores of the basis kernels are divided by before the softmax.</summary>
+    /// <remarks>
+    /// <para>A high temperature keeps the shares alike, so that every kernel trains.</para>
+    /// </remarks>
+    public double AttentionTemperature { get; set; } = 31;
+
+    /// <summary>Gets or sets a hidden size that is not used.</summary>
+    [Obsolete("The layer that mixes the kernels has a quarter of the block's channels, as published. This value is ignored.")]
     public int FDYKernelHiddenSize { get; set; } = 64;
 
-    /// <summary>Gets or sets the RNN hidden size for temporal modeling.</summary>
-    public int RNNHiddenSize { get; set; } = 128;
+    /// <summary>Gets or sets the number of units of the recurrent layers in each direction.</summary>
+    public int RNNHiddenSize { get; set; } = 256;
 
     /// <summary>Gets or sets the number of RNN layers.</summary>
     public int NumRNNLayers { get; set; } = 2;
@@ -90,6 +105,10 @@ public class FDYSEDOptions : ModelOptions
 
     /// <summary>Gets or sets the window overlap ratio (0-1).</summary>
     public double WindowOverlap { get; set; } = 0.5;
+
+    /// <summary>Gets or sets how many frames of the network's output the median filter reads that removes short gaps and short events.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only detecting events reads it. FDYSEDPaperTests.MedianFilter_IgnoresShortChanges checks it.")]
+    public int MedianFilterFrames { get; set; } = 5;
 
     /// <summary>Gets or sets custom event labels. If null, uses AudioSet-527 labels.</summary>
     public string[]? CustomLabels { get; set; }
@@ -112,15 +131,16 @@ public class FDYSEDOptions : ModelOptions
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; } = 0.5;
 
-    /// <summary>Gets or sets the label smoothing factor.</summary>
+    /// <summary>Gets or sets how far labels move from 0 and 1 toward one half in training.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A rebuilt model keeps the loss it was given. FDYSEDPaperTests.LabelSmoothing_MovesTheLabels checks it.")]
     public double LabelSmoothing { get; set; } = 0.0;
 
     /// <summary>Gets or sets the mean teacher consistency weight for semi-supervised training.</summary>
     /// <remarks>
-    /// <para>FDY-SED uses mean teacher training for semi-supervised learning on DESED,
-    /// where only a fraction of clips have strong annotations.</para>
+    /// <para>The authors also train on clips without labels, whose targets come from a moving average of the network. Training here
+    /// is supervised, so nothing reads this value yet.</para>
     /// </remarks>
     public double MeanTeacherWeight { get; set; } = 2.0;
 

@@ -209,14 +209,16 @@ internal sealed class WavLmNetwork<T>
 
     // transformers WavLMAttention._relative_positions_bucket (its logarithm in single precision, as torch computes it on
     // a float32 tensor).
-    private int Bucket(int relative)
+    private int Bucket(int relative) => RelativeBucket(relative, Configuration.RelativePositionBuckets, Configuration.RelativePositionMaxDistance);
+
+    /// <summary>The row of the bias table for a key that lies <paramref name="relative"/> tokens after its query.</summary>
+    internal static int RelativeBucket(int relative, int buckets, int maxDistance)
     {
-        int buckets = Configuration.RelativePositionBuckets / 2, maxExact = buckets / 2;
-        int bucket = relative > 0 ? buckets : 0;
+        buckets /= 2;
+        int maxExact = buckets / 2, bucket = relative > 0 ? buckets : 0;
         int n = Math.Abs(relative);
         if (n < maxExact) return bucket + n;
-        float large = (float)Math.Log((float)n / maxExact) / (float)Math.Log((double)Configuration.RelativePositionMaxDistance / maxExact)
-            * (buckets - maxExact);
+        float large = (float)Math.Log((float)n / maxExact) / (float)Math.Log((double)maxDistance / maxExact) * (buckets - maxExact);
         return bucket + Math.Min(maxExact + (int)large, buckets - 1);
     }
 

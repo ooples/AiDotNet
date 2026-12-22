@@ -57,7 +57,7 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     #region Fields
 
     private readonly CREPEOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -79,7 +79,7 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     /// Creates a CREPE model in ONNX inference mode.
     /// </summary>
     public CREPE(NeuralNetworkArchitecture<T> architecture, string modelPath, CREPEOptions? options = null)
-        : base(architecture)
+        : base(architecture, new BinaryCrossEntropyLoss<T>())
     {
         _options = options ?? new CREPEOptions();
         Options = _options;
@@ -97,19 +97,14 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     /// </summary>
     public CREPE(NeuralNetworkArchitecture<T> architecture, CREPEOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new BinaryCrossEntropyLoss<T>())
     {
         _options = options ?? new CREPEOptions();
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+        // Kim et al. 2018 §2.2: Adam, at the rate in the options (2e-4).
+        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
         MinPitch = _options.MinFrequency;
         MaxPitch = _options.MaxFrequency;
@@ -147,20 +142,9 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     public (T Pitch, T Confidence)? DetectPitchWithConfidence(Tensor<T> audioFrame)
     {
         ThrowIfDisposed();
-        Tensor<T> logits = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(audioFrame) : Predict(audioFrame);
-
-        // Find the bin with maximum activation; confidence via softmax normalization
-        var (bestBin, confidenceT) = AudioEngineOps.PeakBinWithSoftmaxConfidence(Engine, logits, _options.NumBins);
-        double confidence = NumOps.ToDouble(confidenceT);
-
-        if (confidence < _options.VoicingThreshold) return null;
-
-        // Convert bin to frequency using weighted average around peak
-        double pitchHz = BinToFrequency(bestBin, logits);
-
-        if (pitchHz < MinPitch || pitchHz > MaxPitch) return null;
-
-        return (NumOps.FromDouble(pitchHz), confidenceT);
+        var activation = Activations(Engine.Reshape(audioFrame, new[] { 1, audioFrame.Length }));
+        var saliences = activation.Cast<double>().ToArray();
+        return Decode(saliences, PeakBin(saliences));
     }
 
     /// <inheritdoc />
@@ -179,38 +163,43 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     {
         ThrowIfDisposed();
         var results = new List<PitchFrame<T>>();
-        int hopSamples = _options.SampleRate * hopSizeMs / 1000;
+        int hop = Math.Max(1, _options.SampleRate * hopSizeMs / 1000), size = _options.FrameSize;
+        if (audio.Length == 0) return results;
 
-        var samples = AudioEngineOps.Flatten(Engine, audio);
-        T zero = NumOps.Zero;
-        for (int start = 0; start + _options.FrameSize <= audio.Length; start += hopSamples)
+        // Frames are centered on their times, so the signal gets half a frame of silence at each end.
+        var padded = Engine.TensorConstantPad(AudioEngineOps.Flatten(Engine, audio), new[] { size / 2, size / 2 }, NumOps.Zero);
+        int count = 1 + (padded.Length - size) / hop;
+        var frames = new Tensor<T>[count];
+        for (int f = 0; f < count; f++)
+            frames[f] = Engine.Reshape(Engine.TensorSlice(padded, new[] { f * hop }, new[] { size }), new[] { 1, size });
+
+        var bins = new int[count];
+        var saliences = new double[count][];
+        const int BatchSize = 32;
+        for (int start = 0; start < count; start += BatchSize)
         {
-            var frame = Engine.TensorSlice(samples, [start], [_options.FrameSize]);
-
-            var detection = DetectPitchWithConfidence(frame);
-            double time = start / (double)_options.SampleRate;
-
-            if (detection is not null)
+            int rows = Math.Min(BatchSize, count - start);
+            var activation = Activations(Engine.TensorConcatenate(frames.Skip(start).Take(rows).ToArray(), 0)).Cast<double>().ToArray();
+            for (int r = 0; r < rows; r++)
             {
-                results.Add(new PitchFrame<T>
-                {
-                    Time = time,
-                    Pitch = detection.Value.Pitch,
-                    Confidence = detection.Value.Confidence,
-                    IsVoiced = true
-                });
-            }
-            else
-            {
-                results.Add(new PitchFrame<T>
-                {
-                    Time = time,
-                    Pitch = zero,
-                    Confidence = zero,
-                    IsVoiced = false
-                });
+                saliences[start + r] = activation.AsSpan(r * _options.NumBins, _options.NumBins).ToArray();
+                bins[start + r] = PeakBin(saliences[start + r]);
             }
         }
+
+        if (_options.UseViterbiDecoding) bins = ViterbiPath(bins, _options.NumBins);
+        for (int f = 0; f < count; f++)
+        {
+            var detection = Decode(saliences[f], bins[f]);
+            results.Add(new PitchFrame<T>
+            {
+                Time = f * hop / (double)_options.SampleRate,
+                Pitch = detection is null ? NumOps.Zero : detection.Value.Pitch,
+                Confidence = detection is null ? NumOps.Zero : detection.Value.Confidence,
+                IsVoiced = detection is not null
+            });
+        }
+
         return results;
     }
 
@@ -277,8 +266,13 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
     /// <inheritdoc />
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        // CREPE operates on raw waveform, no mel spectrogram needed
-        return rawAudio;
+        // crepe/core.py: every frame has zero mean and unit variance.
+        int axis = rawAudio.Rank - 1;
+        var shape = rawAudio.Shape.ToArray();
+        Tensor<T> Mean(Tensor<T> x) => Engine.ReduceMean(x, new[] { axis }, keepDims: true);
+        var centered = Engine.TensorSubtract(rawAudio, Engine.TensorBroadcastTo(Mean(rawAudio), shape));
+        var deviation = Engine.TensorClampMin(Engine.TensorSqrt(Mean(Engine.TensorMultiply(centered, centered))), NumOps.FromDouble(1e-8));
+        return Engine.TensorDivide(centered, Engine.TensorBroadcastTo(deviation, shape));
     }
 
     /// <inheritdoc />
@@ -307,34 +301,83 @@ public partial class CREPE<T> : AudioNeuralNetworkBase<T>, IPitchDetector<T>
 
     #region Private Helpers
 
-    private double BinToFrequency(int bin, Tensor<T> logits)
+    /// <summary>The pitch saliences <c>[frames, NumBins]</c> of raw audio frames <c>[frames, FrameSize]</c>.</summary>
+    private Tensor<T> Activations(Tensor<T> frames)
     {
-        // Weighted average around the peak for sub-bin accuracy: weights exp(logit - max) over bins
-        // bin-4 .. bin+4 (clipped to the bin range)
-        double centsBin = bin * _options.CentsPerBin;
-        int windowSize = 4;
-        int first = Math.Max(0, bin - windowSize);
-        int last = Math.Min(_options.NumBins - 1, bin + windowSize);
+        var input = PreprocessAudio(frames);
+        var output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Predict(input);
+        return Engine.Reshape(output, new[] { frames.Shape[0], _options.NumBins });
+    }
 
-        double cents = centsBin;
-        if (last >= first)
+    private static int PeakBin(double[] saliences)
+    {
+        int best = 0;
+        for (int b = 1; b < saliences.Length; b++)
+            if (saliences[b] > saliences[best]) best = b;
+        return best;
+    }
+
+    /// <summary>
+    /// The pitch at the salience-weighted average of the nine bins around <paramref name="bin"/> (Kim et al. 2018, eq. 1),
+    /// with the frame's highest salience as its confidence, or null for an unvoiced or out-of-range frame.
+    /// </summary>
+    private (T Pitch, T Confidence)? Decode(double[] saliences, int bin)
+    {
+        double confidence = saliences[PeakBin(saliences)];
+        if (confidence < _options.VoicingThreshold) return null;
+
+        double weighted = 0, total = 0;
+        for (int b = Math.Max(0, bin - 4); b <= Math.Min(saliences.Length - 1, bin + 4); b++)
         {
-            int count = last - first + 1;
-            if (first + count > logits.Length)
-                throw new ArgumentOutOfRangeException("flatIndex", "The logits do not cover the frequency window.");
-            // Shift by the window's largest logit before exp: the weighted average is unchanged, but
-            // large logits no longer overflow to inf / inf = NaN and very negative ones do not all
-            // underflow to zero.
-            var window = Engine.TensorSlice(AudioEngineOps.Flatten(Engine, logits), [first], [count]);
-            var weights = Engine.TensorExp(Engine.TensorSubtractScalar(window, Engine.TensorMaxValue(window)));
-            var binCents = Engine.TensorMultiplyScalar(Engine.TensorArange<T>(first, first + count, 1), NumOps.FromDouble(_options.CentsPerBin));
-            double weightedSum = NumOps.ToDouble(Engine.TensorSum(Engine.TensorMultiply(weights, binCents)));
-            double weightTotal = NumOps.ToDouble(Engine.TensorSum(weights));
-            cents = weightTotal > 0 ? weightedSum / weightTotal : centsBin;
+            weighted += saliences[b] * b;
+            total += saliences[b];
         }
 
-        // C1 = MIDI 24 = 32.70 Hz, cents are relative to C1
-        return _options.MinFrequency * Math.Pow(2.0, cents / 1200.0);
+        double center = total > 0 ? weighted / total : bin;
+        double pitch = _options.MinFrequency * Math.Pow(2.0, center * _options.CentsPerBin / 1200.0);
+        if (pitch < MinPitch || pitch > MaxPitch) return null;
+        return (NumOps.FromDouble(pitch), NumOps.FromDouble(confidence));
+    }
+
+    /// <summary>
+    /// <c>crepe.core.to_viterbi_cents</c>: the likeliest bin sequence when a step can move at most 11 bins, nearer bins
+    /// being likelier, and an observed peak is right with probability 0.1 and otherwise uniform over the bins.
+    /// </summary>
+    internal static int[] ViterbiPath(int[] observed, int bins)
+    {
+        const int Reach = 12;
+        const double SelfEmission = 0.1;
+        double miss = Math.Log((1 - SelfEmission) / bins), hit = Math.Log(SelfEmission + (1 - SelfEmission) / bins);
+        var rowSum = new double[bins];
+        for (int i = 0; i < bins; i++)
+            for (int j = Math.Max(0, i - Reach + 1); j <= Math.Min(bins - 1, i + Reach - 1); j++) rowSum[i] += Reach - Math.Abs(i - j);
+
+        var score = new double[bins];
+        for (int i = 0; i < bins; i++) score[i] = i == observed[0] ? hit : miss;
+        var back = new int[observed.Length][];
+        for (int t = 1; t < observed.Length; t++)
+        {
+            var next = new double[bins];
+            back[t] = new int[bins];
+            for (int j = 0; j < bins; j++)
+            {
+                double best = double.NegativeInfinity;
+                for (int i = Math.Max(0, j - Reach + 1); i <= Math.Min(bins - 1, j + Reach - 1); i++)
+                {
+                    double candidate = score[i] + Math.Log((Reach - Math.Abs(i - j)) / rowSum[i]);
+                    if (candidate > best) { best = candidate; back[t][j] = i; }
+                }
+
+                next[j] = best + (j == observed[t] ? hit : miss);
+            }
+
+            score = next;
+        }
+
+        var path = new int[observed.Length];
+        for (int i = 1; i < bins; i++) if (score[i] > score[path[observed.Length - 1]]) path[observed.Length - 1] = i;
+        for (int t = observed.Length - 1; t > 0; t--) path[t - 1] = back[t][path[t]];
+        return path;
     }
 
     #endregion

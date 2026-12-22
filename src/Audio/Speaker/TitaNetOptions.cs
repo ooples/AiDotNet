@@ -18,13 +18,22 @@ namespace AiDotNet.Audio.Speaker;
 /// identifies a speaker. It comes in three sizes: Small (S), Medium (M), and Large (L).
 /// </para>
 /// </remarks>
-public class TitaNetOptions : ModelOptions
+public class TitaNetOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <summary>Keeps widths that follow the variant following it on a copy.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not TitaNetOptions other) return;
+        _encoderDim = other._encoderDim;
+        _epilogDim = other._epilogDim;
+    }
+
     #region Audio Preprocessing
 
     /// <summary>
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the features of a recording read it; Predict and Train take features. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
@@ -35,11 +44,13 @@ public class TitaNetOptions : ModelOptions
     /// <summary>
     /// Gets or sets the FFT window size in samples.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the features of a recording read it; Predict and Train take features. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
     public int FftSize { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the hop length between frames in samples.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the features of a recording read it; Predict and Train take features. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
     public int HopLength { get; set; } = 160;
 
     #endregion
@@ -51,27 +62,48 @@ public class TitaNetOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// - "S" (Small): 6M params, 192-dim embedding
-    /// - "M" (Medium): 13M params, 192-dim embedding
-    /// - "L" (Large): 25M params, 192-dim embedding
+    /// The variant sets <see cref="EncoderDim"/> and <see cref="EpilogDim"/> unless they are set themselves:
+    /// - "S" (Small): 256 and 1536
+    /// - "M" (Medium): 512 and 3072
+    /// - "L" (Large): 1024 and 3072
     /// </para>
     /// </remarks>
     public string Variant { get; set; } = "L";
 
     /// <summary>
-    /// Gets or sets the encoder hidden dimension.
+    /// Gets or sets the filters of the prolog and the residual blocks. Follows <see cref="Variant"/> until it is set.
     /// </summary>
-    public int EncoderDim { get; set; } = 1024;
+    public int EncoderDim
+    {
+        get => _encoderDim ?? (Variant switch { "S" => 256, "M" => 512, _ => 1024 });
+        set => _encoderDim = value;
+    }
+
+    private int? _encoderDim;
 
     /// <summary>
-    /// Gets or sets the number of encoder blocks (prolog + body + epilog).
+    /// Gets or sets the filters of the epilog, whose output is pooled over time. Follows <see cref="Variant"/> until it
+    /// is set.
     /// </summary>
-    public int NumEncoderBlocks { get; set; } = 22;
+    public int EpilogDim
+    {
+        get => _epilogDim ?? (Variant == "S" ? 1536 : 3072);
+        set => _epilogDim = value;
+    }
+
+    private int? _epilogDim;
 
     /// <summary>
-    /// Gets or sets the depth-wise separable convolution kernel size.
+    /// Gets or sets the number of residual blocks between the prolog and the epilog (3 in the paper), each of
+    /// three separable convolutions.
     /// </summary>
-    public int ConvKernelSize { get; set; } = 11;
+    public int NumEncoderBlocks { get; set; } = 3;
+
+    /// <summary>
+    /// Gets or sets the prolog's kernel size (3 in the paper). Each residual block's kernel is 4 wider than the one
+    /// before: 7, 11 and 15.
+    /// </summary>
+    public int ConvKernelSize { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the SE (Squeeze-Excitation) reduction ratio.
@@ -99,11 +131,13 @@ public class TitaNetOptions : ModelOptions
     /// <summary>
     /// Gets or sets the default cosine similarity threshold for verification.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only verification reads it; Predict and Train stop at the embedding. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
     public double DefaultThreshold { get; set; } = 0.6;
 
     /// <summary>
     /// Gets or sets the minimum audio duration in seconds for reliable embedding.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Reported to callers as MinimumDurationSeconds; no computation reads it. TitaNetPaperTests.AudioOptions_ChangeTheVoicePrint checks it.")]
     public double MinDurationSeconds { get; set; } = 0.5;
 
     #endregion
@@ -125,19 +159,19 @@ public class TitaNetOptions : ModelOptions
     #region Training
 
     /// <summary>
-    /// Gets or sets the learning rate for training.
+    /// Gets or sets the peak learning rate for training (0.08 in the paper).
     /// </summary>
-    public double LearningRate { get; set; } = 1e-3;
+    public double LearningRate { get; set; } = 0.08;
 
     /// <summary>
     /// Gets or sets the weight decay for regularization.
     /// </summary>
-    public double WeightDecay { get; set; } = 2e-5;
+    public double WeightDecay { get; set; } = 2e-4;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
+    /// Gets or sets the dropout rate in the residual blocks (0.1 in NeMo's recipe).
     /// </summary>
-    public double DropoutRate { get; set; } = 0.0;
+    public double DropoutRate { get; set; } = 0.1;
 
     #endregion
 }

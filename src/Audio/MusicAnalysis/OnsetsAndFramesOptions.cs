@@ -9,9 +9,8 @@ namespace AiDotNet.Audio.MusicAnalysis;
 /// <remarks>
 /// <para>
 /// Onsets and Frames (Hawthorne et al., 2018, Google Magenta) jointly predicts onsets and
-/// frame-level note activations for automatic piano transcription. The model uses a CNN front-end
-/// with bidirectional LSTMs, and was trained on the MAESTRO dataset. It achieves frame-level
-/// note F1 of ~90% on piano recordings.
+/// frame-level note activations for automatic piano transcription, with convolutional acoustic models
+/// and bidirectional LSTMs. The defaults are the network trained for the paper on the MAPS dataset.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Onsets and Frames listens to piano music and writes down which notes
@@ -27,6 +26,7 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// <summary>
     /// Gets or sets the expected audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
@@ -37,21 +37,25 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// <summary>
     /// Gets or sets the FFT window size in samples.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>
     /// Gets or sets the hop length between frames in samples.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public int HopLength { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the minimum frequency for the mel filterbank.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public double FMin { get; set; } = 30.0;
 
     /// <summary>
     /// Gets or sets the maximum frequency for the mel filterbank.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the spectrogram of a recording reads it; Predict and Train take spectrogram frames. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public double FMax { get; set; } = 8000.0;
 
     #endregion
@@ -66,22 +70,24 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// <summary>
     /// Gets or sets the lowest MIDI note (A0 = 21).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public int MidiOffset { get; set; } = 21;
 
     /// <summary>
-    /// Gets or sets the acoustic model CNN feature dimension.
+    /// Gets or sets the units of each acoustic model's dense layer (512 in the paper). Its convolutions have a
+    /// sixteenth, a sixteenth and an eighth as many filters: 32, 32 and 64.
     /// </summary>
     public int AcousticModelDim { get; set; } = 512;
 
     /// <summary>
-    /// Gets or sets the bidirectional LSTM hidden size.
+    /// Gets or sets the units of each bidirectional LSTM, half of them in each direction (128 each way in the paper).
     /// </summary>
     public int LstmHiddenSize { get; set; } = 256;
 
     /// <summary>
-    /// Gets or sets the number of LSTM layers.
+    /// Gets or sets the number of bidirectional LSTMs stacked in each detector (1 in the paper).
     /// </summary>
-    public int NumLstmLayers { get; set; } = 2;
+    public int NumLstmLayers { get; set; } = 1;
 
     #endregion
 
@@ -90,16 +96,19 @@ public class OnsetsAndFramesOptions : ModelOptions
     /// <summary>
     /// Gets or sets the onset detection threshold.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public double OnsetThreshold { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets the frame (note held) detection threshold.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public double FrameThreshold { get; set; } = 0.5;
 
     /// <summary>
     /// Gets or sets the minimum note duration in seconds.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Turning activations into notes reads it; Predict and Train stop at the activations. OnsetsAndFramesPaperTests.AudioAndNoteOptions_ChangeTheNotes checks it.")]
     public double MinNoteDurationSec { get; set; } = 0.0;
 
     #endregion
@@ -126,9 +135,10 @@ public class OnsetsAndFramesOptions : ModelOptions
     public double LearningRate { get; set; } = 6e-4;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
+    /// Gets or sets the dropout rate after the convolutions. The dense layer drops two thirds of it. Magenta trained the
+    /// published network with 0.75 and 0.5.
     /// </summary>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; } = 0.75;
 
     #endregion
 }

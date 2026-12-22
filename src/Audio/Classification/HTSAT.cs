@@ -63,25 +63,28 @@ namespace AiDotNet.Audio.Classification;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("HTS-AT: A Hierarchical Token-Semantic Audio Transformer for Sound Classification and Detection", "https://arxiv.org/abs/2202.00874", Year = 2022, Authors = "Ke Chen, Xingjian Du, Bilei Zhu, Zejun Ma, Taylor Berg-Kirkpatrick, Shlomo Dubnov")]
-[PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8,
+[PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.9, Beta2 = 0.999, Epsilon = 1e-8, LearningRate = 1e-4,
                 WeightDecay = 0.05, ReferenceBatchSize = 128, DecayRate = 0.5,
                 StepSize = 10, Schedule = LearningRateSchedulerType.Step,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Chen et al. 2022, Sec. 3.1.1: AdamW with beta1 0.9, beta2 0.999, eps 1e-8 and "
-                        + "a decay of 0.05, at a batch size of 128, warming up over three epochs and "
-                        + "then halving the learning rate every ten epochs. No learning rate is "
-                        + "declared: the paper's warm-up values of 0.05, 0.1 and 0.2 are far above any "
-                        + "workable absolute AdamW rate, and halving from 0.2 returns to 0.05 in exactly "
-                        + "two steps as the paper describes, so they read as multipliers on a base rate "
-                        + "the paper does not state. The halving schedule itself is scale free and is "
-                        + "declared.")]
+                        + "a decay of 0.05, at a batch size of 128, halving the learning rate every ten "
+                        + "epochs. The paper only gives multipliers for the learning rate. The authors' "
+                        + "configuration multiplies 1e-3 by at most 0.1.")]
 public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 {
+    /// <inheritdoc />
+    /// <remarks>The options set the mel bands and the events.</remarks>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc />
+    protected override int OutputFeatureWidth => 0;
+
     #region Fields
 
     private readonly HTSATOptions _options;
 
-    private MelSpectrogram<T>? _melSpectrogram;
+    private readonly AiDotNet.Audio.Fingerprinting.ClapAudioFrontEnd<T> _frontEnd;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -102,22 +105,16 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         NeuralNetworkArchitecture<T> architecture,
         string modelPath,
         HTSATOptions? options = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new HTSATOptions()).LabelSmoothing))
     {
         _options = options ?? new HTSATOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
 
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: _options.FftSize,
-            hopLength: _options.HopLength,
-            fMin: _options.FMin,
-            fMax: _options.FMax,
-            logMel: true);
+        _frontEnd = FrontEndFor(_options);
 
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
@@ -136,16 +133,14 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         NeuralNetworkArchitecture<T> architecture,
         HTSATOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new SmoothedEventLoss<T>((options ?? new HTSATOptions()).LabelSmoothing))
     {
         _options = options ?? new HTSATOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
@@ -153,14 +148,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
 
-        _melSpectrogram = new MelSpectrogram<T>(
-            sampleRate: _options.SampleRate,
-            nMels: _options.NumMels,
-            nFft: _options.FftSize,
-            hopLength: _options.HopLength,
-            fMin: _options.FMin,
-            fMax: _options.FMax,
-            logMel: true);
+        _frontEnd = FrontEndFor(_options);
 
         InitializeLayers();
     }
@@ -185,7 +173,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         }
 
         var architecture = new NeuralNetworkArchitecture<T>(
-            inputFeatures: options.EmbeddingDim,
+            inputFeatures: options.NumMels,
             outputSize: (options.CustomLabels ?? AudioSetLabels).Length);
 
         return new HTSAT<T>(architecture, modelPath, options);
@@ -200,7 +188,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// <inheritdoc/>
     public IReadOnlyList<string> EventLabels => ClassLabels;
     /// <inheritdoc/>
-    public double TimeResolution => _options.DetectionWindowSize * (1 - _options.WindowOverlap);
+    public double TimeResolution => WindowSeconds * (1 - _options.WindowOverlap);
 
     #endregion
 
@@ -224,9 +212,14 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         for (int windowIdx = 0; windowIdx < windows.Count; windowIdx++)
         {
             double startTime = windowIdx * TimeResolution;
-            var melSpec = _melSpectrogram?.Forward(windows[windowIdx]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            var scores = ClassifyWindow(melSpec);
+            var features = Features(windows[windowIdx]);
+            if (_useNativeMode && IsPublishedNetwork)
+            {
+                allEvents.AddRange(EventsIn(features, startTime, totalDuration, NumOps.ToDouble(threshold)));
+                continue;
+            }
+
+            var scores = ClassifyWindow(features);
 
             foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, scores, ClassLabels.Count, threshold))
             {
@@ -235,8 +228,8 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                     EventType = ClassLabels[i],
                     Confidence = scores[i],
                     StartTime = startTime,
-                    EndTime = Math.Min(startTime + _options.DetectionWindowSize, totalDuration),
-                    PeakTime = startTime + _options.DetectionWindowSize / 2
+                    EndTime = Math.Min(startTime + WindowSeconds, totalDuration),
+                    PeakTime = startTime + WindowSeconds / 2
                 });
             }
         }
@@ -284,9 +277,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         var rows = new List<Tensor<T>>(windows.Count);
         for (int w = 0; w < windows.Count; w++)
         {
-            var melSpec = _melSpectrogram?.Forward(windows[w]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(melSpec), ClassLabels.Count));
+            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(Features(windows[w])), ClassLabels.Count));
         }
         return AudioEventDetectionOps.StackScoreRows(Engine, rows, ClassLabels.Count);
     }
@@ -319,14 +310,9 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultHTSATLayers(
-                patchFeatureSize: _options.PatchSize * _options.PatchSize,
-                embeddingDim: _options.EmbeddingDim,
-                numStages: _options.NumLayersPerStage.Length,
-                numLayersPerStage: _options.NumLayersPerStage,
-                numClasses: ClassLabels.Count,
-                maxSequenceLength: 1024,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateHTSATLayers(_options.NumMels, _options.NumSemanticGroups, _options.PatchSize, _options.EmbeddingDim,
+                _options.NumLayersPerStage, _options.NumHeadsPerStage, _options.WindowSize, _options.FeedForwardRatio, _options.DropPathRate,
+                _options.DropoutRate, _options.TimeMaskWidth, _options.FrequencyMaskWidth, _options.UseTokenSemanticModule, ClassLabels.Count));
         }
     }
 
@@ -335,9 +321,38 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var current = input;
-        foreach (var layer in Layers) current = layer.Forward(current);
-        return current;
+        if (!IsPublishedNetwork) return base.PredictCore(input);
+        // Several events can sound at once, so each has a probability of its own.
+        var clip = Engine.Sigmoid(Engine.ReduceMean(base.PredictCore(Images(input, out _)), new[] { 1 }, keepDims: false));
+        return input.Rank > 2 ? clip : Engine.Reshape(clip, new[] { clip.Length });
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+        => IsPublishedNetwork
+            ? Engine.ReduceMean(base.ForwardForTraining(Images(input, out _)), new[] { 1 }, keepDims: false)
+            : base.ForwardForTraining(input);
+
+    /// <summary>Every event's probability at every step in time, <c>[B, steps, events]</c>.</summary>
+    internal Tensor<T> StepProbabilities(Tensor<T> input) => Engine.Sigmoid(base.PredictCore(Images(input, out _)));
+
+    // Layers of the caller's own take and return what they like.
+    private bool IsPublishedNetwork => Layers.Count > 0 && Layers[Layers.Count - 1] is TokenSemanticLayer<T>;
+
+    /// <summary>
+    /// Spectrograms <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row. One that fits into the image more than once
+    /// is repeated, as the authors do.
+    /// </summary>
+    private Tensor<T> Images(Tensor<T> input, out int repeats)
+    {
+        int bins = _options.NumMels;
+        repeats = 1;
+        if (input.Rank == 4 || input.Length == 0 || input.Length % bins != 0) return input;
+        int batch = input.Rank == 3 ? input.Shape[0] : 1, frames = input.Length / batch / bins;
+        var x = Engine.Reshape(input, new[] { batch, 1, frames, bins });
+        repeats = Math.Max(1, bins * _options.NumSemanticGroups * _options.NumSemanticGroups / frames);
+        return repeats == 1 ? x : Engine.TensorConcatenate(Enumerable.Repeat(x, repeats).ToArray(), 2);
     }
 
     /// <inheritdoc />
@@ -348,8 +363,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        if (_melSpectrogram is null) throw new InvalidOperationException("MelSpectrogram not initialized.");
-        return _melSpectrogram.Forward(rawAudio);
+        return Features(rawAudio);
     }
 
     /// <inheritdoc/>
@@ -385,12 +399,47 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
 
     #region Private Helpers
 
+    // librosa's mel bands of the power, in decibels: what the authors share with LAION's CLAP.
+    private static AiDotNet.Audio.Fingerprinting.ClapAudioFrontEnd<T> FrontEndFor(HTSATOptions options) => new(new CLAPModelOptions
+    {
+        SampleRate = options.SampleRate,
+        StftWindowSize = options.FftSize,
+        HopLength = options.HopLength,
+        NumMelBands = options.NumMels,
+        MelMinFrequency = options.FMin,
+        MelMaxFrequency = options.FMax,
+        EnableFeatureFusion = false,
+    });
+
+    /// <summary>The network's input <c>[T, F]</c> for a recording: mel bands in decibels.</summary>
+    internal Tensor<T> Features(Tensor<T> audio)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var bands = _frontEnd.LogMel(Engine, Engine.Reshape(audio, new[] { 1, audio.Length }));
+        return Engine.Reshape(bands, new[] { bands.Shape[1], bands.Shape[2] });
+    }
+
+    private IEnumerable<AudioEvent<T>> EventsIn(Tensor<T> features, double startTime, double totalDuration, double threshold)
+    {
+        var scores = base.PredictCore(Images(features, out int repeats));
+        double[] clip = Engine.Sigmoid(Engine.ReduceMean(scores, new[] { 1 }, keepDims: false)).Cast<double>().ToArray();
+        double[] steps = Engine.Sigmoid(scores).Cast<double>().ToArray();
+        // A repeated window fills the image several times over. Its first copy has all there is to know.
+        int count = steps.Length / clip.Length, first = ((count - 1) / repeats) + 1;
+        return AudioEventDetectionOps.EventsInFrames<T>(clip, steps.Take(first * clip.Length).ToArray(), ClassLabels, startTime,
+            WindowSeconds * repeats / count, Math.Min(totalDuration, startTime + WindowSeconds), threshold, medianFrames: 1);
+    }
+
     private T[] ClassifyWindow(Tensor<T> melSpec)
     {
         Tensor<T> output;
         if (IsOnnxMode && OnnxEncoder is not null)
         {
             output = OnnxEncoder.Run(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]]));
+        }
+        else if (_useNativeMode && IsPublishedNetwork)
+        {
+            return AudioEventDetectionOps.HeadScores(Engine, Predict(melSpec), ClassLabels.Count);
         }
         else if (_useNativeMode)
         {
@@ -405,9 +454,14 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         return AudioEventDetectionOps.SigmoidScores(Engine, output, ClassLabels.Count);
     }
 
+    // The image holds a certain number of frames, so a longer window is cut to those.
+    private double WindowSeconds => IsPublishedNetwork
+        ? Math.Min(_options.DetectionWindowSize, ((_options.NumMels * _options.NumSemanticGroups * _options.NumSemanticGroups) - 1) * (double)_options.HopLength / _options.SampleRate)
+        : _options.DetectionWindowSize;
+
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio)
     {
-        int windowSamples = (int)(_options.DetectionWindowSize * _options.SampleRate);
+        int windowSamples = (int)(WindowSeconds * _options.SampleRate);
         int hopSamples = (int)(windowSamples * (1 - _options.WindowOverlap));
         if (hopSamples <= 0) hopSamples = 1;
         return AudioEventDetectionOps.SplitIntoWindows(Engine, audio, windowSamples, hopSamples, windowSamples / 10);
@@ -456,7 +510,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         {
             _detector = detector; _sampleRate = sampleRate; _threshold = threshold;
             _buffer = []; _newEvents = []; _currentState = new Dictionary<string, T>();
-            _windowSamples = (int)(detector._options.DetectionWindowSize * sampleRate);
+            _windowSamples = (int)(detector.WindowSeconds * sampleRate);
             foreach (var label in detector.ClassLabels) _currentState[label] = detector.NumOps.Zero;
         }
 
@@ -471,9 +525,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                 while (_buffer.Count >= _windowSamples)
                 {
                     var window = new Tensor<T>(_buffer.GetRange(0, _windowSamples).ToArray(), [_windowSamples]);
-                    var melSpec = _detector._melSpectrogram?.Forward(window) ??
-                        throw new InvalidOperationException("MelSpectrogram not initialized.");
-                    var scores = _detector.ClassifyWindow(melSpec);
+                    var scores = _detector.ClassifyWindow(_detector.Features(window));
                     int classCount = Math.Min(scores.Length, _detector.ClassLabels.Count);
                     for (int i = 0; i < classCount; i++)
                         _currentState[_detector.ClassLabels[i]] = scores[i];
@@ -484,8 +536,8 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                             EventType = _detector.ClassLabels[i],
                             Confidence = scores[i],
                             StartTime = _processedTime,
-                            EndTime = _processedTime + _detector._options.DetectionWindowSize,
-                            PeakTime = _processedTime + _detector._options.DetectionWindowSize / 2
+                            EndTime = _processedTime + _detector.WindowSeconds,
+                            PeakTime = _processedTime + _detector.WindowSeconds / 2
                         };
                         _newEvents.Add(evt);
                         eventsToRaise ??= new List<AudioEvent<T>>();

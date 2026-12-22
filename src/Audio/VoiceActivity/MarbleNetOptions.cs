@@ -49,10 +49,10 @@ public class MarbleNetOptions : ModelOptions
     /// <summary>Gets or sets the number of separable conv blocks.</summary>
     public int NumBlocks { get; set; } = 3;
 
-    /// <summary>Gets or sets the number of sub-blocks per block.</summary>
-    public int SubBlocksPerBlock { get; set; } = 5;
+    /// <summary>Gets or sets the number of sub-blocks per block. The published model is MarbleNet-3x2x64.</summary>
+    public int SubBlocksPerBlock { get; set; } = 2;
 
-    /// <summary>Gets or sets the kernel size for separable convolutions.</summary>
+    /// <summary>Gets or sets the first convolution's kernel size; each block after it is 2 wider.</summary>
     public int KernelSize { get; set; } = 11;
 
     /// <summary>Gets or sets the detection threshold.</summary>
@@ -82,7 +82,7 @@ public class MarbleNetOptions : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-3;
+    public double LearningRate { get; set; } = 1e-2;
 
     #endregion
 }

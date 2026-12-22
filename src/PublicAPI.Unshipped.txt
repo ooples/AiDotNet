@@ -30263,3 +30263,65 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.get -> int
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.set -> void
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.OnOptimizerStepEnded(bool succeeded) -> void
+override AiDotNet.Audio.Classification.FDYSED<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.FDYSED<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.FDYSED<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.FDYSEDOptions.AttentionTemperature.get -> double
+AiDotNet.Audio.Classification.FDYSEDOptions.AttentionTemperature.set -> void
+AiDotNet.Audio.Classification.FDYSEDOptions.MedianFilterFrames.get -> int
+AiDotNet.Audio.Classification.FDYSEDOptions.MedianFilterFrames.set -> void
+AiDotNet.Audio.Classification.FDYSEDOptions.NumTimePoolings.get -> int
+AiDotNet.Audio.Classification.FDYSEDOptions.NumTimePoolings.set -> void
+override AiDotNet.Audio.Classification.HTSAT<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.HTSAT<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.HTSAT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.HTSATOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.Classification.HTSATOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.Classification.HTSATOptions.TimeMaskWidth.get -> int
+AiDotNet.Audio.Classification.HTSATOptions.TimeMaskWidth.set -> void
+override AiDotNet.Audio.Classification.BEATs<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.BEATs<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.BEATs<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.BEATsOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Classification.BEATsOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Classification.BEATsOptions.LayerGradientDecay.get -> double
+AiDotNet.Audio.Classification.BEATsOptions.LayerGradientDecay.set -> void
+AiDotNet.Audio.Classification.BEATsOptions.PatchEmbeddingDim.get -> int
+AiDotNet.Audio.Classification.BEATsOptions.PatchEmbeddingDim.set -> void
+override AiDotNet.Audio.Classification.EAT<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.EAT<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.EAT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.EATOptions.DropPathRate.get -> double
+AiDotNet.Audio.Classification.EATOptions.DropPathRate.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, int audioEncoderLayers = 4, bool decoder = true) -> void
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Audio.Foundations.Data2Vec2Options.ConvStrides.get -> int[]!
+AiDotNet.Audio.Foundations.Data2Vec2Options.ConvStrides.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderDim.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderDim.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderKernelSize.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderKernelSize.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMADecaySteps.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMADecaySteps.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMAEndDecay.get -> double
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMAEndDecay.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.LayerDropRate.get -> double
+AiDotNet.Audio.Foundations.Data2Vec2Options.LayerDropRate.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.MaskedCopies.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.MaskedCopies.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.NormalizeWaveform.get -> bool
+AiDotNet.Audio.Foundations.Data2Vec2Options.NormalizeWaveform.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.NumDecoderLayers.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.NumDecoderLayers.set -> void
+AiDotNet.Audio.Classification.PANNs<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.get -> int
+AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void

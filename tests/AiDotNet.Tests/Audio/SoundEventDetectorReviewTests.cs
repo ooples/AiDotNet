@@ -161,7 +161,7 @@ public class SoundEventDetectorReviewTests
         var options = new FDYSEDOptions
         {
             SampleRate = 16000, FftSize = 512, HopLength = 160, NumMels = 16, FMax = 8000,
-            CNNChannels = new[] { 8 }, NumFrequencyGroups = 2, EmbeddingDim = 8, RNNHiddenSize = 4, NumRNNLayers = 1,
+            CNNChannels = new[] { 8 }, NumFrequencyGroups = 2, NumTimePoolings = 1, RNNHiddenSize = 4, NumRNNLayers = 1,
             DetectionWindowSize = 0.1, CustomLabels = Labels, DropoutRate = 0.0,
         };
         using var model = new FDYSED<double>(FlatWindowArchitecture(frames * mels), options);
