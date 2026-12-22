@@ -27,7 +27,7 @@ namespace AiDotNet.Diffusion.VAE;
 /// They are essential for efficient latent diffusion models like Stable Diffusion.
 /// </para>
 /// </remarks>
-public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
+public abstract partial class VAEModelBase<T> : IVAEModel<T>, IOwnTrainingSetup<T>, IModelShape, ITrainingObjectiveGradientComputable<T>,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
@@ -589,19 +589,6 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
         if (expectedOutput is null)
             throw new ArgumentNullException(nameof(expectedOutput));
 
-        _trainingOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            model: null,
-            options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = TrainingLearningRate,
-                Beta1 = 0.9,
-                Beta2 = 0.999,
-                Epsilon = 1e-8,
-                UseAdaptiveBetas = false,
-                UseAdaptiveLearningRate = false,
-                UseAMSGrad = false,
-            });
-
         // One step on the shared fused session: the compiled plan when it applies (CPU or GPU), the eager tape with
         // this optimizer otherwise. Lazily shaped weights are resolved first by a forward outside the tape, since a
         // plan holds only the tensors that exist when it is built.
@@ -620,17 +607,46 @@ public abstract partial class VAEModelBase<T> : IVAEModel<T>, IModelShape, ITrai
 
         var lossFunction = LossFunction;
         var stepper = _tapeStepper ??= new AiDotNet.Training.TapeTrainingStepper<T>(this);
-        stepper.Step(new AiDotNet.Training.FusedTrainingStepRequest<T>
+        _lastTrainingLoss = stepper.Step(new AiDotNet.Training.FusedTrainingStepRequest<T>
         {
             Layers = Array.Empty<ITrainableLayer<T>>(),
             Input = input,
             Target = expectedOutput,
             Forward = ForwardForTraining,
             ComputeLoss = TrainingLoss,
-            Optimizer = _trainingOptimizer,
+            Optimizer = GetOrCreateTrainingOptimizer(),
             ExtraParameters = parameters,
         });
     }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
+        => _trainingOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            model: null,
+            options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = TrainingLearningRate,
+                Beta1 = 0.9,
+                Beta2 = 0.999,
+                Epsilon = 1e-8,
+                UseAdaptiveBetas = false,
+                UseAdaptiveLearningRate = false,
+                UseAMSGrad = false,
+            });
+
+    private T _lastTrainingLoss = MathHelper.GetNumericOperations<T>().Zero;
+
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer => false;
+
+    bool IOwnTrainingSetup<T>.HasValidationScore => true;
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => GetOrCreateTrainingOptimizer();
+
+    T IOwnTrainingSetup<T>.GetLastLoss() => _lastTrainingLoss;
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
+        => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(
+            MathHelper.GetNumericOperations<T>().ToDouble(epochLoss));
 
     private AiDotNet.Training.TapeTrainingStepper<T>? _tapeStepper;
 

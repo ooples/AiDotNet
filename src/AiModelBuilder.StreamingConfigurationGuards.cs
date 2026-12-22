@@ -219,7 +219,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void ApplyStreamingRegularization()
     {
         if (_regularization is not null
-            && _model is NeuralNetworks.NeuralNetworkBase<T>
+            && (_model is NeuralNetworks.NeuralNetworkBase<T> || _trainsWithModelOptimizer)
             && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
             gradientOptimizer.SetRegularization(_regularization);
