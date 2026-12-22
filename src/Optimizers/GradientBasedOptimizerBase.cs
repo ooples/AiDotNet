@@ -4112,6 +4112,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // The eager path is consuming the restored eager moments, which is exactly what they are for.
         _restoredEagerStateAwaitingEagerPath = false;
 
+        // A rank stepping the whole parameters it owns keeps the index of all parameters, set before the step.
+        if (WholeShard is not null) return;
+
         lock (_tapeStateSync)
         {
             var parameters = context.Parameters;
@@ -8229,23 +8232,223 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Whether this optimizer's update of a parameter needs the whole parameter (Muon orthogonalizes the matrix,
+    /// Adafactor averages its rows and columns, ScaledAdam keeps its rms, D-Adaptation sums over all parameters). A
+    /// sharded step then gives each parameter to one rank, which steps it whole, instead of cutting it into segments.
+    /// </summary>
+    internal virtual bool StepsWholeParameters => false;
+
+    /// <summary>The parameters of the ranks of the sharded step that is running, or null outside one.</summary>
+    private protected DistributedTraining.WholeParameterShard<T>? WholeShard { get; private set; }
+
+    /// <summary>
+    /// Runs <see cref="Step(TapeStepContext{T})"/> over the parameters this rank owns. State is indexed by the place of
+    /// each parameter among all of them, so it is the same index a one-process run and any other rank count use.
+    /// </summary>
+    internal void StepWholeParameters(TapeStepContext<T> context, DistributedTraining.WholeParameterShard<T> shard)
+    {
+        lock (_tapeStateSync) EnsureTapeParameterIndexLocked(shard.Parameters);
+        WholeShard = shard;
+        try
+        {
+            Step(context);
+        }
+        finally
+        {
+            WholeShard = null;
+        }
+    }
+
+    /// <summary>
+    /// The sums over all parameters of all ranks of values each rank computed for its own parameters,
+    /// <paramref name="width"/> per parameter, added in parameter order. Every rank must call it.
+    /// </summary>
+    /// <param name="shard">The running step's ranks.</param>
+    /// <param name="parameters">The parameters this rank has values for.</param>
+    /// <param name="values">Their values, <paramref name="width"/> each.</param>
+    /// <param name="width">The values per parameter.</param>
+    private protected static double[] SumOverRanks(
+        DistributedTraining.WholeParameterShard<T> shard, IReadOnlyList<Tensor<T>> parameters, double[] values, int width)
+    {
+        var all = shard.GatherPerParameter(parameters, values, width);
+        var sums = new double[width];
+        for (int i = 0; i < all.Length; i++) sums[i % width] += all[i];
+        return sums;
+    }
+
+    // The state kept per parameter outside the tensor dictionaries, for a sharded checkpoint.
+    private interface IParameterIndexedState
+    {
+        bool TryWrite(Tensor<T> parameter, int index, BinaryWriter writer);
+        void ReadPending(int index, BinaryReader reader);
+        void RemovePending(Func<int, bool> remove);
+    }
+
+    private readonly List<IParameterIndexedState> _parameterIndexedStates = new();
+
+    /// <summary>
+    /// Writes the state of the parameters a rank owns, by their index among all parameters: the tensor states, the
+    /// missed step count and every per-parameter state of the optimizer.
+    /// </summary>
+    internal byte[] ExportParameterStates(IReadOnlyList<(int Index, Tensor<T> Parameter)> owned)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, new UTF8Encoding(false, true));
+        int elementWidth = TapeTensorElementWidth;
+        var fields = EnumerateTapeTensorStateFields().ToList();
+        lock (_tapeStateSync)
+        {
+            writer.Write(owned.Count);
+            foreach (var (index, parameter) in owned)
+            {
+                writer.Write(index);
+                writer.Write(MissedStepsOf(parameter, index));
+                var tensors = new List<(string Name, Tensor<T> State)>();
+                foreach (var field in fields)
+                {
+                    if (field.GetValue(this) is ConcurrentDictionary<Tensor<T>, Tensor<T>> active
+                        && active.TryGetValue(parameter, out var state))
+                        tensors.Add((field.Name, state));
+                    else if (_pendingTapeTensorStates.TryGetValue(field.Name, out var pending)
+                        && pending.TryGetValue(index, out var restored))
+                        tensors.Add((field.Name, restored));
+                }
+
+                writer.Write(tensors.Count);
+                foreach (var (name, state) in tensors)
+                {
+                    writer.Write(name);
+                    WriteTapeTensor(writer, state, elementWidth);
+                }
+
+                foreach (var indexed in _parameterIndexedStates)
+                {
+                    using var part = new MemoryStream();
+                    using var partWriter = new BinaryWriter(part, new UTF8Encoding(false, true));
+                    bool has = indexed.TryWrite(parameter, index, partWriter);
+                    partWriter.Flush();
+                    writer.Write(has);
+                    if (has) writer.Write(part.ToArray());
+                }
+            }
+        }
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// <see cref="OptimizerBase{T, TInput, TOutput}.Serialize"/> with the parameter states other ranks exported
+    /// (<see cref="ExportParameterStates"/>) added, so the payload is the one a one-process run writes.
+    /// </summary>
+    internal byte[] SerializeWithParameterStates(IEnumerable<byte[]> exported)
+    {
+        lock (_tapeStateSync)
+        {
+            var imported = new HashSet<int>();
+            try
+            {
+                foreach (var part in exported) ImportParameterStates(part, imported);
+                return Serialize();
+            }
+            finally
+            {
+                RemovePendingParameterStates(imported.Contains);
+            }
+        }
+    }
+
+    private void ImportParameterStates(byte[] part, HashSet<int> imported)
+    {
+        if (part.Length == 0) return;
+        using var reader = new BinaryReader(new MemoryStream(part), new UTF8Encoding(false, true));
+        int elementWidth = TapeTensorElementWidth;
+        int count = reader.ReadInt32();
+        for (int k = 0; k < count; k++)
+        {
+            int index = reader.ReadInt32();
+            if (!imported.Add(index))
+                throw new InvalidOperationException($"Two ranks exported optimizer state for parameter {index}.");
+            (_pendingMissedSteps ??= new Dictionary<int, int>())[index] = reader.ReadInt32();
+            int tensors = reader.ReadInt32();
+            for (int t = 0; t < tensors; t++)
+            {
+                string name = reader.ReadString();
+                if (!_pendingTapeTensorStates.TryGetValue(name, out var pending))
+                    _pendingTapeTensorStates[name] = pending = new Dictionary<int, Tensor<T>>();
+                pending[index] = ReadTapeTensor(reader, elementWidth);
+            }
+
+            foreach (var indexed in _parameterIndexedStates)
+                if (reader.ReadBoolean()) indexed.ReadPending(index, reader);
+        }
+    }
+
+    /// <summary>
+    /// Drops restored state of every parameter <paramref name="keep"/> rejects: a rank of a sharded run keeps only the
+    /// state of the parameters it owns.
+    /// </summary>
+    internal void KeepPendingParameterStates(Func<int, bool> keep)
+    {
+        lock (_tapeStateSync) RemovePendingParameterStates(index => !keep(index));
+    }
+
+    private void RemovePendingParameterStates(Func<int, bool> remove)
+    {
+        foreach (string name in new List<string>(_pendingTapeTensorStates.Keys))
+        {
+            var pending = _pendingTapeTensorStates[name];
+            foreach (int index in pending.Keys.Where(remove).ToList()) pending.Remove(index);
+            if (pending.Count == 0) _pendingTapeTensorStates.Remove(name);
+        }
+
+        if (_pendingMissedSteps is { } missed)
+            foreach (int index in missed.Keys.Where(remove).ToList()) missed.Remove(index);
+        foreach (var indexed in _parameterIndexedStates) indexed.RemovePending(remove);
+    }
+
+    /// <summary>
     /// Per-parameter state that is not one tensor per parameter (the base class saves only <c>_tape*</c> tensor
     /// dictionaries). It is saved by the parameter's index in the step's parameter list and bound to the parameter
     /// again when it is next stepped.
     /// </summary>
-    private protected sealed class IndexedTapeState<TState>
+    private protected sealed class IndexedTapeState<TState> : IParameterIndexedState
     {
         private readonly GradientBasedOptimizerBase<T, TInput, TOutput> _owner;
         private readonly Func<TState, int> _length;
+        private readonly Action<BinaryWriter, TState> _write;
+        private readonly Func<BinaryReader, TState> _read;
         private readonly ConcurrentDictionary<Tensor<T>, TState> _active = new(TensorReferenceComparer<Tensor<T>>.Instance);
         private Dictionary<int, TState> _restored = new();
 
         /// <param name="owner">The optimizer whose tape index names the parameters.</param>
         /// <param name="length">The elements of the parameter a state belongs to.</param>
-        public IndexedTapeState(GradientBasedOptimizerBase<T, TInput, TOutput> owner, Func<TState, int> length)
+        /// <param name="write">Writes one state.</param>
+        /// <param name="read">Reads one state.</param>
+        public IndexedTapeState(
+            GradientBasedOptimizerBase<T, TInput, TOutput> owner, Func<TState, int> length,
+            Action<BinaryWriter, TState> write, Func<BinaryReader, TState> read)
         {
             _owner = owner;
             _length = length;
+            _write = write;
+            _read = read;
+            owner._parameterIndexedStates.Add(this);
+        }
+
+        bool IParameterIndexedState.TryWrite(Tensor<T> parameter, int index, BinaryWriter writer)
+        {
+            if (_active.TryGetValue(parameter, out var live)) _write(writer, live);
+            else if (_restored.TryGetValue(index, out var restored)) _write(writer, restored);
+            else return false;
+            return true;
+        }
+
+        void IParameterIndexedState.ReadPending(int index, BinaryReader reader) => _restored[index] = _read(reader);
+
+        void IParameterIndexedState.RemovePending(Func<int, bool> remove)
+        {
+            foreach (int index in _restored.Keys.Where(remove).ToList()) _restored.Remove(index);
         }
 
         /// <summary>The state of <paramref name="parameter"/>: live, restored for its index, or created.</summary>
@@ -8284,7 +8487,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             _restored = states;
         }
 
-        public void Write(BinaryWriter writer, Action<BinaryWriter, TState> writeState)
+        public void Write(BinaryWriter writer)
         {
             var byIndex = new SortedDictionary<int, TState>(_restored);
             foreach (var entry in _active)
@@ -8293,7 +8496,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             foreach (var entry in byIndex)
             {
                 writer.Write(entry.Key);
-                writeState(writer, entry.Value);
+                _write(writer, entry.Value);
             }
         }
 
