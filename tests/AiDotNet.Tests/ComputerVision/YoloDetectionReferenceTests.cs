@@ -29,7 +29,7 @@ public class YoloDetectionReferenceTests
 {
     private const double RawTolerance = 1e-8;
 
-    // OpenCV interpolates with single-precision weights, and ultralytics' end-to-end path holds boxes in single precision.
+    // ultralytics' end-to-end path holds boxes in single precision.
     private const double DetectionTolerance = 1e-4;
 
     private static string DataFile(string name)
@@ -86,7 +86,11 @@ public class YoloDetectionReferenceTests
     {
         var options = Options(name);
         configure?.Invoke(options);
-        var model = Create(name, options);
+        return LoadReference(name, Create(name, options), loss);
+    }
+
+    private static ObjectDetectorBase<double> LoadReference(string name, ObjectDetectorBase<double> model, bool loss)
+    {
         double gain = Model(name).GetProperty("gain").GetDouble();
         Load(model, TorchTensorSource.From((key, shape) => YoloSegmentationReferenceTests.Weights(key, shape, gain, loss)));
         return model;
@@ -106,7 +110,15 @@ public class YoloDetectionReferenceTests
     private static Tensor<double> Image()
     {
         int[] size = Ints(Data.Value.GetProperty("image"));
-        return Wave(size[0], size[1], 255.0);
+        return Pixels(size[0], size[1]);
+    }
+
+    // Whole pixel values, as an 8-bit image holds them.
+    private static Tensor<double> Pixels(int height, int width)
+    {
+        var image = Wave(height, width, 255.0);
+        for (int i = 0; i < image.Length; i++) image[i] = Math.Round(image[i]);
+        return image;
     }
 
     private static TResult Invoke<TResult>(ObjectDetectorBase<double> model, string method, Tensor<double> input)
@@ -152,6 +164,21 @@ public class YoloDetectionReferenceTests
         if (model is not YOLOv9<double>) // whose auxiliary training branch ultralytics leaves out
             Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), (long)model.GetParameters().Length);
 
+        var raw = RawOutputs(model);
+        Assert.Equal(Ints(expected.GetProperty("raw_shape")).Aggregate(1, (a, b) => a * b), raw.Count);
+        var samples = Doubles(expected.GetProperty("raw"));
+        int stride = Int("stride");
+        for (int k = 0; k < samples.Length; k++) AssertClose(samples[k], raw[k * stride], RawTolerance, $"{name} raw output {k * stride}");
+        AssertClose(expected.GetProperty("raw_abs_sum").GetDouble(), raw.Sum(v => Math.Abs(v)), RawTolerance, $"{name} raw |sum|");
+
+        // The published defaults: confidence 0.25, IoU 0.5 and a minimum-rectangle letterbox.
+        AssertDetections(expected.GetProperty("detections"), model.Detect(Image()).Detections, name);
+        AssertDetections(expected.GetProperty("detections"), model.DetectBatch(Image()).Results[0].Detections, name + " batch");
+    }
+
+    // Per head: every class logit, then every distribution logit, each over all levels, as ultralytics concatenates them.
+    private static List<double> RawOutputs(ObjectDetectorBase<double> model)
+    {
         int[] size = Ints(Data.Value.GetProperty("input"));
         var heads = Heads(model, Wave(size[0], size[1]));
         const int Levels = 3;
@@ -166,15 +193,7 @@ public class YoloDetectionReferenceTests
                     for (int i = 0; i < cells; i++) raw.Add(level[(c * cells) + i]);
                 }
         }
-        Assert.Equal(Ints(expected.GetProperty("raw_shape")).Aggregate(1, (a, b) => a * b), raw.Count);
-        var samples = Doubles(expected.GetProperty("raw"));
-        int stride = Int("stride");
-        for (int k = 0; k < samples.Length; k++) AssertClose(samples[k], raw[k * stride], RawTolerance, $"{name} raw output {k * stride}");
-        AssertClose(expected.GetProperty("raw_abs_sum").GetDouble(), raw.Sum(v => Math.Abs(v)), RawTolerance, $"{name} raw |sum|");
-
-        // The published defaults: confidence 0.25, IoU 0.5 and a minimum-rectangle letterbox.
-        AssertDetections(expected.GetProperty("detections"), model.Detect(Image()).Detections, name);
-        AssertDetections(expected.GetProperty("detections"), model.DetectBatch(Image()).Results[0].Detections, name + " batch");
+        return raw;
     }
 
     [Theory]
@@ -229,6 +248,133 @@ public class YoloDetectionReferenceTests
         AssertClose(expected.GetProperty("gradient_abs_sum").GetDouble(), absolute, 1e-6, $"{name} sum |gradient|");
         AssertClose(expected.GetProperty("gradient_square_sum").GetDouble(), squares, 1e-6, $"{name} sum gradient^2");
         AssertClose(expected.GetProperty("gradient_weight_sum").GetDouble(), weighted, 1e-6, $"{name} sum gradient * weight");
+    }
+
+    [Theory]
+    [InlineData("YOLOv8-Nano")]
+    [InlineData("YOLOv9-Nano")]
+    [InlineData("YOLOv10-Nano")]
+    [InlineData("YOLOv11-Nano")]
+    public void TwoTrainingSteps_UpdateTheWeightsAsUltralyticsDoes(string name)
+    {
+        var expected = Model(name);
+        double[] losses = Doubles(expected.GetProperty("trained_losses"));
+        using var model = LoadReference(name,
+            name.StartsWith("YOLOv9-", StringComparison.Ordinal) ? new MainHeadYoloV9(Options(name)) : Create(name, Options(name)), loss: true);
+        int[] size = Ints(Data.Value.GetProperty("input"));
+        var input = Wave(size[0], size[1], 1.0, 0.3, 1.1);
+        var targets = Targets(size[0], size[1]);
+        RawOutputs(model); // sizes every lazily built layer
+        var parameters = TensorModelTrainer<double>.LiveTrainableTensors(model);
+        var before = parameters.Select(p => p.ToArray()).ToArray();
+
+        foreach (double loss in losses)
+        {
+            // ultralytics trains YOLOv9 without the auxiliary branch, which YOLOv9 here adds to its loss.
+            if (model is MainHeadYoloV9 v9) v9.TrainMainHead(input, targets);
+            else ((AiDotNet.Interfaces.IDetectionTrainingModel<double>)model).TrainDetections(input, targets);
+            AssertClose(loss, model.GetLastLoss(), 1e-7, $"{name} step loss");
+        }
+
+        double absolute = 0, squares = 0;
+        for (int p = 0; p < parameters.Length; p++)
+        {
+            var after = parameters[p].ToArray();
+            for (int i = 0; i < after.Length; i++)
+            {
+                absolute += Math.Abs(after[i] - before[p][i]);
+                squares += (after[i] - before[p][i]) * (after[i] - before[p][i]);
+            }
+        }
+        double expectedSquares = expected.GetProperty("update_square_sum").GetDouble();
+        AssertClose(expected.GetProperty("update_abs_sum").GetDouble(), absolute, 1e-6, $"{name} sum |update|");
+        AssertClose(1.0, squares / expectedSquares, 1e-6, $"{name} sum update^2");
+
+        // The outputs in evaluation mode depend on every updated weight and on the running statistics.
+        model.SetTrainingMode(false);
+        var raw = RawOutputs(model);
+        var samples = Doubles(expected.GetProperty("trained_raw"));
+        int stride = Int("trained_stride");
+        Assert.Equal((raw.Count + stride - 1) / stride, samples.Length);
+        for (int k = 0; k < samples.Length; k++) AssertClose(samples[k], raw[k * stride], 1e-6, $"{name} trained output {k * stride}");
+    }
+
+    private sealed class MainHeadYoloV9 : YOLOv9<double>
+    {
+        private readonly TaskAlignedDetectionLoss<double> _loss;
+        private readonly int[] _levelStrides = { 8, 16, 32 };
+
+        public MainHeadYoloV9(ObjectDetectionOptions<double> options) : base(options)
+            => _loss = new TaskAlignedDetectionLoss<double>(options.NumClasses, 16, new TaskAlignedLossOptions());
+
+        public void TrainMainHead(Tensor<double> input, DetectionTrainingBatch<double> targets)
+            => TrainWithTargets(input, targets, Forward, (heads, batch) => YoloDetectionTraining.HeadLoss(
+                _loss, heads, 0, 3, _levelStrides, input.Shape[2], input.Shape[3], batch, _loss.TopK));
+    }
+
+    [Theory]
+    [InlineData("YOLOv8-Nano")]
+    [InlineData("YOLOv9-Nano")]
+    [InlineData("YOLOv10-Nano")]
+    [InlineData("YOLOv11-Nano")]
+    public void LoadedWeights_SurviveCopyingAndTheBuilder(string name)
+    {
+        using var model = Loaded(name);
+        var expected = model.Detect(Image()).Detections;
+        Assert.NotEmpty(expected);
+
+        AssertSame(expected, model.DeepCopy(), name + " DeepCopy");
+        AssertSame(expected, model.Clone(), name + " Clone");
+
+        int[] size = Ints(Data.Value.GetProperty("input"));
+        var input = Wave(size[0], size[1]);
+        var prediction = model.Predict(input).ToArray();
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).BuildForInference();
+        Assert.Equal(prediction, result.Predict(input).ToArray());
+
+        var restored = new AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>();
+        restored.Deserialize(result.Serialize());
+        Assert.Equal(prediction, restored.Predict(input).ToArray());
+
+        // Training through the builder changes the copy exactly as training the model itself does.
+        using var direct = Loaded(name, loss: true);
+        using var built = Loaded(name, loss: true);
+        ((AiDotNet.Interfaces.IDetectionTrainingModel<double>)direct).TrainDetections(input, SingleImage(size));
+        new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(built).TrainDetections(input, SingleImage(size));
+        Assert.Equal(direct.GetParameters().ToArray(), built.GetParameters().ToArray());
+    }
+
+    private static DetectionTrainingBatch<double> SingleImage(int[] size)
+        => new(new IReadOnlyList<DetectionTrainingTarget<double>>[] { Targets(size[0], size[1])[0] });
+
+    private static void AssertSame(List<Detection<double>> expected, object copy, string what)
+    {
+        using var detector = Assert.IsAssignableFrom<ObjectDetectorBase<double>>(copy);
+        var actual = detector.Detect(Image()).Detections;
+        Assert.Equal(expected.Count, actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(expected[i].ClassId, actual[i].ClassId);
+            Assert.True(expected[i].Confidence == actual[i].Confidence, $"{what}: confidence {i}");
+            Assert.Equal(expected[i].Box.ToXYXY(), actual[i].Box.ToXYXY());
+        }
+    }
+
+    [Fact]
+    public void ResizePixels_MatchesOpenCv()
+    {
+        foreach (var sample in Data.Value.GetProperty("resized").EnumerateArray())
+        {
+            int[] from = Ints(sample.GetProperty("from")), to = Ints(sample.GetProperty("to"));
+            var actual = CvTensorOps<double>.ResizePixels(Pixels(from[0], from[1]), to[0], to[1]);
+            Assert.Equal(new[] { 1, 3, to[0], to[1] }, actual.Shape.ToArray());
+            Assert.Equal(Doubles(sample.GetProperty("pixels")), actual.ToArray());
+        }
+
+        // Values an 8-bit image cannot hold are interpolated exactly.
+        var fractions = Wave(20, 30, 255.0);
+        Assert.Equal(CvTensorOps<double>.ResizeBilinearHalfPixel(fractions, 40, 60).ToArray(),
+            CvTensorOps<double>.ResizePixels(fractions, 40, 60).ToArray());
     }
 
     private static DetectionTrainingBatch<double> Targets(int height, int width)
