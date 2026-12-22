@@ -192,7 +192,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
         MMDiTXVariant variant = MMDiTXVariant.Medium,
         int? seed = null)
         : base(
-            options ?? new DiffusionModelOptions<T>
+            options is not null ? new StableDiffusion3Options<T>(options) : new StableDiffusion3Options<T>
             {
                 TrainTimesteps = 1000,
                 BetaStart = 0.00085,
@@ -208,7 +208,7 @@ public partial class StableDiffusion35Model<T> : LatentDiffusionModelBase<T>
             },
             architecture)
     {
-        _conditioner = conditioner;
+        _conditioner = ((StableDiffusion3Options<T>)DiffusionOptions).Apply(conditioner);
         _variant = variant;
 
         InitializeLayers(predictor, vae, seed);

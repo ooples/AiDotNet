@@ -276,10 +276,19 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// Packs <see cref="TokenizationResult"/>s into a <c>[batch, seqLen]</c>
     /// token-ID tensor for <see cref="EmbeddingLayer{T}"/>.
     /// </summary>
-    private Tensor<T> BuildTokenTensor(List<TokenizationResult> results)
+    private Tensor<T> BuildTokenTensor(List<TokenizationResult> results) => BuildTokenTensor(results, MaxSequenceLength);
+
+    /// <summary><see cref="TokenizeBatch"/> padded or cut to <paramref name="length"/> tokens, special tokens included.</summary>
+    internal Tensor<T> TokenizeBatch(string[] texts, int length)
+    {
+        var options = BuildEncodingOptions();
+        options.MaxLength = length;
+        return BuildTokenTensor(Tokenizer.EncodeBatch(texts.Select(PrepareText).ToList(), options), length);
+    }
+
+    private static Tensor<T> BuildTokenTensor(List<TokenizationResult> results, int seqLen)
     {
         int batchSize = results.Count;
-        int seqLen = MaxSequenceLength;
         // Token ids are integral: pack them (zero-padded / truncated to seqLen) and convert to T in one bulk cast.
         var tokenIds = new int[batchSize * seqLen];
         for (int b = 0; b < batchSize; b++)

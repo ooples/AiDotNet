@@ -1,4 +1,5 @@
 using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Diffusion.VAE;
 using Xunit;
@@ -233,7 +234,8 @@ public class SDXLAddEmbeddingTests
             {
                 HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
             });
-        var model = new SDXLModel<double>(
+        SDXLModel<double> Create(SDXLOptions<double>? options) => new SDXLModel<double>(
+            options: options,
             unet: SmallUNet(),
             vae: new StandardVAE<double>(
                 inputChannels: 3, latentChannels: 4,
@@ -243,6 +245,7 @@ public class SDXLAddEmbeddingTests
             useDualEncoder: false,
             crossAttentionDim: 12,
             seed: 3);
+        var model = Create(null);
         var prompt = model.EncodeTextDual("a cat");
 
         var missing = model.EncodeNegative(null, prompt);
@@ -254,8 +257,41 @@ public class SDXLAddEmbeddingTests
         Assert.Contains(encoded, value => value != 0.0);
         Assert.Equal(encoded, model.EncodeNegative(string.Empty, prompt).ToArray());
 
-        model.ForceZerosForEmptyPrompt = false;
-        Assert.Equal(encoded, model.EncodeNegative(null, prompt).ToArray());
+        var encoding = Create(new SDXLOptions<double> { ForceZerosForEmptyPrompt = false });
+        Assert.Equal(encoding.EncodeTextDual(string.Empty).ToArray(), encoding.EncodeNegative(null, prompt).ToArray());
+        Assert.Contains(encoding.EncodeNegative(null, prompt).ToArray(), value => value != 0.0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefinerNegativeStates_FollowTheOption(bool forceZeros)
+    {
+        var clip = new AiDotNet.Diffusion.Conditioning.CLIPTextConditioner<double>(
+            AiDotNet.Tokenization.ClipTokenizerFactory.CreateSimple(),
+            options: new AiDotNet.Diffusion.Conditioning.CLIPTextConditionerOptions
+            {
+                HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, ProjectionSize = 12, MaxSequenceLength = 9,
+            });
+        // The refiner has five size and crop conditions where the base has six.
+        var unet = new UNetNoisePredictor<double>(
+            inputChannels: 4, outputChannels: 4, baseChannels: 32, channelMultipliers: [1, 2], numResBlocks: 1,
+            attentionResolutions: [1], contextDim: 0, numHeads: 2, inputHeight: 8, seed: 3,
+            addEmbeddingInputDim: 12 + (5 * SDXLModel<double>.AdditionTimeEmbedDim(128)));
+        var vae = new StandardVAE<double>(
+            inputChannels: 3, latentChannels: 4, baseChannels: 32, channelMultipliers: [1, 2],
+            numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3);
+        var refiner = new SDXLRefiner<double>(
+            unet, vae, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()), clip,
+            options: forceZeros ? new SDXLRefinerOptions { ForceZerosForEmptyPrompt = true } : null);
+        var prompt = clip.EncodeText(clip.Tokenize("a cat"));
+
+        var (sequence, encoded) = refiner.EncodeNegative(clip, null, prompt);
+        Assert.Equal(!forceZeros, sequence.ToArray().Any(value => value != 0.0));
+        var added = refiner.RefinerAddConditions(encoded, 64, 64, 2.5);
+        Assert.NotNull(added);
+        Assert.Equal(!forceZeros, added?.ToArray().Take(12).Any(value => value != 0.0));
+        Assert.Contains(refiner.EncodeNegative(clip, string.Empty, prompt).Sequence.ToArray(), value => value != 0.0);
     }
 
     [Fact]
