@@ -641,9 +641,86 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var trainer = new KnowledgeDistillation.Privileged.PrivilegedDistillationTrainer<T>(
             teacher, strategy, kd.PrivilegedDistillation);
         trainer.FitTeacher(observable, privileged, targets);
-        trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var heldOut = PrepareDistillationValidation(kd, observable.Rank, targets.Rank);
+        trainer.DistillStudent(network, observable, privileged, targets, gradientOptimizer,
+            (epoch, loss) => OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                optimizer,
+                epoch,
+                () => numOps.FromDouble(heldOut is { Privileged: { } heldOutPrivileged } held
+                    ? trainer.EvaluateStudent(network, held.Inputs, heldOutPrivileged, held.Labels)
+                    : loss),
+                DistillationEarlyStopping(kd)));
         _privilegedTrainFeatures = null; // not kept alive past the build
     }
+
+    /// <summary>
+    /// The distillation options' validation data as one batch, prepared like the training data (fitted preprocessing and
+    /// target scaling, privileged columns split off), or null when there is none or validation is off.
+    /// </summary>
+    /// <param name="kd">The distillation options.</param>
+    /// <param name="inputRank">The rank of the training inputs, batch axis included.</param>
+    /// <param name="labelRank">The rank of the training targets, batch axis included.</param>
+    private (Tensor<T> Inputs, Tensor<T>? Privileged, Tensor<T> Labels)? PrepareDistillationValidation(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd, int inputRank, int labelRank)
+    {
+        kd.ValidateValidationData();
+        if (!kd.ValidateAfterEpoch || kd.ValidationInputs is not { } rawInputs || kd.ValidationLabels is not { } rawLabels)
+        {
+            return null;
+        }
+
+        var inputs = (TInput)(object)StackValidationEntries(rawInputs, inputRank, nameof(kd.ValidationInputs));
+        var labels = (TOutput)(object)StackValidationEntries(rawLabels, labelRank, nameof(kd.ValidationLabels));
+        Tensor<T>? privileged = null;
+        if (kd.PrivilegedFeatureCount > 0)
+        {
+            (inputs, privileged) = SplitPrivilegedColumns(inputs, kd.PrivilegedFeatureCount, keepPrivileged: true);
+        }
+
+        if (_preprocessingPipeline is { IsFitted: true } preprocessing) inputs = preprocessing.Transform(inputs);
+        if (_targetPipeline is { IsFitted: true } targetScaling) labels = targetScaling.Transform(labels);
+        if (inputs is not Tensor<T> x || labels is not Tensor<T> y)
+        {
+            throw new NotSupportedException("Preprocessing must keep distillation validation data as tensors.");
+        }
+
+        if (x.Shape[0] != y.Shape[0])
+        {
+            throw new ArgumentException(
+                $"ValidationInputs hold {x.Shape[0]} rows and ValidationLabels {y.Shape[0]}; they must match.", nameof(kd));
+        }
+
+        return (x, privileged, y);
+    }
+
+    /// <summary>Joins validation entries, each one sample or a batch of <paramref name="batchRank"/>, along the batch axis.</summary>
+    private static Tensor<T> StackValidationEntries<TEntry>(TEntry[] entries, int batchRank, string name)
+    {
+        var engine = AiDotNetEngine.Current;
+        var batches = new Tensor<T>[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (entries[i] is not Tensor<T> entry || (entry.Rank != batchRank && entry.Rank != batchRank - 1))
+            {
+                throw new ArgumentException(
+                    $"{name}[{i}] must be a tensor holding one sample or a batch laid out like the training data "
+                    + $"(rank {batchRank - 1} or {batchRank}).", name);
+            }
+
+            var contiguous = entry.IsContiguous ? entry : entry.Contiguous();
+            batches[i] = entry.Rank == batchRank
+                ? contiguous
+                : engine.Reshape(contiguous, new[] { 1 }.Concat(entry.Shape.ToArray()).ToArray());
+        }
+
+        return batches.Length == 1 ? batches[0] : engine.TensorConcatenate(batches, 0);
+    }
+
+    /// <summary>The early-stopping options of a distillation run, or null when none is configured.</summary>
+    private static (bool Enabled, int Patience, double MinDelta)? DistillationEarlyStopping(
+        KnowledgeDistillationOptions<T, TInput, TOutput>? kd)
+        => kd is null ? null : (kd.UseEarlyStopping, kd.EarlyStoppingPatience, kd.EarlyStoppingMinDelta);
 
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
@@ -710,6 +787,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (sparseTeacherForward is not null && (nnStudent is null || tensorGradOptimizer is null))
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
+        var heldOut = PrepareDistillationValidation(validatedKd, studentInputs.Rank, studentTargets.Rank);
+        if (heldOut is not null && fullStudent is null)
+            throw new NotSupportedException("Distillation validation needs a student that can predict (an IFullModel).");
         var featureObjective = AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var promptObjective = AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var rollout = validatedKd.EnableOnPolicyRollouts
@@ -733,7 +813,61 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             multiTokenObjective?.Finish(discard: true);
             throw;
         }
-        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null;
+        bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
+        bool validates = heldOut is not null && (stopsEarly || epochBridge is not null);
+        bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null || (stopsEarly && !validates);
+        // ComputeGradients leaves its loss on a network trained by backpropagation. Any other student's gradients carry
+        // no loss, so reporting one costs a prediction per batch.
+        bool gradientsLeaveLoss = nnStudent is { ActiveCreditRule: null or { IsExactBackprop: true } };
+        // Its own adapter, so that held-out labels and targets never reach the training step's state.
+        KnowledgeDistillation.DistillationLossAdapter<T>? validationAdapterSlot = null;
+        KnowledgeDistillation.DistillationLossAdapter<T> ValidationAdapter(int outputClasses)
+            => validationAdapterSlot ??= new KnowledgeDistillation.DistillationLossAdapter<T>(
+                AdapterForClasses(outputClasses).Strategy);
+
+        // The student's mean distillation loss over the held-out rows, in inference mode.
+        T HeldOutLoss(IFullModel<T, TInput, TOutput> model, Tensor<T> inputs, Tensor<T> labels)
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            int heldOutRows = inputs.Shape[0];
+            double sum = 0.0;
+            for (int start = 0; start < heldOutRows; start += batchSize)
+            {
+                int count = Math.Min(batchSize, heldOutRows - start);
+                var batch = SliceLeadingBatch(engine, inputs, start, count);
+                var (teacherTarget, adapter, disposeTarget, topIndices) = sparseTeacherForward is not null
+                    ? ExecuteSparseTeacherForward(sparseTeacherForward, ValidationAdapter, batch, StudentOutputClasses(nnStudent))
+                    : ExecuteTeacherForDistillationBatch(
+                        teacherForward,
+                        scopedTeacherForward,
+                        teacherUsesCompiledPlan,
+                        ValidationAdapter,
+                        batch,
+                        validatedKd.FreezeTeacher,
+                        allowSparsePreExtraction,
+                        ref teacherWarmedUp,
+                        StudentOutputClasses(nnStudent));
+                try
+                {
+                    adapter.CurrentTrueLabelBatch = SliceLeadingBatch(engine, labels, start, count);
+                    var target = AsConstantSparseTeacherTargets(teacherTarget, adapter);
+                    sum += numOps.ToDouble(adapter.CalculateBatchLoss(PredictTensor(model, batch), target)) * count;
+                }
+                finally
+                {
+                    if (topIndices is not null)
+                    {
+                        adapter.ClearPreExtractedSparseTeacherTargets();
+                        topIndices.Dispose();
+                    }
+
+                    if (disposeTarget && !ReferenceEquals(teacherTarget, batch)) teacherTarget.Dispose();
+                }
+            }
+
+            return numOps.FromDouble(sum / heldOutRows);
+        }
+
         long optimizerSteps = 0L;
         T lastStepLoss = numOps.Zero;
         double intervalLossSum = 0.0;
@@ -844,7 +978,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
                         else
                         {
-                            if (reportEpochLoss && fullStudent is not null)
+                            if (reportEpochLoss && !gradientsLeaveLoss && fullStudent is not null)
                             {
                                 if (fullStudent.Predict((TInput)(object)inputBatch) is Tensor<T> predTensor)
                                 {
@@ -856,6 +990,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                             var gradients = student.ComputeGradients(
                                 (TInput)(object)inputBatch, (TOutput)(object)lossTeacherTarget, lossAdapter);
+                            if (reportEpochLoss && gradientsLeaveLoss && nnStudent is not null)
+                            {
+                                lastStepLoss = nnStudent.GetLastLoss();
+                                epochLossSum = AddLossScalars(epochLossSum, lastStepLoss);
+                                batchCount++;
+                            }
+
                             if (typedGradOptimizer is not null && fullStudent is not null)
                             {
                                 typedGradOptimizer.ApplyGradients(gradients, fullStudent);
@@ -895,14 +1036,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                if (reportEpochLoss)
+                if (reportEpochLoss || validates)
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
+                    T monitoredLoss = validates && heldOut is { } held && fullStudent is not null
+                        ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                        : epochLoss;
                     validatedKd.OnEpochComplete?.Invoke(epoch, epochLoss);
-                    if (epochBridge is not null
-                        && !epochBridge.OnEpoch(epoch, epochs, epochLoss, componentMetrics?.TakeEpoch()))
+                    var epochMetrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
+                    if (validates && epochMetrics is not null) epochMetrics["validation_loss"] = monitoredLoss;
+                    if (epochBridge is not null && !epochBridge.OnEpoch(epoch, epochs, epochLoss, epochMetrics))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
+                        break;
+                    }
+
+                    if (stopsEarly && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                        optimizer, epoch, () => monitoredLoss, DistillationEarlyStopping(validatedKd)))
+                    {
                         break;
                     }
                 }
@@ -3533,6 +3684,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
+                    long epochStartStep = globalStep;
                     int epochBatches = 0;
                     int batchInEpoch = 0;
                     long samplesInEpoch = (epoch == startEpoch && resumeSkipBatches == 0) ? resumeSkipSamples : 0L;
@@ -4150,7 +4302,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Check for early stopping if configured
-                    bool localOptimizerEarlyStop = _optimizer is not null && _optimizer.ShouldEarlyStop();
+                    // Judge the validation loss when training computes one, otherwise the epoch's training loss, both
+                    // already at hand. An epoch that ran no validation has nothing new to judge.
+                    long validateEvery = streamingOptions?.ValidationLoader is null ? 0 : streamingOptions.ValidateEveryNSteps;
+                    bool localOptimizerEarlyStop = false;
+                    if (validateEvery <= 0 || globalStep / validateEvery != epochStartStep / validateEvery)
+                    {
+                        T monitoredLoss = validateEvery > 0 && hasValidationLoss && lastValidationLoss is { } heldOutLoss
+                            ? heldOutLoss
+                            : avgEpochLoss;
+                        // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
+                        localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                            _optimizer,
+                            epoch,
+                            () => AverageAcrossRanks(distBackend, monitoredLoss),
+                            DistillationEarlyStopping(_knowledgeDistillationOptions));
+                    }
+
                     if (SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop))
                     {
                         streamingEarlyStopTriggered = true;
@@ -4470,7 +4638,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Tensor<T> yTrain,
         int epochs,
         EpochProgressBridge? epochBridge = null,
-        IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null)
+        IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
+        OptimizationInputData<T, TInput, TOutput>? evaluationData = null)
     {
         var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -4514,6 +4683,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     break;
                 }
+            }
+
+            // The optimizer's own loop does not run on this path, so its early-stopping options are applied here.
+            if (evaluationData is not null
+                && resolvedOptimizer is OptimizerBase<T, TInput, TOutput> stoppingOptimizer
+                && stoppingOptimizer.RecordEpochAndCheckEarlyStopping(epoch, model, evaluationData))
+            {
+                break;
             }
         }
 
@@ -4765,7 +4942,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         try
         {
             RunImageSpaceTrainingLoop(
-                imageTrainable, typedLoader, raysPerBatch, imageEpochs, optimizerOptions,
+                imageTrainable, typedLoader, raysPerBatch, imageEpochs, _optimizer, optimizerOptions,
                 cancellationToken, epochBridge);
         }
         finally
@@ -4800,6 +4977,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IDataLoader<NeuralRadianceFields.Data.ImageView<T>, NeuralRadianceFields.Data.PixelBatch<T>> typedLoader,
         int raysPerBatch,
         int epochs,
+        IOptimizer<T, TInput, TOutput>? optimizer,
         AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>? optimizerOptions,
         CancellationToken cancellationToken,
         EpochProgressBridge? epochBridge = null)
@@ -4815,16 +4993,41 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // no epoch was ever reported and no veto could take effect, for every IImageTrainable model.
         // Loss is not yet surfaced per epoch by TrainOnImageBatch, so zero is reported rather than a fabricated
         // value; the epoch index, the total, and the elapsed time are real, and the veto is honoured.
-        var zeroLoss = MathHelper.GetNumericOperations<T>().Zero;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var zeroLoss = numOps.Zero;
 
+        // One iteration sees a random handful of rays, so its loss is too noisy to judge progress by. Early stopping
+        // judges the mean over as many iterations as it takes to draw every pixel once: an epoch in the usual sense.
+        int iterationsPerPass = Math.Max(1, typedLoader.BatchCount);
+        if (typedLoader is NeuralRadianceFields.Data.IViewSetProvider<T> viewSet)
+        {
+            long pixels = viewSet.Views.Sum(view => (long)view.Height * view.Width);
+            long rays = Math.Max(1, raysPerBatch);
+            iterationsPerPass = (int)Math.Min(int.MaxValue, Math.Max(1, (pixels + rays - 1) / rays));
+        }
+
+        T passLoss = numOps.Zero;
+        int passIterations = 0;
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts);
+            passLoss = AddLossScalars(passLoss, imageTrainable.TrainOnImageBatch(typedLoader, raysPerBatch, imgOpts));
+            passIterations++;
 
             if (epochBridge is not null && !epochBridge.OnEpoch(epoch + 1, epochs, zeroLoss))
             {
                 break;
+            }
+
+            if (passIterations == iterationsPerPass)
+            {
+                T meanLoss = numOps.Divide(passLoss, numOps.FromDouble(passIterations));
+                passLoss = numOps.Zero;
+                passIterations = 0;
+                if (OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(optimizer, epoch, () => meanLoss))
+                {
+                    break;
+                }
             }
         }
 
@@ -6458,7 +6661,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // BuildImageOnlyInternalAsync route through the same helper).
                     RunImageSpaceTrainingLoop(
                         imageTrainable, typedImageLoader,
-                        raysPerBatch, imageEpochs, configuredOptimizerOptions,
+                        raysPerBatch, imageEpochs, finalOptimizer, configuredOptimizerOptions,
                         cancellationToken: cancellationToken,
                         epochBridge: epochBridge);
 
@@ -6499,8 +6702,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
                     }
 
+                    bool tracksGroupLoss = finalOptimizer.GetOptions()?.UseEarlyStopping == true;
+                    var groupLossOps = MathHelper.GetNumericOperations<T>();
                     for (int epoch = 0; epoch < groupedEpochs; epoch++)
                     {
+                        T groupLossSum = groupLossOps.Zero;
+                        int trainedGroups = 0;
                         foreach (var group in _trainingGroups)
                         {
                             if (group.Count == 0)
@@ -6519,6 +6726,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             }
 
                             groupedNet.Train(groupX, groupY);
+                            if (tracksGroupLoss)
+                            {
+                                groupLossSum = AddLossScalars(groupLossSum, groupedNet.GetLastLoss());
+                                trainedGroups++;
+                            }
+                        }
+
+                        // The training loss, not the validation rows: a ranking objective is defined within a group,
+                        // and the held-out rows have no groups to score it on.
+                        if (trainedGroups > 0
+                            && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
+                                finalOptimizer, epoch,
+                                () => groupLossOps.Divide(groupLossSum, groupLossOps.FromDouble(trainedGroups))))
+                        {
+                            break;
                         }
                     }
 
@@ -6533,7 +6755,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && yTrain is Tensor<T> neuralY)
                 {
                     int epochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer);
+                    optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer, optimizationInputData);
                     // Direct training reports no evaluation, so configured regression/classification metrics would
                     // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
                     int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);

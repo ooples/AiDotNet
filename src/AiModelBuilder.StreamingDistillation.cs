@@ -176,6 +176,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + "with a streaming data loader.");
         }
 
+        if (kd.ValidationInputs is not null || kd.ValidationLabels is not null)
+        {
+            throw new NotSupportedException(
+                "KnowledgeDistillationOptions.ValidationInputs and ValidationLabels are read by in-memory distillation "
+                + "only. With a streaming data loader, set StreamingTrainingOptions.ValidationLoader instead.");
+        }
+
         var model = _model ?? throw new InvalidOperationException("Streaming training requires a configured model.");
         if (model is not IGradientComputable<T, TInput, TOutput> student)
         {
