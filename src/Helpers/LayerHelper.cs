@@ -25372,29 +25372,17 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Mistral-7B-Instruct-v0.2 defaults: 32 query heads, 8 KV heads, RoPE,
-        // RMSNorm, and a 14336-wide gated SwiGLU feed-forward network.
-        for (int i = 0; i < numDecoderLayers; i++)
+        // Mistral-7B-Instruct-v0.2: causal pre-norm blocks and a final RMSNorm (epsilon 1e-5). The model embeds its
+        // prompt itself, so the stack's own token table is not used.
+        var decoder = new ModelLoading.Pretrained.DecoderStack<T>(new ModelLoading.Pretrained.DecoderConfiguration(
+            VocabularySize: 1, decoderDim, decoderFfnDim, numDecoderLayers, decoderNumHeads, decoderNumKeyValueHeads,
+            HeadSize: decoderDim / decoderNumHeads, maxSequenceLength, ropeTheta, NormEpsilon: 1e-5));
+        foreach (var block in decoder.Blocks)
         {
-            var attention = new GroupedQueryAttentionLayer<T>(
-                maxSequenceLength,
-                decoderDim,
-                decoderNumHeads,
-                decoderNumKeyValueHeads,
-                new IdentityActivation<T>(),
-                deferAllocation: true);
-            attention.ConfigurePositionalEncoding(
-                PositionalEncodingType.Rotary,
-                ropeTheta,
-                maxSequenceLength);
-            yield return new PreLNTransformerBlock<T>(
-                decoderDim,
-                decoderFfnDim,
-                attention,
-                new SiLUActivation<T>(),
-                gated: true);
+            yield return block;
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
+        yield return decoder.FinalNorm;
     }
 
     /// <summary>

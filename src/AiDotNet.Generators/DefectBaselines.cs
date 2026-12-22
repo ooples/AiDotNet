@@ -1665,7 +1665,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.VideoLanguage.PLLaVA<T>",
             "global::AiDotNet.VisionLanguage.VideoLanguage.SlowFastLLaVA<T>",
             "global::AiDotNet.VisionLanguage.VideoLanguage.VideoChat2<T>",
-            "global::AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA2<T>",
             "global::AiDotNet.VisionLanguage.VideoLanguage.VideoLLaMA3<T>",
             "global::AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA<T>",
         };
