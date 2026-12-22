@@ -39,6 +39,10 @@ public class ModelOptionsLearningRateTests
     [PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 3e-6, WeightDecay = 0.07, Source = "Test recipe: an unnamed optimizer.")]
     private sealed class PaperRateProbe(ModelOptions options) : Probe(options);
 
+    [PaperOptimizer(OptimizerKind.Unspecified, Component = "projector", LearningRate = 1e-3, Source = "Test recipe: one part.")]
+    [PaperOptimizer(OptimizerKind.Unspecified, Phase = TrainingPhase.FineTuning, LearningRate = 4e-6, Source = "Test recipe: the model.")]
+    private sealed class FineTuningRateProbe(ModelOptions options) : Probe(options);
+
     [PaperOptimizer(OptimizerKind.AdamW, Beta2 = 0.95, Source = "Test recipe: AdamW without a rate.")]
     private sealed class NoRateRecipeProbe(ModelOptions options) : Probe(options);
 
@@ -78,6 +82,10 @@ public class ModelOptionsLearningRateTests
         Assert.Equal(1e-4, user.InitialLearningRate);
         Assert.Equal(0.0, user.WeightDecay);
     }
+
+    [Fact]
+    public void ARateForOnePartOfTheModel_DoesNotTrainTheWholeModel()
+        => Assert.Equal(4e-6, OwnOptimizer(new FineTuningRateProbe(new GenerativeVLMOptions())).InitialLearningRate);
 
     [Fact]
     public void ARecipeOptimizer_TakesTheUsersValues_AndTheDefaultRateWhenThePaperStatesNone()

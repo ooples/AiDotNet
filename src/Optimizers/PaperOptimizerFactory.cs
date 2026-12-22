@@ -206,12 +206,15 @@ internal static class PaperOptimizerFactory
     // What the paper states for the Adam family. Find skips a declaration that names no optimizer, but its rate still counts.
     private static double? PaperValue(object model, Func<PaperOptimizerAttribute, double> value)
     {
+        // A model whose only whole-model recipe is its fine-tuning uses that one.
         var recipe = Find(model) ?? model.GetType()
             .GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: true)
             .Cast<PaperOptimizerAttribute>()
-            .FirstOrDefault(static declared => declared.Optimizer == OptimizerKind.Unspecified
-                && declared.Phase == TrainingPhase.PreTraining
-                && declared.Component.Length == 0 && declared.Variant.Length == 0);
+            .Where(static declared => declared.Optimizer == OptimizerKind.Unspecified
+                && (declared.Phase is TrainingPhase.PreTraining or TrainingPhase.FineTuning)
+                && declared.Component.Length == 0 && declared.Variant.Length == 0)
+            .OrderBy(static declared => declared.Phase == TrainingPhase.PreTraining ? 0 : 1)
+            .FirstOrDefault();
         if (recipe is null
             || recipe.Optimizer is not (OptimizerKind.Unspecified or OptimizerKind.Adam or OptimizerKind.AdamW or OptimizerKind.Adam8Bit))
             return null;
@@ -441,7 +444,8 @@ internal static class PaperOptimizerFactory
             ReportUnsupportedElements(recipe);
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
-            ConfigureScheduleAndClipping(options, recipe, scheduleBaseRate, modelDimensionOverride, learningRateSchedulerOverride);
+            options.PaperSchedule = ConfigureScheduleAndClipping(
+                options, recipe, scheduleBaseRate, modelDimensionOverride, learningRateSchedulerOverride);
             return options;
         }
 
@@ -973,10 +977,8 @@ internal static class PaperOptimizerFactory
     /// 100k-step schedule, so the shape is preserved rather than invented, and a full-length run
     /// gets the paper's 4000 unchanged.
     /// </remarks>
-    private static int EffectiveWarmupSteps(object options, PaperOptimizerAttribute recipe)
+    private static int EffectiveWarmupSteps(PaperOptimizerAttribute recipe, int iterations)
     {
-        int iterations = ScheduleLength(options, recipe);
-
         // A fraction is exact at any run length, so it is computed rather than adapted.
         if (!double.IsNaN(recipe.WarmupFraction) && recipe.WarmupFraction > 0)
         {
@@ -1243,11 +1245,20 @@ internal static class PaperOptimizerFactory
         return 0;
     }
 
-    // The run length a schedule is fitted to: the paper's steps for one that steps per batch, else the configured run.
+    // The run length a schedule is first built for: the paper's steps for one that steps per batch, else the configured
+    // run. The builder fits a per-batch schedule to the real run (PaperSchedule).
     private static int ScheduleLength(object options, PaperOptimizerAttribute recipe)
-        => recipe.TrainingSteps > 0 && recipe.Epochs <= 0 && recipe.ScheduleStepMode == SchedulerStepMode.StepPerBatch
-            ? recipe.TrainingSteps
-            : GetInt(options, "MaxIterations");
+    {
+        int configured = GetInt(options, "MaxIterations");
+        if (recipe.ScheduleStepMode != SchedulerStepMode.StepPerBatch) return configured;
+        if (recipe.Epochs <= 0) return recipe.TrainingSteps > 0 ? recipe.TrainingSteps : configured;
+
+        // The paper's epochs are not steps: a schedule over them would end after the first few batches. How many steps
+        // they take is unknown here, so such a recipe starts from the length of one that states none.
+        return configured == recipe.Epochs ? Math.Max(configured, UnknownRunSteps) : configured;
+    }
+
+    private const int UnknownRunSteps = 100;
 
     private static int GetInt(object options, string propertyName)
     {
@@ -1258,7 +1269,8 @@ internal static class PaperOptimizerFactory
     }
 
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
-    private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
+    /// <returns>The declared schedule when its length depends on the run, else null.</returns>
+    private static PaperSchedule? ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
         ILearningRateScheduler? schedulerOverride)
     {
         if (!double.IsNaN(recipe.MaxGradientNorm))
@@ -1267,21 +1279,17 @@ internal static class PaperOptimizerFactory
             SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
         }
 
-        if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return;
+        if (schedulerOverride is null && recipe.Schedule == LearningRateSchedulerType.Constant && recipe.WarmupSteps <= 0) return null;
 
         PropertyInfo? schedulerProperty = options.GetType().GetProperty(
             "LearningRateScheduler", BindingFlags.Public | BindingFlags.Instance);
-        if (schedulerProperty is null || !schedulerProperty.CanWrite) return;
+        if (schedulerProperty is null || !schedulerProperty.CanWrite) return null;
 
         ILearningRateScheduler? scheduler = schedulerOverride;
         if (scheduler is null)
         {
             ValidateSchedule(recipe);
-            int warmupSteps = EffectiveWarmupSteps(options, recipe);
-            int totalSteps = ScheduleLength(options, recipe);
-            scheduler = BuildScheduler(recipe, baseRate, warmupSteps, totalSteps,
-                modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options));
-            scheduler = ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, totalSteps);
+            scheduler = BuildFor(ScheduleLength(options, recipe));
         }
         if (scheduler is not null)
         {
@@ -1290,6 +1298,19 @@ internal static class PaperOptimizerFactory
             // A schedule stated in epochs must be stepped in epochs, so the recipe chooses; and the
             // chosen cadence is always written, because the options do not already agree with it.
             ApplyScheduleCadence(options, recipe.ScheduleStepMode);
+        }
+
+        return scheduler is not null && schedulerOverride is null && recipe.ScheduleStepMode == SchedulerStepMode.StepPerBatch
+            ? new PaperSchedule(scheduler, BuildFor)
+            : null;
+
+        ILearningRateScheduler? BuildFor(int totalSteps)
+        {
+            int warmupSteps = EffectiveWarmupSteps(recipe, totalSteps);
+            return ComposeWarmup(
+                BuildScheduler(recipe, baseRate, warmupSteps, totalSteps,
+                    modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options)),
+                recipe, baseRate, warmupSteps, totalSteps);
         }
     }
 

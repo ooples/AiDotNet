@@ -61,6 +61,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         MaxGradientValue = other.MaxGradientValue;
         RegularizationOrder = other.RegularizationOrder;
         LearningRateScheduler = other.LearningRateScheduler;
+        PaperSchedule = other.PaperSchedule;
         SchedulerStepMode = other.SchedulerStepMode;
         UseTrainingLossAsFitness = other.UseTrainingLossAsFitness;
         LineSearchMaxSteps = other.LineSearchMaxSteps;
@@ -152,6 +153,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
         MaxGradientValue = other.MaxGradientValue;
         RegularizationOrder = other.RegularizationOrder;
         LearningRateScheduler = other.LearningRateScheduler;
+        PaperSchedule = other.PaperSchedule;
         SchedulerStepMode = other.SchedulerStepMode;
         UseTrainingLossAsFitness = other.UseTrainingLossAsFitness;
 
@@ -561,6 +563,9 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </value>
     [JsonIgnore]
     public ILearningRateScheduler? LearningRateScheduler { get; set; }
+
+    /// <summary>The paper's schedule behind <see cref="LearningRateScheduler"/>, when it depends on the run's length.</summary>
+    internal PaperSchedule? PaperSchedule { get; set; }
 
     /// <summary>
     /// Gets or sets when the learning rate scheduler should be stepped.

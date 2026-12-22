@@ -3342,6 +3342,20 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         RefreshPendingFusedPlanSchedules();
     }
 
+    /// <summary>
+    /// Fits the paper's per-step schedule to a run that is about to start. A schedule the user set, or one that is already
+    /// under way, stays as it is.
+    /// </summary>
+    /// <param name="steps">The optimizer steps of the run, or 0 when unknown.</param>
+    internal void FitPaperScheduleToRun(long steps)
+    {
+        if (steps > 0 && GradientOptions.PaperSchedule is { } paper
+            && ReferenceEquals(_learningRateScheduler, paper.Scheduler) && paper.Scheduler.CurrentStep == 0)
+        {
+            SetLearningRateScheduler(paper.FitTo(steps));
+        }
+    }
+
     private const int FusedOptimizerStateMagic = 0x54504F41;
     private const int FusedOptimizerStateVersion = 6;
 

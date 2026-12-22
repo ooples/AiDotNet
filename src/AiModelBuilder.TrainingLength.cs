@@ -68,7 +68,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
-        var recipe = PaperOptimizerFactory.Find(_model);
+        // Without a recipe for pre-training the model is built with the one for fine-tuning.
+        var recipe = PaperOptimizerFactory.Find(_model)
+            ?? PaperOptimizerFactory.Find(_model, phase: AiDotNet.Attributes.TrainingPhase.FineTuning);
         if (recipe is { Epochs: > 0 } or { TrainingSteps: > 0 })
         {
             // Of two lengths a recipe states, the epochs are the one that carries over to data of another size.
@@ -89,6 +91,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _trainingNotices.Add(notice);
         Trace.TraceWarning("[AiDotNet] " + notice);
         return null;
+    }
+
+    /// <summary>Lets the paper's schedule span the run instead of the length assumed when its optimizer was built.</summary>
+    private static void FitPaperSchedule(IOptimizer<T, TInput, TOutput>? optimizer, long epochs, long stepsPerEpoch, long? maxSteps)
+    {
+        long steps = epochs > 0 && stepsPerEpoch > 0
+            ? epochs > long.MaxValue / stepsPerEpoch ? long.MaxValue : epochs * stepsPerEpoch
+            : 0;
+        if (maxSteps is > 0 && (steps == 0 || maxSteps < steps)) steps = maxSteps.Value;
+        (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.FitPaperScheduleToRun(steps);
     }
 
     private void ReleaseTrainingLength()
