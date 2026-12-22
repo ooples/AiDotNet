@@ -265,11 +265,14 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
 #pragma warning restore CS0169
 
     /// <inheritdoc/>
-    /// <remarks>Each step starts from a fresh recurrent state.</remarks>
+    /// <remarks>
+    /// Each step starts from a fresh recurrent state. A dropout layer keeps counting: resetting it would drop the same
+    /// units at every step.
+    /// </remarks>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         foreach (var layer in Layers)
-            layer.ResetState();
+            if (layer is not DropoutLayer<T>) layer.ResetState();
     }
     /// <summary>
     /// Performs a forward pass while storing intermediate values for backpropagation.

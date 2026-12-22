@@ -492,7 +492,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         if (RequiredSupervision != TtsSupervision.None)
             throw new NotSupportedException(
                 $"{GetType().Name} trains on {RequiredSupervision} that a token/mel pair does not carry; " +
-                "use Train(TtsTrainingSample) instead.");
+                "use Train(TtsTrainingSample), or give AiModelBuilder.BuildAsync a list of such samples.");
     }
 
     /// <summary>
