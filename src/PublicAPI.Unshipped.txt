@@ -30208,6 +30208,10 @@ AiDotNet.Regression.GAMLSSRegression<T>.GAMLSSRegression(AiDotNet.Models.Options
 AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ShapeSmoothing.get -> double
+AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.ShapeSmoothing.set -> void
 AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.get -> bool
 AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.set -> void
 AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ScaleSoftTreeTemperature.get -> bool
@@ -30247,3 +30251,11 @@ AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.get -> d
 AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.get -> bool
 AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.set -> void
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingMachineOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.ExplainableBoostingMachineOptions.RegularizationStrength.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.set -> void
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.get -> double
+AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.set -> void

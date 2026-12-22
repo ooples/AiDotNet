@@ -156,3 +156,12 @@ stores the mean and spread of the error over 40 random states. It uses the same 
 ```sh
 .venv-ref/Scripts/python -I scripts/reference-fixtures/hist_gradient_boosting.py
 ```
+
+## Explainable boosting penalties
+
+`explainable_boosting_penalties.py` needs `interpret-core==0.7.8` in an environment of its own. It prints the L1 and L2
+tables of `tests/AiDotNet.Tests/UnitTests/Regression/ExplainableBoostingPenaltyTests.cs`:
+
+```bash
+.venv-interpret/Scripts/python -I scripts/reference-fixtures/explainable_boosting_penalties.py
+```

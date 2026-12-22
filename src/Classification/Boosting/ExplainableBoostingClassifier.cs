@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Classification.Ensemble;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Classification.Boosting;
 
@@ -167,6 +168,10 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         {
             throw new ArgumentException("Number of samples in X must match length of y.");
         }
+
+        AdditiveShapes.RequireStrength(_options.L1Regularization, nameof(_options.L1Regularization));
+        AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
+        AdditiveShapes.RequireStrength(_options.ShapeSmoothing, nameof(_options.ShapeSmoothing));
 
         _numFeatures = x.Columns;
         int n = x.Rows;
@@ -387,6 +392,9 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             {
                 averaged[f][b] /= bags;
             }
+
+            // Before the scores, so the intercept is fitted to the curves the model keeps.
+            averaged[f] = AdditiveShapes.Smooth(averaged[f], _options.ShapeSmoothing);
 
             for (int i = 0; i < n; i++)
             {
@@ -663,7 +671,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         var update = new double[numBins];
         double gainSum = 0;
         double lr = _options.LearningRate;
-        double l2 = Math.Max(0, _options.L2Regularization);
+        double l1 = _options.L1Regularization;
+        double l2 = _options.L2Regularization;
         var g = new double[numBins];
         var h = new double[numBins];
         var w = new double[numBins];
@@ -694,7 +703,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             }
             else if (numBins > 1)
             {
-                double parent = hTotal + l2 > 0 ? gTotal * gTotal / (hTotal + l2) : 0;
+                double shrunk = TreeGrower.Shrink(gTotal, l1);
+                double parent = hTotal + l2 > 0 ? shrunk * shrunk / (hTotal + l2) : 0;
                 double gl = 0, hl = 0, wl = 0;
                 double bestGain = double.NegativeInfinity;
                 for (int c = 1; c < numBins; c++)
@@ -709,7 +719,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
                         continue;
                     }
 
-                    double candidate = gl * gl / (hl + l2) + gr * gr / (hr + l2) - parent;
+                    double sl = TreeGrower.Shrink(gl, l1), sr = TreeGrower.Shrink(gr, l1);
+                    double candidate = sl * sl / (hl + l2) + sr * sr / (hr + l2) - parent;
                     if (candidate > bestGain)
                     {
                         bestGain = candidate;
@@ -727,13 +738,15 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             {
                 double gl = 0, hl = 0;
                 for (int b = 0; b < cut; b++) { gl += g[b]; hl += h[b]; }
-                double left = hl + l2 > 0 ? -lr * gl / (hl + l2) : 0;
-                double right = hTotal - hl + l2 > 0 ? -lr * (gTotal - gl) / (hTotal - hl + l2) : 0;
+                double left = hl + l2 > 0 ? -lr * TreeGrower.Shrink(gl, l1) / (hl + l2) : 0;
+                double right = hTotal - hl + l2 > 0
+                    ? -lr * TreeGrower.Shrink(gTotal - gl, l1) / (hTotal - hl + l2)
+                    : 0;
                 for (int b = 0; b < numBins; b++) update[b] += b < cut ? left : right;
             }
             else
             {
-                double whole = hTotal + l2 > 0 ? -lr * gTotal / (hTotal + l2) : 0;
+                double whole = hTotal + l2 > 0 ? -lr * TreeGrower.Shrink(gTotal, l1) / (hTotal + l2) : 0;
                 for (int b = 0; b < numBins; b++) update[b] += whole;
             }
 
@@ -875,8 +888,8 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     }
 
     /// <summary>
-    /// Per-bin Newton step lr * G_b / (H_b + l2) from the gradients y - p and hessians p(1 - p) summed per bin,
-    /// zero for bins whose hessian is not above <paramref name="eps"/>.
+    /// Per-bin Newton step lr * G_b / (H_b + l2) from the gradients y - p and hessians p(1 - p) summed per bin, with
+    /// each G_b first shrunk towards 0 by L1Regularization; zero for bins whose hessian is not above <paramref name="eps"/>.
     /// </summary>
     private Vector<T> ComputeBinUpdates(Vector<T> logOdds, Vector<T> yBinary, Tensor<int> bins, int numBins,
         T learningRate, T l2Reg, T eps)
@@ -893,6 +906,13 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         var hess = engine.TensorMultiply(prob, engine.ScalarMinusTensor(NumOps.One, prob));
 
         var binGradients = engine.TensorScatterAdd(zeros, bins, grad, 0);
+        if (_options.L1Regularization > 0)
+        {
+            T l1 = NumOps.FromDouble(_options.L1Regularization);
+            binGradients = engine.TensorSubtract(binGradients,
+                engine.TensorClampMax(engine.TensorClampMin(binGradients, NumOps.Negate(l1)), l1));
+        }
+
         var binHessians = engine.TensorScatterAdd(zeros, bins, hess, 0);
 
         // Bins without hessian mass are skipped, as in the scalar loop, and must not be divided either: with

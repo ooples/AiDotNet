@@ -52,7 +52,7 @@ public class ExplainableBoostingMachineRegressionTests : RegressionModelTestBase
             SubsampleRatio = 1.0,
             CyclicTraining = true,
             DetectInteractions = false,
-            RegularizationStrength = 0.0,
+            ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null
         });
         model.Train(new Matrix<double>(new double[,] { { 0 }, { 1 }, { 2 }, { 3 } }), new Vector<double>(new double[] { 1, 2, 3, 10 }));

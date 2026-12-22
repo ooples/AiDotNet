@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -192,6 +193,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        AdditiveShapes.RequireStrength(_options.L1Regularization, nameof(_options.L1Regularization));
+        AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
+        AdditiveShapes.RequireStrength(_options.ShapeSmoothing, nameof(_options.ShapeSmoothing));
+
         _numFeatures = x.Columns;
         int n = x.Rows;
         var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
@@ -308,7 +313,23 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
         }
 
-        _intercept = NumOps.FromDouble(intercept);
+        // As in InterpretML, the intercept takes up the mean residual of the averaged model over every row. Penalties,
+        // smoothing and held-out rows leave one.
+        double correction = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double score = intercept;
+            for (int f = 0; f < _numFeatures; f++) score += shapes[f][bins[f][i]];
+            for (int p = 0; p < pairs.Count; p++)
+            {
+                var (f1, f2) = pairs[p];
+                score += pairTerms[p][coarse[f1][i] * coarseCount[f2] + coarse[f2][i]];
+            }
+
+            correction += (targets[i] - score) / n;
+        }
+
+        _intercept = NumOps.FromDouble(intercept + correction);
         _shapeFunctions = new List<Vector<T>>(_numFeatures);
         for (int f = 0; f < _numFeatures; f++)
         {
@@ -326,6 +347,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 .Reshape(coarseCount[f1], coarseCount[f2]).ToMatrix());
         }
 
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -673,7 +695,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
 
         return new Vector<T>(SoftShape(
             DecisionTreeRegression<T>.ToDoubles(shape), DecisionTreeRegression<T>.ToDoubles(_binEdges[featureIndex]),
-            DecisionTreeRegression<T>.ToDoubles(values), bins, Options.SoftTreeTemperature).Select(NumOps.FromDouble));
+            DecisionTreeRegression<T>.ToDoubles(values), bins, SoftOptions.Gates().Of(featureIndex)).Select(NumOps.FromDouble));
     }
 
     /// <summary>
@@ -683,7 +705,6 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     [AiDotNet.Attributes.ScalarKernel("Per value, a sum of one sigmoid gate per bin edge; the shape functions are short and per-feature.")]
     private static double[] SoftShape(double[] shape, double[] edges, double[] values, int[] bins, double temperature)
     {
-        SoftSplit.ValidateTemperature(temperature);
         var result = new double[values.Length];
         int steps = Math.Min(edges.Length, shape.Length - 1);
         for (int i = 0; i < values.Length; i++)
@@ -823,6 +844,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         double minLeaf = Math.Max(1, _options.MinSamplesPerBin);
+        double l1 = _options.L1Regularization, l2 = _options.L2Regularization;
         var update = new double[numBins];
         if (rows.Length < minLeaf)
         {
@@ -830,15 +852,15 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             return update;
         }
 
-        var (cut, _) = BestCut(sums, counts, 0, numBins, minLeaf);
+        var (cut, _) = BestCut(sums, counts, 0, numBins, minLeaf, l1, l2);
         if (cut < 0)
         {
             FillLeaf(update, sums, counts, 0, numBins);
             return update;
         }
 
-        var (leftCut, leftGain) = BestCut(sums, counts, 0, cut, minLeaf);
-        var (rightCut, rightGain) = BestCut(sums, counts, cut, numBins, minLeaf);
+        var (leftCut, leftGain) = BestCut(sums, counts, 0, cut, minLeaf, l1, l2);
+        var (rightCut, rightGain) = BestCut(sums, counts, cut, numBins, minLeaf, l1, l2);
         if (leftCut >= 0 && (rightCut < 0 || leftGain >= rightGain))
         {
             FillLeaf(update, sums, counts, 0, leftCut);
@@ -864,7 +886,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// The cut c in (lo, hi) of largest squared-error gain S_L^2/C_L + S_R^2/C_R - S^2/C over bins [lo, c) and [c, hi),
     /// both holding at least <paramref name="minLeaf"/> rows; -1 when no cut qualifies or none has positive gain.
     /// </summary>
-    private static (int Cut, double Gain) BestCut(double[] sums, double[] counts, int lo, int hi, double minLeaf)
+    private static (int Cut, double Gain) BestCut(double[] sums, double[] counts, int lo, int hi, double minLeaf,
+        double l1, double l2)
     {
         double total = 0, totalCount = 0;
         for (int b = lo; b < hi; b++)
@@ -878,7 +901,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             return (-1, 0.0);
         }
 
-        double parent = total * total / totalCount;
+        double parent = Score(total, totalCount, l1, l2);
         double left = 0, leftCount = 0;
         int bestCut = -1;
         double bestGain = 0.0;
@@ -893,7 +916,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
 
             double right = total - left;
-            double children = left * left / leftCount + right * right / rightCount;
+            double children = Score(left, leftCount, l1, l2) + Score(right, rightCount, l1, l2);
             double gain = children - parent;
 
             // A relative rounding tolerance, so the decision does not depend on the units of the target.
@@ -919,7 +942,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             c += counts[b];
         }
 
-        double value = c > 0 ? _options.LearningRate * s / c : 0.0;
+        double value = c > 0
+            ? _options.LearningRate * LeafValue(s, c, _options.L1Regularization, _options.L2Regularization)
+            : 0.0;
         for (int b = lo; b < hi; b++) update[b] = value;
     }
 
@@ -943,8 +968,10 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
 
         double minLeaf = Math.Max(1, _options.MinSamplesPerBin);
-        var first = BestPairSplit(sums, counts, rows1, rows2, transpose: false, minLeaf);
-        var second = BestPairSplit(sums, counts, rows1, rows2, transpose: true, minLeaf);
+        var first = BestPairSplit(sums, counts, rows1, rows2, transpose: false, minLeaf,
+            _options.L1Regularization, _options.L2Regularization);
+        var second = BestPairSplit(sums, counts, rows1, rows2, transpose: true, minLeaf,
+            _options.L1Regularization, _options.L2Regularization);
         // The two orientations can describe the same partition of the occupied cells (they then differ only on empty
         // cells); their gains are then equal up to rounding, and rounding must not pick the orientation, or a shifted or
         // rescaled target would give a different model. The transposed split wins only by more than rounding.
@@ -983,7 +1010,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// without an admissible inner cut is one leaf (LowCut / HighCut = -1, its two leaf slots equal).
     /// </summary>
     private static (int Cut, int LowCut, int HighCut, double Gain, double[] Leaves, bool Transposed) BestPairSplit(
-        double[] sums, double[] counts, int rows1, int rows2, bool transpose, double minLeaf)
+        double[] sums, double[] counts, int rows1, int rows2, bool transpose, double minLeaf, double l1, double l2)
     {
         int outerCount = transpose ? rows2 : rows1;
         int innerCount = transpose ? rows1 : rows2;
@@ -998,7 +1025,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             return none;
         }
 
-        double parent = total * total / totalCount;
+        double parent = Score(total, totalCount, l1, l2);
 
         // Inner-feature profiles of the low (outer < cut) and high halves, updated as the outer cut moves right.
         var lowSums = new double[innerCount];
@@ -1027,8 +1054,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 highCounts[i] -= c;
             }
 
-            var low = SideSplit(lowSums, lowCounts, minLeaf);
-            var high = SideSplit(highSums, highCounts, minLeaf);
+            var low = SideSplit(lowSums, lowCounts, minLeaf, l1, l2);
+            var high = SideSplit(highSums, highCounts, minLeaf, l1, l2);
             if (low.Count < minLeaf || high.Count < minLeaf)
             {
                 continue;
@@ -1054,7 +1081,7 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// none), the two leaf means and the half's row count.
     /// </summary>
     private static (int Cut, double Score, double LowMean, double HighMean, double Count) SideSplit(
-        double[] sums, double[] counts, double minLeaf)
+        double[] sums, double[] counts, double minLeaf, double l1, double l2)
     {
         double total = 0, totalCount = 0;
         for (int i = 0; i < sums.Length; i++) { total += sums[i]; totalCount += counts[i]; }
@@ -1063,8 +1090,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             return (-1, 0.0, 0.0, 0.0, 0.0);
         }
 
-        double mean = total / totalCount;
-        double bestScore = total * total / totalCount;
+        double mean = LeafValue(total, totalCount, l1, l2);
+        double bestScore = Score(total, totalCount, l1, l2);
         int bestCut = -1;
         double lowMean = mean, highMean = mean;
         double left = 0, leftCount = 0;
@@ -1079,13 +1106,13 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
             }
 
             double right = total - left;
-            double score = left * left / leftCount + right * right / rightCount;
+            double score = Score(left, leftCount, l1, l2) + Score(right, rightCount, l1, l2);
             if (score > bestScore * (1 + 1e-12))
             {
                 bestScore = score;
                 bestCut = c;
-                lowMean = left / leftCount;
-                highMean = right / rightCount;
+                lowMean = LeafValue(left, leftCount, l1, l2);
+                highMean = LeafValue(right, rightCount, l1, l2);
             }
         }
 
@@ -1158,38 +1185,16 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         }
     }
 
-    /// <summary>
-    /// The shape functions after smoothing for interpretability: each bin becomes
-    /// (lambda left + lambda right + own) / (1 + 2 lambda), the end values repeated (no smoothing at lambda = 0).
-    /// </summary>
     private double[][] SmoothShapes(double[][] shapes)
+        => shapes.Select(shape => AdditiveShapes.Smooth(shape, _options.ShapeSmoothing)).ToArray();
+
+    // A leaf's value from its residual sum and row count, and how much the squared error drops when it takes that value.
+    private static double LeafValue(double sum, double count, double l1, double l2) => TreeGrower.Shrink(sum, l1) / (count + l2);
+
+    private static double Score(double sum, double count, double l1, double l2)
     {
-        double lambda = _options.RegularizationStrength;
-        if (!(lambda > 0))
-        {
-            return shapes;
-        }
-
-        var smoothed = new double[shapes.Length][];
-        for (int f = 0; f < shapes.Length; f++)
-        {
-            var sf = shapes[f];
-            int len = sf.Length;
-            var result = (double[])sf.Clone();
-            if (len > 2)
-            {
-                for (int b = 0; b < len; b++)
-                {
-                    double left = sf[Math.Max(0, b - 1)];
-                    double right = sf[Math.Min(len - 1, b + 1)];
-                    result[b] = (lambda * left + lambda * right + sf[b]) / (1 + 2 * lambda);
-                }
-            }
-
-            smoothed[f] = result;
-        }
-
-        return smoothed;
+        double shrunk = TreeGrower.Shrink(sum, l1);
+        return shrunk * shrunk / (count + l2);
     }
 
     /// <summary>

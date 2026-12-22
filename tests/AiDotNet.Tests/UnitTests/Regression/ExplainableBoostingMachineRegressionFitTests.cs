@@ -58,7 +58,7 @@ public class ExplainableBoostingMachineRegressionFitTests
                 LearningRate = 0.1,
                 SubsampleRatio = 1.0,
                 DetectInteractions = interactions,
-                RegularizationStrength = 0.0,
+                ShapeSmoothing = 0.0,
                 Seed = 1
             });
             model.Train(x, new Vector<double>(y));
@@ -138,7 +138,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             LearningRate = 0.01,
             SubsampleRatio = 0.5,
             DetectInteractions = false,
-            RegularizationStrength = 0.0,
+            ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null,
             Seed = 1
         });
@@ -175,7 +175,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             LearningRate = 5.0,
             SubsampleRatio = 1.0,
             DetectInteractions = false,
-            RegularizationStrength = 0.0,
+            ShapeSmoothing = 0.0,
             EarlyStoppingRounds = 5,
             ValidationFraction = 0.25,
             Seed = 1
@@ -204,7 +204,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             SubsampleRatio = 1.0,
             MinSamplesPerBin = 1,
             DetectInteractions = false,
-            RegularizationStrength = 0.0,
+            ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null,
             Seed = 1
         });
@@ -231,7 +231,7 @@ public class ExplainableBoostingMachineRegressionFitTests
             SubsampleRatio = 0.25,
             MinSamplesPerBin = 2,
             DetectInteractions = false,
-            RegularizationStrength = 0.0,
+            ShapeSmoothing = 0.0,
             EarlyStoppingRounds = null,
             Seed = 1
         });

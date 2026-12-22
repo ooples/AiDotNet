@@ -178,12 +178,29 @@ public class ExplainableBoostingMachineOptions : DecisionTreeOptions
     public double ValidationFraction { get; set; } = 0.15;
 
     /// <summary>
-    /// Gets or sets the regularization strength for smoothing shape functions.
+    /// Gets or sets the L1 regularization strength: how far each leaf's residual sum shrinks towards 0 before the leaf
+    /// value and the gain of a cut are computed. A leaf whose sum is smaller than this adds nothing.
     /// </summary>
-    /// <value>Default is 1.0.</value>
+    /// <value>Default is 0, InterpretML's reg_alpha default. Negative values and NaN are refused at training.</value>
+    public double L1Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets the L2 regularization strength, added to each leaf's row count.
+    /// </summary>
+    /// <value>Default is 0, InterpretML's reg_lambda default. Negative values and NaN are refused at training.</value>
+    public double L2Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets how strongly each bin of a fitted curve is averaged with its two neighbours after training.
+    /// </summary>
+    /// <value>Default is 0 (no averaging). Negative values and NaN are refused at training.</value>
     /// <remarks>
-    /// Higher values produce smoother, more interpretable shape functions but
-    /// may reduce accuracy. Set to 0 to disable smoothing.
+    /// <para>
+    /// Each bin becomes <c>(own + s * left + s * right) / (1 + 2 s)</c>. This is not a penalty and InterpretML has no such
+    /// option; it applies to the single-feature curves, not to the interactions.
+    /// </para>
+    /// <para><b>For Beginners:</b> Raise it when the curves look jagged and you want them easier to read. Too much of it
+    /// flattens real steps in the data and costs accuracy.</para>
     /// </remarks>
-    public double RegularizationStrength { get; set; } = 1.0;
+    public double ShapeSmoothing { get; set; }
 }
