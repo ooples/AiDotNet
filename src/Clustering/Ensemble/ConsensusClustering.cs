@@ -43,8 +43,9 @@ namespace AiDotNet.Clustering.Ensemble;
 /// - Less sensitive to initialization
 /// - Can combine different algorithms
 /// </para>
-/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
-/// them. Do not share the file if the data is private.</para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row.</para>
 /// </remarks>
 /// <example>
 /// <code>

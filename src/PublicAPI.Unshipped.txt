@@ -30195,3 +30195,8 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceShuffles.get -
 AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceShuffles.set -> void
 AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceSampleSize.get -> int
 AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceSampleSize.set -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetFeatureImportances(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Clustering.Base.ClusteringBase<T>.TrainingColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, bool continues = false) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Clustering.Base.ClusteringBase<T>.SelectedColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!

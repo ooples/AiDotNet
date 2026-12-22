@@ -34,8 +34,10 @@ namespace AiDotNet.Clustering.Spectral;
 /// - Clusters have complex shapes (moons, spirals)
 /// - You care about connectivity, not just distance
 /// </para>
-/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
-/// them. Do not share the file if the data is private.</para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The center of a cluster with one row is that row. The affinity
+/// matrix and the embedding are left out too, since rows can be worked out from distances.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -59,7 +61,9 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _embedding;
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _affinityMatrix;
 
     /// <summary>
@@ -75,11 +79,13 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
     /// <summary>
     /// Gets the spectral embedding.
+    /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public Matrix<T>? Embedding => _embedding;
 
     /// <summary>
     /// Gets the affinity matrix.
+    /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public Matrix<T>? AffinityMatrix => _affinityMatrix;
 
@@ -95,6 +101,14 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
     /// <inheritdoc />
     private protected override bool ColumnsAreFeatures => _options.Affinity != AffinityType.Precomputed;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare("SpectralClustering._embedding", () => WritesTrainingRows ? _embedding : null, value => _embedding = value);
+        state.Declare("SpectralClustering._affinityMatrix", () => WritesTrainingRows ? _affinityMatrix : null, value => _affinityMatrix = value);
+    }
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -376,6 +390,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     {
         ValidateIsTrained();
 
-        return _embedding is null ? new Matrix<T>(0, 0) : _embedding.Clone();
+        return (_embedding ?? throw new InvalidOperationException(
+            "The model has no embedding. Saved files leave it out unless SaveTrainingRows is set in the options before saving.")).Clone();
     }
 }

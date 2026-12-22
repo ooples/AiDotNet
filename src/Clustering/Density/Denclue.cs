@@ -42,8 +42,8 @@ namespace AiDotNet.Clustering.Density;
 ///
 /// Best for: Smooth, well-defined clusters where density varies.
 /// </para>
-/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
-/// them. Do not share the file if the data is private.</para>
+/// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
+/// with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

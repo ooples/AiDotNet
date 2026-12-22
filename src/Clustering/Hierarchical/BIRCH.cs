@@ -42,6 +42,9 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// - Centroid = LS / N
 /// - Radius = sqrt((SS/N) - (LS/N)²)
 /// </para>
+/// <para><b>Privacy:</b> prediction needs the centers of the small groups the tree is built from, so a saved file contains
+/// them. A group of one row is that row, and with a small threshold most groups are. Do not share the file if the data is
+/// private.</para>
 /// </remarks>
 /// <example>
 /// <code>

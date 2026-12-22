@@ -47,6 +47,25 @@ public class ClusteringOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets how many training rows, drawn at random, the model keeps in memory to measure feature importance on.
     /// </summary>
-    /// <value>Default is 1000. The rows are not written to saved files.</value>
+    /// <value>Default is 1000. Saved files leave the rows out unless <see cref="SaveTrainingRows"/> is set.</value>
     public int FeatureImportanceSampleSize { get; set; } = 1000;
+
+    /// <summary>
+    /// Gets or sets whether saved files may contain training rows that new predictions do not need.
+    /// </summary>
+    /// <value>Default is false, so that sharing a model file does not pass on the training data.</value>
+    /// <remarks>
+    /// <para>
+    /// With true, a loaded model can still measure feature importance on its own sample, recognizes training rows and
+    /// gives them their fitted labels, and has the results that rows could be worked out from: affinity and similarity
+    /// matrices, spectral embeddings, dendrograms and memberships.
+    /// </para>
+    /// <para>
+    /// With false, a loaded model labels a training row like any other row, which may differ from its fitted label. The
+    /// fitted labels themselves are always saved. Clones in memory always have everything. Models whose rule compares new
+    /// rows with training rows, such as DBSCAN, save those in both cases; their documentation says so.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this off if anyone else gets the file and your data is private.</para>
+    /// </remarks>
+    public bool SaveTrainingRows { get; set; }
 }

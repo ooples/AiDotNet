@@ -38,8 +38,10 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - Exemplars are actual data points
 /// - Works well with any similarity measure
 /// </para>
-/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
-/// them. Do not share the file if the data is private.</para>
+/// <para><b>Privacy:</b> a saved file leaves the training rows out unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded model labels a training row by its
+/// rule for new rows, which may differ from the row's label in <see cref="ClusteringBase{T}.Labels"/>. The
+/// exemplars, which are training rows, stay in the file. The similarity matrix is left out.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -65,6 +67,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     private int[]? _exemplarIndices;
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T>? _similarityMatrix;
 
     // The standardization the similarities were computed under and the exemplars in that space: a new point joins
@@ -90,6 +93,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
     /// <summary>
     /// Gets the similarity matrix.
+    /// It is null after loading from a file, unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set.
     /// </summary>
     public Matrix<T>? SimilarityMatrix => _similarityMatrix;
 
@@ -105,6 +109,13 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
     /// <inheritdoc />
     private protected override bool ColumnsAreFeatures => _options.AffinityType != AffinityPropagationAffinityType.Precomputed;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare("AffinityPropagation._similarityMatrix", () => WritesTrainingRows ? _similarityMatrix : null, value => _similarityMatrix = value);
+    }
 
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)

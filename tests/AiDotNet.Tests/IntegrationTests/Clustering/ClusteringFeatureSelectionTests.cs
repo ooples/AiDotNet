@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Clustering.Base;
+using AiDotNet.Clustering.Density;
 using AiDotNet.Clustering.Evaluation;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
@@ -41,7 +42,7 @@ public class ClusteringFeatureSelectionTests
         var narrow = Columns(data, 3, 1);
         var expected = Create(name);
         expected.Train(narrow, new Vector<double>(data.Rows));
-        var model = Create(name);
+        var model = Create(name, saveTrainingRows: true); // so that the loaded model knows the fitted labels too
         model.SetActiveFeatureIndices(new[] { 3, 1 });
         model.Train(data, new Vector<double>(data.Rows));
 
@@ -283,6 +284,144 @@ public class ClusteringFeatureSelectionTests
         Assert.Equal(0.0, index.Compute(new Vector<double>(3), new Vector<double>(new double[] { 0, 1, 2 })));
     }
 
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(Models))]
+    public async Task SavedFile_LeavesTrainingRowsOut_UnlessThePredictionRuleNeedsThem(string name)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var model = Create(name);
+        model.Train(data);
+        int saved = RowsIn(model.Serialize(), data);
+        switch (name)
+        {
+            case "DBSCAN":
+                int core = Assert.IsType<DBSCAN<double>>(model).CorePointMask?.Count(isCore => isCore) ?? 0;
+                Assert.InRange(saved, 0, core);
+                break;
+            case "HDBSCAN" or "OPTICS" or "Denclue" or "SUBCLU" or "BIRCH":
+                break; // their documentation says that they save rows
+            case "KMedoids" or "CLARANS" or "AffinityPropagation":
+                Assert.InRange(saved, 1, model.NumClusters); // the medoids or exemplars
+                break;
+            default:
+                Assert.Equal(0, saved);
+                break;
+        }
+
+        var keeping = Create(name, saveTrainingRows: true);
+        keeping.Train(data);
+        Assert.Equal(data.Rows, RowsIn(keeping.Serialize(), data));
+    }
+
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(Models))]
+    public async Task Importance_OnGivenRows_WorksAfterLoadingWithoutTrainingRows(string name)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var model = Create(name);
+        model.Train(data);
+        var expected = model.GetFeatureImportances(data).ToArray();
+        Assert.Equal(4, expected.Length);
+
+        var loaded = Create(name);
+        loaded.Deserialize(model.Serialize());
+        Assert.Contains("GetFeatureImportances(x)", Assert.Throws<InvalidOperationException>(() => loaded.GetFeatureImportances()).Message);
+        Assert.Equal(expected, loaded.GetFeatureImportances(data).ToArray());
+        Assert.Throws<ArgumentException>(() => loaded.GetFeatureImportances(new Matrix<double>(0, 4)));
+        Assert.Throws<ArgumentException>(() => loaded.GetFeatureImportances(Columns(data, 0, 1)));
+
+        var keeping = Create(name, saveTrainingRows: true);
+        keeping.Train(data);
+        loaded.Deserialize(keeping.Serialize());
+        Assert.Equal(keeping.GetFeatureImportances().ToArray(), loaded.GetFeatureImportances().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("ConsensusClustering")]
+    [InlineData("AgglomerativeClustering")]
+    [InlineData("BisectingKMeans")]
+    [InlineData("CURE")]
+    [InlineData("SpectralClustering")]
+    [InlineData("AffinityPropagation")]
+    public async Task FittedLabels_AreSaved_AndClonesStillRecognizeTrainingRows(string name)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var model = Create(name);
+        model.Train(data);
+        var copy = Assert.IsAssignableFrom<ClusteringBase<double>>(model.DeepCopy());
+        Assert.Equal(Labels(model.Labels), Labels(copy.Predict(data)));
+        Assert.Equal(model.GetFeatureImportances().ToArray(), copy.GetFeatureImportances().ToArray());
+
+        var loaded = Create(name);
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(Labels(model.Labels), Labels(loaded.Labels));
+        Assert.All(Labels(loaded.Predict(data)), label => Assert.InRange(label, 0, model.NumClusters - 1));
+    }
+
+    /// <summary>A clusterer as a user of the library would write it, with only its public and protected members.</summary>
+    private sealed class FirstColumnSplit : ClusteringBase<double>
+    {
+        public FirstColumnSplit() : base(new ClusteringOptions<double>())
+        {
+        }
+
+        public override AiDotNet.Interfaces.IFullModel<double, Matrix<double>, Vector<double>> WithParameters(Vector<double> parameters)
+            => new FirstColumnSplit();
+
+        public override void Train(Matrix<double> x, Vector<double> y)
+        {
+            x = TrainingColumns(x);
+            NumClusters = 2;
+            IsTrained = true;
+            Labels = Predict(x);
+        }
+
+        public override Vector<double> Predict(Matrix<double> input)
+        {
+            input = SelectedColumns(input);
+            ValidateIsTrained();
+            var labels = new Vector<double>(input.Rows);
+            for (int i = 0; i < input.Rows; i++) labels[i] = input[i, 0] > 7.5 ? 1 : 0;
+            return labels;
+        }
+    }
+
+    [Fact]
+    public void ClustererWrittenByAUser_GetsSelectionAndImportance()
+    {
+        var data = Blobs();
+        var model = new FirstColumnSplit();
+        model.SetActiveFeatureIndices(new[] { 2, 0 });
+        model.Train(data);
+
+        var expected = Enumerable.Range(0, data.Rows).Select(i => data[i, 2] > 7.5 ? 1 : 0);
+        Assert.Equal(expected, Labels(model.Predict(data)));
+        var importances = model.GetFeatureImportances();
+        Assert.True(importances[2] > 0.5);
+        Assert.Equal(new[] { 0.0, 0.0, 0.0 }, new[] { importances[0], importances[1], importances[3] });
+    }
+
+    /// <summary>How many rows of <paramref name="data"/> have all their values in the file, as binary or as text.</summary>
+    private static int RowsIn(byte[] file, Matrix<double> data)
+    {
+        var found = new HashSet<double>();
+        for (int i = 0; i + 8 <= file.Length; i++) found.Add(BitConverter.ToDouble(file, i));
+        string text = System.Text.Encoding.UTF8.GetString(file);
+        var encoded = System.Text.RegularExpressions.Regex.Match(text, "\"ModelData\":\"([^\"]+)\"");
+        if (encoded.Success) text += System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encoded.Groups[1].Value));
+        foreach (System.Text.RegularExpressions.Match number in
+            System.Text.RegularExpressions.Regex.Matches(text, @"-?\d+\.\d+(?:[eE][-+]?\d+)?"))
+        {
+            found.Add(double.Parse(number.Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return Enumerable.Range(0, data.Rows)
+            .Count(i => Enumerable.Range(0, data.Columns).All(j => found.Contains(data[i, j])));
+    }
+
     private static bool IsClusteringModel(Type type)
     {
         for (var walk = type.BaseType; walk is not null; walk = walk.BaseType)
@@ -294,7 +433,7 @@ public class ClusteringFeatureSelectionTests
     }
 
     /// <summary>The model with its default options, a fixed seed, and three clusters where it takes a number.</summary>
-    private static ClusteringBase<double> Create(string name)
+    private static ClusteringBase<double> Create(string name, bool saveTrainingRows = false)
     {
         var type = typeof(ClusteringBase<>).Assembly.GetTypes()
             .Single(t => t.Name == name + "`1" && IsClusteringModel(t)).MakeGenericType(typeof(double));
@@ -303,6 +442,7 @@ public class ClusteringFeatureSelectionTests
         var options = Activator.CreateInstance(constructor.GetParameters()[0].ParameterType) as ClusteringOptions<double>
             ?? throw new InvalidOperationException($"{name} has no clustering options.");
         options.Seed = 42;
+        options.SaveTrainingRows = saveTrainingRows;
         foreach (var count in new[] { "NumClusters", "NumComponents" })
         {
             options.GetType().GetProperty(count, BindingFlags.Public | BindingFlags.Instance)?.SetValue(options, 3);

@@ -65,6 +65,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     [AiDotNet.Attributes.FittedParameter]
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, which leaves it out of shared files
     private Matrix<T> _membershipMatrix = new Matrix<T>(0, 0);
 
     /// <summary>
@@ -82,7 +83,9 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// </summary>
     /// <remarks>
     /// Each row sums to 1. membershipMatrix[i, k] is the degree to which
-    /// point i belongs to cluster k.
+    /// point i belongs to cluster k. It is empty after loading from a file unless
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> was set, because rows can be worked out from their memberships and
+    /// the centers; <see cref="PredictMembership"/> computes it again from the rows.
     /// </remarks>
     public Matrix<T> MembershipMatrix => _membershipMatrix.Clone();
 
@@ -94,6 +97,14 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         var newInstance = (FuzzyCMeans<T>)CreateNewInstance();
         newInstance.SetParameters(parameters);
         return newInstance;
+    }
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare(
+            "FuzzyCMeans._membershipMatrix", () => WritesTrainingRows ? _membershipMatrix : null, value => _membershipMatrix = value ?? new Matrix<T>(0, 0));
     }
 
     /// <inheritdoc />

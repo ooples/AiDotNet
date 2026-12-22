@@ -65,7 +65,32 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         RegisterGeneratedStateCore(state);
+        state.Declare(
+            $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
+            () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
+            rows => TrainingDataRef = rows);
+        state.Declare(
+            "ClusteringBase.ImportanceSample",
+            () => new[] { _importance.Seed, WritesTrainingRows ? _importance.Seen : 0 },
+            values => (_importance.Seed, _importance.Seen) = values is { Length: 2 } ? (values[0], values[1]) : (0, 0));
+        state.Declare(
+            "ClusteringBase.ImportanceRows",
+            () => WritesTrainingRows ? _importance.Rows : null,
+            rows => _importance.Rows = rows ?? Array.Empty<double>());
     }
+
+    // Set while a model is copied in memory, which passes nothing on, so the copy gets everything.
+    [ThreadStatic]
+    private static bool s_copying;
+
+    /// <summary>
+    /// Whether state from which training rows can be read is written now: for a copy in memory, or because
+    /// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> asks for it.
+    /// </summary>
+    private protected bool WritesTrainingRows => s_copying || Options.SaveTrainingRows;
+
+    /// <summary>Whether the rule for new rows compares them with training rows, so that a saved model needs those.</summary>
+    private protected virtual bool PredictsFromTrainingRows => false;
 
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
@@ -97,13 +122,17 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <see cref="PredictKeepingTrainingLabels"/> store a private copy here instead (see
     /// <see cref="RetainLabelledTrainingRows"/>), because that method compares query rows with these rows' values.
     /// </summary>
+    /// <remarks>
+    /// Saved files leave it out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set or the model's rule for
+    /// new rows needs it. <c>Scratch</c> only takes it from the generated state; it is declared by hand.
+    /// </remarks>
+    [AiDotNet.Attributes.Scratch]
     protected Matrix<T>? TrainingDataRef { get; set; }
 
     /// <summary>
     /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
     /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
     /// </summary>
-    /// <remarks>They are saved with the model; each class that calls this says so in its documentation.</remarks>
     private protected void RetainLabelledTrainingRows(Matrix<T> x) => TrainingDataRef = x.Clone();
 
     /// <summary>
@@ -765,35 +794,68 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// It is measured when this method is called, on a sample of the training rows
     /// (<see cref="ClusteringOptions{T}.FeatureImportanceSampleSize"/>) and with
     /// <see cref="ClusteringOptions{T}.FeatureImportanceShuffles"/> shuffles per feature: 1 + shuffles * features predictions
-    /// of those rows. The shuffles are seeded, so a call repeats exactly. The sample stays in memory and in clones but is
-    /// not saved, so that a model file does not pass on training data for this. Two features with the same information can both get a low value, since either can stand in for
-    /// the other.
+    /// of those rows. The shuffles are seeded, so a call repeats exactly. The sample stays in memory and in clones; saved
+    /// files have it only with <see cref="ClusteringOptions{T}.SaveTrainingRows"/>. For a model loaded without it, use
+    /// <see cref="GetFeatureImportances(Matrix{T})"/>. Two features with the same information can both get a low value,
+    /// since either can stand in for the other.
     /// </para>
     /// <para><b>For Beginners:</b> Mix up one column and see how many points change their group. If many do, the model
     /// relies on that column.</para>
     /// </remarks>
     public virtual Vector<T> GetFeatureImportances()
     {
-        ValidateIsTrained();
-        if (!ColumnsAreFeatures)
-        {
-            throw new NotSupportedException("With precomputed similarities the columns are points, so no feature can be measured.");
-        }
-
-        int shuffles = Options.FeatureImportanceShuffles;
-        if (shuffles < 1) throw new ArgumentException($"FeatureImportanceShuffles must be at least 1, got {shuffles}.");
+        RequireMeasurable();
         int columns = NumFeatures;
         int rows = columns == 0 ? 0 : _importance.Rows.Length / columns;
         if (rows == 0)
         {
             throw new InvalidOperationException(
-                "The model has no training rows to measure on: saved files leave them out, so they are gone after loading. Train it again.");
+                "The model has no training rows to measure on: saved files leave them out by default. Call " +
+                "GetFeatureImportances(x) with rows of your own, or set SaveTrainingRows in the options before saving.");
         }
 
+        return MeasureImportances(_importance.Rows, rows);
+    }
+
+    /// <summary>
+    /// <see cref="GetFeatureImportances()"/>, measured on the given rows instead of the sample of the training rows.
+    /// </summary>
+    /// <param name="x">The rows to measure on, all of them; more rows give a steadier value and take longer.</param>
+    /// <returns>One value per column of the data, as <see cref="GetFeatureImportances()"/> returns.</returns>
+    /// <remarks>
+    /// The rows should resemble the training data. This works for a model loaded from a file without training rows.
+    /// </remarks>
+    public virtual Vector<T> GetFeatureImportances(Matrix<T> x)
+    {
+        if (x is null) throw new ArgumentNullException(nameof(x));
+        RequireMeasurable();
+        if (x.Rows == 0) throw new ArgumentException("There are no rows to measure on.", nameof(x));
+        x = SelectedColumns(x);
+        if (x.Columns != NumFeatures)
+        {
+            throw new ArgumentException($"The data has {x.Columns} columns; the model was trained with {NumFeatures}.", nameof(x));
+        }
+
+        return MeasureImportances(HostDoubles.Of(x), x.Rows);
+    }
+
+    private void RequireMeasurable()
+    {
+        ValidateIsTrained();
+        if (!ColumnsAreFeatures)
+        {
+            throw new NotSupportedException("With precomputed similarities the columns are points, so no feature can be measured.");
+        }
+    }
+
+    private Vector<T> MeasureImportances(double[] sample, int rows)
+    {
+        int shuffles = Options.FeatureImportanceShuffles;
+        if (shuffles < 1) throw new ArgumentException($"FeatureImportanceShuffles must be at least 1, got {shuffles}.");
+        int columns = NumFeatures;
         var importances = new double[InputWidth];
         var random = RandomHelper.CreateSeededRandom(_importance.Seed);
         var agreement = new AiDotNet.Clustering.Evaluation.AdjustedRandIndex<T>();
-        var sample = _importance.Rows;
 
         bool outer = s_assignByRule;
         s_assignByRule = true;
@@ -828,7 +890,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         return HostDoubles.ToVector<T>(importances);
     }
 
-    /// <summary>The values of <see cref="GetFeatureImportances"/> by feature name.</summary>
+    /// <summary>The values of <see cref="GetFeatureImportances()"/> by feature name.</summary>
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
         var importances = GetFeatureImportances().ToArray();
@@ -873,10 +935,20 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         // so the persistence guard does not treat this as a billable op.
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] data = Serialize();
+            bool outer = s_copying;
+            s_copying = true;
+            byte[] data;
+            try
+            {
+                data = Serialize();
+            }
+            finally
+            {
+                s_copying = outer;
+            }
+
             var copy = CreateNewInstance();
             copy.Deserialize(data);
-            if (copy is ClusteringBase<T> clustering) clustering._importance.CopyFrom(_importance);
             return copy;
         }
     }
@@ -929,10 +1001,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     private int[]? _activeFeatures;
     private int _inputFeatures;
 
-    // Readonly, so that the generated state never saves it: a shared model file must not pass on training rows.
+    // Readonly, so that the generated state leaves it out: RegisterGeneratedState decides whether it is written.
     private readonly ImportanceSample _importance = new();
 
-    /// <summary>A uniform sample of the training rows (selected columns only, row-major). It stays in memory.</summary>
+    /// <summary>A uniform sample of the training rows (selected columns only, row-major).</summary>
     private sealed class ImportanceSample
     {
         public double[] Rows = Array.Empty<double>();
@@ -943,13 +1015,6 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         {
             Rows = Array.Empty<double>();
             Seen = 0;
-        }
-
-        public void CopyFrom(ImportanceSample other)
-        {
-            Rows = (double[])other.Rows.Clone();
-            Seen = other.Seen;
-            Seed = other.Seed;
         }
     }
 
@@ -964,7 +1029,13 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// The columns of <paramref name="x"/> this model uses. Data with exactly the selected columns is returned as it is:
     /// the optimizers select the columns themselves, and one public method may call another.
     /// </summary>
-    private protected Matrix<T> SelectedColumns(Matrix<T> x) => SelectColumns(x, _inputFeatures);
+    /// <param name="x">Rows to predict or score.</param>
+    /// <returns>The rows with the columns chosen by <see cref="SetActiveFeatureIndices"/>, or all without a choice.</returns>
+    /// <remarks>
+    /// In a clusterer of your own, begin every method that takes rows with <c>x = SelectedColumns(x)</c>, and the ones that
+    /// learn from them with <c>x = TrainingColumns(x)</c>. Feature selection and measured importance then work.
+    /// </remarks>
+    protected Matrix<T> SelectedColumns(Matrix<T> x) => SelectColumns(x, _inputFeatures);
 
     /// <summary>The values of <paramref name="point"/> this model uses.</summary>
     private protected Vector<T> SelectedColumns(Vector<T> point)
@@ -978,7 +1049,8 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </summary>
     /// <param name="x">The training rows.</param>
     /// <param name="continues">Whether they are added to an earlier fit instead of replacing it.</param>
-    private protected Matrix<T> TrainingColumns(Matrix<T> x, bool continues = false)
+    /// <returns>The rows with the selected columns.</returns>
+    protected Matrix<T> TrainingColumns(Matrix<T> x, bool continues = false)
     {
         if (x is null) throw new ArgumentNullException(nameof(x));
         if (_activeFeatures is not null && !ColumnsAreFeatures)
