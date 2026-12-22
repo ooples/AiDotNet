@@ -83,7 +83,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
     [ModelTask(ModelTask.Regression)]
     [ModelComplexity(ModelComplexity.VeryHigh)]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Multi-scale Physics-Informed Neural Networks for Stiff Chemical Kinetics", "https://doi.org/10.1021/acs.jpca.1c05102", Year = 2022, Authors = "Weiqi Ji, Wai Tong Chung, Sili Deng")]
+    [ResearchPaper("Multiscale Physics-Informed Neural Networks for Stiff Chemical Kinetics", "https://doi.org/10.1021/acs.jpca.2c06513", Year = 2022, Authors = "Yuting Weng, Dezhi Zhou")]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
         Direction = TensorLayoutDirection.Input, BatchOptional = true)]
     [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
@@ -176,13 +176,9 @@ namespace AiDotNet.PhysicsInformed.PINNs
                     nameof(options));
             }
 
-            _scaleWeights = new T[_multiScalePDE.NumberOfScales];
-            for (int i = 0; i < _scaleWeights.Length; i++)
-            {
-                _scaleWeights[i] = options.ManualScaleWeights is { } weights
-                    ? NumOps.FromDouble(weights[i])
-                    : _multiScalePDE.GetScaleLossWeight(i);
-            }
+            _scaleWeights = options.ManualScaleWeights is { } weights
+                ? ConversionsHelper.FromDoubles<T>(weights)
+                : Enumerable.Range(0, _multiScalePDE.NumberOfScales).Select(_multiScalePDE.GetScaleLossWeight).ToArray();
 
             // Create sub-networks for each scale
             _scaleNetworks = new List<NeuralNetworkBase<T>>();

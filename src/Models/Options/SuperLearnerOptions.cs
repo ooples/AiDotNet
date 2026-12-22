@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -103,6 +105,7 @@ public class SuperLearnerOptions : ModelOptions
     /// When true, base models are retrained on the full dataset after determining
     /// optimal weights. This typically improves final performance.
     /// </remarks>
+    [PaperDefault(true, Source = "van der Laan et al. 2007, Sec. 2: every candidate is fitted on the entire learning set")]
     public bool RetrainOnFullData { get; set; } = true;
 
     /// <summary>

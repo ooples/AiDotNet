@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
 
@@ -79,6 +80,7 @@ public class DeepSurvOptions<T> : ModelOptions
     /// Gets or sets whether to use batch normalization.
     /// </summary>
     /// <value>Default is true.</value>
+    [PaperDefault(true, Source = "Katzman et al. 2018, Methods: hidden layers with batch normalization")]
     public bool UseBatchNormalization { get; set; } = true;
 
     /// <summary>

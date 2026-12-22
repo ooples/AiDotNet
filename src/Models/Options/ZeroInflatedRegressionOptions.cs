@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -44,6 +46,7 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// Gets or sets the base count distribution family.
     /// </summary>
     /// <value>Default is Poisson.</value>
+    [PaperDefault(ZeroInflatedDistributionFamily.Poisson, Source = "Lambert 1992, Sec. 2: counts are Poisson")]
     public ZeroInflatedDistributionFamily DistributionFamily { get; set; } = ZeroInflatedDistributionFamily.Poisson;
 
     /// <summary>
@@ -60,12 +63,14 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// Gets or sets the link function for the count model.
     /// </summary>
     /// <value>Default is Log.</value>
+    [PaperDefault(ZeroInflatedCountLink.Log, Source = "Lambert 1992, Sec. 2: log(lambda) = B beta")]
     public ZeroInflatedCountLink CountLink { get; set; } = ZeroInflatedCountLink.Log;
 
     /// <summary>
     /// Gets or sets the link function for the zero-inflation model.
     /// </summary>
     /// <value>Default is Logit.</value>
+    [PaperDefault(ZeroInflatedZeroLink.Logit, Source = "Lambert 1992, Sec. 2: logit(p) = G gamma")]
     public ZeroInflatedZeroLink ZeroLink { get; set; } = ZeroInflatedZeroLink.Logit;
 
     /// <summary>
