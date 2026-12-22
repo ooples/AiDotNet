@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Attributes;
 using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -859,18 +860,48 @@ public class PointCloudCompiledTrainingTests
         }
     }
 
-    /// <summary>A network whose auxiliary head only a custom loss reaches: no forward of its own can size that head.</summary>
+    /// <summary>A branch that holds its head as a child: the walk that sizes lazy layers ahead of a forward leaves the child alone.</summary>
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
+    private sealed class HeadBranch : LayerBase<double>, IShapeContract
+    {
+        private readonly FullyConnectedLayer<double> _head;
+
+        internal HeadBranch(FullyConnectedLayer<double> head) : base(new[] { 2 }, new[] { 1 })
+        {
+            _head = head;
+            RegisterSubLayer(head);
+        }
+
+        public override bool SupportsTraining => true;
+        protected override Tensor<double> ForwardTraced(Tensor<double> input) => _head.Forward(input);
+        public override void ResetState() => _head.ResetState();
+
+        public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        {
+            var features = new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(1));
+            return inputRank switch
+            {
+                1 => new[] { features },
+                2 => new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), features },
+                _ => null,
+            };
+        }
+    }
+
+    /// <summary>A network whose auxiliary head only a custom loss calls, held directly or, when nested, inside a branch.</summary>
     private sealed class LossHeadNetwork : FeedForwardNeuralNetwork<double>
     {
         internal const double LearningRate = 0.01;
 
         internal FullyConnectedLayer<double> Head { get; } = new(1, (IActivationFunction<double>)new IdentityActivation<double>());
         internal FullyConnectedLayer<double> LastLayer { get; } = new(2, (IActivationFunction<double>)new IdentityActivation<double>());
+        internal LayerBase<double> Auxiliary { get; }
         internal int LossCalls { get; private set; }
 
-        internal LossHeadNetwork() : base(
+        internal LossHeadNetwork(bool nested = false, int seed = 42) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
-                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 3) { RandomSeed = 42 },
+                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 3) { RandomSeed = seed },
             new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
             {
                 InitialLearningRate = LearningRate,
@@ -879,12 +910,13 @@ public class PointCloudCompiledTrainingTests
             new MeanSquaredErrorLoss<double>())
         {
             Layers.Add(LastLayer);
+            Auxiliary = nested ? new HeadBranch(Head) : Head;
         }
 
         protected override IEnumerable<LayerBase<double>?> GetExtraTrainableLayers()
         {
             foreach (var layer in base.GetExtraTrainableLayers()) yield return layer;
-            yield return Head;
+            yield return Auxiliary;
         }
 
         internal double Step(Tensor<double> input, Tensor<double> target, Tensor<double> headTarget)
@@ -892,7 +924,7 @@ public class PointCloudCompiledTrainingTests
             {
                 LossCalls++;
                 var loss = new MeanSquaredErrorLoss<double>();
-                return Engine.TensorAdd(loss.ComputeTapeLoss(prediction, target), loss.ComputeTapeLoss(Head.Forward(prediction), headTarget));
+                return Engine.TensorAdd(loss.ComputeTapeLoss(prediction, target), loss.ComputeTapeLoss(Auxiliary.Forward(prediction), headTarget));
             });
     }
 
@@ -901,16 +933,16 @@ public class PointCloudCompiledTrainingTests
 
     // Trains the network above, with its head and its last layer sized beforehand or left lazy.
     private static (double[] Losses, double[][] Network, double[][] Head, int LossCalls, int FusedSteps, string Miss) TrainLossHead(
-        bool compile, bool sizeHead, bool sizeNetwork, int steps = 4)
+        bool compile, bool nested, bool sizeHead, bool sizeNetwork, int steps = 4)
     {
         var original = TensorCodecOptions.Current;
         try
         {
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
             CompiledTapeTrainingStep<double>.Invalidate();
-            using var model = new LossHeadNetwork();
+            using var model = new LossHeadNetwork(nested);
             if (sizeNetwork) model.Predict(Wave(0, 4, 6));
-            if (sizeHead) model.Head.Forward(Wave(0, 4, 2));
+            if (sizeHead) model.Auxiliary.Forward(Wave(0, 4, 2));
             Assert.Equal(sizeHead, model.Head.IsShapeResolved);
             Assert.Equal(!(sizeHead && sizeNetwork), model.HasUninitializedParameters);
             var losses = new double[steps];
@@ -933,12 +965,14 @@ public class PointCloudCompiledTrainingTests
         }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task CustomLoss_TrainsALazyHeadOnlyTheLossReaches_FromTheFirstCompiledStep()
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CustomLoss_TrainsALazyHeadOnlyTheLossReaches_FromTheFirstCompiledStep(bool nested)
     {
         await Task.Yield();
-        var eager = TrainLossHead(compile: false, sizeHead: false, sizeNetwork: false);
-        var compiled = TrainLossHead(compile: true, sizeHead: false, sizeNetwork: false);
+        var eager = TrainLossHead(compile: false, nested, sizeHead: false, sizeNetwork: false);
+        var compiled = TrainLossHead(compile: true, nested, sizeHead: false, sizeNetwork: false);
 
         Assert.Equal(0, eager.FusedSteps);
         Assert.True(compiled.FusedSteps == compiled.Losses.Length,
@@ -962,11 +996,76 @@ public class PointCloudCompiledTrainingTests
     public async Task CustomLoss_IsCalledOnceMoreOnlyWhenItAloneReachesALazyLayer()
     {
         await Task.Yield();
-        int sized = TrainLossHead(compile: true, sizeHead: true, sizeNetwork: true).LossCalls;
+        int sized = TrainLossHead(compile: true, nested: true, sizeHead: true, sizeNetwork: true).LossCalls;
 
         // The network's own forward sizes its layers; only a head behind the loss needs the loss to run once for its shape.
-        Assert.Equal(sized, TrainLossHead(compile: true, sizeHead: true, sizeNetwork: false).LossCalls);
-        Assert.Equal(sized + 1, TrainLossHead(compile: true, sizeHead: false, sizeNetwork: true).LossCalls);
-        Assert.Equal(sized + 1, TrainLossHead(compile: true, sizeHead: false, sizeNetwork: false).LossCalls);
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: true, sizeHead: true, sizeNetwork: false).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, nested: true, sizeHead: false, sizeNetwork: true).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, nested: true, sizeHead: false, sizeNetwork: false).LossCalls);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_IsNotCalledForAShape_WhenSetTrainingModeCanSizeTheHead()
+    {
+        await Task.Yield();
+        // A head the network holds directly gets its size from the shape walk SetTrainingMode runs, before any loss.
+        using (var model = new LossHeadNetwork())
+        {
+            Assert.False(model.Head.IsShapeResolved);
+            model.SetTrainingMode(true);
+            Assert.True(model.Head.IsShapeResolved);
+            Assert.Equal(0, model.LossCalls);
+        }
+
+        int sized = TrainLossHead(compile: true, nested: false, sizeHead: true, sizeNetwork: true).LossCalls;
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: false, sizeHead: false, sizeNetwork: true).LossCalls);
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: false, sizeHead: false, sizeNetwork: false).LossCalls);
+    }
+
+    [Fact]
+    public void LayersBuiltByInitializers_TakeTheirSeedFromTheirOwnModel_NotTheOneBuiltBefore()
+    {
+        // The model built just before leaves its seed sequence armed on the thread, which is what the initializers used to draw from.
+        (int? Seed, double[] Weights) HeadAfter(int previousSeed, int seed)
+        {
+            using var previous = new LossHeadNetwork(seed: previousSeed);
+            using var model = new LossHeadNetwork(seed: seed);
+            int? headSeed = model.Head.RandomSeed;
+            model.Head.Forward(Wave(0, 4, 2));
+            return (headSeed, model.Head.GetParameters().ToArray());
+        }
+
+        var first = HeadAfter(previousSeed: 7, seed: 42);
+        var second = HeadAfter(previousSeed: 1234, seed: 42);
+        Assert.NotNull(first.Seed);
+        Assert.Equal(first.Seed, second.Seed);
+        Assert.Equal(first.Weights, second.Weights);
+        Assert.NotEqual(first.Weights, HeadAfter(previousSeed: 7, seed: 43).Weights);
+    }
+
+    [Fact]
+    public void LayoutGraph_NodeTypeEmbedding_DependsOnlyOnItsOwnSeed()
+    {
+        var field = typeof(AiDotNet.Document.GraphBased.LayoutGraph<double>).GetField("_nodeTypeEmbedding",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("LayoutGraph's node-type embedding was not found.");
+        (int? Seed, double[] Weights) EmbeddingAfter(int previousSeed, int seed)
+        {
+            using var previous = new LossHeadNetwork(seed: previousSeed);
+            using var model = new AiDotNet.Document.GraphBased.LayoutGraph<double>(new NeuralNetworkArchitecture<double>(
+                inputType: InputType.TwoDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 4, inputWidth: 8, outputSize: 4) { RandomSeed = seed },
+                new AiDotNet.Document.Options.LayoutGraphOptions { NodeDim = 8, EdgeDim = 8, GraphLayers = 1, NumClasses = 4, MaxNodes = 8 });
+            var embedding = Assert.IsAssignableFrom<LayerBase<double>>(field.GetValue(model));
+            return (embedding.RandomSeed, embedding.GetParameters().ToArray());
+        }
+
+        var first = EmbeddingAfter(previousSeed: 7, seed: 42);
+        var second = EmbeddingAfter(previousSeed: 1234, seed: 42);
+        Assert.NotNull(first.Seed);
+        Assert.NotEmpty(first.Weights);
+        Assert.Equal(first.Seed, second.Seed);
+        Assert.Equal(first.Weights, second.Weights);
+        Assert.NotEqual(first.Seed, EmbeddingAfter(previousSeed: 7, seed: 43).Seed);
     }
 }

@@ -1129,6 +1129,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(architecture.RandomSeed);
         _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(architecture.RandomSeed);
         SeedCallerBuiltLayers();
+        _initializerBuiltLayers = LayersBuiltByFieldInitializers();
+        SeedInitializerBuiltLayers(architecture.RandomSeed);
         RecordConstructionScope(architecture.RandomSeed);
         // Most models keep their options in a field of their own and expose them only through GetOptions(), which
         // the derived constructor fills after this one returns, so their Options.Seed reached nothing. The first
@@ -11242,6 +11244,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Architecture?.RandomSeed);
             _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(Architecture?.RandomSeed);
             SeedCallerBuiltLayers();
+            SeedInitializerBuiltLayers(Architecture?.RandomSeed);
             RecordConstructionScope(Architecture?.RandomSeed);
             return;
         }
@@ -11250,6 +11253,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(value);
         _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(value);
         SeedCallerBuiltLayers();
+        SeedInitializerBuiltLayers(value);
         RecordConstructionScope(value);
     }
 
@@ -11286,6 +11290,72 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         foreach (var layer in supplied)
         {
             if (layer is not null) SeedCallerBuiltLayer(layer, visited);
+        }
+    }
+
+    // The layers this model's own field and property initializers built, in declaration order; null when there are none.
+    private readonly List<ILayer<T>>? _initializerBuiltLayers;
+
+    // Per model type: the instance fields below this class that can hold a layer or a collection of layers.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]> s_layerFields = new();
+
+    /// <summary>
+    /// The layers a derived model built in field or property initializers. C# runs those before this class's constructor
+    /// arms the model's seed scope, so such a layer drew its seed from whichever model was built before it on the thread.
+    /// </summary>
+    /// <remarks>
+    /// Called from the constructor, when no derived constructor body has run yet: a layer already held by a field can only
+    /// come from an initializer, so layers handed in from another model are never touched.
+    /// </remarks>
+    private List<ILayer<T>>? LayersBuiltByFieldInitializers()
+    {
+        var fields = s_layerFields.GetOrAdd(GetType(), static type =>
+        {
+            var found = new List<System.Reflection.FieldInfo>();
+            for (var t = type; t is not null && t != typeof(NeuralNetworkBase<T>); t = t.BaseType)
+                found.InsertRange(0, t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly)
+                    .Where(field => typeof(ILayer<T>).IsAssignableFrom(field.FieldType)
+                        || typeof(IEnumerable<ILayer<T>>).IsAssignableFrom(field.FieldType))
+                    .OrderBy(field => field.MetadataToken));
+            return found.ToArray();
+        });
+        List<ILayer<T>>? layers = null;
+        foreach (var field in fields)
+        {
+            switch (field.GetValue(this))
+            {
+                case ILayer<T> layer:
+                    (layers ??= new List<ILayer<T>>()).Add(layer);
+                    break;
+                // Only collections already in memory: enumerating a lazy sequence here would run the model's code.
+                case System.Collections.ICollection collection:
+                    foreach (var item in collection)
+                        if (item is ILayer<T> held) (layers ??= new List<ILayer<T>>()).Add(held);
+                    break;
+            }
+        }
+        return layers;
+    }
+
+    /// <summary>
+    /// Gives the layers built by field initializers seeds of this model, by the rules of <see cref="SeedCallerBuiltLayers"/>.
+    /// They draw from a sequence of their own, so the seeds of the layers the constructor builds stay as they are.
+    /// </summary>
+    private void SeedInitializerBuiltLayers(int? seed)
+    {
+        if (_initializerBuiltLayers is null) return;
+        var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResumeSequence(AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ComponentSequence(
+            seed ?? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, "initializer-built-layers"));
+        try
+        {
+            var visited = new HashSet<ILayer<T>>(Helpers.TensorReferenceComparer<ILayer<T>>.Instance);
+            foreach (var layer in _initializerBuiltLayers) SeedCallerBuiltLayer(layer, visited);
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
     }
 
