@@ -283,7 +283,7 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
         var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        return new[] { SamTraining<T>.Declare(Engine, input, expectedOutput, (image, mask) => training.Objective(image, mask, _trainingRandom)) };
+        return new[] { training.Declare(input, expectedOutput, _trainingRandom) };
     }
 
     /// <summary>
