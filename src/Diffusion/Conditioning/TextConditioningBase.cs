@@ -180,6 +180,15 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
     /// <c>[batch, seqLen, embeddingDim]</c>; we want that rank-3 shape
     /// preserved verbatim, not silently squeezed to rank-2.
     /// </summary>
+    /// <summary>The embedding of each sequence's last position, the one a causal encoder has read everything into.</summary>
+    private protected Tensor<T> LastPosition(Tensor<T> sequenceEmbeddings)
+    {
+        if (sequenceEmbeddings.Rank != 3)
+            throw new ArgumentException($"Pooling expects rank-3 [B, S, D]; got rank {sequenceEmbeddings.Rank}.", nameof(sequenceEmbeddings));
+        return Engine.Reshape(Engine.TensorNarrow(sequenceEmbeddings, 1, sequenceEmbeddings.Shape[1] - 1, 1),
+            new[] { sequenceEmbeddings.Shape[0], sequenceEmbeddings.Shape[2] });
+    }
+
     private Tensor<T> RunLayerStack(Tensor<T> input)
     {
         // Safety net only. Every concrete conditioner now calls InitializeLayers() from its own

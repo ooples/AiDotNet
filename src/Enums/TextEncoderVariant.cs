@@ -80,7 +80,7 @@ public enum T5Variant
 /// </summary>
 public enum ChatGLM3Variant
 {
-    /// <summary>ChatGLM3 6B: 4096-dim hidden, 28 layers, 32 heads, MQA (KV heads = 1).</summary>
+    /// <summary>ChatGLM3 6B: 4096-dim hidden, 28 layers, 32 heads, 2 key/value heads.</summary>
     SixB
 }
 
@@ -102,7 +102,7 @@ public enum Qwen2Variant
 {
     /// <summary>Qwen2 1.5B: 1536-dim, 28 layers.</summary>
     OnePointFiveB,
-    /// <summary>Qwen2 7B: 4096-dim, 32 layers.</summary>
+    /// <summary>Qwen2 7B: 3584-dim, 28 layers.</summary>
     SevenB
 }
 

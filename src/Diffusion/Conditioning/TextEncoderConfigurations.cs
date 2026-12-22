@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tokenization.Interfaces;
 using Newtonsoft.Json.Linq;
@@ -166,6 +167,129 @@ internal interface IT5TextOptions : IPretrainedTextOptions
     int? RelativeAttentionMaxDistance { get; }
     double? LayerNormEpsilon { get; }
     double? DropoutRate { get; }
+}
+
+/// <summary>The sizes the options of a text encoder built on the shared language decoder may override.</summary>
+internal interface IDecoderTextOptions : IPretrainedTextOptions
+{
+    int? HiddenSize { get; }
+    int? NumLayers { get; }
+    int? NumHeads { get; }
+    int? NumKvHeads { get; }
+    int? HeadSize { get; }
+    int? IntermediateSize { get; }
+    int? VocabularySize { get; }
+    int? MaxSequenceLength { get; }
+    double? RopeTheta { get; }
+    double? LayerNormEpsilon { get; }
+    double? AttentionDropout { get; }
+}
+
+/// <summary>The published configurations of the text encoders that are language decoders without their head.</summary>
+internal static class DecoderTextConfiguration
+{
+    /// <summary><c>Qwen/Qwen2-1.5B</c> and <c>Qwen/Qwen2-7B</c>.</summary>
+    public static DecoderConfiguration Published(Qwen2Variant variant) => (variant switch
+    {
+        Qwen2Variant.OnePointFiveB => new DecoderConfiguration(151936, 1536, 8960, 28, 12, 2, 128, 131072, 1e6, 1e-6),
+        Qwen2Variant.SevenB => new DecoderConfiguration(152064, 3584, 18944, 28, 28, 4, 128, 131072, 1e6, 1e-6),
+        _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, "Unknown Qwen2 variant."),
+    }) with { QueryKeyValueBias = true };
+
+    /// <summary><c>google/gemma-2b</c> and <c>google/gemma-7b</c>.</summary>
+    public static DecoderConfiguration Published(GemmaVariant variant) => (variant switch
+    {
+        GemmaVariant.TwoB => new DecoderConfiguration(256000, 2048, 16384, 18, 8, 1, 256, 8192, 1e4, 1e-6),
+        GemmaVariant.SevenB => new DecoderConfiguration(256000, 3072, 24576, 28, 16, 16, 256, 8192, 1e4, 1e-6),
+        _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, "Unknown Gemma variant."),
+    }) with { Activation = "gelu_pytorch_tanh", ScaleEmbedding = true, NormAddsOne = true };
+
+    /// <summary><c>THUDM/chatglm3-6b</c>.</summary>
+    public static DecoderConfiguration Published(ChatGLM3Variant variant) => variant == ChatGLM3Variant.SixB
+        ? new DecoderConfiguration(65024, 4096, 13696, 28, 32, 2, 128, 8192, 1e4, 1e-5) { QueryKeyValueBias = true, ChatGlm = true }
+        : throw new ArgumentOutOfRangeException(nameof(variant), variant, "Unknown ChatGLM3 variant.");
+
+    /// <summary>Reads the <c>config.json</c> of a <c>qwen2</c> or <c>gemma</c> model.</summary>
+    public static DecoderConfiguration FromJson(JObject root, string modelType)
+    {
+        RequireType(root, modelType);
+        bool gemma = modelType == "gemma";
+        var decoder = DecoderConfiguration.From(HuggingFaceConfig.Parse(root.ToString()), !gemma, gemma, gemma);
+        // Gemma's configuration calls its tanh GELU "gelu", for historical reasons, or omits the name.
+        return gemma && decoder.Activation is "gelu" or "silu" && root["hidden_act"]?.ToString() != "silu"
+            ? decoder with { Activation = "gelu_pytorch_tanh" }
+            : decoder;
+    }
+
+    /// <summary>Reads ChatGLM3's <c>config.json</c>, which has names of its own.</summary>
+    public static DecoderConfiguration ChatGlmFromJson(JObject root)
+    {
+        RequireType(root, "chatglm");
+        void Only(string name, bool supported, bool standard)
+        {
+            if (((bool?)root[name] ?? standard) != supported)
+                throw new NotSupportedException($"ChatGLM3 text encoders with {name} {(supported ? "off" : "on")} are not supported.");
+        }
+        // The second value is ChatGLMConfig's default.
+        Only("rmsnorm", true, true);
+        Only("post_layer_norm", true, true);
+        Only("original_rope", true, true);
+        Only("add_bias_linear", false, false);
+        Only("apply_residual_connection_post_layernorm", false, false);
+        int Size(string name, int standard) => (int?)root[name] ?? standard;
+        int heads = Size("num_attention_heads", 32);
+        return new DecoderConfiguration(Size("padded_vocab_size", 65024), Size("hidden_size", 4096), Size("ffn_hidden_size", 13696),
+            Size("num_layers", 28), heads, (bool?)root["multi_query_attention"] ?? false ? Size("multi_query_group_num", 1) : heads,
+            Size("kv_channels", 128), Size("seq_length", 2048), 1e4, (double?)root["layernorm_epsilon"] ?? 1e-5)
+        {
+            QueryKeyValueBias = (bool?)root["add_qkv_bias"] ?? false,
+            ChatGlm = true,
+            AttentionDropout = (double?)root["attention_dropout"] ?? 0.0,
+        };
+    }
+
+    /// <summary><paramref name="published"/> with the sizes <paramref name="options"/> set.</summary>
+    public static DecoderConfiguration With(this DecoderConfiguration published, IDecoderTextOptions options, ITokenizer tokenizer)
+    {
+        int hidden = options.HiddenSize ?? published.HiddenSize;
+        int heads = options.NumHeads ?? published.NumHeads;
+        int keyHeads = options.NumKvHeads ?? published.NumKvHeads;
+        if (heads % keyHeads != 0)
+            throw new ArgumentException($"NumHeads ({heads}) must be divisible by NumKvHeads ({keyHeads}).", nameof(options));
+        bool resized = options.HiddenSize is not null || options.NumHeads is not null;
+        if (options.HeadSize is null && resized && hidden % heads != 0)
+            throw new ArgumentException($"HiddenSize ({hidden}) must be divisible by NumHeads ({heads}), or set HeadSize.", nameof(options));
+        int head = options.HeadSize ?? (resized ? hidden / heads : published.HeadSize);
+        // Rotation turns pairs of lanes, and ChatGLM rotates half of each head.
+        int multiple = published.ChatGlm ? 4 : 2;
+        if (head % multiple != 0)
+            throw new ArgumentException($"The head size ({head}) must be a multiple of {multiple}.", nameof(options));
+        int layers = options.NumLayers ?? published.NumLayers;
+        return published with
+        {
+            HiddenSize = hidden,
+            NumHeads = heads,
+            NumKvHeads = keyHeads,
+            HeadSize = head,
+            NumLayers = layers,
+            IntermediateSize = options.IntermediateSize
+                ?? Math.Max(1, checked((int)((long)published.IntermediateSize * hidden / published.HiddenSize))),
+            VocabularySize = TextEncoderVocabulary.Rows(options.VocabularySize, published.VocabularySize, options.FromCheckpoint, tokenizer),
+            RopeTheta = options.RopeTheta ?? published.RopeTheta,
+            NormEpsilon = options.LayerNormEpsilon ?? published.NormEpsilon,
+            AttentionDropout = options.AttentionDropout ?? published.AttentionDropout,
+            SlidingWindows = published.SlidingWindows is { } windows
+                ? Enumerable.Range(0, layers).Select(i => windows[Math.Min(i, windows.Count - 1)]).ToArray()
+                : null,
+        };
+    }
+
+    private static void RequireType(JObject root, string expected)
+    {
+        string type = (string?)root["model_type"] ?? string.Empty;
+        if (type != expected)
+            throw new NotSupportedException($"This text encoder needs a checkpoint of model_type '{expected}', not '{type}'.");
+    }
 }
 
 internal static class TextEncoderVocabulary

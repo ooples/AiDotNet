@@ -2,18 +2,16 @@
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
-using AiDotNet.Validation;
 
 namespace AiDotNet.Diffusion.Conditioning;
 
 /// <summary>
-/// Qwen2 text encoder conditioning module (Yang et al. 2024).
-/// Pre-LN RMSNorm Transformer stack with RoPE grouped-query attention and
-/// SiLU FFN. Used in multilingual diffusion pipelines for stronger Asian-
-/// language prompt understanding.
+/// Qwen2 as a text encoder (Yang et al. 2024): the language model without its head, giving the normalized final hidden
+/// states. Its decoder has rotary grouped-query attention with query, key and value biases, a SiLU-gated feed-forward
+/// network and RMSNorm.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [ComponentType(ComponentType.Encoder)]
@@ -30,141 +28,62 @@ namespace AiDotNet.Diffusion.Conditioning;
     Authors = "An Yang, Baosong Yang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Zhou, et al.")]
 public class Qwen2TextConditioner<T> : TextConditioningBase<T>
 {
-    private readonly Qwen2Variant _variant;
-    /// <summary>Explicit transformer dimensions; null means the variant's paper value.</summary>
-    private readonly int? _hiddenSizeOverride;
-    private readonly int? _numLayersOverride;
-    private readonly int? _numHeadsOverride;
-    private readonly int? _numKvHeadsOverride;
+    private readonly DecoderConfiguration _configuration;
 
     /// <inheritdoc />
     public override bool ProducesPooledOutput => false;
 
-    /// <param name="options">The variant and optional transformer dimensions; each unset dimension
-    /// keeps the variant's paper value, and the embedding dimension follows the hidden size.</param>
-    public Qwen2TextConditioner(ITokenizer tokenizer,
+    /// <summary>Creates the encoder, with published weights when <paramref name="options"/> name a source.</summary>
+    /// <param name="tokenizer">The model's own tokenizer. Null reads it from the options' <c>Pretrained</c> source.</param>
+    /// <param name="architecture">A custom layer list, or null for the published network.</param>
+    /// <param name="options">The variant, the source of published weights and the size overrides.</param>
+    public Qwen2TextConditioner(ITokenizer? tokenizer = null,
         NeuralNetworkArchitecture<T>? architecture = null,
         Qwen2TextConditionerOptions? options = null)
         : base(
-            architecture: architecture ?? BuildDefaultArchitecture((options ??= new Qwen2TextConditionerOptions()).Variant),
-            tokenizer: tokenizer,
-            maxSequenceLength: 512,
-            embeddingDimension: (options ??= new Qwen2TextConditionerOptions()).HiddenSize ?? GetEmbeddingDim(options.Variant),
+            architecture: architecture ?? BuildDefaultArchitecture(),
+            tokenizer: tokenizer = TextEncoderCheckpoint.Tokenizer(tokenizer, options = TextEncoderCheckpoint.Prepare(options)),
+            maxSequenceLength: options.MaxSequenceLength ?? 512,
+            embeddingDimension: ResolveConfiguration(options, tokenizer).HiddenSize,
             options: options)
     {
-        Guard.NotNull(tokenizer);
-        options.Validate();
-        _variant = options.Variant;
-        int? hiddenSize = options.HiddenSize;
-        int? numLayers = options.NumLayers;
-        int? numHeads = options.NumHeads;
-        int? numKvHeads = options.NumKvHeads;
-        int effectiveHidden = hiddenSize ?? GetHiddenSize(_variant);
-        int effectiveHeads = numHeads ?? GetNumHeads(_variant);
-        if (effectiveHidden % effectiveHeads != 0)
-            throw new ArgumentException(
-                $"hiddenSize ({effectiveHidden}) must be divisible by numHeads ({effectiveHeads}).",
-                nameof(options));
-        int effectiveKvHeads = numKvHeads ?? GetNumKvHeads(_variant);
-        if (effectiveHeads % effectiveKvHeads != 0)
-            throw new ArgumentException(
-                $"numHeads ({effectiveHeads}) must be divisible by numKvHeads ({effectiveKvHeads}).",
-                nameof(options));
-        _hiddenSizeOverride = hiddenSize;
-        _numLayersOverride = numLayers;
-        _numHeadsOverride = numHeads;
-        _numKvHeadsOverride = numKvHeads;
-
-        // Build the layer stack here, where this subclass's own fields are set. The base cannot do
-        // it: CreateDefaultLayers is abstract and reads subclass state (CLIP reads _variant), so a
-        // call from the base constructor would run before those fields exist - which is why the
-        // stack was previously deferred to the first forward instead.
-        //
-        // Deferring it made ParameterCount, GetParameters, named activations, serialization and
-        // clone all see a model with no layers at all until someone ran a forward (#2151). The
-        // saving that deferral was protecting is unaffected: AiDotNet's layers are weight-lazy
-        // (InputShape[0] = -1 until resolved), so constructing the layer OBJECTS allocates no
-        // weights, and a T5-XXL variant still pays for its parameters only at first forward.
+        _configuration = ResolveConfiguration(options, tokenizer);
+        // The stack is built here because CreateDefaultLayers reads this class's fields. Its weights are allocated when
+        // first used, so a large variant costs nothing yet.
         InitializeLayers();
+        using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, DecoderStack<T>.IsStackTensor);
+        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
     }
 
-    /// <summary>
-    /// Loads a paper-canonical Qwen2 conditioner with its real pretrained
-    /// BPE tokenizer from HuggingFace.
-    /// </summary>
-    public static Qwen2TextConditioner<T> FromPretrained(
-        Qwen2Variant variant = Qwen2Variant.OnePointFiveB,
-        string? huggingFaceModelName = null,
-        string? cacheDir = null)
+    /// <summary>Loads a published state dict, of the whole language model or of its decoder alone.</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
     {
-        string modelName = huggingFaceModelName ?? variant switch
-        {
-            Qwen2Variant.SevenB => "Qwen/Qwen2-7B",
-            _ => "Qwen/Qwen2-1.5B",
-        };
-        var tokenizer = AutoTokenizer.FromPretrained(modelName, cacheDir);
-        return new Qwen2TextConditioner<T>(tokenizer, options: new Qwen2TextConditionerOptions { Variant = variant });
+        DecoderStack<T>.Load(Layers, _configuration, source);
+        InvalidateConditionerCompiledPlans();
+    }
+
+    private static DecoderConfiguration ResolveConfiguration(Qwen2TextConditionerOptions options, ITokenizer tokenizer)
+    {
+        options.Validate();
+        var published = options.CheckpointConfig is { } config
+            ? DecoderTextConfiguration.FromJson(config, "qwen2")
+            : DecoderTextConfiguration.Published(options.Variant);
+        return published.With(options, tokenizer);
     }
 
     /// <inheritdoc />
-    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() =>
-        LayerHelper<T>.CreateDefaultQwen2TextLayers(
-            vocabSize: VocabSize,
-            maxSeqLen: MaxSequenceLength,
-            hiddenSize: _hiddenSizeOverride ?? GetHiddenSize(_variant),
-            numLayers: _numLayersOverride ?? GetNumLayers(_variant),
-            numHeads: _numHeadsOverride ?? GetNumHeads(_variant),
-            numKvHeads: _numKvHeadsOverride ?? GetNumKvHeads(_variant));
+    protected override IEnumerable<ILayer<T>> CreateDefaultLayers() => new DecoderStack<T>(_configuration).Layers;
 
-    /// <inheritdoc />
-    public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings)
-    {
-        int rank = sequenceEmbeddings.Shape.Length;
-        if (rank != 3)
-            throw new ArgumentException(
-                $"GetPooledEmbedding expects rank-3 [B, S, D]; got rank {rank}.");
-        int batch = sequenceEmbeddings.Shape[0];
-        int seqLen = sequenceEmbeddings.Shape[1];
-        int dim = sequenceEmbeddings.Shape[2];
-        // The last-token embedding as a fresh [B, D] tensor, off the gradient tape like the copy it replaces.
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var engine = AiDotNetEngine.Current;
-            return engine.Reshape(engine.TensorNarrow(sequenceEmbeddings, 1, seqLen - 1, 1), new[] { batch, dim }).Clone();
-        }
-    }
+    private protected override Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        DecoderStack<T>.ForwardMasked(Layers, tokenIds, attentionMask);
 
-    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture(Qwen2Variant variant) =>
+    /// <summary>The embedding of the last position. Pass prompts without padding, or padded on the left.</summary>
+    public override Tensor<T> GetPooledEmbedding(Tensor<T> sequenceEmbeddings) => LastPosition(sequenceEmbeddings);
+
+    private static NeuralNetworkArchitecture<T> BuildDefaultArchitecture() =>
         new NeuralNetworkArchitecture<T>(
             inputType: InputType.TwoDimensional,
             taskType: NeuralNetworkTaskType.Custom,
             complexity: NetworkComplexity.Deep,
             inputSize: 1);
-
-    private static int GetEmbeddingDim(Qwen2Variant variant) => variant switch
-    {
-        Qwen2Variant.OnePointFiveB => 1536,
-        Qwen2Variant.SevenB => 3584,
-        _ => 1536,
-    };
-    private static int GetHiddenSize(Qwen2Variant variant) => GetEmbeddingDim(variant);
-    private static int GetNumLayers(Qwen2Variant variant) => variant switch
-    {
-        Qwen2Variant.OnePointFiveB => 28,
-        Qwen2Variant.SevenB => 28,
-        _ => 28,
-    };
-    private static int GetNumHeads(Qwen2Variant variant) => variant switch
-    {
-        Qwen2Variant.OnePointFiveB => 12,
-        Qwen2Variant.SevenB => 28,
-        _ => 12,
-    };
-    // Qwen2 GQA ratio (Yang 2024 Table 1): heads/kv_heads = 6 for 1.5B, 4 for 7B.
-    private static int GetNumKvHeads(Qwen2Variant variant) => variant switch
-    {
-        Qwen2Variant.OnePointFiveB => 2,
-        Qwen2Variant.SevenB => 4,
-        _ => 2,
-    };
 }
