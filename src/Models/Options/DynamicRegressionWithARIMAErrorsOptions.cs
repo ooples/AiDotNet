@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -68,6 +70,7 @@ public class DynamicRegressionWithARIMAErrorsOptions<T> : TimeSeriesRegressionOp
     /// This is useful when your data has a strong trend (like consistently increasing sales year over year).
     /// Think of it as focusing on the rate of change rather than the absolute values.</para>
     /// </remarks>
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0)")]
     public int DifferenceOrder { get; set; } = 0;
 
     /// <summary>
