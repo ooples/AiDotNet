@@ -501,6 +501,16 @@ public class StreamingEnhancerTests
     }
 
     [Fact]
+    public void RefusedChunks_LeaveNoTrace()
+    {
+        var stream = new StreamingEnhancer<double>(
+            x => x.Shape[0] == 2 ? x : throw new ArgumentException("Two channels, please."), context: 3, latency: 2);
+        Assert.Throws<ArgumentException>(() => stream.Process(new Tensor<double>(new[] { 1, 5 })));
+        var ready = stream.Process(new Tensor<double>(new double[] { 1, 2, 3, 4, 5, 6 }, new[] { 2, 3 }));
+        Assert.Equal(new double[] { 1, 4 }, ready.ToArray());
+    }
+
+    [Fact]
     public void FramesFarApart_ReachTheEnd()
     {
         // 425 samples end 41 after a multiple of 48, more than the half frame of 32 that a frame there reads.

@@ -46,15 +46,20 @@ internal sealed class StreamingEnhancer<T>
         Tensor<T> Joined(IEnumerable<T[]> rows, int samples) => new(rows.SelectMany(row => row).ToArray(), chunk.Rank == 1 ? [samples] : [channels, samples]);
 
         var values = chunk.ToArray();
-        _kept = Enumerable.Range(0, channels)
+        // Becomes the state once it is accepted, so that a refused chunk leaves no trace.
+        var kept = Enumerable.Range(0, channels)
             .Select(c => (_kept.Length > 0 ? _kept[c] : []).Concat(values.Skip(c * size).Take(size)).ToArray()).ToArray();
-        int length = _kept.Length > 0 ? _kept[0].Length : 0, ready = length - Latency, from = _done;
-        if (ready <= from) return Joined([], 0);
+        int length = kept.Length > 0 ? kept[0].Length : 0, ready = length - Latency, from = _done;
+        if (ready <= from)
+        {
+            _kept = kept;
+            return Joined([], 0);
+        }
 
-        var clean = _enhance(Joined(_kept, length)).ToArray();
+        var clean = _enhance(Joined(kept, length)).ToArray();
         if (clean.Length != channels * length) throw new InvalidOperationException($"The enhancement returned {clean.Length} samples for {channels} x {length}.");
         int old = Math.Max(0, ready - _context);
-        _kept = _kept.Select(row => row.Skip(old).ToArray()).ToArray();
+        _kept = kept.Select(row => row.Skip(old).ToArray()).ToArray();
         _done = ready - old;
         return Joined(Enumerable.Range(0, channels).Select(c => clean.Skip((c * length) + from).Take(ready - from).ToArray()), ready - from);
     }

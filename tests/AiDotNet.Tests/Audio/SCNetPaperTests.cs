@@ -259,7 +259,11 @@ public class SCNetPaperTests
             Sources = new Dictionary<string, Tensor<double>> { ["a"] = new(new[] { 2, 300 }), ["b"] = new(new[] { 3, 200 }) },
             OriginalMix = Recording(300), SampleRate = 100, Duration = 3,
         };
-        Assert.Equal(new[] { 2, 300 }, model.Remix(odd, new Dictionary<string, double>()).Shape.ToArray());
+        odd.Sources["a"][0, 0] = 1;
+        odd.Sources["b"][0, 0] = 2;
+        var oddMix = model.Remix(odd, new Dictionary<string, double> { ["b"] = 0.5 });
+        Assert.Equal(new[] { 2, 300 }, oddMix.Shape.ToArray());
+        Assert.Equal(2, oddMix[0, 0], 9);
     }
 
     [Fact]
