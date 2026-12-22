@@ -19,7 +19,7 @@ namespace AiDotNet.CausalDiscovery;
 /// the relation that is left after the third variable is accounted for.
 /// </para>
 /// </remarks>
-internal sealed class GaussianStatistics
+internal sealed class GaussianStatistics : IIndependenceTest
 {
     /// <summary>Residual share of variance below which a variable counts as fully explained by the others.</summary>
     private const double RedundantShare = 1e-12;
@@ -151,6 +151,8 @@ internal sealed class GaussianStatistics
         double z = 0.5 * Math.Log((1 + r) / (1 - r));
         return StatisticalSpecialFunctions.NormalTwoSidedPValue(Math.Sqrt(degreesOfFreedom) * z);
     }
+
+    double IIndependenceTest.PValue(int i, int j, int[] given, int count) => FisherZPValue(i, j, given, count);
 
     /// <summary>
     /// Two-sided p-value of Student's t-test for a partial correlation of <paramref name="observations"/> samples

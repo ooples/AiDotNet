@@ -14,7 +14,13 @@ internal enum MethodSpecificOptions
     MinLag = 2,
     FalseDiscoveryRateMethod = 4,
     MaxPathLength = 8,
-    WeightDecay = 16
+    WeightDecay = 16,
+    ColliderPriority = 32,
+    RequiredEdges = 64,
+    ForbiddenEdges = 128,
+    IndependenceTest = 256,
+    OrderIndependentOrientation = 512,
+    ForbiddenEdgesAllowHiddenCauses = 1024
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -28,6 +34,12 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.FalseDiscoveryRateMethod, options.FalseDiscoveryRateMethod.HasValue);
         Check(MethodSpecificOptions.MaxPathLength, options.MaxPathLength.HasValue);
         Check(MethodSpecificOptions.WeightDecay, options.WeightDecay.HasValue);
+        Check(MethodSpecificOptions.ColliderPriority, options.ColliderPriority.HasValue);
+        Check(MethodSpecificOptions.RequiredEdges, options.RequiredEdges is not null);
+        Check(MethodSpecificOptions.ForbiddenEdges, options.ForbiddenEdges is not null);
+        Check(MethodSpecificOptions.IndependenceTest, options.IndependenceTest.HasValue);
+        Check(MethodSpecificOptions.OrderIndependentOrientation, options.OrderIndependentOrientation.HasValue);
+        Check(MethodSpecificOptions.ForbiddenEdgesAllowHiddenCauses, options.ForbiddenEdgesAllowHiddenCauses.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {

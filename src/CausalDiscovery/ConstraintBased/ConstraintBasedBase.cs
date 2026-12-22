@@ -61,6 +61,34 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
                 throw new ArgumentOutOfRangeException(nameof(options), size, "MaxConditioningSetSize must not be negative.");
             MaxConditioningSetSize = size;
         }
+
+        if (options.IndependenceTest is { } test)
+        {
+            if (!Enum.IsDefined(typeof(ConditionalIndependenceTest), test))
+                throw new ArgumentOutOfRangeException(nameof(options), test, "Unknown IndependenceTest.");
+            _independenceTest = test;
+        }
+
+        Knowledge = new EdgeKnowledge(options.RequiredEdges, options.ForbiddenEdges);
+    }
+
+    private ConditionalIndependenceTest _independenceTest = ConditionalIndependenceTest.FisherZ;
+
+    /// <summary>The edges the caller requires or forbids.</summary>
+    private protected EdgeKnowledge Knowledge { get; private set; } = new(null, null);
+
+    /// <summary>The configured independence test on <paramref name="data"/>.</summary>
+    private protected IIndependenceTest IndependenceTestOf(Matrix<T> data)
+    {
+        if (_independenceTest == ConditionalIndependenceTest.FisherZ) return StatisticsOf(data);
+        var values = new double[data.Rows * data.Columns];
+        for (int i = 0; i < data.Rows; i++)
+            for (int j = 0; j < data.Columns; j++)
+                values[(i * data.Columns) + j] = NumOps.ToDouble(data[i, j]);
+        return _independenceTest == ConditionalIndependenceTest.Kernel
+            ? new KernelIndependence(values, data.Rows, data.Columns)
+            : new CountIndependence(values, data.Rows, data.Columns,
+                likelihoodRatio: _independenceTest == ConditionalIndependenceTest.GSquare);
     }
 
     /// <summary>
@@ -95,16 +123,17 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     /// The adjacency search of the PC and FCI algorithms in its order-independent ("stable") form (Colombo and
     /// Maathuis 2014): starting from the complete graph, an edge x - y is removed when x and y are independent given
     /// some subset of the current neighbours of x, or of y, for subsets of growing size. Edges are removed only after
-    /// all tests of one size.
+    /// all tests of one size. An edge that is forbidden in both directions is removed without a test.
     /// </summary>
-    /// <param name="statistics">Statistics of the data.</param>
+    /// <param name="test">The independence test on the data.</param>
     /// <returns>
     /// The adjacencies, and for each removed pair (smaller index first) the union of the sets that separated it.
     /// </returns>
     private protected (bool[,] Adjacent, Dictionary<(int, int), HashSet<int>> Separators) StableSkeleton(
-        GaussianStatistics statistics)
+        IIndependenceTest test)
     {
-        int d = statistics.Variables;
+        int d = test.Variables;
+        Knowledge.CheckVariables(d);
         var adjacent = new bool[d, d];
         for (int i = 0; i < d; i++)
             for (int j = 0; j < d; j++)
@@ -129,11 +158,19 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
             {
                 foreach (int y in neighbours[x])
                 {
+                    if (size == 0 && Knowledge.Separates(x, y))
+                    {
+                        var forbidden = x < y ? (x, y) : (y, x);
+                        separators[forbidden] = new HashSet<int>();
+                        separated.Add(forbidden);
+                        continue;
+                    }
+
                     var candidates = neighbours[x].Where(z => z != y).ToArray();
                     foreach (int[] subset in Subsets(candidates.Length, size))
                     {
                         for (int s = 0; s < size; s++) given[s] = candidates[subset[s]];
-                        if (statistics.FisherZPValue(x, y, given, size) <= Alpha) continue;
+                        if (test.PValue(x, y, given, size) <= Alpha) continue;
 
                         var pair = x < y ? (x, y) : (y, x);
                         if (!separators.TryGetValue(pair, out var separator))

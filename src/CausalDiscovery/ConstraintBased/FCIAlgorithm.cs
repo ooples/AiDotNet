@@ -56,15 +56,23 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
     public override bool SupportsNonlinear => false;
 
     private readonly int _maxPathLength = int.MaxValue;
+    private readonly bool _orderIndependent;
+    private readonly bool _allowHiddenCauses;
 
-    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.MaxPathLength;
+    private protected override MethodSpecificOptions HonouredOptions
+        => MethodSpecificOptions.MaxPathLength | MethodSpecificOptions.RequiredEdges
+            | MethodSpecificOptions.ForbiddenEdges | MethodSpecificOptions.IndependenceTest
+            | MethodSpecificOptions.OrderIndependentOrientation | MethodSpecificOptions.ForbiddenEdgesAllowHiddenCauses;
 
     /// <summary>Initializes the FCI algorithm with optional configuration.</summary>
     /// <param name="options">
     /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05),
-    /// <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit; applies to both searches) and
+    /// <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit; applies to both searches),
     /// <see cref="CausalDiscoveryOptions.MaxPathLength"/> (default: no limit; the longest discriminating path, in edges,
-    /// that rule R4 uses) are used.
+    /// that rule R4 uses), <see cref="CausalDiscoveryOptions.IndependenceTest"/> (default: Fisher's z-test),
+    /// <see cref="CausalDiscoveryOptions.RequiredEdges"/> and <see cref="CausalDiscoveryOptions.ForbiddenEdges"/> (none)
+    /// are used, and <see cref="CausalDiscoveryOptions.OrderIndependentOrientation"/> and
+    /// <see cref="CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses"/> (both false).
     /// </param>
     public FCIAlgorithm(CausalDiscoveryOptions? options = null)
     {
@@ -75,13 +83,17 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
             if (length < 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxPathLength must not be negative.");
             _maxPathLength = length;
         }
+
+        _orderIndependent = options?.OrderIndependentOrientation ?? false;
+        _allowHiddenCauses = options?.ForbiddenEdgesAllowHiddenCauses ?? false;
     }
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
         var statistics = StatisticsOf(data);
-        var (adjacent, separators) = StableSkeleton(statistics);
+        var test = IndependenceTestOf(data);
+        var (adjacent, separators) = StableSkeleton(test);
 
         int d = data.Columns;
         var marks = new EdgeEndpoint[d, d];
@@ -89,8 +101,8 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
             for (int j = 0; j < d; j++)
                 if (adjacent[i, j]) marks[i, j] = EdgeEndpoint.Circle;
 
-        var pag = new Pag(marks, separators, statistics, Alpha, MaxConditioningSetSize,
-            _maxPathLength);
+        var pag = new Pag(marks, separators, test, Knowledge, Alpha, MaxConditioningSetSize, _maxPathLength,
+            _orderIndependent, _allowHiddenCauses);
         pag.OrientColliders();
         pag.RemoveEdgesByPossibleDSep();
         pag.OrientColliders();
@@ -108,18 +120,26 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
     {
         private readonly EdgeEndpoint[,] _marks;
         private readonly Dictionary<(int, int), HashSet<int>> _separators;
-        private readonly GaussianStatistics _statistics;
+        private readonly IIndependenceTest _test;
+        private readonly EdgeKnowledge _knowledge;
         private readonly double _alpha;
         private readonly int _maxConditioningSetSize;
         private readonly int _maxPathLength;
+        private readonly bool _orderIndependent;
+        private readonly bool _allowHiddenCauses;
+        private readonly List<(int From, int At, EdgeEndpoint Mark)> _pending = new();
         private readonly int _count;
 
-        public Pag(EdgeEndpoint[,] marks, Dictionary<(int, int), HashSet<int>> separators, GaussianStatistics statistics,
-            double alpha, int maxConditioningSetSize, int maxPathLength)
+        public Pag(EdgeEndpoint[,] marks, Dictionary<(int, int), HashSet<int>> separators, IIndependenceTest test,
+            EdgeKnowledge knowledge, double alpha, int maxConditioningSetSize, int maxPathLength,
+            bool orderIndependent, bool allowHiddenCauses)
         {
+            _orderIndependent = orderIndependent;
+            _allowHiddenCauses = allowHiddenCauses;
             _marks = marks;
             _separators = separators;
-            _statistics = statistics;
+            _test = test;
+            _knowledge = knowledge;
             _alpha = alpha;
             _maxConditioningSetSize = maxConditioningSetSize;
             _maxPathLength = maxPathLength;
@@ -140,17 +160,27 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         private HashSet<int> Separator(int i, int j) => _separators[i < j ? (i, j) : (j, i)];
 
         private bool Independent(int i, int j, int[] given)
-            => _statistics.FisherZPValue(i, j, given, given.Length) > _alpha;
+            => _test.PValue(i, j, given, given.Length) > _alpha;
 
         /// <summary>
-        /// R0: resets every mark to a circle, then puts arrowheads at y for every x *-* y *-* z in which x and z are
-        /// not adjacent and were separated without y.
+        /// R0: resets every mark to a circle, marks the edges with a forbidden direction, then puts
+        /// arrowheads at y for every x *-* y *-* z in which x and z are not adjacent and were separated without y.
         /// </summary>
         public void OrientColliders()
         {
             for (int i = 0; i < _count; i++)
                 for (int j = 0; j < _count; j++)
                     if (Adjacent(i, j)) _marks[i, j] = EdgeEndpoint.Circle;
+
+            for (int i = 0; i < _count; i++)
+            {
+                for (int j = 0; j < _count; j++)
+                {
+                    if (!Adjacent(i, j) || !_knowledge.Forbids(j, i)) continue;
+                    _marks[i, j] = EdgeEndpoint.Arrow;
+                    if (!_allowHiddenCauses || _knowledge.Requires(i, j)) _marks[j, i] = EdgeEndpoint.Tail;
+                }
+            }
 
             for (int y = 0; y < _count; y++)
             {
@@ -160,6 +190,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                     for (int z = x + 1; z < _count; z++)
                     {
                         if (z == y || !Adjacent(z, y) || Adjacent(x, z) || Separator(x, z).Contains(y)) continue;
+                        if (Tail(x, y) || Tail(z, y)) continue; // known to cause x or z
                         _marks[x, y] = EdgeEndpoint.Arrow;
                         _marks[z, y] = EdgeEndpoint.Arrow;
                     }
@@ -173,6 +204,12 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         /// </summary>
         public void RemoveEdgesByPossibleDSep()
         {
+            if (_orderIndependent)
+            {
+                RemoveEdgesTogether();
+                return;
+            }
+
             for (int a = 0; a < _count; a++)
                 for (int b = a + 1; b < _count; b++)
                     if (Adjacent(a, b) && (Separate(a, b, PossibleDSep(a, b)) || Separate(a, b, PossibleDSep(b, a))))
@@ -180,6 +217,46 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                         _marks[a, b] = EdgeEndpoint.None;
                         _marks[b, a] = EdgeEndpoint.None;
                     }
+        }
+
+        /// <summary>
+        /// <see cref="RemoveEdgesByPossibleDSep"/> without an effect of the order: edges are removed after all tests, and
+        /// the separating set is the union of all separating sets of the smallest size.
+        /// </summary>
+        private void RemoveEdgesTogether()
+        {
+            var separated = new List<(int A, int B, HashSet<int> Separator)>();
+            for (int a = 0; a < _count; a++)
+            {
+                for (int b = a + 1; b < _count; b++)
+                {
+                    if (!Adjacent(a, b)) continue;
+                    var pools = new[] { PossibleDSep(a, b), PossibleDSep(b, a) };
+                    int largest = Math.Min(_maxConditioningSetSize, Math.Max(pools[0].Length, pools[1].Length));
+                    var separator = new HashSet<int>();
+                    for (int size = 2; size <= largest && separator.Count == 0; size++)
+                    {
+                        foreach (var pool in pools)
+                        {
+                            foreach (int[] subset in Subsets(pool.Length, size))
+                            {
+                                var given = subset.Select(index => pool[index]).ToArray();
+                                if (given.All(v => Adjacent(a, v)) || given.All(v => Adjacent(b, v))) continue;
+                                if (Independent(a, b, given)) separator.UnionWith(given);
+                            }
+                        }
+                    }
+
+                    if (separator.Count > 0) separated.Add((a, b, separator));
+                }
+            }
+
+            foreach (var (a, b, separator) in separated)
+            {
+                _marks[a, b] = EdgeEndpoint.None;
+                _marks[b, a] = EdgeEndpoint.None;
+                _separators[(a, b)] = separator;
+            }
         }
 
         private bool Separate(int a, int b, int[] candidates)
@@ -202,7 +279,8 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         /// <summary>
         /// The variables that can be reached from x on a path on which every inner variable is a collider or closes a
         /// triangle, restricted to possible ancestors of x or of the variable itself as in Tetrad and causal-learn;
-        /// without x and y, in descending order.
+        /// without x and y, in descending order. causal-learn checks the restriction when it reaches a variable, before all
+        /// paths are known; an order-independent result checks it at the end.
         /// </summary>
         private int[] PossibleDSep(int x, int y)
         {
@@ -221,14 +299,15 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                 result.Add(b);
             }
 
+            bool Belongs(int v)
+                => previous[v].Any(r => r != v && r != x && (PossibleAncestor(r, x) || PossibleAncestor(r, v)));
+
+            var reached = new HashSet<int>();
             while (queue.Count > 0)
             {
                 var (a, b) = queue.Dequeue();
-                if (!result.Contains(b)
-                    && previous[b].Any(r => r != b && r != x && (PossibleAncestor(r, x) || PossibleAncestor(r, b))))
-                {
-                    result.Add(b);
-                }
+                if (_orderIndependent) reached.Add(b);
+                else if (Belongs(b)) result.Add(b);
 
                 for (int c = 0; c < _count; c++)
                 {
@@ -238,6 +317,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                 }
             }
 
+            result.UnionWith(reached.Where(Belongs));
             result.Remove(x);
             result.Remove(y);
             return result.OrderByDescending(v => v).ToArray();
@@ -271,14 +351,43 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
             bool changed = true;
             while (changed)
             {
-                changed = ApplyR1();
-                changed |= ApplyR2();
-                changed |= ApplyR3();
-                changed |= ApplyR4();
-                changed |= ApplyR5();
-                changed |= ApplyR6AndR7();
-                changed |= ApplyR8ToR10();
+                changed = Commit(ApplyR1());
+                changed |= Commit(ApplyR2());
+                changed |= Commit(ApplyR3());
+                changed |= Commit(_orderIndependent ? CollectR4() : ApplyR4());
+                changed |= Commit(ApplyR5());
+                changed |= Commit(ApplyR6AndR7());
+                changed |= Commit(ApplyR8ToR10());
             }
+        }
+
+        /// <summary>Sets a mark, or, for an order-independent result, notes it until the rule has seen every edge.</summary>
+        private void Mark(int from, int at, EdgeEndpoint mark)
+        {
+            if (_orderIndependent) _pending.Add((from, at, mark));
+            else _marks[from, at] = mark;
+        }
+
+        /// <summary>
+        /// Sets the noted marks, where a circle is left, with arrowheads before tails. Returns whether the rule changed the
+        /// graph.
+        /// </summary>
+        private bool Commit(bool changed)
+        {
+            if (!_orderIndependent) return changed;
+            changed = false;
+            foreach (var kind in new[] { EdgeEndpoint.Arrow, EdgeEndpoint.Tail })
+            {
+                foreach (var (from, at, mark) in _pending)
+                {
+                    if (mark != kind || !Circle(from, at)) continue;
+                    _marks[from, at] = mark;
+                    changed = true;
+                }
+            }
+
+            _pending.Clear();
+            return changed;
         }
 
         /// <summary>R1: a *-> b o-* c with a and c not adjacent gives b -> c.</summary>
@@ -292,9 +401,9 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                     if (!Arrow(a, b)) continue;
                     for (int c = 0; c < _count; c++)
                     {
-                        if (c == a || !Circle(c, b) || Adjacent(a, c)) continue;
-                        _marks[c, b] = EdgeEndpoint.Tail;
-                        _marks[b, c] = EdgeEndpoint.Arrow;
+                        if (c == a || !Circle(c, b) || Tail(b, c) || Adjacent(a, c)) continue;
+                        Mark(c, b, EdgeEndpoint.Tail);
+                        Mark(b, c, EdgeEndpoint.Arrow);
                         changed = true;
                     }
                 }
@@ -315,7 +424,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                     for (int b = 0; b < _count; b++)
                     {
                         if (!Arrow(a, b) || !Arrow(b, c) || (!Tail(b, a) && !Tail(c, b))) continue;
-                        _marks[a, c] = EdgeEndpoint.Arrow;
+                        Mark(a, c, EdgeEndpoint.Arrow);
                         changed = true;
                         break;
                     }
@@ -341,7 +450,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                         for (int c = a + 1; c < _count; c++)
                         {
                             if (!Arrow(c, b) || !Circle(c, t) || Adjacent(a, c) || !Separator(a, c).Contains(t)) continue;
-                            _marks[t, b] = EdgeEndpoint.Arrow;
+                            Mark(t, b, EdgeEndpoint.Arrow);
                             changed = true;
                             break;
                         }
@@ -366,6 +475,66 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
             }
 
             return changed;
+        }
+
+        /// <summary>
+        /// R4 for an order-independent result: every shortest discriminating path for b counts, and the set that separates
+        /// its first variable from c decides, as Zhang (2008) defines the rule.
+        /// </summary>
+        private bool CollectR4()
+        {
+            for (int b = 0; b < _count; b++)
+            {
+                for (int c = 0; c < _count; c++)
+                {
+                    if (!Circle(c, b) || !Arrow(b, c)) continue;
+                    for (int a = 0; a < _count; a++)
+                    {
+                        if (!Arrow(b, a) || !Parent(a, c)) continue;
+                        foreach (int x in StartsOfShortestPaths(a, b, c))
+                        {
+                            if (Separator(x, c).Contains(b))
+                            {
+                                Mark(c, b, EdgeEndpoint.Tail);
+                            }
+                            else if (!Tail(a, b))
+                            {
+                                Mark(a, b, EdgeEndpoint.Arrow);
+                                Mark(c, b, EdgeEndpoint.Arrow);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>The first variables of the shortest discriminating paths for b that end in a, b, c.</summary>
+        private HashSet<int> StartsOfShortestPaths(int a, int b, int c)
+        {
+            var starts = new HashSet<int>();
+            var visited = new HashSet<int> { a };
+            var level = new HashSet<(int Node, int Next)> { (a, b) };
+            for (int length = 3; length <= _maxPathLength && level.Count > 0 && starts.Count == 0; length++)
+            {
+                var further = new HashSet<(int Node, int Next)>();
+                foreach (var (t, next) in level)
+                {
+                    if (!Arrow(next, t)) continue;
+                    for (int x = 0; x < _count; x++)
+                    {
+                        if (x == a || x == b || x == c || !Arrow(x, t)) continue;
+                        if (!Adjacent(x, c)) starts.Add(x);
+                        else if (Parent(x, c) && !visited.Contains(x)) further.Add((x, t));
+                    }
+                }
+
+                foreach (var (x, _) in further) visited.Add(x);
+                level = further;
+            }
+
+            return starts;
         }
 
         /// <summary>
@@ -403,12 +572,16 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                             || (!Independent(x, c, withoutB) && Separator(x, c).Contains(b));
                         if (nonCollider)
                         {
-                            _marks[c, b] = EdgeEndpoint.Tail;
+                            Mark(c, b, EdgeEndpoint.Tail);
+                        }
+                        else if (Tail(a, b))
+                        {
+                            return false;
                         }
                         else
                         {
-                            _marks[a, b] = EdgeEndpoint.Arrow;
-                            _marks[c, b] = EdgeEndpoint.Arrow;
+                            Mark(a, b, EdgeEndpoint.Arrow);
+                            Mark(c, b, EdgeEndpoint.Arrow);
                         }
 
                         return true;
@@ -441,11 +614,13 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                         var path = new List<int> { a, c };
                         if (!ExtendUncovered(path, b, CircleEdge, true)) continue;
 
-                        for (int k = 0; k < path.Count; k++)
+                        // Every edge of the cycle gets its turn as a o-o b, so an order-independent result marks only that
+                        // one: which cycle was found first doesn't matter then.
+                        for (int k = _orderIndependent ? path.Count - 1 : 0; k < path.Count; k++)
                         {
                             int u = path[k], v = path[(k + 1) % path.Count];
-                            _marks[u, v] = EdgeEndpoint.Tail;
-                            _marks[v, u] = EdgeEndpoint.Tail;
+                            Mark(u, v, EdgeEndpoint.Tail);
+                            Mark(v, u, EdgeEndpoint.Tail);
                         }
 
                         changed = true;
@@ -497,7 +672,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                     {
                         if (a == c || !Tail(b, a)) continue;
                         if (!Tail(a, b) && (!Circle(a, b) || Adjacent(a, c))) continue;
-                        _marks[c, b] = EdgeEndpoint.Tail;
+                        Mark(c, b, EdgeEndpoint.Tail);
                         changed = true;
                     }
                 }
@@ -521,7 +696,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
                 {
                     if (!Arrow(a, c) || !Circle(c, a)) continue;
                     if (!R8Holds(a, c) && !R9Holds(a, c) && !R10Holds(a, c)) continue;
-                    _marks[c, a] = EdgeEndpoint.Tail;
+                    Mark(c, a, EdgeEndpoint.Tail);
                     changed = true;
                 }
             }

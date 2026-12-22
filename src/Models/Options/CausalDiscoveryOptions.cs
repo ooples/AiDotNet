@@ -75,6 +75,12 @@ public class CausalDiscoveryOptions : ModelOptions
         FalseDiscoveryRateMethod = other.FalseDiscoveryRateMethod;
         MaxPathLength = other.MaxPathLength;
         WeightDecay = other.WeightDecay;
+        ColliderPriority = other.ColliderPriority;
+        RequiredEdges = other.RequiredEdges?.ToArray();
+        ForbiddenEdges = other.ForbiddenEdges?.ToArray();
+        IndependenceTest = other.IndependenceTest;
+        OrderIndependentOrientation = other.OrderIndependentOrientation;
+        ForbiddenEdgesAllowHiddenCauses = other.ForbiddenEdgesAllowHiddenCauses;
     }
 
     /// <summary>
@@ -205,7 +211,7 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>Supported values: "l2" (least squares), "logistic", "poisson".
-    /// Matches the NOTEARS reference implementation.</para>
+    /// Matches the NOTEARS reference implementation. DAGMA Linear has no "poisson" and throws for it.</para>
     /// </remarks>
     public string? LossType { get; set; }
 
@@ -455,4 +461,81 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <para>Any other method throws when this is set.</para>
     /// </remarks>
     public double? WeightDecay { get; set; }
+
+    /// <summary>
+    /// What PC does when two colliders give an edge opposite directions. Default: null
+    /// (<see cref="Enums.ColliderPriority.KeepExisting"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public ColliderPriority? ColliderPriority { get; set; }
+
+    /// <summary>
+    /// Edges you know to be there, as column indices (cause, effect), for PC, FCI and DAGMA Linear. Default: null (none).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// PC and FCI still test the edge. When the tests keep it, it gets this direction. DAGMA Linear rewards a
+    /// weight on the edge instead of penalizing it, which doesn't guarantee that it stays. An index that the data don't
+    /// have, a cycle, or an edge that is also forbidden throws, and so does any other method when this is set.
+    /// </para>
+    /// <para><b>For Beginners:</b> use this for what you know beforehand, such as that age can influence income.</para>
+    /// </remarks>
+    public (int From, int To)[]? RequiredEdges { get; set; }
+
+    /// <summary>
+    /// Edges that cannot be there, as column indices (cause, effect), for PC, FCI and DAGMA Linear. Default: null (none).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Forbid both directions to keep two variables apart. When only one direction is forbidden and the tests of PC
+    /// or FCI keep the edge, it gets the other direction. For FCI that is a strong statement, as in causal-learn: it also
+    /// excludes that a hidden variable causes both, unless <see cref="ForbiddenEdgesAllowHiddenCauses"/> is set. An index that the data don't have, or an edge that is also required,
+    /// throws, and so does any other method when this is set.
+    /// </para>
+    /// <para><b>For Beginners:</b> use this for what is impossible, such as that income influences age.</para>
+    /// </remarks>
+    public (int From, int To)[]? ForbiddenEdges { get; set; }
+
+    /// <summary>
+    /// The independence test of PC and FCI. Default: null (<see cref="ConditionalIndependenceTest.FisherZ"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The test only decides the graph: edge weights are linear effects whatever the test. Any other method throws when
+    /// this is set.
+    /// </para>
+    /// </remarks>
+    public ConditionalIndependenceTest? IndependenceTest { get; set; }
+
+    /// <summary>
+    /// Whether FCI gives the same graph for every order of the columns. Default: null (false, as in causal-learn).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The tests of a limited sample can contradict each other, and then the order in which the rules are applied decides
+    /// the marks. When this is true, each rule first collects all its marks and then sets them together. An arrowhead
+    /// wins over a tail, so contradicting evidence shows as a two-headed edge (Colombo and Maathuis 2014). Separating
+    /// sets of one size are all collected too, which takes more tests.
+    /// </para>
+    /// <para>
+    /// The graph then no longer depends on the order, but it isn't closer to the truth: in simulations slightly fewer
+    /// marks were right than without it. When a p-value equals the significance level up to rounding, the order can still
+    /// matter. Any other method throws when this is set.
+    /// </para>
+    /// </remarks>
+    public bool? OrderIndependentOrientation { get; set; }
+
+    /// <summary>
+    /// What a forbidden edge from a to b means for FCI when the tests keep a and b adjacent. Default: null (false: b causes
+    /// a, as in causal-learn).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When this is true, the edge only gets an arrowhead at a: either b causes a or a hidden variable causes both.
+    /// Any other method throws when this is set.
+    /// </para>
+    /// </remarks>
+    public bool? ForbiddenEdgesAllowHiddenCauses { get; set; }
 }

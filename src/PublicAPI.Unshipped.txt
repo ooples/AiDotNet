@@ -30075,3 +30075,26 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.WeightDecay.get -> double?
 AiDotNet.Models.Options.CausalDiscoveryOptions.WeightDecay.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.FalseDiscoveryRateMethod.get -> AiDotNet.Enums.FalseDiscoveryRateMethod?
 AiDotNet.Models.Options.CausalDiscoveryOptions.FalseDiscoveryRateMethod.set -> void
+AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ColliderPriority.Overwrite = 0 -> AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ColliderPriority.Bidirected = 1 -> AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ColliderPriority.KeepExisting = 2 -> AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ColliderPriority.StrongestFirst = 3 -> AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ColliderPriority.StrongestFirstByPValue = 4 -> AiDotNet.Enums.ColliderPriority
+AiDotNet.Enums.ConditionalIndependenceTest
+AiDotNet.Enums.ConditionalIndependenceTest.FisherZ = 0 -> AiDotNet.Enums.ConditionalIndependenceTest
+AiDotNet.Enums.ConditionalIndependenceTest.ChiSquare = 1 -> AiDotNet.Enums.ConditionalIndependenceTest
+AiDotNet.Enums.ConditionalIndependenceTest.GSquare = 2 -> AiDotNet.Enums.ConditionalIndependenceTest
+AiDotNet.Enums.ConditionalIndependenceTest.Kernel = 3 -> AiDotNet.Enums.ConditionalIndependenceTest
+AiDotNet.Models.Options.CausalDiscoveryOptions.ColliderPriority.get -> AiDotNet.Enums.ColliderPriority?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ColliderPriority.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RequiredEdges.get -> (int From, int To)[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RequiredEdges.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdges.get -> (int From, int To)[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdges.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.IndependenceTest.get -> AiDotNet.Enums.ConditionalIndependenceTest?
+AiDotNet.Models.Options.CausalDiscoveryOptions.IndependenceTest.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.OrderIndependentOrientation.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.OrderIndependentOrientation.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses.set -> void
