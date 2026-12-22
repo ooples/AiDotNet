@@ -139,6 +139,10 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
+    private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
+
+    private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);
+
     /// <summary>
     /// Asynchronously trains the Quantile Regression Forests model on the provided data.
     /// </summary>
@@ -179,22 +183,15 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         var seeds = Enumerable.Range(0, _options.NumberOfTrees).Select(_ => _random.Next()).ToArray();
         var bootstrapSamples = Enumerable.Range(0, _options.NumberOfTrees)
             .Select(_ => GetBootstrapSampleIndices(x.Rows)).ToArray();
-        var columns = _options.SplitCriterion == SplitCriterion.VarianceReduction ? DecisionTreeRegression<T>.ToColumns(x) : null;
-        var target = columns is null ? null : DecisionTreeRegression<T>.ToDoubles(y);
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var target = DecisionTreeRegression<T>.ToDoubles(y);
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
             // Every inherited tree option reaches the trees (MinImpurityDecrease was dropped)
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]), Regularization);
 
-            if (columns is not null && target is not null)
-            {
-                tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
-            }
-            else
-            {
-                tree.Train(x.GetRows(bootstrapSamples[i]), y.GetElements(bootstrapSamples[i]));
-            }
+            tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
             return tree;
         }));

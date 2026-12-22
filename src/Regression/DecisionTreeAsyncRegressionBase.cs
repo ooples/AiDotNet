@@ -316,9 +316,11 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         // Serialize options
         writer.Write(Options.MaxDepth);
         writer.Write(Options.MinSamplesSplit);
-        // Write MaxFeatures as int (-1 for NaN, cast to int otherwise)
-        writer.Write(double.IsNaN(Options.MaxFeatures) ? -1 : (int)Options.MaxFeatures);
-        writer.Write(Options.Seed ?? -1);
+        writer.Write(Options.MinSamplesLeaf);
+        writer.Write(Options.MinImpurityDecrease);
+        writer.Write(Options.MaxFeatures);
+        writer.Write(Options.Seed.HasValue);
+        writer.Write(Options.Seed ?? 0);
         writer.Write((int)Options.SplitCriterion);
 
         // Serialize feature importances
@@ -361,10 +363,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         // Deserialize options
         Options.MaxDepth = reader.ReadInt32();
         Options.MinSamplesSplit = reader.ReadInt32();
-        int maxFeatures = reader.ReadInt32();
-        Options.MaxFeatures = maxFeatures == -1 ? double.NaN : maxFeatures;
+        Options.MinSamplesLeaf = reader.ReadInt32();
+        Options.MinImpurityDecrease = reader.ReadDouble();
+        Options.MaxFeatures = reader.ReadDouble();
+        bool hasSeed = reader.ReadBoolean();
         int seed = reader.ReadInt32();
-        Options.Seed = seed == -1 ? null : seed;
+        Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
 
         // Deserialize feature importances
@@ -409,31 +413,64 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public virtual Vector<T> GetParameters()
     {
-        // Get the total number of nodes in the tree
-        int nodeCount = CountNodes(Root);
-
-        // For each node, we store:
-        // 1. Feature index (as converted double)
-        // 2. Split value 
-        // 3. Prediction value
-        // 4. IsLeaf flag (as converted double: 1.0 for leaf, 0.0 for non-leaf)
-        // Plus we need one additional parameter for the node count
-        Vector<T> parameters = new(nodeCount * 4 + 1);
-
-        // Store the node count as the first parameter
-        parameters[0] = NumOps.FromDouble(nodeCount);
-
-        // If the tree is empty, return just the node count
-        if (Root == null)
+        // One block per tree: the node count, then four values per node (split feature, split value, prediction, and
+        // 1 for a leaf, 0 for a split, 2 for a split that sends missing values left). A model without trees is a single 0.
+        var roots = FittedTrees;
+        Vector<T> parameters = new(ParameterCountHelper.ToFlatVectorSize(ParameterCount));
+        int currentIndex = 0;
+        if (roots.Count == 0)
         {
-            return parameters;
+            parameters[0] = NumOps.Zero;
         }
 
-        // Traverse the tree and store each node's parameters
-        int currentIndex = 1;
-        SerializeNodeToVector(Root, parameters, ref currentIndex);
+        foreach (var root in roots)
+        {
+            parameters[currentIndex++] = NumOps.FromDouble(CountNodes(root));
+            SerializeNodeToVector(root, parameters, ref currentIndex);
+        }
 
         return parameters;
+    }
+
+    /// <summary>
+    /// The fitted trees. A single-tree model has its <see cref="Root"/>; an ensemble returns its members' roots, so the
+    /// feature and parameter methods of this class describe the whole ensemble.
+    /// </summary>
+    private protected virtual IReadOnlyList<DecisionTreeNode<T>> FittedTrees =>
+        Root is null ? Array.Empty<DecisionTreeNode<T>>() : new[] { Root };
+
+    /// <summary>Replaces the fitted trees, one root per tree.</summary>
+    private protected virtual void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
+    {
+        if (roots.Count != 1)
+        {
+            throw new ArgumentException($"{GetType().Name} holds one tree; the parameters describe {roots.Count}.", nameof(roots));
+        }
+
+        Root = roots[0];
+    }
+
+    /// <summary>Puts <paramref name="roots"/> into <paramref name="trees"/>, whose settings are kept; the counts must match.</summary>
+    private protected static void ReplaceRoots(List<DecisionTreeRegression<T>> trees, IReadOnlyList<DecisionTreeNode<T>> roots)
+    {
+        if (roots.Count != trees.Count)
+        {
+            throw new ArgumentException($"The model has {trees.Count} trees; the parameters describe {roots.Count}.", nameof(roots));
+        }
+
+        for (int i = 0; i < trees.Count; i++) trees[i].SetRoot(roots[i]);
+    }
+
+    /// <summary>The roots of an ensemble's fitted trees, in order.</summary>
+    private protected static IReadOnlyList<DecisionTreeNode<T>> RootsOf(List<DecisionTreeRegression<T>> trees)
+    {
+        var roots = new List<DecisionTreeNode<T>>(trees.Count);
+        foreach (var tree in trees)
+        {
+            if (tree.GetRoot() is { } root) roots.Add(root);
+        }
+
+        return roots;
     }
 
     /// <summary>
@@ -494,42 +531,34 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        // Create a new instance with the same options
-        var newModel = CreateNewInstance();
+        if (parameters is null) throw new ArgumentNullException(nameof(parameters));
 
-        // If the parameter vector is empty or invalid, return the empty model
-        if (parameters.Length < 1)
+        // A copy of this model, so everything the vector does not hold (an ensemble's starting value, learning rate and
+        // tree weights) is kept, with the trees replaced by the vector's.
+        var copy = (AsyncDecisionTreeRegressionBase<T>)Clone();
+        var roots = new List<DecisionTreeNode<T>>();
+        int currentIndex = 0;
+        while (currentIndex < parameters.Length)
         {
-            return newModel;
+            int nodeCount = NumOps.ToInt32(parameters[currentIndex++]);
+            if (nodeCount < 0 || nodeCount > (parameters.Length - currentIndex) / 4)
+            {
+                throw new ArgumentException("Invalid parameter vector length", nameof(parameters));
+            }
+
+            if (nodeCount == 0) continue;
+            int end = currentIndex + (4 * nodeCount);
+            if (DeserializeNodeFromVector(parameters, ref currentIndex) is not { } root || currentIndex != end)
+            {
+                throw new ArgumentException("The parameter vector does not describe complete trees.", nameof(parameters));
+            }
+
+            roots.Add(root);
         }
 
-        // Get the node count from the first parameter
-        int nodeCount = NumOps.ToInt32(parameters[0]);
-
-        // If there are no nodes, return the empty model
-        if (nodeCount == 0)
-        {
-            return newModel;
-        }
-
-        // Check if the parameter vector has the expected length
-        if (parameters.Length != nodeCount * 4 + 1)
-        {
-            throw new ArgumentException("Invalid parameter vector length");
-        }
-
-        // Reconstruct the tree from the parameter vector
-        int currentIndex = 1;
-        ((AsyncDecisionTreeRegressionBase<T>)newModel).Root = DeserializeNodeFromVector(parameters, ref currentIndex);
-
-        // Assume the feature importances are already calculated and stored in the parameters
-        // or recalculate them based on the reconstructed tree
-        if (FeatureImportances.Length > 0)
-        {
-            ((AsyncDecisionTreeRegressionBase<T>)newModel).FeatureImportances = new Vector<T>(FeatureImportances);
-        }
-
-        return newModel;
+        if (roots.Count == 0 && FittedTrees.Count == 0) return copy;
+        copy.ReplaceFittedTrees(roots);
+        return copy;
     }
 
     /// <summary>
@@ -559,7 +588,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     public virtual IEnumerable<int> GetActiveFeatureIndices()
     {
         var activeFeatures = new HashSet<int>();
-        CollectActiveFeatures(Root, activeFeatures);
+        foreach (var root in FittedTrees) CollectActiveFeatures(root, activeFeatures);
 
         // Models that don't use tree structure (EBM, DeepHit, DeepSurv, etc.)
         // have null Root. Return all feature indices based on FeatureImportances.
@@ -595,7 +624,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        return IsFeatureUsedInSubtree(Root, featureIndex);
+        return FittedTrees.Any(root => IsFeatureUsedInSubtree(root, featureIndex));
     }
 
     /// <summary>
@@ -606,7 +635,14 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     {
         if (Root == null)
         {
-            return new Dictionary<string, T>();
+            // An ensemble has no root of its own: its importances are the ones it aggregated over its trees.
+            var ensemble = new Dictionary<string, T>();
+            for (int f = 0; f < FeatureImportances.Length; f++)
+            {
+                ensemble[FeatureNames != null && f < FeatureNames.Length ? FeatureNames[f] : $"Feature_{f}"] = FeatureImportances[f];
+            }
+
+            return ensemble;
         }
 
         var importanceScores = new Dictionary<int, T>();
@@ -777,7 +813,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
         parameters[currentIndex++] = node.SplitValue;
         parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : 0.0);
+        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
 
         // Recursively serialize child nodes
         if (node.Left != null)
@@ -799,7 +835,8 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
         T prediction = parameters[currentIndex++];
-        bool isLeaf = NumOps.ToInt32(parameters[currentIndex++]) == 1;
+        int kind = NumOps.ToInt32(parameters[currentIndex++]);
+        bool isLeaf = kind == 1;
 
         // Create the node
         var node = new DecisionTreeNode<T>
@@ -807,7 +844,8 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
             FeatureIndex = featureIndex,
             SplitValue = splitValue,
             Prediction = prediction,
-            IsLeaf = isLeaf
+            IsLeaf = isLeaf,
+            MissingGoesLeft = kind == 2
         };
 
         // If it's not a leaf node, recursively deserialize child nodes
@@ -874,6 +912,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
             SplitValue = node.SplitValue,
             Prediction = node.Prediction,
             IsLeaf = node.IsLeaf,
+            MissingGoesLeft = node.MissingGoesLeft,
             LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
         };
 
@@ -975,7 +1014,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// <inheritdoc />
     public virtual long ParameterCount
     {
-        get { return CountNodes(Root) * 4 + 1; }
+        get
+        {
+            long count = 0;
+            foreach (var root in FittedTrees) count += (4L * CountNodes(root)) + 1;
+            return Math.Max(1, count);
+        }
     }
 
     /// <inheritdoc/>

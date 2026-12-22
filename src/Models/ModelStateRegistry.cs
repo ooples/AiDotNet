@@ -2544,6 +2544,7 @@ public sealed class ModelStateRegistry<T>
         w.Write(Ops.ToDouble(node.Threshold));
         w.Write(Ops.ToDouble(node.Prediction));
         w.Write(node.IsLeaf);
+        w.Write(node.MissingGoesLeft);
 
         if (node.LinearModel is null)
         {
@@ -2574,6 +2575,7 @@ public sealed class ModelStateRegistry<T>
             Threshold = Ops.FromDouble(r.ReadDouble()),
             Prediction = Ops.FromDouble(r.ReadDouble()),
             IsLeaf = r.ReadBoolean(),
+            MissingGoesLeft = r.ReadBoolean(),
         };
 
         if (r.ReadBoolean())

@@ -139,12 +139,17 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </para>
     /// </remarks>
     public GradientBoostingRegression(GradientBoostingRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        // One options object for this class and its base: two would drift apart when a saved model is loaded.
+        : base(options ??= new(), regularization)
     {
-        _options = options ?? new();
+        _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
         _initialPrediction = NumOps.Zero;
     }
+
+    private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
+
+    private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);
 
     /// <summary>
     /// Asynchronously trains the Gradient Boosting Regression model using the provided input features and target values.
@@ -184,39 +189,38 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         // Note: Tree-based methods handle regularization through tree structure parameters
         // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
 
-        _initialPrediction = NumOps.Divide(y.Sum(), NumOps.FromDouble(y.Length)); // Mean of y
-        var residuals = y.Subtract(Vector<T>.CreateDefault(y.Length, _initialPrediction));
+        if (x.Rows != y.Length)
+        {
+            throw new ArgumentException(
+                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
+        }
+
+        if (x.Rows == 0)
+        {
+            throw new ArgumentException("Training needs at least one row.", nameof(x));
+        }
+
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var residuals = DecisionTreeRegression<T>.ToDoubles(y);
+        double mean = residuals.Average();
+        _initialPrediction = NumOps.FromDouble(mean);
+        for (int i = 0; i < residuals.Length; i++) residuals[i] -= mean;
 
         FeatureImportances = new Vector<T>(x.Columns);
         _trees = new List<DecisionTreeRegression<T>>(_options.NumberOfTrees);
+        var allRows = Enumerable.Range(0, x.Rows).ToArray();
+        int sampleSize = _options.SubsampleRatio < 1 ? Math.Max(1, (int)(x.Rows * _options.SubsampleRatio)) : x.Rows;
 
-        // IMPORTANT: Gradient boosting MUST build trees sequentially, not in parallel!
-        // Each tree fits the residuals from the previous iteration.
+        // Boosting is sequential: each tree fits the residuals the trees before it left.
         for (int treeIndex = 0; treeIndex < _options.NumberOfTrees; treeIndex++)
         {
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
-
-            // Subsample the data if SubsampleRatio < 1
-            Matrix<T> xSubsample = x;
-            Vector<T> ySubsample = residuals;
-
-            if (_options.SubsampleRatio < 1)
-            {
-                int subsampleSize = (int)(x.Rows * _options.SubsampleRatio);
-                int[] sampleIndices = SamplingHelper.SampleWithoutReplacement(x.Rows, subsampleSize);
-                xSubsample = x.GetRows(sampleIndices);
-                ySubsample = residuals.GetElements(sampleIndices);
-            }
-
-            tree.Train(xSubsample, ySubsample);
+            tree.TrainOnColumns(columns, residuals, sampleSize < x.Rows ? DrawRows(allRows, sampleSize) : allRows);
             _trees.Add(tree);
 
-            // Update residuals for the next tree
-            var predictions = tree.Predict(x);
-            for (int i = 0; i < residuals.Length; i++)
-            {
-                residuals[i] = NumOps.Subtract(residuals[i], NumOps.Multiply(NumOps.FromDouble(_options.LearningRate), predictions[i]));
-            }
+            // Every row moves, sampled or not.
+            var step = DecisionTreeRegression<T>.ToDoubles(tree.Predict(x));
+            for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
         }
 
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
@@ -302,35 +306,39 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// by focusing on the most important features.
     /// </para>
     /// </remarks>
-    protected override async Task CalculateFeatureImportancesAsync(int featureCount)
+    protected override Task CalculateFeatureImportancesAsync(int featureCount)
     {
-        var engine = AiDotNetEngine.Current;
-
-        // Calculate importances in parallel for each tree, truncated or zero-padded to featureCount
-        var importanceTasks = _trees.Select(tree => Task.Run(() =>
+        // Friedman's importance: each tree's impurity decreases added up as they are, normalized once at the end.
+        // Normalizing every tree first gave the last trees, which fit little but noise, as much say as the first.
+        var totals = new double[featureCount];
+        foreach (var tree in _trees)
         {
-            var treeFeatureImportances = tree.FeatureImportances;
-            int copyCount = Math.Min(featureCount, treeFeatureImportances.Length);
-            var treeImportances = new Vector<T>(featureCount);
-            if (copyCount > 0)
-            {
-                treeFeatureImportances.AsSpan().Slice(0, copyCount).CopyTo(treeImportances.AsWritableSpan());
-            }
-            return treeImportances;
-        }));
-
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(importanceTasks).ConfigureAwait(false);
-
-        // Aggregate importances
-        var importances = engine.FillZero<T>(featureCount);
-        foreach (var treeImportance in allImportances)
-        {
-            importances = engine.Add(importances, treeImportance);
+            var decreases = tree.ImpurityDecreases(featureCount);
+            for (int f = 0; f < featureCount; f++) totals[f] += decreases[f];
         }
 
-        // Normalize feature importances; with no split anywhere (a constant target) every importance stays 0
-        T sum = featureCount == 0 ? NumOps.Zero : engine.Sum(importances);
-        FeatureImportances = NumOps.GreaterThan(sum, NumOps.Zero) ? engine.Divide(importances, sum) : importances;
+        double sum = totals.Sum();
+        var importances = new Vector<T>(featureCount);
+        for (int f = 0; sum > 0.0 && f < featureCount; f++) importances[f] = NumOps.FromDouble(totals[f] / sum);
+        FeatureImportances = importances;
+        return Task.CompletedTask;
+    }
+
+    // A sample without replacement from the model's own generator, so Seed decides it: the first draws of a
+    // Fisher-Yates shuffle, put back in row order.
+    private int[] DrawRows(int[] allRows, int size)
+    {
+        var pool = (int[])allRows.Clone();
+        for (int i = 0; i < size; i++)
+        {
+            int j = i + Random.Next(pool.Length - i);
+            (pool[i], pool[j]) = (pool[j], pool[i]);
+        }
+
+        var rows = new int[size];
+        Array.Copy(pool, rows, size);
+        Array.Sort(rows);
+        return rows;
     }
 
     /// <summary>

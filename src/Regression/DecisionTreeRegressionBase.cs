@@ -398,9 +398,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         // Serialize options
         writer.Write(Options.MaxDepth);
         writer.Write(Options.MinSamplesSplit);
-        // Write MaxFeatures as int (-1 for NaN, cast to int otherwise)
-        writer.Write(double.IsNaN(Options.MaxFeatures) ? -1 : (int)Options.MaxFeatures);
-        writer.Write(Options.Seed ?? -1);
+        writer.Write(Options.MinSamplesLeaf);
+        writer.Write(Options.MinImpurityDecrease);
+        writer.Write(Options.MaxFeatures);
+        writer.Write(Options.Seed.HasValue);
+        writer.Write(Options.Seed ?? 0);
         writer.Write((int)Options.SplitCriterion);
         // Serialize feature importances
         writer.Write(FeatureImportances.Length);
@@ -458,10 +460,12 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         // Deserialize options
         Options.MaxDepth = reader.ReadInt32();
         Options.MinSamplesSplit = reader.ReadInt32();
-        int maxFeatures = reader.ReadInt32();
-        Options.MaxFeatures = maxFeatures == -1 ? double.NaN : maxFeatures;
+        Options.MinSamplesLeaf = reader.ReadInt32();
+        Options.MinImpurityDecrease = reader.ReadDouble();
+        Options.MaxFeatures = reader.ReadDouble();
+        bool hasSeed = reader.ReadBoolean();
         int seed = reader.ReadInt32();
-        Options.Seed = seed == -1 ? null : seed;
+        Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
@@ -511,7 +515,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         // 1. Feature index (as converted double)
         // 2. Split value 
         // 3. Prediction value
-        // 4. IsLeaf flag (as converted double: 1.0 for leaf, 0.0 for non-leaf)
+        // 4. IsLeaf flag (1 for a leaf, 0 for a split, 2 for a split that sends missing values left)
         // Plus we need one additional parameter for the node count
         Vector<T> parameters = new(nodeCount * 4 + 1);
 
@@ -876,7 +880,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
         parameters[currentIndex++] = node.SplitValue;
         parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : 0.0);
+        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
 
         // Recursively serialize child nodes
         if (node.Left != null)
@@ -898,7 +902,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
         int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
         T splitValue = parameters[currentIndex++];
         T prediction = parameters[currentIndex++];
-        bool isLeaf = NumOps.ToInt32(parameters[currentIndex++]) == 1;
+        int kind = NumOps.ToInt32(parameters[currentIndex++]);
+        bool isLeaf = kind == 1;
 
         // Create the node
         var node = new DecisionTreeNode<T>
@@ -906,7 +911,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             FeatureIndex = featureIndex,
             SplitValue = splitValue,
             Prediction = prediction,
-            IsLeaf = isLeaf
+            IsLeaf = isLeaf,
+            MissingGoesLeft = kind == 2
         };
 
         // If it's not a leaf node, recursively deserialize child nodes
@@ -973,6 +979,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
             SplitValue = node.SplitValue,
             Prediction = node.Prediction,
             IsLeaf = node.IsLeaf,
+            MissingGoesLeft = node.MissingGoesLeft,
             LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
         };
 
