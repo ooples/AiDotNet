@@ -3,7 +3,6 @@ using AiDotNet.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
-using Newtonsoft.Json;
 
 namespace AiDotNet.Preprocessing.DimensionalityReduction;
 
@@ -47,17 +46,11 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     private readonly bool _whiten;
 
     // Fitted parameters
-    [JsonProperty]
     private Vector<T>? _mean;
-    [JsonProperty]
     private Matrix<T>? _components; // Principal component vectors (eigenvectors), one per row
-    [JsonProperty]
     private Vector<T>? _explainedVariance;
-    [JsonProperty]
     private Vector<T>? _explainedVarianceRatio;
-    [JsonProperty]
     private Vector<T>? _singularValues;
-    [JsonProperty]
     private double _noiseVariance;
 
     /// <summary>
@@ -88,44 +81,37 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <summary>
     /// Gets the mean of each feature.
     /// </summary>
-    [JsonIgnore]
     public Vector<T>? Mean => _mean;
 
     /// <summary>
     /// Gets the principal components (each row is a component).
     /// </summary>
-    [JsonIgnore]
     public Matrix<T>? Components => _components;
 
     /// <summary>
     /// Gets the explained variance for each component.
     /// </summary>
-    [JsonIgnore]
     public Vector<T>? ExplainedVariance => _explainedVariance;
 
     /// <summary>
     /// Gets the explained variance ratio for each component.
     /// </summary>
-    [JsonIgnore]
     public Vector<T>? ExplainedVarianceRatio => _explainedVarianceRatio;
 
     /// <summary>
     /// Gets the singular values.
     /// </summary>
-    [JsonIgnore]
     public Vector<T>? SingularValues => _singularValues;
 
     /// <summary>
     /// Gets the noise variance of the probabilistic PCA model (Tipping and Bishop 1999): the average variance of the
     /// components that were dropped, zero when none were.
     /// </summary>
-    [JsonIgnore]
     public T NoiseVariance => NumOps.FromDouble(_noiseVariance);
 
     /// <summary>
     /// Gets the number of components after fitting.
     /// </summary>
-    [JsonIgnore]
     public int NComponentsOut => _components?.Rows ?? 0;
 
     /// <summary>

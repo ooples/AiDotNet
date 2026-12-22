@@ -137,3 +137,15 @@ fixture as provenance but is not pinned, so the verify run ignores it; every lib
 every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
+
+## Scalers saved by a published release
+
+`released_scalers/` writes
+`tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json`: every scaler that release
+0.236.1 could save, as that release wrote it, with its output. `TransformerPersistenceTests` loads those files, so a
+change to the saved format that breaks existing files fails. It references the package, not this source tree:
+
+```bash
+cd scripts/reference-fixtures/released_scalers
+dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
+```
