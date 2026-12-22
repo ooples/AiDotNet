@@ -57,6 +57,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets multiple teacher models (for ensemble distillation).
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The student learns from the <see cref="EnsembleWeights"/>-weighted average of the teachers' logits. Its softmax is
+    /// the normalized weighted geometric mean of the teachers' predictions, one of the two combinations Hinton et al.
+    /// (2015) use: "an arithmetic or geometric mean of their individual predictive distributions as the soft targets".
+    /// Cannot be combined with another teacher source.
+    /// </para>
     /// <para><b>For Ensemble Distillation:</b> Provide multiple teacher models.
     /// They will be automatically combined into an ensemble.</para>
     /// </remarks>
@@ -123,7 +129,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets ensemble weights (if using multiple teachers).
     /// </summary>
     /// <remarks>
-    /// <para>Optional weights for each teacher. Must sum to 1.0.
+    /// <para>Optional weights for each of the <see cref="Teachers"/>, between 0 and 1. Must sum to 1.0.
     /// If null, uniform weights are used.</para>
     /// </remarks>
     public Vector<double>? EnsembleWeights { get; set; }
@@ -508,6 +514,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             && (SparseTeacherForward is not null || TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null))
             throw new ArgumentException(
                 "PrivilegedTeacher cannot be combined with another teacher source; set only one teacher.", nameof(PrivilegedTeacher));
+        if (Teachers is not null && (TeacherForward is not null || TeacherModel is not null || Teacher is not null))
+            throw new ArgumentException(
+                "Teachers cannot be combined with TeacherForward, TeacherModel or Teacher; set only one teacher source.", nameof(Teachers));
+        if (Teachers is { Length: 0 })
+            throw new ArgumentException("Teachers must hold at least one teacher.", nameof(Teachers));
+        if (EnsembleWeights is not null && Teachers is null)
+            throw new ArgumentException("EnsembleWeights weighs the teachers of an ensemble; set Teachers.", nameof(EnsembleWeights));
         if (SparseTeacherForward is null) return;
         if (TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null)
             throw new ArgumentException(

@@ -1383,9 +1383,40 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }, null, false);
         }
 
+        if (kd.Teachers is { Length: > 0 } ensemble)
+        {
+            var teachers = ensemble.ToArray();
+            var weights = KnowledgeDistillation.Teachers.EnsembleTeacherModel<T>.ResolveWeights(
+                teachers.Length, kd.EnsembleWeights?.ToArray());
+            return (input => EnsembleLogits(teachers, weights, input, freeze), null, false);
+        }
+
         throw new InvalidOperationException(
             "ConfigureKnowledgeDistillation requires a teacher. Set one of KnowledgeDistillationOptions." +
-            "Teacher, .TeacherModel, or .TeacherForward.");
+            "Teacher, .TeacherModel, .TeacherForward, or .Teachers.");
+    }
+
+    /// <summary>The weighted average of the teachers' logits, as <c>EnsembleTeacherModel</c> combines them.</summary>
+    private static Tensor<T> EnsembleLogits(
+        ITeacherModel<TInput, TOutput>[] teachers, double[] weights, Tensor<T> input, bool freeze)
+    {
+        using var _ = freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        Tensor<T>? combined = null;
+        for (int i = 0; i < teachers.Length; i++)
+        {
+            if (teachers[i].GetLogits((TInput)(object)input) is not Tensor<T> logits)
+                throw new InvalidOperationException($"Distillation teacher {i} did not return Tensor<T> logits.");
+            if (combined is not null && !combined.Shape.ToArray().SequenceEqual(logits.Shape.ToArray()))
+                throw new InvalidOperationException(
+                    $"Distillation teacher {i} returned logits of shape [{string.Join(", ", logits.Shape.ToArray())}]; the "
+                    + $"teachers before it returned [{string.Join(", ", combined.Shape.ToArray())}].");
+            var weighted = engine.TensorMultiplyScalar(logits, numOps.FromDouble(weights[i]));
+            combined = combined is null ? weighted : engine.TensorAdd(combined, weighted);
+        }
+
+        return combined ?? throw new InvalidOperationException("The distillation ensemble has no teachers.");
     }
 
     /// <summary>
