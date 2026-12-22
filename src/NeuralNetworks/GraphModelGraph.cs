@@ -116,6 +116,46 @@ internal static class GraphModelGraph<T>
         return rows;
     }
 
+    /// <summary>One graph whose blocks are the given [nodes, nodes] graphs, with no connection between them.</summary>
+    internal static Tensor<T> JoinBlocks(IReadOnlyList<Tensor<T>> graphs)
+    {
+        if (graphs.Count == 1) return graphs[0];
+        int nodes = graphs.Sum(graph => graph.Shape[0]);
+        var joined = new T[checked(nodes * nodes)];
+        for (int i = 0; i < joined.Length; i++) joined[i] = NumOps.Zero;
+        int start = 0;
+        foreach (var graph in graphs)
+        {
+            int size = graph.Shape[0];
+            var block = graph.ToVector().ToArray();
+            for (int row = 0; row < size; row++)
+                Array.Copy(block, row * size, joined, ((start + row) * nodes) + start, size);
+            start += size;
+        }
+
+        return new Tensor<T>([nodes, nodes], new Vector<T>(joined));
+    }
+
+    /// <summary>The share of rows whose highest score is on the labelled class, over the chosen rows.</summary>
+    internal static double Accuracy(Tensor<T> scores, Tensor<T> labels, bool[]? rows)
+    {
+        if (scores.Rank != 2 || labels.Rank != 2 || scores.Shape[0] != labels.Shape[0] || scores.Shape[1] != labels.Shape[1])
+        {
+            throw new ArgumentException(
+                $"The labels must have the shape of the predictions, [{string.Join(", ", scores.Shape.ToArray())}]; "
+                + $"got [{string.Join(", ", labels.Shape.ToArray())}].", nameof(labels));
+        }
+
+        if (rows is not null && rows.Length != scores.Shape[0])
+            throw new ArgumentException("The mask must contain one entry per row of predictions.", nameof(rows));
+
+        var engine = AiDotNetEngine.Current;
+        var predicted = engine.TensorArgMax(scores, 1).ToVector().ToArray();
+        var actual = engine.TensorArgMax(labels, 1).ToVector().ToArray();
+        var chosen = Enumerable.Range(0, predicted.Length).Where(row => rows is null || rows[row]).ToArray();
+        return chosen.Length == 0 ? 0.0 : (double)chosen.Count(row => predicted[row] == actual[row]) / chosen.Length;
+    }
+
     /// <summary>The loss as training computes it, without recording a step.</summary>
     internal static T LossOf(ILossFunction<T> loss, Tensor<T> predictions, Tensor<T> labels)
         => loss is AiDotNet.LossFunctions.LossFunctionBase<T> tapeLoss
@@ -123,7 +163,7 @@ internal static class GraphModelGraph<T>
             : loss.CalculateLoss(predictions.ToVector(), labels.ToVector());
 
     // [selected, nodes] with a single 1 per row: multiplying by it picks the rows with a recorded operation.
-    private static Tensor<T> RowSelection(int[] rows, int nodeCount)
+    internal static Tensor<T> RowSelection(int[] rows, int nodeCount)
     {
         var values = new T[checked(rows.Length * nodeCount)];
         for (int i = 0; i < values.Length; i++) values[i] = NumOps.Zero;
@@ -142,6 +182,7 @@ internal static class GraphModelGraph<T>
     {
         if (graph.Rank != 2) return false;
         var values = graph.ToVector().ToArray();
-        return Array.TrueForAll(values, value => NumOps.Equals(value, NumOps.One));
+        T one = NumOps.One;
+        return Array.TrueForAll(values, value => EqualityComparer<T>.Default.Equals(value, one));
     }
 }

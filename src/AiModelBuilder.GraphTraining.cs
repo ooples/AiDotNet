@@ -1,3 +1,4 @@
+using AiDotNet.Data.Loaders;
 using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Inputs;
@@ -42,6 +43,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        if (((IGraphTrainable<T>)_model).PredictsWholeGraphs)
+        {
+            throw new NotSupportedException(
+                "The model predicts whole graphs, but one table of node features is one graph with one label. Pass a graph data "
+                + "loader with several graphs to ConfigureDataLoader, or make the model predict nodes.");
+        }
+
         GraphModelGraph<T>.RequireNodeCount(graph, nodeFeatures.Shape[0]);
         return new GraphData<T> { NodeFeatures = nodeFeatures, AdjacencyMatrix = graph, NodeLabels = nodeLabels };
     }
@@ -51,17 +59,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (!loader.IsLoaded) await loader.LoadAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return BuildGraphInternal(loader.GetBatches(batchSize: 1, shuffle: false).ToList(), cancellationToken);
+        return BuildGraphInternal(loader.GetBatches(batchSize: 1, shuffle: false).ToList(), cancellationToken, (loader as GraphDataLoaderBase<T>)?.GraphLabels);
     }
 
     private AiModelResult<T, TInput, TOutput> BuildGraphInternal(
-        IReadOnlyList<GraphData<T>> graphs, CancellationToken cancellationToken)
+        IReadOnlyList<GraphData<T>> graphs, CancellationToken cancellationToken, Tensor<T>? graphLabels = null)
     {
         if (_model is not IGraphTrainable<T> network || _model is not { } model)
         {
             throw new NotSupportedException(
                 $"A graph data loader needs a model that trains on graphs, but the configured model is "
-                + $"{(_model is null ? "missing" : ModelName(_model))}. GraphSAGENetwork supports it.");
+                + $"{(_model is null ? "missing" : ModelName(_model))}. GraphSAGENetwork and GraphIsomorphismNetwork support it.");
         }
 
         _stoppingLossHistory.Clear();
@@ -92,7 +100,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
         var data = new GraphTrainingSet<T>(
-            graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes);
+            graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
+            network.PredictsWholeGraphs, graphLabels);
         int graphBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         long? maxSteps = ApplyTrainingLength(optimizer.GetOptions(), data.StepsPerEpoch(graphBatchSize), lengthSetElsewhere: false);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
@@ -187,7 +196,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 foreach (var batch in data.Batches(graphBatchSize, neighborsPerHop))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows);
+                    network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes);
                     lossSum = numOps.Add(lossSum, network.GetLastLoss());
                     batches++;
                     if (++steps >= maxSteps) break;

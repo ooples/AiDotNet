@@ -1,9 +1,8 @@
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Engines.DirectGpu;
-using AiDotNet.Tensors.Engines.Gpu;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -18,19 +17,9 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// to the aggregated features.
 /// </para>
 /// <para>
-/// The layer computes: h_v^(k) = MLP^(k)((1 + epsilon^(k)) * h_v^(k-1) + sum_{u in N(v)} h_u^(k-1))
-/// where h_v is the representation of node v, N(v) is the neighborhood of v,
-/// epsilon is a learnable parameter (or fixed), and MLP is a multi-layer perceptron.
-/// </para>
-/// <para>
-/// <b>Production-Ready Features:</b>
-/// <list type="bullet">
-/// <item>Fully vectorized operations using IEngine for GPU acceleration</item>
-/// <item>Tensor-based weights for all parameters</item>
-/// <item>Dual backward pass: BackwardManual() for efficiency, BackwardViaAutodiff() for accuracy</item>
-/// <item>Full gradient computation through MLP and aggregation paths</item>
-/// <item>Complete GetParameters()/SetParameters() for model persistence</item>
-/// </list>
+/// The layer computes MLP((1 + epsilon) * h_v + sum of h_u over the neighbours u of v). The neighbours can also be
+/// averaged or reduced to their maximum. With a fixed epsilon the node then takes part in the average or the maximum
+/// as one more neighbour, and with a learned one it is added afterwards, as in the authors' program.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -51,16 +40,13 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// HAND-WRITTEN because the emitted width is set by the MLP's SECOND layer, which is configuration:
-    /// the aggregation runs at <c>_mlpHiddenDim</c> and only the final projection
-    /// (<c>_mlpWeights2 = new Tensor&lt;T&gt;([_mlpHiddenDim, _outputFeatures])</c>) fixes the width the
-    /// layer actually emits. A relation derived from the hidden dimension would be right only where the
-    /// two happen to coincide.
+    /// HAND-WRITTEN because the emitted width is set by the MLP's LAST layer, which is configuration. A relation
+    /// derived from the hidden dimension would be right only where the two happen to coincide.
     /// </para>
     /// <para>
     /// The node axis is Same: GIN sums each node's neighbourhood into that node, so nodes are neither
@@ -82,35 +68,34 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     private readonly int _outputFeatures;
     private readonly int _mlpHiddenDim;
     private readonly bool _learnEpsilon;
+    private readonly int _numMlpLayers;
+    private readonly GraphPooling _neighborPooling;
+    private readonly bool _useBatchNormalization;
 
+    private bool HasHiddenLayer => _numMlpLayers > 1;
 
-    /// <summary>
-    /// First layer of the MLP: [inputFeatures, mlpHiddenDim].
-    /// </summary>
+    // The width after the MLP's first linear map: the output's when that map is the only one.
+    private int FirstWidth => HasHiddenLayer ? _mlpHiddenDim : _outputFeatures;
+
+    /// <summary>The MLP's first linear map: [inputFeatures, FirstWidth].</summary>
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
-
     private Tensor<T> _mlpWeights1;
 
-    /// <summary>
-    /// Second layer of the MLP: [mlpHiddenDim, outputFeatures].
-    /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Weights)]
-
+    /// <summary>The MLP's last linear map: [mlpHiddenDim, outputFeatures].</summary>
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(HasHiddenLayer))]
     private Tensor<T> _mlpWeights2;
 
-    /// <summary>
-    /// Bias for first MLP layer: [mlpHiddenDim].
-    /// </summary>
     [TrainableParameter(Role = PersistentTensorRole.Biases)]
-
     private Tensor<T> _mlpBias1;
 
-    /// <summary>
-    /// Bias for second MLP layer: [outputFeatures].
-    /// </summary>
-    [TrainableParameter(Role = PersistentTensorRole.Biases)]
-
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(HasHiddenLayer))]
     private Tensor<T> _mlpBias2;
+
+    // The MLP's linear maps between the first and the last.
+    private readonly DenseLayer<T>[] _innerLinears;
+
+    // One after every linear map but the last.
+    private readonly BatchNormalizationLayer<T>[] _innerNorms;
 
     /// <summary>
     /// The self-weight epsilon of (1 + epsilon) * h_v + sum h_u (Xu et al. 2019, Eq. 4.1), a one-element tensor. With
@@ -134,36 +119,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// </summary>
     private int[]? _originalInputShape;
 
-    /// <summary>
-    /// Cached aggregated features (before MLP).
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastAggregated;
-
-    /// <summary>
-    /// Cached pre-ReLU hidden layer output from MLP.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastMlpHiddenPreRelu;
-
-    /// <summary>
-    /// Cached hidden layer output from MLP (after ReLU).
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _lastMlpHidden;
-
-    /// <summary>
-    /// Gradients for MLP weights.
-    /// </summary>
-    [Scratch]
-    private Tensor<T>? _mlpWeights1Gradient;
-    [Scratch]
-    private Tensor<T>? _mlpWeights2Gradient;
-    [Scratch]
-    private Tensor<T>? _mlpBias1Gradient;
-    [Scratch]
-    private Tensor<T>? _mlpBias2Gradient;
-
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
@@ -177,56 +132,98 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// Initializes a new instance of the <see cref="GraphIsomorphismLayer{T}"/> class.
     /// </summary>
     public GraphIsomorphismLayer(
-        [LayerState] int inputFeatures,
-        [LayerState] int outputFeatures,
-        [LayerState] int mlpHiddenDim = -1,
-        [LayerState] bool learnEpsilon = true,
-        [LayerState] double epsilon = 0.0,
+        int inputFeatures,
+        int outputFeatures,
+        int mlpHiddenDim = -1,
+        bool learnEpsilon = true,
+        double epsilon = 0.0,
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null)
+        : this(inputFeatures, outputFeatures, mlpHiddenDim, learnEpsilon, epsilon, numMlpLayers: 2,
+            neighborPooling: GraphPooling.Sum, useBatchNormalization: false, activationFunction, initializationStrategy)
+    {
+    }
+
+    /// <summary>Initializes the layer with every setting of the authors' program.</summary>
+    /// <param name="inputFeatures">The width of a node's features.</param>
+    /// <param name="outputFeatures">The width the layer returns.</param>
+    /// <param name="mlpHiddenDim">The hidden width of the MLP; zero or less takes <paramref name="outputFeatures"/>.</param>
+    /// <param name="learnEpsilon">Whether epsilon is trained.</param>
+    /// <param name="epsilon">The value epsilon starts at, or keeps.</param>
+    /// <param name="numMlpLayers">The number of linear maps in the MLP; 1 makes it a linear map.</param>
+    /// <param name="neighborPooling">How the neighbours are combined: Sum, Mean or Max.</param>
+    /// <param name="useBatchNormalization">Whether the MLP normalizes each hidden layer before its ReLU.</param>
+    /// <param name="activationFunction">The activation after the MLP; null for none.</param>
+    /// <param name="initializationStrategy">The weight initialization; null for the default.</param>
+    internal GraphIsomorphismLayer(
+        [LayerState] int inputFeatures,
+        [LayerState] int outputFeatures,
+        [LayerState] int mlpHiddenDim,
+        [LayerState] bool learnEpsilon,
+        [LayerState] double epsilon,
+        [LayerState] int numMlpLayers,
+        [LayerState] GraphPooling neighborPooling,
+        [LayerState] bool useBatchNormalization,
+        IActivationFunction<T>? activationFunction,
+        IInitializationStrategy<T>? initializationStrategy)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
     {
+        if (inputFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(inputFeatures));
+        if (outputFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(outputFeatures));
+        if (numMlpLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numMlpLayers));
+        if (neighborPooling is not (GraphPooling.Sum or GraphPooling.Mean or GraphPooling.Max))
+        {
+            throw new ArgumentException(
+                $"Neighbours are combined by Sum, Mean or Max; {neighborPooling} is not supported.", nameof(neighborPooling));
+        }
+
         InitializationStrategy = initializationStrategy ?? InitializationStrategies<T>.Eager;
 
         _inputFeatures = inputFeatures;
         _outputFeatures = outputFeatures;
         _mlpHiddenDim = mlpHiddenDim > 0 ? mlpHiddenDim : outputFeatures;
         _learnEpsilon = learnEpsilon;
+        _numMlpLayers = numMlpLayers;
+        _neighborPooling = neighborPooling;
+        _useBatchNormalization = useBatchNormalization;
         _epsilon = new Tensor<T>([1], new Vector<T>(new[] { NumOps.FromDouble(epsilon) }));
 
-        // Initialize weights as Tensors for GPU acceleration
-        _mlpWeights1 = new Tensor<T>([_inputFeatures, _mlpHiddenDim]);
-        _mlpWeights2 = new Tensor<T>([_mlpHiddenDim, _outputFeatures]);
-        _mlpBias1 = new Tensor<T>([_mlpHiddenDim]);
-        _mlpBias2 = new Tensor<T>([_outputFeatures]);
+        _mlpWeights1 = new Tensor<T>([_inputFeatures, FirstWidth]);
+        _mlpBias1 = new Tensor<T>([FirstWidth]);
+        _mlpWeights2 = HasHiddenLayer ? new Tensor<T>([_mlpHiddenDim, _outputFeatures]) : new Tensor<T>([0]);
+        _mlpBias2 = new Tensor<T>([HasHiddenLayer ? _outputFeatures : 0]);
 
-        InitializeParameters();
-
+        // The strategy may size a bias by the weight set just before it.
+        InitializeLayerWeights(_mlpWeights1, _inputFeatures, FirstWidth);
+        InitializeLayerBiases(_mlpBias1);
         RegisterTrainableParameter(_mlpWeights1, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_mlpWeights2, PersistentTensorRole.Weights);
+        if (HasHiddenLayer)
+        {
+            InitializeLayerWeights(_mlpWeights2, _mlpHiddenDim, _outputFeatures);
+            InitializeLayerBiases(_mlpBias2);
+            RegisterTrainableParameter(_mlpWeights2, PersistentTensorRole.Weights);
+        }
+
         RegisterTrainableParameter(_mlpBias1, PersistentTensorRole.Biases);
-        RegisterTrainableParameter(_mlpBias2, PersistentTensorRole.Biases);
+        if (HasHiddenLayer)
+            RegisterTrainableParameter(_mlpBias2, PersistentTensorRole.Biases);
         if (_learnEpsilon)
             RegisterTrainableParameter(_epsilon, PersistentTensorRole.Other);
-    }
 
-    /// <summary>
-    /// Initializes layer parameters using Xavier initialization with Engine operations.
-    /// </summary>
-    private void InitializeParameters()
-    {
-        // Xavier/Glorot initialization using Engine operations
-        InitializeTensor(_mlpWeights1, _inputFeatures, _mlpHiddenDim);
-        InitializeTensor(_mlpWeights2, _mlpHiddenDim, _outputFeatures);
+        _innerLinears = new DenseLayer<T>[Math.Max(0, _numMlpLayers - 2)];
+        for (int i = 0; i < _innerLinears.Length; i++)
+        {
+            _innerLinears[i] = new DenseLayer<T>(_mlpHiddenDim, new IdentityActivation<T>() as IActivationFunction<T>, initializationStrategy);
+            _innerLinears[i].ResolveFromShape([_mlpHiddenDim]);
+            RegisterSubLayer(_innerLinears[i]);
+        }
 
-        // Initialize biases to zero
-        _mlpBias1.Fill(NumOps.Zero);
-        _mlpBias2.Fill(NumOps.Zero);
-    }
-
-    private void InitializeTensor(Tensor<T> tensor, int fanIn, int fanOut)
-    {
-        InitializeLayerWeights(tensor, fanIn, fanOut);
+        _innerNorms = new BatchNormalizationLayer<T>[_useBatchNormalization ? _numMlpLayers - 1 : 0];
+        for (int i = 0; i < _innerNorms.Length; i++)
+        {
+            _innerNorms[i] = new BatchNormalizationLayer<T>(_mlpHiddenDim);
+            RegisterSubLayer(_innerNorms[i]);
+        }
     }
 
     /// <inheritdoc/>
@@ -247,7 +244,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     private Tensor<T>? _primaryWeightDelta;
 
     /// <inheritdoc/>
-    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, _mlpHiddenDim);
+    (int Rows, int Columns) IPrimaryWeightDeltaGraphLayer<T>.PrimaryWeightShape => (_inputFeatures, FirstWidth);
 
     /// <inheritdoc/>
     Tensor<T> IPrimaryWeightDeltaGraphLayer<T>.ForwardWithPrimaryWeightDelta(Tensor<T> input, Tensor<T> weightDelta)
@@ -275,7 +272,6 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
-        // Store original shape for any-rank tensor support
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
 
@@ -329,35 +325,9 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
             adjForBatch = _adjacencyMatrix;
         }
 
-        // Step 1: Aggregate neighbor features using sum (batched matmul: [batch, nodes, nodes] @ [batch, nodes, features])
-        var neighborSum = Engine.BatchMatMul(adjForBatch, processInput);
-
-        // Step 2: Combine with self features: (1 + epsilon) * h_v + sum(h_u)
-        // epsilon is a tape tensor, so a learnable epsilon receives d(loss)/d(epsilon) = sum(h_v * upstream); it was a
-        // host scalar, which no gradient reached (#3091).
-        var epsilonSelf = Engine.TensorMultiply(processInput,
-            Engine.TensorBroadcastTo(Engine.Reshape(_epsilon, [1, 1, 1]), processInput._shape));
-        var aggregated = Engine.TensorAdd(Engine.TensorAdd(processInput, epsilonSelf), neighborSum);
-        SaveForBackward(ref _lastAggregated, aggregated);
-
-        // Step 3: Apply MLP - First layer (3D @ 2D requires reshape pattern)
-        var hidden1 = BatchedMatMul3Dx2D(aggregated, EffectiveMlpWeights1, batchSize, numNodes, _inputFeatures, _mlpHiddenDim);
-        var bias1Broadcast = BroadcastBias(_mlpBias1, batchSize, numNodes);
-        var lastMlpHiddenPreRelu = Engine.TensorAdd(hidden1, bias1Broadcast);
-        SaveForBackward(ref _lastMlpHiddenPreRelu, lastMlpHiddenPreRelu);
-
-        // Apply ReLU activation using Engine operations
-        var zeroTensor = new Tensor<T>(lastMlpHiddenPreRelu._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mlpHidden = Engine.TensorMax(lastMlpHiddenPreRelu, zeroTensor);
-        SaveForBackward(ref _lastMlpHidden, mlpHidden);
-
-        // Step 4: Apply MLP - Second layer (3D @ 2D requires reshape pattern)
-        var hidden2 = BatchedMatMul3Dx2D(mlpHidden, _mlpWeights2, batchSize, numNodes, _mlpHiddenDim, _outputFeatures);
-        var bias2Broadcast = BroadcastBias(_mlpBias2, batchSize, numNodes);
-        var mlpOutput = Engine.TensorAdd(hidden2, bias2Broadcast);
-
-        var result = ApplyActivation(mlpOutput);
+        var aggregated = Aggregate(processInput, adjForBatch);
+        var mlpOutput = RunMlp(Engine.Reshape(aggregated, [batchSize * numNodes, _inputFeatures]));
+        var result = Engine.Reshape(ApplyActivation(mlpOutput), [batchSize, numNodes, _outputFeatures]);
 
         // Reshape output to match original input shape (except for feature dimension)
         if (_originalInputShape != null && _originalInputShape.Length == 2)
@@ -374,91 +344,70 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         return result;
     }
 
-    /// <summary>
-    /// Performs batched matrix multiplication between a 3D tensor and a 2D weight matrix.
-    /// Input: [batch, rows, cols] @ weights: [cols, output_cols] -> [batch, rows, output_cols]
-    /// </summary>
-    private Tensor<T> BatchedMatMul3Dx2D(Tensor<T> input3D, Tensor<T> weights2D, int batch, int rows, int cols, int outputCols)
+    private Tensor<T> Aggregate(Tensor<T> input, Tensor<T> adjacency)
     {
-        // Flatten batch dimension: [batch, rows, cols] -> [batch * rows, cols]
-        // Use Engine.Reshape (NOT Tensor.Reshape): the gradient tape only records Engine ops, so a
-        // plain Tensor.Reshape here severs the tape edge around the MLP matmul. The downstream
-        // gradient then never reaches Engine.TensorMatMul, so _mlpWeights1/_mlpWeights2 received
-        // ZERO gradient and never updated — the GIN Training_ShouldChangeParameters / GradientFlow /
-        // LossStrictlyDecreases failures. The rest of Forward already uses Engine.Reshape; this
-        // helper was the lone non-recording reshape on the gradient path.
-        var flattened = Engine.Reshape(input3D, [batch * rows, cols]);
-        // Standard 2D matmul: [batch * rows, cols] @ [cols, output_cols] -> [batch * rows, output_cols]
-        var result = Engine.TensorMatMul(flattened, weights2D);
-        // Unflatten: [batch * rows, output_cols] -> [batch, rows, output_cols]
-        return Engine.Reshape(result, [batch, rows, outputCols]);
-    }
+        // epsilon is a tape tensor, so a learned epsilon receives its gradient.
+        var epsilonSelf = Engine.TensorMultiply(input,
+            Engine.TensorBroadcastTo(Engine.Reshape(_epsilon, [1, 1, 1]), input._shape));
 
-    /// <summary>
-    /// Broadcasts a bias tensor across batch and node dimensions using Engine operations.
-    /// </summary>
-    private Tensor<T> BroadcastBias(Tensor<T> bias, int batchSize, int numNodes)
-    {
-        int features = bias.Length;
-        var biasReshaped = bias.Reshape([1, 1, features]);
-        return Engine.TensorTile(biasReshaped, [batchSize, numNodes, 1]);
-    }
-
-    /// <summary>
-    /// Computes gradients using fully vectorized Engine operations.
-    /// </summary>
-    private void ComputeGradientsViaEngine(Tensor<T> activationGradient, int batchSize, int numNodes)
-    {
-        // Gradient through MLP Layer 2 bias: sum over batch and nodes
-        _mlpBias2Gradient = Engine.ReduceSum(activationGradient, [0, 1], keepDims: false);
-
-        // Gradient through MLP Layer 2 weights: hidden^T @ grad (batched then summed)
-        var hiddenBatchedT = Engine.TensorPermute((_lastMlpHidden ?? throw new InvalidOperationException("_lastMlpHidden is null where it is required.")), [0, 2, 1]);
-        var weights2GradBatched = Engine.BatchMatMul(hiddenBatchedT, activationGradient);
-        _mlpWeights2Gradient = Engine.ReduceSum(weights2GradBatched, [0], keepDims: false);
-
-        // Gradient to hidden layer: grad @ weights2^T
-        var weights2T = Engine.TensorTranspose(_mlpWeights2);
-        var hiddenGradPre = Engine.TensorMatMul(activationGradient, weights2T);
-
-        // Gradient through ReLU: fully vectorized element-wise operations
-        var lastMlpHiddenPreRelu = _lastMlpHiddenPreRelu ?? throw new InvalidOperationException("_lastMlpHiddenPreRelu has not been initialized.");
-        var zeroTensor = new Tensor<T>(lastMlpHiddenPreRelu._shape);
-        Engine.TensorFill(zeroTensor, NumOps.Zero);
-        var reluMask = Engine.TensorGreaterThan(lastMlpHiddenPreRelu, zeroTensor);
-        var oneTensor = new Tensor<T>(lastMlpHiddenPreRelu._shape);
-        Engine.TensorFill(oneTensor, NumOps.One);
-        var reluDeriv = Engine.TensorWhere(reluMask, oneTensor, zeroTensor);
-        var hiddenGrad = Engine.TensorMultiply(hiddenGradPre, reluDeriv);
-
-        // Gradient through MLP Layer 1 bias: sum over batch and nodes
-        _mlpBias1Gradient = Engine.ReduceSum(hiddenGrad, [0, 1], keepDims: false);
-
-        // Gradient through MLP Layer 1 weights: aggregated^T @ hiddenGrad (batched then summed)
-        var aggBatchedT = Engine.TensorPermute((_lastAggregated ?? throw new InvalidOperationException("_lastAggregated is null where it is required.")), [0, 2, 1]);
-        var weights1GradBatched = Engine.BatchMatMul(aggBatchedT, hiddenGrad);
-        _mlpWeights1Gradient = Engine.ReduceSum(weights1GradBatched, [0], keepDims: false);
-    }
-
-    /// <inheritdoc/>
-    public override void UpdateParameters(T learningRate)
-    {
-        if (_mlpWeights1Gradient == null || _mlpWeights2Gradient == null ||
-            _mlpBias1Gradient == null || _mlpBias2Gradient == null)
+        Tensor<T> pooled;
+        switch (_neighborPooling)
         {
-            throw new InvalidOperationException("Backward must be called before UpdateParameters.");
+            case GraphPooling.Max when _learnEpsilon:
+                pooled = Engine.TensorAdd(input, GraphNeighborhood<T>.Max(input, adjacency));
+                break;
+            case GraphPooling.Max:
+                var withSelf = Engine.TensorAdd(adjacency, Engine.TensorTile(
+                    Engine.Reshape(Engine.TensorEye<T>(input.Shape[1]), [1, input.Shape[1], input.Shape[1]]), [input.Shape[0], 1, 1]));
+                pooled = GraphNeighborhood<T>.Max(input, withSelf);
+                break;
+            case GraphPooling.Mean when _learnEpsilon:
+                pooled = Engine.TensorAdd(input, GraphNeighborhood<T>.Mean(input, adjacency));
+                break;
+            case GraphPooling.Mean:
+                var total = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
+                var count = Engine.TensorAddScalar(Engine.ReduceSum(adjacency, [2], keepDims: true), NumOps.One);
+                pooled = Engine.TensorDivide(total, Engine.TensorTile(count, [1, 1, _inputFeatures]));
+                break;
+            default:
+                pooled = Engine.TensorAdd(input, Engine.BatchMatMul(adjacency, input));
+                break;
         }
 
-        // Update using vectorized Engine operations
-        Engine.TensorSubtractInPlace(_mlpWeights1,
-            Engine.TensorMultiplyScalar(_mlpWeights1Gradient, learningRate));
-        Engine.TensorSubtractInPlace(_mlpWeights2,
-            Engine.TensorMultiplyScalar(_mlpWeights2Gradient, learningRate));
-        Engine.TensorSubtractInPlace(_mlpBias1,
-            Engine.TensorMultiplyScalar(_mlpBias1Gradient, learningRate));
-        Engine.TensorSubtractInPlace(_mlpBias2,
-            Engine.TensorMultiplyScalar(_mlpBias2Gradient, learningRate));
+        return Engine.TensorAdd(pooled, epsilonSelf);
     }
+
+    // On [rows, features], so batch normalization sees every node as one example.
+    private Tensor<T> RunMlp(Tensor<T> nodes)
+    {
+        var current = Linear(nodes, EffectiveMlpWeights1, _mlpBias1);
+        for (int layer = 1; layer < _numMlpLayers; layer++)
+        {
+            if (_useBatchNormalization) current = _innerNorms[layer - 1].Forward(current);
+            current = Engine.ReLU(current);
+            current = layer == _numMlpLayers - 1
+                ? Linear(current, _mlpWeights2, _mlpBias2)
+                : _innerLinears[layer - 1].Forward(current);
+        }
+
+        return current;
+    }
+
+    private Tensor<T> Linear(Tensor<T> nodes, Tensor<T> weights, Tensor<T> bias)
+        => Engine.TensorAdd(
+            Engine.TensorMatMul(nodes, weights),
+            Engine.TensorTile(Engine.Reshape(bias, [1, bias.Length]), [nodes.Shape[0], 1]));
+
+    /// <inheritdoc/>
+    int ICompiledBindingSource.CompiledBindingVersion
+        => _bindingTracker.Observe<T, int>(_adjacencyMatrix, null, null, false);
+
+    [Scratch]
+    private CompiledBindingTracker _bindingTracker;
+
+    /// <summary>Not supported: the weights are stepped by an optimizer from the recorded gradients.</summary>
+    public override void UpdateParameters(T learningRate)
+        => throw new NotSupportedException("GraphIsomorphismLayer is trained by an optimizer through its network's Train method.");
 
     /// <summary>
     /// Returns layer-specific metadata for serialization.
@@ -473,61 +422,12 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     }
 
     /// <inheritdoc />
-    public override void ClearGradients()
-    {
-        base.ClearGradients();
-        _mlpWeights1Gradient = null; _mlpWeights2Gradient = null;
-        _mlpBias1Gradient = null; _mlpBias2Gradient = null;
-    }
+    public override void ClearGradients() => base.ClearGradients();
 
-    /// <inheritdoc/>
+    /// <summary>The layer keeps nothing between forward passes; its graph is configuration and stays.</summary>
     public override void ResetState()
     {
-        _lastAggregated = null;
-        _lastMlpHiddenPreRelu = null;
-        _lastMlpHidden = null;
-        _mlpWeights1Gradient = null;
-        _mlpWeights2Gradient = null;
-        _mlpBias1Gradient = null;
-        _mlpBias2Gradient = null;
+        _originalInputShape = null;
+        foreach (var norm in _innerNorms) norm.ResetState();
     }
-
-    #region GPU Helper Methods
-
-    /// <summary>
-    /// CPU fallback for copying data to an offset in a destination buffer.
-    /// </summary>
-    private static void CopyToOffsetCpu(IDirectGpuBackend backend, IGpuBuffer sourceBuffer, IGpuBuffer destBuffer, int destOffset, int size)
-    {
-        float[] source = backend.DownloadBuffer(sourceBuffer);
-        float[] dest = backend.DownloadBuffer(destBuffer);
-        Array.Copy(source, 0, dest, destOffset, size);
-        using var tempBuffer = backend.AllocateBuffer(dest);
-        backend.Copy(tempBuffer, destBuffer, dest.Length);
-    }
-
-    /// <summary>
-    /// CPU fallback for applying activation function.
-    /// </summary>
-    private static void ApplyActivationCpu(IDirectGpuBackend backend, IGpuBuffer buffer, int size, FusedActivationType activationType)
-    {
-        switch (activationType)
-        {
-            case FusedActivationType.ReLU:
-                backend.Relu(buffer, buffer, size);
-                break;
-            case FusedActivationType.Sigmoid:
-                backend.Sigmoid(buffer, buffer, size);
-                break;
-            case FusedActivationType.Tanh:
-                backend.Tanh(buffer, buffer, size);
-                break;
-            case FusedActivationType.GELU:
-                backend.Gelu(buffer, buffer, size);
-                break;
-                // None/Identity does nothing
-        }
-    }
-
-    #endregion
 }

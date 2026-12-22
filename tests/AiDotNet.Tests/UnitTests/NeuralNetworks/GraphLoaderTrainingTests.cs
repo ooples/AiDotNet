@@ -158,6 +158,43 @@ public class GraphLoaderTrainingTests
         Assert.NotEqual(Weights(first), Weights(second));
     }
 
+    // Null validates on the full graph as the authors do; true keeps the test nodes out of the validation graph too.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void TestNodes_AffectValidationUnlessHiddenExplicitly(bool? hide, bool affected)
+    {
+        Tensor<double> Validation(GraphData<double> graph)
+        {
+            var network = Create();
+            var set = new GraphTrainingSet<double>(
+                [graph], new GraphTrainingOptions { HideHeldOutNodes = hide }, modelSeed: 1, hideHeldOutNodes: hide ?? true,
+                wholeGraphs: false, graphLabels: null);
+            var (features, labels, predictions) = set.Evaluate(GraphSplit.Validation, network.Forward);
+            var expected = graph.NodeLabels ?? throw new InvalidOperationException("no labels");
+            for (int row = 0; row < 3; row++)
+            {
+                for (int j = 0; j < FeatureCount; j++) Assert.Equal(graph.NodeFeatures[4 + row, j], features[row, j]);
+                for (int c = 0; c < Classes; c++) Assert.Equal(expected[4 + row, c], labels[row, c]);
+            }
+
+            return predictions;
+        }
+
+        // The test nodes come before the validation nodes, so hiding them moves every validation row.
+        var plain = Masked(12, 1, i => i >= 7, i => i is >= 4 and < 7, i => i < 4);
+        var other = Masked(12, 1, i => i >= 7, i => i is >= 4 and < 7, i => i < 4);
+        var graphOfOther = other.AdjacencyMatrix ?? throw new InvalidOperationException("no graph");
+        for (int node = 0; node < 4; node++)
+        {
+            for (int j = 0; j < FeatureCount; j++) other.NodeFeatures[node, j] += 7.0;
+            graphOfOther[5, node] = 1.0;
+        }
+
+        Assert.Equal(affected, Difference(Validation(plain), Validation(other)) > 0.0);
+    }
+
     // Changes everything about the four held-out nodes: features, labels and connections. Without validation nodes the
     // last epoch is returned, so only training decides the weights.
     private static GraphData<double> WithHeldOutNodes(double change)

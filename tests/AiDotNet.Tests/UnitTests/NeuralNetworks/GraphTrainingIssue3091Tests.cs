@@ -116,7 +116,10 @@ public class GraphTrainingIssue3091Tests
     [Fact]
     public void GIN_LearnedEpsilon_IsATrainableParameterAndTrains()
     {
-        var gin = new GraphIsomorphismNetwork<double>(Arch());
+        var gin = new GraphIsomorphismNetwork<double>(Arch(), options: new GraphIsomorphismNetworkOptions
+        {
+            LearnEpsilon = true, GraphPooling = null,
+        });
         var ginLayers = gin.Layers.OfType<GraphIsomorphismLayer<double>>().ToList();
         Assert.NotEmpty(ginLayers);
         var epsilons = ginLayers.Select(l => l.GetTrainableParameters()[^1]).ToList();
