@@ -9,27 +9,12 @@ namespace AiDotNet.Models.Options;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// LLM-Time converts numeric time series into text strings and uses pretrained LLMs (GPT-3, LLaMA)
-/// for zero-shot forecasting by treating the task as next-token prediction on numerical text.
-/// No fine-tuning is required—the LLM backbone is frozen.
+/// LLM-Time writes a series as digit tokens and samples their continuation from a language model. The paper uses pretrained
+/// language models (GPT-3, LLaMA-2); the native model is a decoder over the digits alone and has to be trained.
 /// </para>
-/// <para><b>For Beginners:</b> LLM-Time takes a surprising approach:
-///
-/// <b>How It Works:</b>
-/// 1. Convert numbers to text: [1.5, 2.3, 3.1] → "1.500, 2.300, 3.100"
-/// 2. Feed the text to a pretrained LLM (GPT-3, LLaMA)
-/// 3. The LLM predicts the next "tokens" (which are digits of future values)
-/// 4. Parse the generated text back into numbers
-///
-/// <b>Key Advantages:</b>
-/// - Zero-shot: no training required at all
-/// - Leverages the vast pattern knowledge of large language models
-/// - Produces probabilistic forecasts via sampling
-///
-/// <b>Trade-offs:</b>
-/// - Requires access to a large language model API
-/// - Limited precision (controlled by decimal places)
-/// - Slower than specialized time series models
+/// <para><b>For Beginners:</b> The numbers are written out like "3 2 , 3 5 , 3 8 ," and the model writes the next ones, as a
+/// language model continues a sentence. These options set how precisely numbers are written, how many continuations are
+/// sampled, and how varied they are.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Gruver et al., "Large Language Models Are Zero-Shot Time Series Forecasters", NeurIPS 2023.
@@ -80,7 +65,7 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to 96.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many future values the LLM generates as text.</para>
+    /// <para><b>For Beginners:</b> How many future values the language model writes.</para>
     /// </remarks>
     public int ForecastHorizon { get; set; } = 96;
 
@@ -89,8 +74,8 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to 768.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Must match the pretrained LLM being used. This is
-    /// for native mode simulation only; in practice, LLM-Time calls an external LLM API.</para>
+    /// <para><b>For Beginners:</b> The width of the language model. It must be divisible by <see cref="NumHeads"/>, with an
+    /// even result.</para>
     /// </remarks>
     public int HiddenDimension { get; set; } = 768;
 
@@ -128,8 +113,8 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// <value>Defaults to 3.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Controls precision of the text representation.
-    /// More decimals = more precision but more tokens per number (slower, uses more
-    /// context window). 3 decimal places works well for most applications.</para>
+    /// More decimals = more precision but more tokens per number, which is slower. The series is scaled to values around 1
+    /// first, so 3 keeps about three significant digits. Between 0 and 8.</para>
     /// </remarks>
     public int NumDecimalPlaces { get; set; } = 3;
 
@@ -138,9 +123,8 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to 20.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> LLM-Time generates multiple forecast samples by
-    /// running the LLM multiple times with different random seeds. More samples give
-    /// better uncertainty estimates but increase inference time linearly.</para>
+    /// <para><b>For Beginners:</b> The model writes this many continuations. Their median is the point forecast and their
+    /// quantiles are the quantile forecasts. More samples give better uncertainty estimates but take longer.</para>
     /// </remarks>
     public int NumSamples { get; set; } = 20;
 
@@ -152,7 +136,7 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> Controls randomness in the LLM's predictions.
     /// Lower values (e.g., 0.1) make predictions more deterministic;
     /// higher values (e.g., 1.0) produce more diverse samples.
-    /// 0.7 is a good balance between diversity and quality.</para>
+    /// 0.7 is the published default. 0 always takes the likeliest token, so all samples are equal.</para>
     /// </remarks>
     public double Temperature { get; set; } = 0.7;
 }

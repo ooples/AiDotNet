@@ -10,6 +10,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -23,15 +24,16 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// LLM-Time converts numeric time series into text strings and uses pretrained LLMs (GPT-3, LLaMA)
-/// for zero-shot forecasting by treating the task as next-token prediction on numerical text.
-/// No fine-tuning is required—the LLM backbone is frozen.
+/// LLM-Time writes a series as text, digit by digit, and continues the text with a language model that predicts the next
+/// token. Several sampled continuations are read back as numbers: their median is the point forecast and their quantiles
+/// are the quantile forecasts.
 /// </para>
-/// <para><b>For Beginners:</b> LLM-Time takes an unconventional approach: it converts your
-/// numerical data into text (like "3.2, 3.5, 3.8, ...") and asks a large language model to
-/// predict the next numbers, just like predicting the next word in a sentence. Remarkably,
-/// this works without any training on time series data at all. The LLM already understands
-/// number patterns from its language training.</para>
+/// <para>
+/// The paper uses pretrained language models (GPT-3, LLaMA-2) without training. The native model is the same kind of
+/// decoder over the digits alone, starts untrained, and is trained on the next-token cross-entropy.
+/// </para>
+/// <para><b>For Beginners:</b> The numbers are written out like "3 2 , 3 5 , 3 8 ," and the model writes the next ones, as a
+/// language model continues a sentence. Writing the continuation several times shows how certain the forecast is.</para>
 /// <para>
 /// <b>Reference:</b> Gruver et al., "Large Language Models Are Zero-Shot Time Series Forecasters", NeurIPS 2023.
 /// </para>
@@ -39,7 +41,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// <example>
 /// <code>
 /// // Create an LLMTime model for zero-shot forecasting via LLM tokenization
-/// // Converts numeric time series to text strings and uses a frozen LLM for prediction
+/// // that writes the series as digits and samples the text's continuation
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
@@ -120,7 +122,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         LLMTimeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -136,7 +138,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
 
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
     }
@@ -149,7 +151,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         LLMTimeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new LLMTimeOptions<T>();
         _options = options;
@@ -159,20 +161,10 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        // Adam's stock 1e-3 is too hot for this stack: amplified through the transformer blocks it
-        // diverged the generated Training_ShouldReduceLoss probe from 0.488 to 3.054 and collapsed
-        // DifferentInputs_AfterTraining to an L2 of 1.6e-10, even though every gradient invariant
-        // (finite-difference, gradient-flow, param-L2) passes — so this is step size, not plumbing.
-        // Use the same conservative initial rate MOIRAI settled on for its transformer stack, with
-        // headroom to ramp toward the usual 1e-3 if a scheduler is attached.
-        var llmTimeAdamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        {
-            InitialLearningRate = 1e-6,
-            MinLearningRate = 1e-9,
-            MaxLearningRate = 1e-3,
-        };
+        // A usual rate for training a small language model without a warm-up.
+        var llmTimeAdamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4 };
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, llmTimeAdamOptions);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         // Wire it into the base slot. Without this _optimizer was assigned and never read: as a
         // Finance model, Train routes through FinancialModelBase -> TrainWithTape(.., TrainingOptimizer),
         // TrainingOptimizer defaults to null, and the framework default optimizer won instead. Same
@@ -193,9 +185,13 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         _dropout = options.DropoutRate;
         _modelSize = options.ModelSize;
 
-        // LLM-specific options: stored for serialization and future external LLM API integration.
-        // In native mode, the model uses a transformer approximation. In production, these
-        // control the external LLM call (decimal precision, sampling count, temperature).
+        if (options.NumSamples < 1)
+            throw new ArgumentException("NumSamples must be at least 1.", nameof(options));
+        if (!(options.Temperature >= 0) || double.IsInfinity(options.Temperature))
+            throw new ArgumentException("Temperature must be zero or positive.", nameof(options));
+        if (options.NumDecimalPlaces < 0 || options.NumDecimalPlaces > DigitSerializer.MaxDecimalPlaces)
+            throw new ArgumentException(
+                $"NumDecimalPlaces must be between 0 and {DigitSerializer.MaxDecimalPlaces}.", nameof(options));
         _numDecimalPlaces = options.NumDecimalPlaces;
         _numSamples = options.NumSamples;
         _temperature = options.Temperature;
@@ -230,7 +226,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        return _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
+        return ForecastCore(input, null);
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -250,10 +246,7 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         if (!_useNativeMode)
             return base.GetNamedLayerActivations(input);
 
-        var current = ApplyInstanceNormalization(input);
-        if (current.Rank == 1)
-            current = current.Reshape(new[] { 1, current.Length });
-        return base.GetNamedLayerActivations(current);
+        return base.GetNamedLayerActivations(HistoryTokens(input));
     }
 
     /// <inheritdoc/>
@@ -292,7 +285,22 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
+        bool wantsQuantiles = quantiles is { Length: > 0 };
+        if (!_useNativeMode)
+        {
+            if (wantsQuantiles)
+                throw new NotSupportedException(
+                    "An ONNX LLMTime does not support quantile forecasting: only its point forecast is read. Use the native model.");
+            return ForecastOnnx(historicalData);
+        }
+
+        var levels = quantiles is { Length: > 0 } ? quantiles : new[] { 0.5 };
+        ForecastQuantiles<T>.ValidateLevels(levels);
+        var forecast = ForecastQuantiles<T>.OfSamples(SampleForecasts(historicalData), levels);
+        if (wantsQuantiles) return forecast;
+        // The published point forecast is the median of the samples.
+        return Engine.Reshape(
+            forecast, historicalData.Rank == 1 ? new[] { _forecastHorizon } : new[] { forecast.Shape[0], _forecastHorizon });
     }
 
     /// <inheritdoc/>
@@ -357,28 +365,273 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
-    private Tensor<T> ForwardNative(Tensor<T> input)
-    {
-        var normalized = ApplyInstanceNormalization(input);
-        var current = normalized;
+    /// <summary>Training texts are padded to a multiple of this length, so few different shapes occur.</summary>
+    private const int LengthStep = 32;
 
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
+    private DigitSerializer Serializer => new(_numDecimalPlaces);
+
+    /// <summary>One series per row, cut to the last <see cref="SequenceLength"/> steps.</summary>
+    private double[][] Histories(Tensor<T> input)
+    {
+        if (input.Rank == 3 && input.Shape[2] != 1)
+            throw new ArgumentException($"LLMTime forecasts one variable, but the input has {input.Shape[2]}.", nameof(input));
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
+        int length = input.Length / batch;
+        int kept = Math.Min(length, _contextLength);
+        double[] values = input.Contiguous().Cast<double>().ToArray();
+        return Enumerable.Range(0, batch)
+            .Select(row => values.Skip(row * length + length - kept).Take(kept).ToArray()).ToArray();
+    }
+
+    /// <summary>The token ids of one series, and the scaling the numbers were written in.</summary>
+    private List<int> Written(double[] history, out double shift, out double scale)
+    {
+        (shift, scale) = DigitSerializer.FitScaler(history);
+        var tokens = new List<int>();
+        var serializer = Serializer;
+        foreach (double value in history) serializer.Write((value - shift) / scale, tokens);
+        return tokens;
+    }
+
+    private static Tensor<T> ToTensor(double[] values, params int[] shape)
+        => new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
+
+    /// <summary>[batch, length] token ids; shorter texts end in separators.</summary>
+    private static Tensor<T> TokenTensor(IReadOnlyList<List<int>> texts, int length)
+    {
+        var ids = new double[texts.Count * length];
+        for (int i = 0; i < ids.Length; i++) ids[i] = DigitSerializer.Separator;
+        for (int row = 0; row < texts.Count; row++)
+            for (int t = 0; t < Math.Min(length, texts[row].Count); t++) ids[row * length + t] = texts[row][t];
+        return ToTensor(ids, texts.Count, length);
+    }
+
+    private Tensor<T> HistoryTokens(Tensor<T> input)
+    {
+        var texts = Histories(input).Select(history => Written(history, out _, out _)).ToArray();
+        return TokenTensor(texts, texts.Max(text => text.Count));
+    }
+
+    /// <summary>[batch, length, tokens] next-token logits of [batch, length] token ids.</summary>
+    private Tensor<T> Logits(Tensor<T> tokens)
+    {
+        var current = tokens;
+        foreach (var layer in Layers) current = layer.Forward(current);
+        return current;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The next-token logits of the written history: a sampled forecast has no gradient.</remarks>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => Logits(HistoryTokens(input));
+
+    /// <inheritdoc/>
+    /// <remarks>The input is a series, not the token ids the first layer reads.</remarks>
+    public override LayerInputDomain GetInputDomain(int[]? inputShape) => LayerInputDomain.Continuous;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The language model's own loss: the mean cross-entropy of every next token of the history and the target, written in the
+    /// history's scale.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode) return null;
+        if (LossFunction is not PublishedForecastLoss<T>)
+            throw new NotSupportedException(
+                $"LLMTime is trained on the cross-entropy of its digits and cannot use {LossFunction.GetType().Name}: its sampled "
+                + "forecast has no gradient. Leave the loss function unset.");
+
+        var histories = Histories(input);
+        if (target.Length != histories.Length * _forecastHorizon)
+            throw new ArgumentException(
+                $"The target must hold {_forecastHorizon} steps for each of the {histories.Length} series, but holds "
+                + $"{target.Length} values.", nameof(target));
+
+        double[] future = target.Contiguous().Cast<double>().ToArray();
+        var serializer = Serializer;
+        var texts = new List<List<int>>();
+        for (int row = 0; row < histories.Length; row++)
         {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
+            var text = Written(histories[row], out double shift, out double scale);
+            for (int t = 0; t < _forecastHorizon; t++)
+                serializer.Write((future[row * _forecastHorizon + t] - shift) / scale, text);
+            texts.Add(text);
         }
 
-        // Helper emits a flat, sequentially-composable Layers list
-        // (Reshape → Dense(token embed) → N × TransformerEncoderLayer
-        // (+ optional Dropout) → Flatten → Dense(output projection)).
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        int length = (texts.Max(text => text.Count) - 1 + LengthStep - 1) / LengthStep * LengthStep;
+        // One-hot next tokens that sum to one over the batch. Padding and missing values are not predicted.
+        var next = new double[texts.Count * length * DigitSerializer.TokenCount];
+        int predicted = texts.Sum(text => text.Skip(1).Count(token => token != DigitSerializer.Missing));
+        for (int row = 0; row < texts.Count; row++)
+            for (int t = 1; t < texts[row].Count; t++)
+                if (texts[row][t] != DigitSerializer.Missing)
+                    next[(row * length + t - 1) * DigitSerializer.TokenCount + texts[row][t]] = 1.0 / predicted;
 
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
+        return new[]
+        {
+            new Training.TrainingObjective<T>(
+                new[] { TokenTensor(texts, length), ToTensor(next, texts.Count, length, DigitSerializer.TokenCount) },
+                data => Engine.TensorNegate(Engine.ReduceSum(
+                    Engine.TensorMultiply(Engine.TensorLogSoftmax(Logits(data[0]), axis: -1), data[1]),
+                    new[] { 0, 1, 2 }, keepDims: false))) { Optimizer = _optimizer }
+        };
+    }
 
-        return current;
+    /// <inheritdoc/>
+    /// <remarks>Rejects a model saved before the numbers were written as digits.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_useNativeMode && Architecture.Layers is not { Count: > 0 } && Layers.Count > 0 && Layers[0] is not EmbeddingLayer<T>)
+            throw new InvalidOperationException(
+                "This LLMTime was saved by a version that read the raw numbers instead of their digits. Its weights do not fit "
+                + "the current model: train a new one.");
+    }
+
+    /// <summary>[batch, horizon, samples] forecasts in the input's scale. The same seed and input give the same samples.</summary>
+    private Tensor<T> SampleForecasts(Tensor<T> input)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var histories = Histories(input);
+        var samples = new double[histories.Length * _forecastHorizon * _numSamples];
+        for (int row = 0; row < histories.Length; row++)
+            SampleRow(histories[row], samples, row * _forecastHorizon * _numSamples);
+        return ToTensor(samples, histories.Length, _forecastHorizon, _numSamples);
+    }
+
+    private void SampleRow(double[] history, double[] samples, int offset)
+    {
+        // Every row starts the same random sequence, so its forecast does not depend on the rest of the batch.
+        var random = RandomHelper.CreateSeededRandom(_options.Seed ?? Architecture.RandomSeed ?? 0);
+        var serializer = Serializer;
+        var prompt = Written(history, out double shift, out double scale);
+        var writers = Enumerable.Range(0, _numSamples).Select(_ => new NumberWriter(serializer.MaxDigits)).ToArray();
+
+        // The samples share the prompt, so it is read once; then each step reads one token per sample.
+        bool cached = Layers.All(layer => layer is EmbeddingLayer<T> or DropoutLayer<T> or RMSNormalizationLayer<T> or DenseLayer<T>
+            || layer is PreLNTransformerBlock<T> { AttentionLayer: GroupedQueryAttentionLayer<T> });
+        var caches = cached
+            ? Layers.OfType<PreLNTransformerBlock<T>>().Select(block => ((GroupedQueryAttentionLayer<T>)block.AttentionLayer).CreateStepState()).ToArray()
+            : Array.Empty<GroupedQueryAttentionStepState<T>>();
+        var texts = writers.Select(_ => new List<int>(prompt)).ToArray();
+        double[] logits = LastLogits(TokenTensor(new[] { prompt }, prompt.Count), cached, caches);
+        for (int i = 0; i < caches.Length; i++) caches[i] = caches[i].Repeat(_numSamples);
+
+        bool shared = true;
+        while (true)
+        {
+            var next = new double[_numSamples];
+            bool writing = false;
+            for (int s = 0; s < _numSamples; s++)
+            {
+                var writer = writers[s];
+                int token = DigitSerializer.Separator;
+                if (writer.Written < _forecastHorizon)
+                {
+                    token = Draw(logits, shared ? 0 : s * DigitSerializer.TokenCount, writer, random);
+                    if (token == DigitSerializer.Separator)
+                        samples[offset + writer.Written * _numSamples + s] = serializer.Read(writer.Units, writer.Negative) * scale + shift;
+                    writer.Accept(token);
+                    writing |= writer.Written < _forecastHorizon;
+                }
+
+                next[s] = token;
+                if (!cached) texts[s].Add(token);
+            }
+
+            if (!writing) return;
+            var tokens = cached ? ToTensor(next, _numSamples, 1) : TokenTensor(texts, texts[0].Count);
+            logits = LastLogits(tokens, cached, caches);
+            shared = false;
+        }
+    }
+
+    /// <summary>The logits after the last token of each text.</summary>
+    private double[] LastLogits(Tensor<T> tokens, bool cached, GroupedQueryAttentionStepState<T>[] caches)
+    {
+        Tensor<T> current;
+        if (cached)
+        {
+            current = tokens;
+            int block = 0;
+            foreach (var layer in Layers)
+            {
+                if (layer is DropoutLayer<T>) continue;
+                current = layer is PreLNTransformerBlock<T> decoder ? decoder.Step(current, caches[block++]) : layer.Forward(current);
+            }
+        }
+        else
+        {
+            current = Logits(tokens);
+        }
+
+        return Engine.TensorNarrow(current, 1, current.Shape[1] - 1, 1).Contiguous().Cast<double>().ToArray();
+    }
+
+    /// <summary>
+    /// Draws the next token at the temperature among those that can follow, as the published code restricts the language
+    /// model to digits, signs and separators. Temperature 0 takes the likeliest one.
+    /// </summary>
+    private int Draw(double[] logits, int offset, NumberWriter writer, Random random)
+    {
+        int[] allowed = Enumerable.Range(0, DigitSerializer.TokenCount).Where(writer.Allows).ToArray();
+        double highest = allowed.Max(token => logits[offset + token]);
+        if (_temperature == 0) return allowed.First(token => logits[offset + token] >= highest || double.IsNaN(highest));
+
+        double[] weights = allowed.Select(token => Math.Exp((logits[offset + token] - highest) / _temperature)).ToArray();
+        double left = random.NextDouble() * weights.Sum();
+        for (int i = 0; i < allowed.Length; i++)
+        {
+            left -= weights[i];
+            if (left < 0) return allowed[i];
+        }
+
+        return allowed[allowed.Length - 1];
+    }
+
+    /// <summary>The number a sample is writing.</summary>
+    private sealed class NumberWriter
+    {
+        private readonly int _maxDigits;
+        private int _digits;
+
+        public NumberWriter(int maxDigits) => _maxDigits = maxDigits;
+
+        /// <summary>The finished numbers.</summary>
+        public int Written { get; private set; }
+
+        public long Units { get; private set; }
+
+        public bool Negative { get; private set; }
+
+        public bool Allows(int token) => token switch
+        {
+            DigitSerializer.Separator => _digits > 0,
+            DigitSerializer.Minus => _digits == 0 && !Negative,
+            DigitSerializer.Missing => false,
+            // Numbers are written without leading zeros, so nothing follows a first 0.
+            _ => _digits < _maxDigits && !(_digits > 0 && Units == 0),
+        };
+
+        public void Accept(int token)
+        {
+            switch (token)
+            {
+                case DigitSerializer.Separator:
+                    Written++;
+                    Units = 0;
+                    _digits = 0;
+                    Negative = false;
+                    break;
+                case DigitSerializer.Minus:
+                    Negative = true;
+                    break;
+                default:
+                    Units = 10 * Units + token;
+                    _digits++;
+                    break;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -415,26 +668,6 @@ public partial class LLMTime<T> : TimeSeriesFoundationModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length)));
 
         return output;
-    }
-
-    #endregion
-
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        int intermediateSize = _hiddenDimension * 4;
-        long total = (long)_contextLength * _hiddenDimension + _hiddenDimension;
-
-        long perLayer = 4L * _hiddenDimension * _hiddenDimension + 4 * _hiddenDimension;
-        perLayer += 2L * _hiddenDimension * intermediateSize + _hiddenDimension + intermediateSize;
-        perLayer += 4L * _hiddenDimension;
-        total += perLayer * _numLayers;
-
-        total += 2L * _hiddenDimension;
-        total += (long)_hiddenDimension * _forecastHorizon;
-
-        return (int)Math.Min(total, int.MaxValue);
     }
 
     #endregion

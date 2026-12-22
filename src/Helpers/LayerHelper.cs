@@ -33448,8 +33448,14 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for the LLM-Time model (LLM-based zero-shot forecasting).
+    /// Creates the language model of LLM-Time (Gruver et al., 2023) over the digit tokens of a series: token ids
+    /// [batch, length] in, next-token logits [batch, length, 13] out.
     /// </summary>
+    /// <remarks>
+    /// The blocks are those of LLaMA-2, one of the paper's language models: root-mean-square normalization before each part,
+    /// causal attention with rotary positions, and a gated SiLU feed-forward layer two thirds of four times as wide. The
+    /// architecture is not read: the output is always the token vocabulary.
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultLLMTimeLayers(
         NeuralNetworkArchitecture<T> architecture,
         int contextLength = 512, int forecastHorizon = 96,
@@ -33459,28 +33465,22 @@ public static partial class LayerHelper<T>
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
 
-        int intermediateSize = hiddenDimension * 4;
-
-        // LLM-Time (Gruver et al. 2023 "Large Language Models Are Zero-Shot
-        // Time Series Forecasters") treats each input *point* as a token in
-        // an LLM-style transformer. Every point is a sequence position.
-        // The old helper sized every projection at [contextLength *
-        // hiddenDim, contextLength * hiddenDim] — quadratic over the full
-        // context length (even worse than the patch-based models). Rewrite
-        // to per-token architecture: point input → per-point Dense embed to
-        // hiddenDim → N × TransformerEncoderLayer → Flatten → Dense(head).
-
-        yield return new ReshapeLayer<T>(new[] { contextLength, 1 });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-
+        // An estimate for the rotary table, which grows on demand: three or four digits and a separator per value.
+        int tokens = checked(5 * (contextLength + forecastHorizon));
+        yield return new EmbeddingLayer<T>(AiDotNet.Finance.Forecasting.DigitSerializer.TokenCount, hiddenDimension);
         for (int layer = 0; layer < numLayers; layer++)
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
+            var attention = new GroupedQueryAttentionLayer<T>(
+                tokens, hiddenDimension, numHeads, numKVHeads: numHeads, deferAllocation: true, useCausalMask: true);
+            attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, maxSequenceLength: tokens);
+            yield return new PreLNTransformerBlock<T>(
+                hiddenDimension, (8 * hiddenDimension + 2) / 3, attention, new SiLUActivation<T>(), gated: true);
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
-        yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+        yield return new RMSNormalizationLayer<T>(hiddenDimension);
+        yield return new DenseLayer<T>(
+            outputSize: AiDotNet.Finance.Forecasting.DigitSerializer.TokenCount, activationFunction: null);
     }
 
     /// <summary>

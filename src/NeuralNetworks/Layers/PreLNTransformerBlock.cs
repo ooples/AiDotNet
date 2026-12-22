@@ -259,7 +259,23 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         var normed1 = _norm1.Forward(input);
         var attnOut = _attention.Forward(normed1);
         var afterAttn = Engine.TensorAdd(input, attnOut);
+        return AddFeedForward(afterAttn);
+    }
 
+    /// <summary>
+    /// Runs the block on the next positions of each sequence against the attention's cached keys and values: the output a
+    /// full forward over the whole sequence has at those positions.
+    /// </summary>
+    internal Tensor<T> Step(Tensor<T> input, GroupedQueryAttentionStepState<T> state)
+    {
+        if (_attention is not GroupedQueryAttentionLayer<T> attention)
+            throw new NotSupportedException($"Cached decoding needs grouped-query attention, not {_attention.GetType().Name}.");
+        EnsureInitializedFromInput(input);
+        return AddFeedForward(Engine.TensorAdd(input, attention.Step(_norm1.Forward(input), state)));
+    }
+
+    private Tensor<T> AddFeedForward(Tensor<T> afterAttn)
+    {
         var normed2 = _norm2.Forward(afterAttn);
 
         // FFN expects 2D input [N, hiddenSize] per the existing DenseLayer
