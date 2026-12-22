@@ -30362,3 +30362,17 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+override AiDotNet.Regression.MultipleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultipleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.MultivariateRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultivariateRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.SimpleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.SimpleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.PolynomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PolynomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.RidgeRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.RidgeRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void

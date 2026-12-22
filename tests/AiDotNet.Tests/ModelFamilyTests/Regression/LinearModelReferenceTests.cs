@@ -39,6 +39,7 @@ public class LinearModelReferenceTests
         {
             Model = Text(json, "model");
             Dataset = Text(json, "dataset");
+            Weighted = json.GetProperty("weighted").GetBoolean();
             Alpha = json.GetProperty("alpha").ValueKind == JsonValueKind.Null ? 0.0 : json.GetProperty("alpha").GetDouble();
             L1Ratio = json.GetProperty("l1Ratio").ValueKind == JsonValueKind.Null ? 0.0 : json.GetProperty("l1Ratio").GetDouble();
             Intercept = json.GetProperty("intercept").GetBoolean();
@@ -50,6 +51,7 @@ public class LinearModelReferenceTests
 
         public string Model { get; }
         public string Dataset { get; }
+        public bool Weighted { get; }
         public double Alpha { get; }
         public double L1Ratio { get; }
         public bool Intercept { get; }
@@ -60,7 +62,7 @@ public class LinearModelReferenceTests
         public double Tolerance => Model is "lasso" or "elasticNet" ? DescentTolerance : DirectTolerance;
 
         public override string ToString()
-            => $"{Model} on {Dataset}, alpha {Alpha}, l1Ratio {L1Ratio}, intercept {Intercept}";
+            => $"{Model} on {Dataset}, alpha {Alpha}, l1Ratio {L1Ratio}, intercept {Intercept}, weighted {Weighted}";
     }
 
     private static string Text(JsonElement json, string name)
@@ -68,8 +70,9 @@ public class LinearModelReferenceTests
 
     private static double[] Numbers(JsonElement array) => array.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
-    private static IEnumerable<Case> Cases(string model)
-        => Reference.Value.GetProperty("cases").EnumerateArray().Select(c => new Case(c)).Where(c => c.Model == model);
+    private static IEnumerable<Case> Cases(string model, bool weighted = false)
+        => Reference.Value.GetProperty("cases").EnumerateArray().Select(c => new Case(c))
+            .Where(c => c.Model == model && c.Weighted == weighted);
 
     private static (Matrix<double> X, Vector<double> Y) Data(string name)
     {
@@ -135,6 +138,72 @@ public class LinearModelReferenceTests
             fitted.Train(x, y);
             AssertMatches(c, fitted, x, c.Tolerance);
         }
+    }
+
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("ridge")]
+    [InlineData("lasso")]
+    [InlineData("elasticNet")]
+    public void WeightedFit_MatchesScikitLearn(string model)
+    {
+        foreach (var c in Cases(model, weighted: true))
+        {
+            var (x, y) = Data(c.Dataset);
+            var weights = new Vector<double>(Numbers(
+                Reference.Value.GetProperty("datasets").GetProperty(c.Dataset).GetProperty("weights")));
+            var fitted = Create<double>(c);
+            fitted.Train(x, y, weights);
+            AssertMatches(c, fitted, x, c.Tolerance);
+        }
+    }
+
+    [Fact]
+    public void WholeNumberWeights_AreRepeatedRows()
+    {
+        var (x, y) = Data("uncentred");
+        int[] rows = Enumerable.Range(0, x.Rows).SelectMany(i => Enumerable.Repeat(i, 1 + i % 3)).ToArray();
+        var weights = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 1.0 + i % 3).ToArray());
+        foreach (var create in new Func<RegressionBase<double>>[]
+        {
+            () => new MultipleRegression<double>(),
+            () => new MultivariateRegression<double>(),
+            () => new PolynomialRegression<double>(),
+            () => new RidgeRegression<double>(),
+        })
+        {
+            var weighted = create();
+            weighted.Train(x, y, weights);
+            var repeated = create();
+            repeated.Train(AiDotNet.Data.BatchGather.Rows(x, rows), AiDotNet.Data.BatchGather.Elements(y, rows));
+
+            var expected = repeated.Predict(x);
+            var actual = weighted.Predict(x);
+            for (int i = 0; i < x.Rows; i++) AssertClose(expected[i], actual[i], 1e-7, weighted.GetType().Name);
+        }
+    }
+
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("ridge")]
+    [InlineData("lasso")]
+    [InlineData("elasticNet")]
+    public void UnusableWeights_AreRejected(string model)
+    {
+        var (x, y) = Data("uncentred");
+        double[] ones = Enumerable.Repeat(1.0, x.Rows).ToArray();
+        foreach (double bad in new[] { -1.0, double.NaN, double.PositiveInfinity })
+        {
+            double[] weights = ones.ToArray();
+            weights[3] = bad;
+            Assert.ThrowsAny<ArgumentException>(
+                () => Create<double>(Cases(model).First()).Train(x, y, new Vector<double>(weights)));
+        }
+
+        Assert.ThrowsAny<ArgumentException>(
+            () => Create<double>(Cases(model).First()).Train(x, y, new Vector<double>(new double[x.Rows])));
+        Assert.ThrowsAny<ArgumentException>(
+            () => Create<double>(Cases(model).First()).Train(x, y, new Vector<double>(new[] { 1.0 })));
     }
 
     [Theory]

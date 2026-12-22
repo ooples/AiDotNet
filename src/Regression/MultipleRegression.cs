@@ -106,8 +106,17 @@ public class MultipleRegression<T> : RegressionBase<T>
     /// - Each point in neighborhood rating adds $25,000 to the price
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        FitLeastSquares(x, y);
+        FitLeastSquares(x, y, sampleWeights);
     }
 }

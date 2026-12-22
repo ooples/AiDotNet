@@ -9,6 +9,7 @@ Run from the repository root with scikit-learn 1.10.0 and numpy 2.5.5 (see READM
     python -I scripts/reference-fixtures/linear_models.py
 """
 
+import itertools
 import json
 import os
 import sys
@@ -60,12 +61,14 @@ def main():
         sys.exit(f"Pinned versions required {PINNED}; found {versions}")
     data, cases = {}, []
     for name, (x, y) in datasets().items():
-        data[name] = {"x": x.tolist(), "y": y.tolist()}
-        for kind, settings, model in models():
-            model.fit(x, y)
+        # Uneven weights with zeros, and a sum that is not the number of rows.
+        weights = (np.arange(len(y)) % 4) * 0.75
+        data[name] = {"x": x.tolist(), "y": y.tolist(), "weights": weights.tolist()}
+        for weighted, (kind, settings, model) in itertools.product((False, True), list(models())):
+            model.fit(x, y, sample_weight=weights if weighted else None)
             pure_l1 = kind == "lasso" or settings.get("l1Ratio") == 1.0
             cases.append({
-                "model": kind, "dataset": name, "alpha": settings.get("alpha"), "l1Ratio": settings.get("l1Ratio"),
+                "model": kind, "dataset": name, "weighted": weighted, "alpha": settings.get("alpha"), "l1Ratio": settings.get("l1Ratio"),
                 "intercept": settings.get("intercept", True),
                 # A pure L1 penalty can have many optima on collinear or wide data; only the predictions are unique.
                 "unique": not (pure_l1 and name in ("collinear", "wide")),
