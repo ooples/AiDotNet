@@ -26,13 +26,24 @@ public class VideoLLaMA2PaperTests
         RoPETheta = 500, MaxSequenceLength = 32, VocabSize = 16,
     };
 
+    private static VideoLLaMA2<double> Model() => new(new NeuralNetworkArchitecture<double>(
+        inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
+        inputHeight: 28, inputWidth: 28, inputDepth: 3, inputFrames: 4, outputSize: Width), Small());
+
+    [Fact]
+    public void Generating_WithoutAHeadAndTokenizer_Throws()
+    {
+        using var model = Model();
+        var image = new Tensor<double>(new[] { 3, 28, 28 });
+        Assert.Contains("language-model head", Assert.Throws<System.NotSupportedException>(() => model.GenerateFromImage(image, "What is this?")).Message);
+        Assert.Throws<System.NotSupportedException>(() => model.GenerateFromVideo(new[] { image }, "What is this?"));
+    }
+
     [Fact]
     public void Decoder_MatchesTransformers()
     {
         using var reference = new TextEncoderReference("llama");
-        using var model = new VideoLLaMA2<double>(new NeuralNetworkArchitecture<double>(
-            inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: 28, inputWidth: 28, inputDepth: 3, inputFrames: 4, outputSize: Width), Small());
+        using var model = Model();
 
         // The decoder is what follows the connector. The reference's token table takes the place of the visual tokens.
         var decoder = model.Layers.SkipWhile(layer => layer is not STCConnectorLayer<double>).Skip(1).ToList();

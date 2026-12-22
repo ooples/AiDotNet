@@ -79,7 +79,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
-    private int _decoderLayerStart;
 
     // The STC connector contains a composite reshape/permute/Conv3D graph whose backward is not
     // currently safe to capture and replay as one fused training plan. The eager tape executes the
@@ -172,11 +171,8 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         return L2Normalize(EncodeFrameFeatures(p, alreadyPreprocessed: true));
     }
 
-    /// <summary>
-    /// Generates from a single image using VideoLLaMA 2's STC connector in single-frame mode.
-    /// For a single image, the spatial-temporal convolution reduces to spatial processing only.
-    /// Visual features are fused with text tokens via cross-attention before the LLM decoder.
-    /// </summary>
+    /// <summary>Generates from a single image with the ONNX model.</summary>
+    /// <exception cref="NotSupportedException">The model is native, which cannot write an answer yet.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -184,27 +180,11 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        var encoderOut = EncodeFrameFeatures(p, alreadyPreprocessed: true);
-        Tensor<T> bridgeInput = encoderOut;
-        if (_options.EnableSpatialTemporalConv)
-        {
-            // A custom no-padding kernel may require more than one temporal sample. Repeating a
-            // still frame is the standard image-as-video representation and keeps the STC path intact.
-            int requiredFrames = Math.Max(1, _options.STCKernelSize - 2 * _options.STCPadding);
-            var repeated = Enumerable.Repeat(encoderOut, requiredFrames).ToArray();
-            bridgeInput = Engine.TensorStack(repeated, axis: 0);
-        }
-
-        return RunConnectorAndDecoder(bridgeInput, prompt);
+        throw CannotAnswerYet();
     }
 
-    /// <summary>
-    /// Generates output from video frames using VideoLLaMA 2's Spatial-Temporal Convolution (STC)
-    /// connector. Per the paper (Alibaba 2024), frame features are arranged into a 3D grid
-    /// (temporal x spatial_h x spatial_w) and processed with depthwise separable 3D convolutions
-    /// to capture both spatial layout and temporal dynamics. This compresses the video tokens
-    /// while preserving spatiotemporal relationships, unlike simple averaging.
-    /// </summary>
+    /// <summary>Generates from the frames of a video with the ONNX model.</summary>
+    /// <exception cref="NotSupportedException">The model is native, which cannot write an answer yet.</exception>
     public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -220,25 +200,12 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
             return OnnxModel.Run(Engine.TensorStack(processedFrames, axis: 0));
         }
 
-        // Encode every frame without L2-normalizing away the magnitude information consumed by STC.
-        var frameFeatures = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frameFeatures[f] = EncodeFrameFeatures(frames[f]);
-
-        if (_options.EnableSpatialTemporalConv)
-        {
-            int requiredFrames = Math.Max(1, _options.STCKernelSize - 2 * _options.STCPadding);
-            if (frameFeatures.Length < requiredFrames)
-            {
-                Array.Resize(ref frameFeatures, requiredFrames);
-                for (int i = count; i < requiredFrames; i++)
-                    frameFeatures[i] = frameFeatures[count - 1];
-            }
-        }
-
-        var videoFeatures = Engine.TensorStack(frameFeatures, axis: 0);
-        return RunConnectorAndDecoder(videoFeatures, prompt);
+        throw CannotAnswerYet();
     }
+
+    private static NotSupportedException CannotAnswerYet() => new(
+        "The native VideoLLaMA2 cannot write an answer yet: it has no language-model head and no Mistral tokenizer. "
+        + "Use the constructor that takes an ONNX model to generate.");
 
     protected override void InitializeLayers()
     {
@@ -248,7 +215,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         {
             Layers.AddRange(Architecture.Layers);
             _encoderLayerEnd = Layers.Count / 2;
-            _decoderLayerStart = _encoderLayerEnd;
         }
         else
         {
@@ -289,9 +255,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
     {
         // Patch embedding + pre-LN + one composite residual block per CLIP layer.
         _encoderLayerEnd = 2 + _options.NumVisionLayers;
-        // The connector is one composite layer; the explicit no-STC fallback is an MLP stack.
-        _decoderLayerStart = _encoderLayerEnd
-            + (_options.EnableSpatialTemporalConv ? 1 : _options.STCMlpDepth);
     }
 
     private Tensor<T> EncodeFrameFeatures(Tensor<T> image, bool alreadyPreprocessed = false)
@@ -300,31 +263,6 @@ public partial class VideoLLaMA2<T> : VisionLanguageModelBase<T>, IVideoLanguage
         for (int i = 0; i < _encoderLayerEnd; i++)
             output = Layers[i].Forward(output);
         return output;
-    }
-
-    private Tensor<T> RunConnectorAndDecoder(Tensor<T> visualFeatures, string? prompt)
-    {
-        var output = visualFeatures;
-        for (int i = _encoderLayerEnd; i < _decoderLayerStart; i++)
-            output = Layers[i].Forward(output);
-
-        // The LLM reads the connector's visual tokens followed by the prompt, embedded through the model's learned
-        // token embedding (a trained, saved parameter of the native model, like the connector and decoder).
-        if (prompt is not null && prompt.Length > 0)
-            output = FusePromptTokens(output, TokenizeText(prompt));
-
-        for (int i = _decoderLayerStart; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
-
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
     }
 
     /// <inheritdoc />
