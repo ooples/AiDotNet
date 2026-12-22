@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
 
 namespace AiDotNet.Models.Options;
@@ -397,6 +398,55 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double AttentionWeight { get; set; } = 1000.0;
 
     /// <summary>
+    /// Gets or sets how <see cref="AttentionWeight"/> changes from epoch to epoch, or <c>null</c> (the default) to keep it
+    /// constant, as the authors' code does.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Zagoruyko and Komodakis (2017) decay β when attention transfer is combined with distillation, "in order to simplify
+    /// learning harder examples", without giving the schedule. Any schedule of the learning-rate kind can be used: it sets
+    /// only the shape. Epoch <c>e</c>, counted from 0, uses <c>AttentionWeight · rate(e) / BaseLearningRate</c>, so the
+    /// schedule's own base rate does not matter. The schedule is only read, never stepped, and starts over with each of
+    /// <see cref="SelfDistillationGenerations"/>.
+    /// </para>
+    /// <para>
+    /// A schedule that follows a metric (<see cref="ReduceOnPlateauScheduler"/>, <see cref="AdaptiveFitnessScheduler"/>, or a
+    /// <see cref="SequentialLRScheduler"/> containing one) has no rate for a given epoch and is refused.
+    /// </para>
+    /// <para><b>For Beginners:</b> Early on, copying where the teacher looks helps most. A decaying schedule, such as
+    /// <c>new CosineAnnealingLRScheduler(1.0, tMax: epochs)</c>, lets the student rely on its own view later.</para>
+    /// </remarks>
+    public ILearningRateScheduler? AttentionWeightSchedule { get; set; }
+
+    /// <summary>The factor of the attention loss in an epoch, counted from 0 within a generation.</summary>
+    internal double AttentionWeightAt(int epoch)
+    {
+        if (AttentionWeightSchedule is not { } schedule) return AttentionWeight;
+        double weight = AttentionWeight * (schedule.GetLearningRateAtStep(epoch) / schedule.BaseLearningRate);
+        return !double.IsNaN(weight) && !double.IsInfinity(weight) && weight >= 0
+            ? weight
+            : throw new InvalidOperationException(
+                $"AttentionWeightSchedule gives epoch {epoch} the attention weight {weight}; it must be finite and not negative.");
+    }
+
+    /// <summary>
+    /// Throws when <see cref="AttentionWeightSchedule"/> follows a metric; the training paths check this even when
+    /// <see cref="Validate"/> is not called.
+    /// </summary>
+    internal void ValidateAttentionWeightSchedule()
+    {
+        if (AttentionWeightSchedule is { } schedule && FollowsAMetric(schedule))
+            throw new ArgumentException(
+                $"AttentionWeightSchedule needs a schedule whose rate depends on the step alone; {schedule.GetType().Name} "
+                + "changes it by a metric. Use for example CosineAnnealingLRScheduler, ExponentialLRScheduler or LambdaLRScheduler.",
+                nameof(AttentionWeightSchedule));
+    }
+
+    private static bool FollowsAMetric(ILearningRateScheduler schedule)
+        => schedule is ReduceOnPlateauScheduler or AdaptiveFitnessScheduler
+            || (schedule is SequentialLRScheduler sequence && sequence.Schedulers.Any(FollowsAMetric));
+
+    /// <summary>
     /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
     /// returned (default false).
     /// </summary>
@@ -696,6 +746,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException("FeatureWeight must be between 0 and 1", nameof(FeatureWeight));
         if (double.IsNaN(AttentionWeight) || double.IsInfinity(AttentionWeight) || AttentionWeight < 0)
             throw new ArgumentException("AttentionWeight must be finite and not negative", nameof(AttentionWeight));
+        ValidateAttentionWeightSchedule();
         if (EMADecay < 0 || EMADecay > 1)
             throw new ArgumentException("EMADecay must be between 0 and 1", nameof(EMADecay));
         if (LabelSmoothingFactor < 0 || LabelSmoothingFactor > 1)

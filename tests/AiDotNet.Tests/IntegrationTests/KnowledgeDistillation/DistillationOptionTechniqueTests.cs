@@ -12,6 +12,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation.Privileged;
 using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.KnowledgeDistillation.Teachers;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -403,6 +404,66 @@ public class DistillationOptionTechniqueTests
         Assert.Equal(main + beta * before / (Side * Side), await FirstLoss(student, beta), 6);
         double after = MapDistance(AttentionMap(student), wanted);
         Assert.True(after < 0.9 * before, $"The attention-map distance went from {before} to {after}.");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionWeightSchedule_SetsTheWeightOfEachEpoch(bool streaming)
+    {
+        await Task.Yield();
+        const double beta = 1000.0, baseRate = 0.5;
+        var asked = new List<int>();
+
+        async Task<List<double>> Losses(Func<int, double>? shape, int generations = 1)
+        {
+            var kd = AttentionOptions(Convolutional(channels: 6, seed: 3), ConvolutionName, beta);
+            kd.SelfDistillationGenerations = generations;
+            if (shape is not null) kd.AttentionWeightSchedule = new LambdaLRScheduler(baseRate, shape);
+            return (await Distill(streaming, kd, OneHot,
+                given: Convolutional(channels: 4, seed: 8), sample: Image, sampleShape: ImageShape)).Losses;
+        }
+
+        // The runs are identical up to the second epoch, whose loss is the main loss plus the scaled attention loss.
+        var constant = await Losses(null);
+        var none = await Losses(epoch => epoch == 1 ? 0.0 : 1.0);
+        var quarter = await Losses(epoch => epoch == 1 ? 0.25 : 1.0);
+        Assert.Equal(constant[0], none[0], 9);
+        Assert.Equal(constant[0], quarter[0], 9);
+        Assert.True(constant[1] - none[1] > 1e-3);
+        Assert.Equal(none[1] + 0.25 * (constant[1] - none[1]), quarter[1], 6);
+
+        // It starts over with each generation, so no epoch past a generation's last one is asked for.
+        await Losses(
+            epoch =>
+            {
+                asked.Add(epoch);
+                return 1.0;
+            },
+            generations: 2);
+        Assert.Equal(Epochs - 1, asked.Max());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionWeightSchedule_RefusesASchedulerThatFollowsAMetric(bool streaming)
+    {
+        await Task.Yield();
+        var onPlateau = new ReduceOnPlateauScheduler(1.0);
+        foreach (ILearningRateScheduler schedule in new ILearningRateScheduler[]
+        {
+            onPlateau,
+            new AdaptiveFitnessScheduler(1.0),
+            new SequentialLRScheduler(new List<ILearningRateScheduler> { new ConstantLRScheduler(1.0), onPlateau }, new[] { 2 }),
+        })
+        {
+            var kd = AttentionOptions(Convolutional(6, 3), ConvolutionName, weight: 1.0);
+            kd.AttentionWeightSchedule = schedule;
+            var refused = await Assert.ThrowsAsync<ArgumentException>(() => Distill(streaming, kd, OneHot,
+                given: Convolutional(4, 8), sample: Image, sampleShape: ImageShape));
+            Assert.Contains(nameof(kd.AttentionWeightSchedule), refused.Message);
+        }
     }
 
     [Theory(Timeout = 120000)]

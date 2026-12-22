@@ -57,7 +57,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// is set. Shared by the in-memory and streaming distillation loops; the
     /// student's <see cref="NeuralNetworks.NeuralNetworkBase{T}"/> distillation step runs it on every step.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is outside [0, 1].</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is out of range.</exception>
+    /// <exception cref="ArgumentException"><c>AttentionWeightSchedule</c> follows a metric.</exception>
     /// <exception cref="NotSupportedException">The student or the teacher cannot provide features.</exception>
     private static FeatureDistillationObjective<T>? AttachFeatureDistillation(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
@@ -66,6 +67,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         var pairs = kd.FeatureLayerPairs?.ToArray() ?? Array.Empty<string>();
         var attentionLayers = kd.AttentionLayers?.ToArray() ?? Array.Empty<string>();
+        kd.ValidateAttentionWeightSchedule();
         if (pairs.Length == 0 && attentionLayers.Length == 0)
             return null;
 
@@ -110,7 +112,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return new FeatureDistillationObjective<T>(
-            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeight);
+            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeightAt(0));
     }
 
     /// <summary>
@@ -408,6 +410,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>
     private VisionLanguage.EmaTeacher<T>? _studentWeightAverage;
 
+    /// <summary>Sets what the streaming distillation step changes from epoch to epoch, given the epoch in its generation.</summary>
+    private Action<int>? _startDistillationEpoch;
+
     /// <summary>The average of the student's weights that <c>UseEMA</c> asks for, or null when it is off.</summary>
     private static VisionLanguage.EmaTeacher<T>? CreateStudentWeightAverage(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd, IFullModel<T, TInput, TOutput>? student)
@@ -438,6 +443,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         endDistillationSession = null;
         accumulator = null;
         _studentWeightAverage = null;
+        _startDistillationEpoch = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -525,6 +531,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new NotSupportedException(
                 "SparseTeacherForward needs a neural-network student trained by a gradient-based optimizer.");
         var featureObjective = AttachFeatureDistillation(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
+        if (featureObjective is not null)
+            _startDistillationEpoch = epoch => featureObjective.AttentionWeight = kd.AttentionWeightAt(epoch);
         var promptObjective = AttachPromptInTheLoop(kd, student, nnStudent is not null && tensorGradOptimizer is not null);
         // A resumed run restarts the batch count where the saved one stopped, so its rollouts are the uninterrupted
         // run's (each batch's sampling noise is seeded from the seed and the batch index).

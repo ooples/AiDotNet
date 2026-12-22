@@ -952,6 +952,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 T epochLossSum = numOps.Zero;
                 int batchCount = 0;
+                if (featureObjective is not null) featureObjective.AttentionWeight = validatedKd.AttentionWeightAt(epoch);
 
                 // A frozen sequential teacher with sparse targets runs over many batches at once, layer by layer; the
                 // batches then train in order on their slices of the targets (see TryLayerMajorTeacherTargets).
@@ -3884,6 +3885,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
                     }
 
+                    _startDistillationEpoch?.Invoke(epoch % generationEpochs);
                     streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
                     long epochStartStep = globalStep;
@@ -4631,6 +4633,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
             _studentWeightAverage = null;
+            _startDistillationEpoch = null;
             _generationTeacher = null;
             _generationSample = null;
             _generationStart = null;

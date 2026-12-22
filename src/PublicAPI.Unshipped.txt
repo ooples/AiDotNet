@@ -27230,6 +27230,8 @@ AiDotNet.Models.Options.SampleObjectiveTrainingOptions.ValidationFraction.set ->
 override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.RegisterComponents() -> void
 override AiDotNet.ActivationFunctions.ELUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ActivationFunctions.SwishActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.get -> AiDotNet.LearningRateSchedulers.ILearningRateScheduler?
+AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SparseTopK.get -> int
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SparseTopK.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SparseTopKMinimumClasses.get -> int
