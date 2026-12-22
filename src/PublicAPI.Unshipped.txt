@@ -30328,3 +30328,14 @@ AiDotNet.Models.Options.ForecastTailOptions.Kind.set -> void
 AiDotNet.Models.Options.ForecastTailOptions.Shape.get -> double?
 AiDotNet.Models.Options.ForecastTailOptions.Shape.set -> void
 AiDotNet.Models.Options.ForecastTailOptions.Validate() -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.QuantileLevels.get -> System.Collections.Generic.IReadOnlyList<double>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastSampling.set -> void
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.PredictQuantiles(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double[]? quantiles = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ForecastQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Finance.Base.ForecastingModelBase<T>.AsTimeSeriesModel(AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>? options = null) -> AiDotNet.Interfaces.IQuantileTimeSeriesModel<T>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!

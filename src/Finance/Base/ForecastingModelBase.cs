@@ -199,6 +199,32 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </remarks>
     public abstract Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps);
 
+    /// <summary>
+    /// The quantile levels this model was trained on, ascending. A model that returns some answers
+    /// <c>Forecast(input, levels)</c> with <c>[batch, horizon, levels]</c>.
+    /// </summary>
+    internal virtual IReadOnlyList<double> ForecastQuantileLevels => Array.Empty<double>();
+
+    /// <summary>
+    /// This model as a time-series model that trains on and forecasts one series in a table, for use with
+    /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
+    /// </summary>
+    /// <param name="options">
+    /// Settings for the series: its trend, the training time limit, early stopping, the seed of the shuffling and the
+    /// largest prediction. Null for the defaults. Settings of the network, such as its input length, stay on the network.
+    /// </param>
+    /// <returns>A view of this model: training it trains this network.</returns>
+    /// <exception cref="NotSupportedException">The model is set up for more than one series.</exception>
+    /// <remarks>
+    /// The view standardizes the series and takes out its trend, and puts both back onto the forecasts. A history shorter
+    /// than <see cref="FinancialModelBase{T}.SequenceLength"/> is filled on the left with its first value.
+    /// <para><b>For Beginners:</b> Use this when your data is one column of numbers over time, such as daily sales. The
+    /// model cuts it into training examples by itself.</para>
+    /// </remarks>
+    public IQuantileTimeSeriesModel<T> AsTimeSeriesModel(TimeSeriesRegressionOptions<T>? options = null)
+        => new ForecasterTimeSeriesView<T>(
+            this, options is null ? new TimeSeriesRegressionOptions<T>() : new TimeSeriesRegressionOptions<T>(options));
+
     /// <inheritdoc/>
     /// <remarks>
     /// <para>

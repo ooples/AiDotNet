@@ -2481,6 +2481,42 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     }
 
     /// <summary>
+    /// Forecasts quantiles of the <paramref name="steps"/> values after <paramref name="history"/>: the model's own up to
+    /// its horizon, and past it the quantiles over sampled futures.
+    /// </summary>
+    /// <param name="history">The series so far, oldest value first, in the target's original units.</param>
+    /// <param name="steps">The number of steps to forecast.</param>
+    /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
+    /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
+    /// <returns>One row per step and one column per level.</returns>
+    /// <exception cref="NotSupportedException">The built model does not forecast these quantiles.</exception>
+    public Matrix<T> ForecastQuantiles(
+        Vector<T> history, int steps, double[]? quantiles = null, AiDotNet.Models.Options.ForecastSamplingOptions? sampling = null)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
+            throw new NotSupportedException(
+                $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
+
+        var modelHistory = history;
+        if (PreprocessingInfo?.IsTargetFitted == true && PreprocessingInfo.TargetPipeline is { } targetPipeline
+            && history is TOutput historyAsOutput
+            && targetPipeline.Transform(historyAsOutput) is Vector<T> scaledHistory)
+        {
+            modelHistory = scaledHistory;
+        }
+
+        var forecast = model.ForecastQuantiles(modelHistory, steps, quantiles, sampling);
+        for (int level = 0; level < forecast.Columns; level++)
+        {
+            if (forecast.GetColumn(level) is TOutput column && FinishForecast(column, true) is Vector<T> finished)
+                forecast.SetColumn(level, finished);
+        }
+
+        return forecast;
+    }
+
+    /// <summary>
     /// Forecasts the conditional variance of the next <paramref name="steps"/> observations past the end of the
     /// training series, for a model with a variance equation (GARCH). <see cref="Predict(TInput)"/> stays the
     /// conditional-mean forecast; this is how uncertain each of those steps is.

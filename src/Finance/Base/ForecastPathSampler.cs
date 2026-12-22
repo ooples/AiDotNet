@@ -104,7 +104,8 @@ internal static class ForecastPathSampler
         return uniforms;
     }
 
-    private static double Empirical(double[] sorted, double level)
+    /// <summary>The value at a level of sorted values, linearly between neighbours.</summary>
+    public static double Empirical(double[] sorted, double level)
     {
         double position = level * (sorted.Length - 1);
         int below = (int)position;

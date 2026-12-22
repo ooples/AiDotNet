@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Finance.Base;
@@ -93,7 +94,7 @@ internal sealed class ForecastQuantileFunction
         return result;
     }
 
-    private static double Checked(Interfaces.IForecastTail tail, double level, double value, bool onItsSide)
+    private static double Checked(IForecastTail tail, double level, double value, bool onItsSide)
         => onItsSide && !double.IsInfinity(value)
             ? value
             : throw new InvalidOperationException(
