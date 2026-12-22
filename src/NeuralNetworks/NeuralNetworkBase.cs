@@ -22131,6 +22131,27 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The optimizer of the step TryTrainStepWithOptimizer is taking, which outranks every configured one; null otherwise.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _externalStepOptimizer;
 
+    /// <summary>Whether <c>Train</c> is the standard step, which data-parallel training can divide between processes.</summary>
+    internal bool HasStandardTrainingStep() => HasGenericTrain();
+
+    /// <summary>
+    /// Whether this network trains on objectives it declares for the batch (<see cref="DefineTrainingObjectives"/>)
+    /// rather than on its prediction and the target.
+    /// </summary>
+    internal bool DeclaresTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(true);
+        try
+        {
+            return DefineTrainingObjectives(input, target) is not null;
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
     /// <summary>Cached result of the per-type reflection in <see cref="HasGenericTrain"/>; null until first asked.</summary>
     private bool? _hasGenericTrain;
 

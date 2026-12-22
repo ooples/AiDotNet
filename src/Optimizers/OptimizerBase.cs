@@ -598,8 +598,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         IFullModel<T, TInput, TOutput> solution,
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        string cacheKey = GenerateCacheKey(solution, inputData);
-        var cachedStepData = ModelCache.GetCachedStepData(cacheKey);
+        // Several processes agree on every fitness, so none of them may skip the exchange because of its cache.
+        string? cacheKey = DataParallel is null ? GenerateCacheKey(solution, inputData) : null;
+        var cachedStepData = cacheKey is null ? null : ModelCache.GetCachedStepData(cacheKey);
 
         if (cachedStepData != null)
         {
@@ -644,7 +645,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         {
             nn?.SetTrainingMode(wasTraining);
         }
-        ModelCache.CacheStepData(cacheKey, stepData);
+        if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
     }
@@ -682,7 +683,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         nnGuard?.SetTrainingMode(false);
         try
         {
-            return PrepareAndEvaluateSolutionCore(solution, inputData);
+            if (DataParallel is not { } processes) return PrepareAndEvaluateSolutionCore(solution, inputData);
+
+            processes.SynchronizeBuffers(solution);
+            var stepData = PrepareAndEvaluateSolutionCore(solution, inputData);
+            stepData.FitnessScore = processes.ShareFitness(stepData.FitnessScore);
+            return stepData;
         }
         finally
         {
@@ -729,6 +735,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         {
             selectedFeaturesIndices = RandomlySelectFeatures(
                 totalFeatures, Options.MinimumFeatures, Options.MaximumFeatures);
+            if (DataParallel is { } processes) selectedFeaturesIndices = processes.ShareIndices(selectedFeaturesIndices);
         }
 
         // Step 2: Apply feature selection to the model BEFORE we check the cache.
@@ -2108,6 +2115,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </remarks>
     protected bool UpdateIterationHistoryAndCheckEarlyStopping(int iteration, OptimizationStepData<T, TInput, TOutput> stepData)
     {
+        bool stop = UpdateHistoryAndCheckStop(iteration, stepData);
+        return DataParallel?.Any(stop) ?? stop;
+    }
+
+    private bool UpdateHistoryAndCheckStop(int iteration, OptimizationStepData<T, TInput, TOutput> stepData)
+    {
         IterationHistoryList.Add(new OptimizationIterationInfo<T>
         {
             Iteration = iteration,
@@ -2859,6 +2872,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </para>
     /// </remarks>
     protected virtual IFullModel<T, TInput, TOutput> InitializeWorkingSolution(TInput trainingData)
+    {
+        var solution = PrepareWorkingSolution(trainingData);
+        DataParallel?.Begin(solution, trainingData, ShuffleSeed);
+        return solution;
+    }
+
+    /// <summary>
+    /// The other processes this optimizer trains with, or <c>null</c> when it trains alone. The builder sets it for the
+    /// length of a build.
+    /// </summary>
+    internal DistributedTraining.DataParallelRun<T, TInput, TOutput>? DataParallel { get; set; }
+
+    /// <summary>The configured seed of the batch order, or <c>null</c> without one.</summary>
+    private protected virtual int? ShuffleSeed => null;
+
+    private IFullModel<T, TInput, TOutput> PrepareWorkingSolution(TInput trainingData)
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 

@@ -3124,6 +3124,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyConfiguredCreditRule();
         ApplyStreamingRegularization();
 
+        RejectUnappliedDistributedSettings();
         var distBackend = ResolveStreamingDistributedBackend();
         if (distBackend is not null && !distBackend.IsInitialized)
         {
@@ -4498,6 +4499,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int configuredBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         int batchSize = Math.Min(Math.Max(1, configuredBatchSize), Math.Max(1, rows));
         int iterations = 0;
+        var processes = (effectiveOpt as OptimizerBase<T, TInput, TOutput>)?.DataParallel;
+        if (processes is not null)
+        {
+            processes.Begin(model, (TInput)(object)xTrain, configuredSeed: null);
+            batchSize = processes.GlobalBatchSize(Math.Max(1, configuredBatchSize), rows);
+        }
+
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
@@ -4508,7 +4516,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int end = Math.Min(start + batchSize, rows);
                 var batchRows = new int[end - start];
                 for (int j = 0; j < batchRows.Length; j++) batchRows[j] = start + j;
-                neuralNetwork.Train(GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
+                if (processes is not null) TrainSharedBatch(processes, GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
+                else neuralNetwork.Train(GatherRows(xTrain, batchRows), GatherRows(yTrain, batchRows));
                 iterations++;
             }
 
@@ -4519,7 +4528,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 var predictions = neuralNetwork.Predict(xTrain);
                 T epochLoss = ComputeMeanSquaredError(predictions, yTrain, numOps);
-                if (!epochBridge.OnEpoch(epoch, epochLoss))
+                bool stop = !epochBridge.OnEpoch(epoch, epochLoss);
+                if (processes?.Any(stop) ?? stop)
                 {
                     break;
                 }
@@ -4531,6 +4541,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             BestSolution = model,
             Iterations = iterations,
         };
+
+        void TrainSharedBatch(DistributedTraining.DataParallelRun<T, TInput, TOutput> shared, Tensor<T> x, Tensor<T> y)
+        {
+            if (effectiveOpt is null || neuralNetwork is not NeuralNetworks.NeuralNetworkBase<T> network
+                || !shared.TryNetworkStep(network, x, y, effectiveOpt, out _))
+            {
+                throw new NotSupportedException(
+                    $"{neuralNetwork.GetType().Name} trains with its own logic, which cannot be divided between processes " +
+                    "together with mixed precision or memory settings. Remove those settings, or train in one process.");
+            }
+        }
     }
 
     /// <summary>
@@ -4959,6 +4980,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             federatedClientRanges = aggregated.ClientRanges;
         }
 
+        RejectUnappliedDistributedSettings();
+        var processes = _federatedLearningOptions is null ? ResolveInMemoryProcesses() : null;
+        RejectInMemoryTrainersOnMultipleProcesses(processes);
+        (x, y) = ShareInMemoryRows(processes, x, y);
+
         // Convert and validate inputs
         int xSamples = ConversionsHelper.GetSampleCount<T, TInput>(x);
         int ySamples = ConversionsHelper.GetSampleCount<T, TOutput>(y);
@@ -5189,11 +5215,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // initial parameters along the gradient, which replaces the model's fit with a far worse one and reports no
         // error (#2759: ridge regression R2 -1097 under Adam against 0.979 from its closed form). Such a model is
         // trained through its Train whatever gradient optimizer was configured or would have been the default,
-        // unless the build is federated, distributed or distilling, which are gradient methods by definition.
+        // unless the build is federated or distilling, which are gradient methods by definition. On several processes each
+        // one fits it on all rows, as one process does.
         IOptimizer<T, TInput, TOutput> optimizer;
         bool gradientTrainingRequired = _federatedLearningOptions is not null
-            || _distributedBackend is not null
-            || _distributedConfiguration is not null
             || _knowledgeDistillationOptions is not null
             || _configuredDistillationStrategy is not null;
         bool fitsInTrain = !gradientTrainingRequired
@@ -5345,64 +5370,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             mixedPrecisionStatus = "not requested";
         }
 
-        // Enable distributed training if backend or configuration was explicitly provided
-        if (_distributedBackend != null || _distributedConfiguration != null)
-        {
-            // Use provided backend or default to InMemory for single-process
-            var backend = _distributedBackend ?? new DistributedTraining.InMemoryCommunicationBackend<T>(rank: 0, worldSize: 1);
-
-            // Use provided configuration or create default from backend
-            var shardingConfig = _distributedConfiguration ?? new DistributedTraining.ShardingConfiguration<T>(backend);
-
-            // Check if model/optimizer are already sharded to avoid double-wrapping
-            bool isModelAlreadySharded = _model is DistributedTraining.IShardedModel<T, TInput, TOutput>;
-            bool isOptimizerAlreadySharded = optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput>;
-
-            // Only wrap if not already sharded
-            if (isModelAlreadySharded || isOptimizerAlreadySharded)
-            {
-                // Model or optimizer already sharded - skip wrapping to avoid double-wrapping
-                model = _model;
-                finalOptimizer = optimizer;
-            }
-            else
-            {
-                // Switch on strategy to create appropriate model/optimizer pair
-                (model, finalOptimizer) = _distributedStrategy switch
-                {
-                    DistributedStrategy.DDP => CreateDistributedPair(
-                        new DistributedTraining.DDPModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.DDPOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.FSDP => CreateDistributedPair(
-                        new DistributedTraining.FSDPModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.FSDPOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO1 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO1Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO1Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO2 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO2Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO2Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.ZeRO3 => CreateDistributedPair(
-                        new DistributedTraining.ZeRO3Model<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.ZeRO3Optimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.PipelineParallel => CreateDistributedPair(
-                        new DistributedTraining.PipelineParallelModel<T, TInput, TOutput>(
-                            _model, shardingConfig,
-                            microBatchCount: _pipelineMicroBatchCount,
-                            partitionStrategy: _pipelinePartitionStrategy,
-                            schedule: _pipelineSchedule,
-                            checkpointConfig: _pipelineCheckpointConfig),
-                        new DistributedTraining.PipelineParallelOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.TensorParallel => CreateDistributedPair(
-                        new DistributedTraining.TensorParallelModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.TensorParallelOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    DistributedStrategy.Hybrid => CreateDistributedPair(
-                        new DistributedTraining.HybridShardedModel<T, TInput, TOutput>(_model, shardingConfig),
-                        new DistributedTraining.HybridShardedOptimizer<T, TInput, TOutput>(optimizer, shardingConfig)),
-                    _ => throw new InvalidOperationException($"Unsupported distributed strategy: {_distributedStrategy}")
-                };
-            }
-        }
+        // The optimizer runs its own loop on the plain model and shares its steps with the other processes, if there are
+        // any. The trained model is wrapped for the configured strategy at the end.
+        using var sharedTraining = ConnectOptimizer(processes, optimizer, fitsInTrain);
 
         bool usePartitionedFederatedData = _federatedLearningOptions != null && federatedClientRanges != null;
         int expectedFederatedSampleCount = 0;
@@ -5845,6 +5815,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
         }
+
+        RequireSamePreparedRows(processes, XTrain, yTrain, XVal, yVal);
 
         // Start training monitor session
         if (_trainingMonitor is not null)
@@ -6630,6 +6602,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the same helper after its loop. Optimizer metrics on optimizationResult stay pre-stage.
         optimizationResult.BestSolution = await RunConfiguredPostTrainingStagesAsync(
             optimizationResult.BestSolution, cancellationToken).ConfigureAwait(false);
+        ShareTrainedModel(processes, optimizationResult.BestSolution, trainedTogether: sharedTraining is not null);
 
         // Adversarial training (EnableAdversarialTraining) is the last training stage: it fits the defended model on
         // the training split as the model sees it (after data preparation, preprocessing and augmentation), never on
@@ -6869,6 +6842,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 lossAttributionSplit,
                 yTrain);
         }
+
+        optimizationResult.BestSolution = WrapInMemoryModel(optimizationResult.BestSolution);
 
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure
         var options = new AiModelResultOptions<T, TInput, TOutput>

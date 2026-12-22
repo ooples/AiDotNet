@@ -1339,13 +1339,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
-    private static (IFullModel<T, TInput, TOutput> Model, IOptimizer<T, TInput, TOutput> Optimizer) CreateDistributedPair(
-        IFullModel<T, TInput, TOutput> distributedModel,
-        IOptimizer<T, TInput, TOutput> distributedOptimizer)
-    {
-        return (distributedModel, distributedOptimizer);
-    }
-
     /// <summary>
     /// Computes deep ensemble members and attaches them to the result when deep ensemble uncertainty quantification is enabled.
     /// </summary>
