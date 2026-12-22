@@ -1974,6 +1974,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ModelMetadata<T> GetModelMetadata()
     {
+        ModelMetaData.ReadVerificationStatus((Model ?? OptimizationResult?.BestSolution)?.GetType());
         return ModelMetaData;
     }
 
