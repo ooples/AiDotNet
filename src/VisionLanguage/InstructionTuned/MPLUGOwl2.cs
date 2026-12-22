@@ -58,10 +58,12 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 )]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.98,
                 Epsilon = 1e-6, WarmupSteps = 1000, MinLearningRate = 0,
+                LayerwiseLearningRateDecay = 0.9,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
                 Source = "Ye et al. 2024, Sec. 4: AdamW with beta1 0.9, beta2 0.98 and epsilon 1e-6, "
                         + "under a cosine learning rate decay scheduler with a peak learning rate of "
-                        + "1e-4 and 1k warmup steps.")]
+                        + "1e-4 and 1k warmup steps, and a layer-wise learning rate decay of 0.9 on "
+                        + "the vision encoder.")]
 public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly MPLUGOwl2Options _options;
@@ -208,6 +210,12 @@ public partial class MPLUGOwl2<T> : VisionLanguageModelBase<T>, IInstructionTune
         sb.Append($"\nUser: {userMessage}\nAssistant:");
         return GenerateFromImage(image, sb.ToString());
     }
+
+    /// <inheritdoc />
+    /// <remarks>The vision encoder only, as in the paper: its input projection, then each block. The abstractor and the
+    /// language model train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _useNativeMode ? LearningRateDepthGroupsBySize(_options.DropoutRate > 0 ? 6 : 5) : Array.Empty<IReadOnlyList<Tensor<T>>>();
 
     protected override void InitializeLayers()
     {

@@ -85,8 +85,8 @@ namespace AiDotNet.Finance.NLP;
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 2e-5,
                 Schedule = LearningRateSchedulerType.LinearWarmup, WarmupFraction = 0.2,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, MinLearningRate = 0,
-                ReferenceBatchSize = 64,
-                Source = "Araci 2019, Sec. 4.3.3: learning rate 2e-5, warm-up proportion 0.2, mini-batch size 64, 6 epochs, with the slanted triangular schedule of Howard and Ruder 2018 -- linear warmup then linear decay. The optimizer is not named there; FinBERT fine-tunes BERT, and Devlin et al. 2019 state Adam for fine-tuning (Sec. A.3).")]
+                ReferenceBatchSize = 64, LayerwiseLearningRateDecay = 0.85,
+                Source = "Araci 2019, Sec. 4.3.3: learning rate 2e-5, warm-up proportion 0.2, mini-batch size 64, 6 epochs, with the slanted triangular schedule of Howard and Ruder 2018 -- linear warmup then linear decay. The optimizer is not named there; FinBERT fine-tunes BERT, and Devlin et al. 2019 state Adam for fine-tuning (Sec. A.3). Sec. 4.5 sets the discrimination rate, the factor from one encoder layer to the one below it, to 0.85.")]
 public partial class FinBERT<T> : FinancialBertModelBase<T>
 {
     private readonly FinBERTOptions<T> _options;
@@ -148,6 +148,11 @@ public partial class FinBERT<T> : FinancialBertModelBase<T>
     protected override FinancialBertEncoderOptions<T> BertOptions => _options;
 
     /// <inheritdoc/>
+    /// <inheritdoc />
+    /// <remarks>The embeddings, then each encoder block; the classification head trains at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => LearningRateDepthGroupsByBlock<TransformerEncoderBlock<T>>();
+
     protected override void InitializeLayers()
         => InitializeBertLayers(
             _options.NumAttentionHeads, _options.IntermediateDimension, _options.NumLayers, NumSentimentClasses,
