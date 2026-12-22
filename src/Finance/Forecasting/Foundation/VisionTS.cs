@@ -63,7 +63,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("VisionTS: Visual Masked Autoencoders as Zero-Shot Time Series Forecasters", "https://arxiv.org/abs/2408.17253")]
+[ResearchPaper("VisionTS: Visual Masked Autoencoders Are Free-Lunch Zero-Shot Time Series Forecasters", "https://arxiv.org/abs/2408.17253", Year = 2024, Authors = "Mouxiang Chen, Lefei Shen, Zhuo Li, Xiaoyun Joy Wang, Jianling Sun, Chenghao Liu")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
 {

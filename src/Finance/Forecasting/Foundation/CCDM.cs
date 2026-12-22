@@ -65,7 +65,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("Channel-aware Contrastive Conditional Diffusion for Multivariate Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2410.02168")]
+[ResearchPaper("Channel-aware Contrastive Conditional Diffusion for Multivariate Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2410.02168", Year = 2024, Authors = "Siyang Li, Yize Chen, Hui Xiong")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, WeightDecay = 1e-6, ReferenceBatchSize = 64,
                 Source = "Li, Chen and Xiong 2024 reference implementation (github.com/LSY-Cython/CCDM): "

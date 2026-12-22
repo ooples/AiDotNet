@@ -66,7 +66,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("TEST: Text Prototype Aligned Embedding for Time Series", "https://arxiv.org/abs/2308.08241")]
+[ResearchPaper("TEST: Text Prototype Aligned Embedding to Activate LLM's Ability for Time Series", "https://arxiv.org/abs/2308.08241", Year = 2023, Authors = "Chenxi Sun, Hongyan Li, Yaliang Li, Shenda Hong")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, Beta1 = 0.9, Beta2 = 0.999,
                 Provenance = RecipeProvenance.Stated,
