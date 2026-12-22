@@ -227,7 +227,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions, IConfiguration
     /// <remarks>
     /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>Small has about 14M parameters, Base 91M and Large 311M (Woo et al. 2024). The defaults equal Base.</para>
+    /// <para>These are the names the authors use:</para>
+    /// <list type="bullet">
+    /// <item>Small: Salesforce/moirai-1.0-R-small, 14M parameters (width 384, 6 layers, 6 heads)</item>
+    /// <item>Base: Salesforce/moirai-1.0-R-base, 91M (768, 12, 12), equal to the defaults</item>
+    /// <item>Large: Salesforce/moirai-1.0-R-large, 311M (1024, 24, 16)</item>
+    /// </list>
+    /// <para>MOIRAI 2.0 was released only as Small, with the same width and depth and a feed-forward size of 1024.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

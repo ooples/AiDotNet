@@ -137,8 +137,13 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions, IConfiguratio
     /// <remarks>
     /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>Base has 113M parameters, Large 453M, and XLarge is the paper's Ultra with 2.4B (Shi et al. 2024, Table 2).
-    /// All have the default 8 experts, 2 of them active.</para>
+    /// <para>The models of Shi et al. 2024, Table 2. Base and Large are the authors' names; XLarge for Ultra is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Base: Time-MoE Base, 113M parameters (width 384, 12 layers, 12 heads)</item>
+    /// <item>Large: Time-MoE Large, 453M (768, 12, 12)</item>
+    /// <item>XLarge: Time-MoE Ultra, 2.4B (1024, 36, 16)</item>
+    /// </list>
+    /// <para>All have the default 8 experts, 2 of them active. The defaults match none of the three.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

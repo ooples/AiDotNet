@@ -179,7 +179,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions, IConfigur
     /// <remarks>
     /// <para>Setting it fills in <see cref="EncoderHiddenDim"/>, <see cref="DecoderHiddenDim"/>, <see cref="NumEncoderLayers"/>, <see cref="NumDecoderLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>The sizes of amazon/chronos-bolt-tiny, -mini, -small and -base. The defaults equal Small.</para>
+    /// <para>These are the names the authors use:</para>
+    /// <list type="bullet">
+    /// <item>Tiny: amazon/chronos-bolt-tiny (width 256, 4 layers, 4 heads)</item>
+    /// <item>Mini: amazon/chronos-bolt-mini (384, 4, 8)</item>
+    /// <item>Small: amazon/chronos-bolt-small (512, 6, 8), equal to the defaults</item>
+    /// <item>Base: amazon/chronos-bolt-base (768, 12, 12)</item>
+    /// </list>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

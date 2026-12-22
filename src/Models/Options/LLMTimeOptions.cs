@@ -122,8 +122,14 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions, IConfiguratio
     /// <remarks>
     /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>The LLaMA 2 models LLMTime forecasts with: Small is the 7B, Base the 13B and Large the 70B model. All three are
-    /// far larger than the defaults.</para>
+    /// <para>The authors do not use the names of <see cref="FoundationModelSize"/>; matching them to the enum is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Small: LLaMA 2 7B (width 4096, 32 layers, 32 heads)</item>
+    /// <item>Base: LLaMA 2 13B (5120, 40, 40)</item>
+    /// <item>Large: LLaMA 2 70B (8192, 80, 64)</item>
+    /// </list>
+    /// <para>LLMTime (Gruver et al. 2023) has no sizes of its own: it forecasts with an existing language model, LLaMA 2 among
+    /// them. All three are far larger than the defaults, which match none of them.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

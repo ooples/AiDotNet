@@ -268,7 +268,14 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions, IConfiguratio
     /// <remarks>
     /// <para>Setting it fills in <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>Small has 17M parameters, Base 70M, Large 200M (Das et al. 2024, Table 6) and XLarge 500M (TimesFM 2.0).</para>
+    /// <para>The authors do not use the names of <see cref="FoundationModelSize"/>; matching them to the enum is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Small: TimesFM 17M (width 512, 10 layers, 16 heads)</item>
+    /// <item>Base: TimesFM 70M (1024, 10, 16)</item>
+    /// <item>Large: TimesFM 200M (1280, 20, 16), released as google/timesfm-1.0-200m</item>
+    /// <item>XLarge: TimesFM 500M (1280, 50, 16), released as google/timesfm-2.0-500m-pytorch</item>
+    /// </list>
+    /// <para>The authors name the models by parameter count. The first three are in Das et al. 2024, Table 6.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

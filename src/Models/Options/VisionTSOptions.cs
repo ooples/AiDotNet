@@ -144,8 +144,12 @@ public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions, IConfigurati
     /// <remarks>
     /// <para>Setting it fills in <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>The masked autoencoders VisionTS forecasts with: ViT-Base, ViT-Large and, as XLarge, ViT-Huge. The defaults
-    /// equal Base.</para>
+    /// <para>The masked autoencoders VisionTS forecasts with. Base and Large are the authors' names; XLarge for Huge is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Base: MAE ViT-Base (patch 16, width 768, 12 layers, 12 heads), equal to the defaults</item>
+    /// <item>Large: MAE ViT-Large (16, 1024, 24, 16)</item>
+    /// <item>XLarge: MAE ViT-Huge (14, 1280, 32, 16)</item>
+    /// </list>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

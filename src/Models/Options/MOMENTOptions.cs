@@ -184,8 +184,14 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions, IConfiguration
     /// <remarks>
     /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>Small has about 40M parameters, Base 125M and Large 385M (Goswami et al. 2024, Sec. 3). The defaults equal
-    /// Large.</para>
+    /// <para>These are the names the authors use:</para>
+    /// <list type="bullet">
+    /// <item>Small: MOMENT-Small, 40M parameters (width 512, 6 layers, 8 heads)</item>
+    /// <item>Base: MOMENT-Base, 125M (768, 12, 12)</item>
+    /// <item>Large: MOMENT-Large, 385M (1024, 24, 16), equal to the defaults</item>
+    /// </list>
+    /// <para>The sizes are the paper's (Goswami et al. 2024, Sec. 3). The released AutonLab/MOMENT-1 checkpoints differ: their
+    /// feed-forward sizes are 1024, 2048 and 2816, and the small one has 8 layers and 6 heads.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>

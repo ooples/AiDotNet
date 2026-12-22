@@ -190,8 +190,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions, IConfi
     /// <remarks>
     /// <para>Setting it fills in <see cref="ContextLength"/>, <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumMixerLayers"/> and <see cref="ExpansionFactor"/>. A size you set yourself always
     /// wins, whether you set it before or after this.</para>
-    /// <para>Tiny is the paper's Base model (1M parameters), Mini its Enhanced (4M) and Small its Advanced (5M). They differ in
-    /// how much history they read (Ekambaram et al. 2024, Appendix D). As in the published models,
+    /// <para>The authors do not use the names of <see cref="FoundationModelSize"/>; matching them to the enum is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Tiny: TTM-Base, 1M parameters (context 512, patch 64, width 192)</item>
+    /// <item>Mini: TTM-Enhanced, 4M (1024, 128, 384)</item>
+    /// <item>Small: TTM-Advanced, 5M (1536, 128, 384)</item>
+    /// </list>
+    /// <para>The sizes are in Ekambaram et al. 2024, Sec. 4 and Appendix D. As in the published models,
     /// <see cref="UseAdaptivePatching"/> is then on unless you set it, which gives three levels of <see cref="NumMixerLayers"/> mixers.</para>
     /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
     /// all of its settings at once, then change single ones if you like.</para>
