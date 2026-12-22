@@ -20,7 +20,7 @@ namespace AiDotNet.Classification.SVM;
 /// </para>
 /// <para>
 /// The model has no probabilities. <see cref="DecisionFunction"/> says how far a row is from the boundary. For probabilities
-/// use <see cref="SupportVectorClassifier{T}"/> with a linear kernel and <c>Probability</c> set to true.
+/// wrap it in a <c>CalibratedClassifier</c>.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Use it when straight boundaries are good enough, for example on text with one feature per word.
@@ -199,8 +199,19 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
                 $"The input has {input.Columns} columns but the model was trained on {NumFeatures}.", nameof(input));
         }
 
-        return LinearSvmFit.Decide(
-            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, NumFeatures, DoubleArrays.From(_coefficients), DoubleArrays.From(_intercepts));
+        if (input.Rows == 0) return Array.Empty<double>();
+        double[] decisions = DoubleArrays.From(Engine.MatrixMultiply(input, Engine.MatrixTranspose(_coefficients)));
+        double[] intercepts = DoubleArrays.From(_intercepts);
+        bool finite = true;
+        for (int i = 0; i < decisions.Length; i++)
+        {
+            decisions[i] += intercepts[i % intercepts.Length];
+            finite &= !double.IsNaN(decisions[i]) && !double.IsInfinity(decisions[i]);
+        }
+
+        // An input that is not finite always shows in the product, so only then the input itself is searched.
+        if (!finite) SvmTrainingRows.Finite(input, nameof(input));
+        return decisions;
     }
 
     /// <summary>
