@@ -55,7 +55,7 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
         LoraAlpha = other.LoraAlpha;
         LoraDropout = other.LoraDropout;
         TokenizerPath = other.TokenizerPath;
-        TokenizerModel = other.TokenizerModel;
+        TokenizerModel = other.TokenizerModel is null ? null : (byte[])other.TokenizerModel.Clone();
     }
 
     /// <summary>The side OMG-LLaVA reads images at (1024x1024).</summary>
@@ -134,7 +134,9 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), when
-    /// <see cref="SegBackboneDepths"/> is not four positive stage depths, or when a size, width or depth is not positive.
+    /// <see cref="SegBackboneDepths"/> is not four positive stage depths, when a size, width or depth is not positive, or
+    /// when <see cref="LlmRopeTheta"/>, <see cref="LoraRank"/>, <see cref="LoraAlpha"/> or <see cref="LoraDropout"/> is out
+    /// of range.
     /// </exception>
     public void Validate()
     {
@@ -148,5 +150,13 @@ public class OMGLLaVAOptions : ReferringSegmentationOptions
             || PerceptionClasses <= 0 || LlmVocabSize <= 0 || LlmHidden <= 0 || LlmLayers <= 0 || LlmHeads <= 0
             || LlmKeyValueHeads <= 0 || LlmIntermediate <= 0)
             throw new ArgumentException("Every OMG-LLaVA size, width, depth and head count must be positive.");
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LlmRopeTheta) || LlmRopeTheta <= 0)
+            throw new ArgumentException("The LLM's rotary base must be finite and positive.", nameof(LlmRopeTheta));
+        if (LoraRank < 0)
+            throw new ArgumentException("The LoRA rank cannot be negative.", nameof(LoraRank));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraAlpha))
+            throw new ArgumentException("The LoRA alpha must be finite.", nameof(LoraAlpha));
+        if (!AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(LoraDropout) || LoraDropout < 0 || LoraDropout >= 1)
+            throw new ArgumentException("The LoRA dropout must be a finite fraction in [0, 1).", nameof(LoraDropout));
     }
 }

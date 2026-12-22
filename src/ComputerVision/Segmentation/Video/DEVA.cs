@@ -94,7 +94,7 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
     // come from VideoSegmentationBase -> SegmentationModelBase.
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private Common.Mask2FormerNetwork<T>? _image;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
@@ -240,6 +240,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>Trains the stage <see cref="DEVAOptions.TrainingStage"/> selects: the temporal propagation model on a
     /// frame pair, or the image-level model with the Mask2Former set-prediction loss when no loss function was given.</summary>

@@ -247,8 +247,8 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     }
 
     /// <summary>
-    /// The official automatic mask generator with its default settings: a 32×32 grid of foreground points, three masks
-    /// per point, kept when the predicted IoU exceeds 0.88 and the stability score (offset 1.0) reaches 0.95, then box
+    /// The official automatic mask generator with its default settings: a 32×32 grid of foreground points, one mask per
+    /// point (SAM's multimask of highest predicted IoU fused with the HQ mask), kept when the predicted IoU exceeds 0.88 and the stability score (offset 1.0) reaches 0.95, then box
     /// non-maximum suppression at IoU 0.7, highest predicted IoU first.
     /// </summary>
     public override List<PromptedSegmentationResult<T>> SegmentEverything()

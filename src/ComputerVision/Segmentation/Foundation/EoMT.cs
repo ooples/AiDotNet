@@ -71,7 +71,7 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
     /// The caller's loss argument, kept as given: null selects the set-prediction loss. The base holds the resolved
     /// per-pixel loss, which is never null, so a clone replays the constructor with this field instead.
     /// </summary>
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private EoMTNetwork<T>? _network;
 
     /// <summary>The training steps taken, which drive the attention-mask annealing.</summary>
@@ -265,6 +265,10 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
     }
 
     // ------------------------------------------------------------------ training
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>
     /// Trains with Mask2Former's set-prediction loss (EoMT's <c>MaskClassificationLoss</c>) when no loss function was

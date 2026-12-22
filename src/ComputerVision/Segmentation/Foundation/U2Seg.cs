@@ -109,7 +109,7 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         ILossFunction<T>? lossFunction = null,
         U2SegOptions? options = null)
         : base(architecture, optimizer, lossFunction, (options ??= new U2SegOptions()).NumClasses,
-               Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
+               options.NumClasses - ThingClassCount, ThingClassCount)
     {
         _options = options;
         Options = _options;
@@ -129,12 +129,16 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         string onnxModelPath,
         U2SegOptions? options = null)
         : base(architecture, onnxModelPath, (options ??= new U2SegOptions()).NumClasses,
-               Math.Max(1, options.NumClasses / 3), options.NumClasses - Math.Max(1, options.NumClasses / 3))
+               options.NumClasses - ThingClassCount, ThingClassCount)
     {
         _options = options;
         Options = _options;
         InitializeLayers();
     }
+
+    // The semantic head's class 0 is "things"; the classes after it are the stuff clusters. An instance's cluster id
+    // comes from the cascade head, not from the semantic taxonomy these counts describe.
+    private const int ThingClassCount = 1;
 
     /// <summary>The paper configuration: R50, FPN 256, semantic head 128 wide, 800 instance clusters.</summary>
     internal static U2SegConfiguration PaperConfiguration(int semanticClasses, int channels = 3) => new()
@@ -312,13 +316,13 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     /// pasted at 0.5); detections are pasted by descending score while it reaches 0.5 and at most half of the mask is
     /// already claimed, then every stuff class (semantic classes 1 and up) whose unclaimed area reaches 4096 pixels
     /// becomes one segment. Thing segments carry the instance cluster id, stuff segments the semantic class. Without
-    /// the branch (or in ONNX mode) the semantic map's thing classes are split into connected components.
+    /// the branch (or in ONNX mode) the semantic map's thing class (class 0) is split into connected components.
     /// </remarks>
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
         var network = _network;
-        if (network?.InstanceHead is not { } head || !_useNativeMode) return SegmentPanopticFromSemanticPrediction(image);
+        if (network?.InstanceHead is not { } head || !_useNativeMode) return SegmentPanopticFromSemanticPrediction(image, thingsFirst: true);
         var batched = image.Rank == 4 ? image : AddBatchDimension(image);
         if (batched.Rank != 4 || batched.Shape[0] != 1) throw new ArgumentException("SegmentPanoptic takes one image.", nameof(image));
         int h = batched.Shape[2], w = batched.Shape[3];

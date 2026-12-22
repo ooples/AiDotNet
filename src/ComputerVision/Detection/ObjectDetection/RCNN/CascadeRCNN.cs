@@ -46,7 +46,8 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
 
     // Version 2: each stage's box-regression head is class-agnostic, 4 outputs instead of 4 per class, so a version-1
     // file holds heads of the wrong width and is rejected rather than read into them.
-    private const int WeightFileVersion = 2;
+    // Version 3: the RPN's objectness head has one logit per anchor instead of two.
+    private const int WeightFileVersion = 3;
 
     /// <summary>
     /// The reference optimizer (Cai and Vasconcelos 2018, trained with the Detectron recipe): SGD with momentum 0.9

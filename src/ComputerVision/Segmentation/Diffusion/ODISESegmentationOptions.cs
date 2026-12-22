@@ -14,7 +14,7 @@ public class ODISESegmentationOptions : SegmentationModelOptions
     public ODISESegmentationOptions()
     {
         NumClasses = 133;
-        DropRate = 0.1;
+        DropRate = 0;    // Mask2Former's DROPOUT; the diffusion and CLIP models are frozen
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -131,13 +131,15 @@ public class ODISESegmentationOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when an architecture setting
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0 (ODISE applies no dropout), or when an architecture setting
     /// cannot build the network (a non-positive width, depth or size; a missing multiplier array or fewer than two
     /// levels; a width that does not split into its attention heads; an image side the strides do not divide).
     /// </exception>
     public void Validate()
     {
         ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("ODISE applies no dropout: DropRate must be 0.", nameof(DropRate));
         if (ImageSize <= 0 || VaeBaseChannels <= 0 || UNetBaseChannels <= 0 || UNetAttentionHeads <= 0 || ContextDimension <= 0
             || ClipImageSize <= 0 || ClipPatchSize <= 0 || ClipHiddenDimension <= 0 || ClipLayers <= 0 || ClipHeads <= 0
             || ClipIntermediateDimension <= 0 || ClipEmbeddingDimension <= 0 || ProjectionDimension <= 0 || HiddenDimension <= 0

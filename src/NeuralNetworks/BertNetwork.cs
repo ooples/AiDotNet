@@ -267,6 +267,18 @@ internal sealed class BertNetwork<T>
         }
     }
 
+    /// <summary>Copies the weights of <paramref name="source"/>, a network of the same configuration, into this network's
+    /// own tensors; the two share no storage.</summary>
+    internal void CopyWeightsFrom(BertNetwork<T> source)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (!source.Configuration.Equals(Configuration))
+            throw new ArgumentException("The networks have different configurations.", nameof(source));
+        // Allocates every lazily sized layer.
+        LoadTorchWeights((_, shape) => new double[shape.Aggregate(1, (a, s) => a * s)]);
+        for (int i = 0; i < _owned.Count; i++) _owned[i].CopyTrainableParametersFrom(source._owned[i].GetTrainableParameters());
+    }
+
     /// <summary>BERT's initialization (Hugging Face <c>_init_weights</c>): N(0, 0.02²) weights and embeddings, zero biases,
     /// unit LayerNorms.</summary>
     public void InitializeLikeReference(Random random)

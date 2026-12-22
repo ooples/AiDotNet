@@ -330,6 +330,78 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(original, cloned, 10);
     }
 
+    // ConfigureLossFunction reaches a built model through SetLossFunction: it must replace the set-prediction objective in
+    // the model and in its clones, as a loss given to the constructor does.
+    [Theory]
+    [InlineData("Mask2Former")]
+    [InlineData("OneFormer")]
+    [InlineData("OMGSeg")]
+    [InlineData("XDecoder")]
+    [InlineData("DEVA")]
+    [InlineData("UniVS")]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void SetPredictionModels_ALossSetAfterConstruction_ReplacesTheObjective(string name)
+    {
+        var model = TinyModel(name, 31);
+        var x = Image(4);
+        var y = Target();
+        model.SetLossFunction(new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
+        model.SetTrainingMode(false);
+        double expected = model.EvaluateTrainingObjective(x, y);
+        Assert.Equal(expected, ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(x, y), 10);
+
+        var clone = (NeuralNetworkBase<double>)model.Clone();
+        clone.SetTrainingMode(false);
+        Assert.Equal(expected, ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)clone).EvaluateTrainingObjective(x, y), 10);
+    }
+
+    // An 8 x 8 target whose class 1 fills only column 1, which sampling every fourth pixel (columns 0 and 4) misses.
+    private static Tensor<double> ThinClassTarget(bool withThinClass)
+    {
+        var y = new Tensor<double>(new[] { 1, 8, 8 });
+        for (int r = 0; withThinClass && r < 8; r++) y[0, r, 1] = 1;
+        return y;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Mask2FormerSetLoss_SupervisesAClassThinnerThanTheMaskGrid(bool sampled)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var classLogits = new Tensor<double>(new[] { 1, 2, 3 }, new Vector<double>(new[] { 1.0, 0.0, -1.0, 0.0, 2.0, 0.5 }));
+        var maskLogits = new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.3, -1.2, 2.0, 0.1, -0.4, 0.8, 0.2, -0.9 }));
+        double Loss(bool thin) => Mask2FormerNetwork<double>.SetPredictionLoss(engine,
+            new[] { new Mask2FormerPrediction<double>(maskLogits, classLogits, 2, 2) }, ThinClassTarget(thin), 2, null,
+            sampled ? new Random(3) : null).ToArray()[0];
+        Assert.True(Math.Abs(Loss(true) - Loss(false)) > 1e-3, "The thin class changed nothing in the set-prediction loss.");
+    }
+
+    [Fact]
+    public void MaskDinoSetLoss_WithDenseMasks_SupervisesAClassThinnerThanTheMaskGrid()
+    {
+        var weights = MaskDinoLossWeights.Uninext with { SimOta = false, IouWeight = 0 };
+        var prediction = new MaskDinoPrediction<double>(
+            new Tensor<double>(new[] { 1, 2, 2 }, new Vector<double>(new[] { 1.0, -0.5, 0.2, 0.7 })),
+            new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.3, -1.2, 2.0, 0.1, -0.4, 0.8, 0.2, -0.9 })),
+            new Tensor<double>(new[] { 1, 2, 4 }, new Vector<double>(new[] { 0.5, 0.5, 0.9, 0.9, 0.2, 0.5, 0.2, 0.8 })), 2, 2);
+        double Loss(bool thin) => MaskDinoSetLoss.Loss(new[] { prediction }, ThinClassTarget(thin), 2, null, weights).ToArray()[0];
+        Assert.True(Math.Abs(Loss(true) - Loss(false)) > 1e-3, "The thin class changed nothing in the set-prediction loss.");
+    }
+
+    [Fact]
+    public void MixedQueryTransformer_SuppliedLayers_TrainAtTheConfiguredRate()
+    {
+        var model = new MixedQueryTransformer<double>(Architecture(Conv(Classes, 1)),
+            options: new MixedQueryTransformerOptions { NumClasses = Classes, LearningRate = 2e-5, Seed = 3 });
+        var optimizer = model.TrainingOptimizer ?? throw new InvalidOperationException("The model built no optimizer.");
+        var options = (AiDotNet.Models.Options.AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
+        Assert.Equal(2e-5, options.InitialLearningRate);
+        Assert.Equal(0.05, options.WeightDecay);
+    }
+
     // ---- CustomLayerRole: what the architecture's layers stand for ----
 
     private static ConvolutionalLayer<double> Conv(int channels, int stride)
@@ -744,6 +816,30 @@ public class Mask2FormerFamilyReferenceTests
         }
 
         return y;
+    }
+
+    [Fact]
+    public void U2Seg_ReportsOneThingClassAndTheStuffClusters()
+    {
+        using var model = TinyPanopticU2Seg();
+        Assert.Equal(1, model.NumThingClasses);
+        Assert.Equal(Classes - 1, model.NumStuffClasses);
+    }
+
+    [Fact]
+    public void TargetsFromInstanceIds_SparseIds_GiveOneRowPerInstanceInIdOrder()
+    {
+        // Sized by the largest id, these would need billions of entries.
+        var ids = new Tensor<float>(new float[] { 0, 2000000000, 2000000000, 5, -1, 5 }, new[] { 2, 3 });
+        var classes = new Tensor<float>(new float[] { 0, 1, 1, 0, 1, 0 }, new[] { 2, 3 });
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new[] { 2, 1, 2, 3 }, targets.Masks.Shape.ToArray());
+        Assert.Equal(new float[] { 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0 }, targets.Masks.ToArray());
+
+        classes[0, 0] = 1000000000;
+        Assert.Throws<ArgumentException>(() =>
+            AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2));
     }
 
     [Fact]

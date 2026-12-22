@@ -136,6 +136,10 @@ public class SamFamilyPaperConfigTests
         return new Tensor<double>(values, new[] { 1, channels, height, width });
     }
 
+    // The weights an optimizer step updates: BatchNorm's running statistics, which any training forward changes, are left out.
+    private static double[] TrainableValues(SamNetwork<double> network)
+        => network.OwnedLayers.SelectMany(layer => layer.GetTrainableParameters()).SelectMany(tensor => tensor.ToArray()).ToArray();
+
     private static Tensor<double> Mask(int height, int width)
         => new(Enumerable.Range(0, height * width).Select(i => (i % width >= width / 4 && i / width < 3 * height / 4) ? 1.0 : 0.0).ToArray(),
             new[] { height * width });
@@ -167,10 +171,10 @@ public class SamFamilyPaperConfigTests
             var image = Picture(3, 32, 32);
             var before = model.Predict(image).ToArray();
             Assert.Equal(new[] { 1, 1, 32, 32 }, model.Predict(image).Shape.ToArray());
-            var parameters = model.GetParameters().ToArray();
+            var parameters = TrainableValues(model.Network);
             model.SetTrainingMode(true);
             model.Train(image, Mask(32, 32));
-            var after = model.GetParameters().ToArray();
+            var after = TrainableValues(model.Network);
             Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
             Assert.Contains(Enumerable.Range(0, parameters.Length), i => parameters[i] != after[i]);
             model.SetTrainingMode(false);
@@ -291,10 +295,10 @@ public class SamFamilyPaperConfigTests
             model.SetTrainingMode(false);
             var before = model.Predict(image).ToArray();
             Assert.Equal(new[] { 1, 1, 32, 32 }, model.Predict(image).Shape.ToArray());
-            var parameters = model.GetParameters().ToArray();
+            var parameters = TrainableValues(model.Network);
             model.SetTrainingMode(true);
             model.Train(image, Mask(32, 32));
-            var after = model.GetParameters().ToArray();
+            var after = TrainableValues(model.Network);
             Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
             Assert.Contains(Enumerable.Range(0, parameters.Length), i => parameters[i] != after[i]);
             model.SetTrainingMode(false);

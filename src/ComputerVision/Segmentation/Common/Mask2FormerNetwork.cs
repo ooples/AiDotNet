@@ -1191,25 +1191,29 @@ internal sealed class Mask2FormerNetwork<T>
     /// <summary>
     /// Mask2Former's training loss: the set-prediction loss (Hungarian matching on <c>2 (-p) + 5 BCE + 5 Dice</c>; class
     /// CE with no-object weight 0.1, mask BCE and Dice weighted 5) summed over every prediction (deep supervision). The
-    /// semantic target is turned into one segment per present class at the mask-feature resolution.
+    /// semantic target is turned into one segment per present class at its own resolution, so a class too thin for the
+    /// mask-feature grid is still matched and supervised.
     /// </summary>
     /// <remarks>With <paramref name="pointRandom"/>, the matcher and the mask losses read 12544 sampled points
     /// (<see cref="MaskPointSamplingSettings.Mask2Former"/>: uniform points shared by predictions and segments for the
     /// matching, importance sampling with oversample 3 and importance 0.75 for the losses, bilinear with
     /// <c>align_corners=False</c>), as the reference's <c>HungarianMatcher</c> and <c>SetCriterion</c>; without it, every
-    /// pixel.</remarks>
+    /// pixel of the target, with the mask logits resized to it.</remarks>
     public static Tensor<T> SetPredictionLoss(IEngine engine, IReadOnlyList<Mask2FormerPrediction<T>> predictions, Tensor<T> target,
         int classes, int? ignoreIndex, Random? pointRandom = null)
     {
         var final = predictions[predictions.Count - 1];
-        var segments = SemanticSegments(target, classes, final.MaskLogits.Shape[0], final.Height, final.Width, ignoreIndex);
+        int height = target.Rank >= 3 ? target.Shape[target.Rank - 2] : final.Height;
+        int width = target.Rank >= 3 ? target.Shape[target.Rank - 1] : final.Width;
+        var segments = SemanticSegments(target, classes, final.MaskLogits.Shape[0], height, width, ignoreIndex);
         Tensor<T>? total = null;
         foreach (var prediction in predictions)
         {
             var term = pointRandom is null
-                ? MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, prediction.MaskLogits, segments)
+                ? MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, Mask2FormerTransformerDecoder.ResizeMasks(
+                    prediction.MaskLogits, prediction.Height, prediction.Width, height, width), segments)
                 : MaskSetPredictionLoss.Mask2Former(prediction.ClassLogits, prediction.MaskLogits, segments,
-                    MaskPointSamplingSettings.Mask2Former, prediction.Height, prediction.Width, pointRandom.NextDouble);
+                    MaskPointSamplingSettings.Mask2Former, prediction.Height, prediction.Width, pointRandom.NextDouble, height, width);
             total = total is null ? term : engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");

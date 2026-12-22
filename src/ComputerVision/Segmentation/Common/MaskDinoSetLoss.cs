@@ -139,8 +139,9 @@ internal static class MaskDinoSetLoss
         return total ?? throw new InvalidOperationException("The decoder produced no prediction.");
     }
 
-    /// <summary>The ground truth of a batch: each image's segments (at the target's resolution when the mask terms are
-    /// point-sampled, else at the mask-logit resolution) and their boxes.</summary>
+    /// <summary>The ground truth of a batch: each image's segments and their boxes, both read from the target at its own
+    /// resolution. Without point sampling the segments' masks are then subsampled to the mask-logit resolution, so a class
+    /// too thin for that grid keeps its class and box terms.</summary>
     private sealed class Targets<T>
     {
         private Targets(MaskSetPredictionLoss.Segments<T>[] segments, int height, int width, double[][] boxes)
@@ -162,14 +163,44 @@ internal static class MaskDinoSetLoss
             MaskDinoLossWeights weights)
         {
             int height = maskHeight, width = maskWidth;
-            if (weights.Points is not null && target.Rank >= 3)
+            if (target.Rank >= 3)
             {
                 height = target.Shape[target.Rank - 2];
                 width = target.Shape[target.Rank - 1];
             }
 
             var segments = Mask2FormerNetwork<T>.SemanticSegments(target, classes, batch, height, width, ignoreIndex);
-            return new Targets<T>(segments, height, width, segments.Select(s => MaskBoxes(s.Masks, height, width)).ToArray());
+            var boxes = segments.Select(s => MaskBoxes(s.Masks, height, width)).ToArray();
+            if (weights.Points is null && (height != maskHeight || width != maskWidth))
+            {
+                segments = segments.Select(s => Subsampled(s, height, width, maskHeight, maskWidth)).ToArray();
+                (height, width) = (maskHeight, maskWidth);
+            }
+
+            return new Targets<T>(segments, height, width, boxes);
+        }
+
+        // UNINEXT's criterion reads the ground truth at start::stride, start = stride / 2 (deformable_detr.py loss_masks'
+        // target preparation): the pixel at each mask cell's centre.
+        [AiDotNet.Attributes.ScalarKernel("Host subsampling of the constant ground-truth masks; no gradient flows through it.")]
+        private static MaskSetPredictionLoss.Segments<T> Subsampled(MaskSetPredictionLoss.Segments<T> segments, int height, int width,
+            int maskHeight, int maskWidth)
+        {
+            int count = segments.Classes.Length;
+            var source = segments.Masks.Cast<double>().ToArray();
+            var values = new double[count * maskHeight * maskWidth];
+            for (int s = 0; s < count; s++)
+                for (int y = 0; y < maskHeight; y++)
+                {
+                    int row = Math.Min(height - 1, (int)((y + 0.5) * height / maskHeight));
+                    for (int x = 0; x < maskWidth; x++)
+                    {
+                        int column = Math.Min(width - 1, (int)((x + 0.5) * width / maskWidth));
+                        values[(s * maskHeight + y) * maskWidth + x] = source[(s * height + row) * width + column];
+                    }
+                }
+            var masks = new Tensor<double>(new[] { count, maskHeight * maskWidth }, new Vector<double>(values)).Cast<T>();
+            return new MaskSetPredictionLoss.Segments<T>(masks, segments.Classes);
         }
     }
 

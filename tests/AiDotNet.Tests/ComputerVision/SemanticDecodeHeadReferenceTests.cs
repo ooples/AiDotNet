@@ -266,6 +266,18 @@ public class SemanticDecodeHeadReferenceTests
     }
 
     [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task DiffSeg_FirstMultiplierAboveOne_OutputLayersTakeTheLastUpBlocksWidth()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = TinyDiffSeg();
+        options.ChannelMultipliers = new[] { 2, 4 };
+        using var model = new DiffSeg<double>(Architecture(64, 6), options: options);
+        var output = model.Predict(Halves(64));
+        Assert.Equal(new[] { 1, 6, 64, 64 }, output.Shape.ToArray());
+        Assert.Equal(DiffSegNetwork<double>.ParameterCount(DiffSeg<double>.Configuration(options)), (long)model.ParameterCount);
+    }
+
+    [Fact(Timeout = 300000)]
     public async System.Threading.Tasks.Task DiffSeg_TapsOneHeadAveragedSelfAttentionMapPerResolution()
     {
         await System.Threading.Tasks.Task.Yield();

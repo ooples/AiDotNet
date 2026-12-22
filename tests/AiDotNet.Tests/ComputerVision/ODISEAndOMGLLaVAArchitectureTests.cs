@@ -116,7 +116,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
         // The category head reads the encoder's (normalized) embeddings of the names.
         var expected = AiDotNet.ComputerVision.Segmentation.Common.TextEmbeddingClassifier.EncodeNormalized(encoder, options.ClassNames);
         Assert.Equal(expected.ToArray(), model.Heads!.ClassEmbeddings.ToArray());
-        Assert.Equal(ODISENetwork<double>.ParameterCount(ODISESegmentation<double>.Configuration(options, 3, 3, 24)),
+        Assert.Equal(ODISENetwork<double>.ParameterCount(ODISESegmentation<double>.Configuration(options, 3, 24)),
             (long)model.GetParameterCount());
         var output = model.Predict(Pattern(1, 3, 32, 32));
         Assert.Equal(new[] { 1, 3, 32, 32 }, output.Shape.ToArray());
@@ -177,7 +177,7 @@ public class ODISEAndOMGLLaVAArchitectureTests
     {
         // The panoptic model's default options are the paper's network, the one ODISESegmentation builds.
         var c = ODISE<double>.NetworkConfiguration(new ODISEOptions(), Architecture(512, 133), new DeterministicTextEncoder<double>(768));
-        var reference = ODISESegmentation<double>.Configuration(new ODISESegmentationOptions(), 133, 3, 768);
+        var reference = ODISESegmentation<double>.Configuration(new ODISESegmentationOptions(), 133, 768);
         Assert.Equal(ODISENetwork<double>.ParameterCount(reference), ODISENetwork<double>.ParameterCount(c));
         Assert.Equal(ODISENetwork<double>.FrozenParameterCount(reference), ODISENetwork<double>.FrozenParameterCount(c));
         Assert.Equal(28_067_009L, ODISENetwork<double>.TrainableParameterCount(c));   // published: 28.1M trainable
@@ -251,6 +251,36 @@ public class ODISEAndOMGLLaVAArchitectureTests
         "whole network" => CustomODISE(CustomLayerRole.WholeNetwork, Conv(6, 1), Conv(3, 1)),
         _ => throw new ArgumentOutOfRangeException(nameof(layers)),
     };
+
+    [Theory]
+    [InlineData(CustomLayerRole.Backbone)]
+    [InlineData(CustomLayerRole.WholeNetwork)]
+    public void ODISEPanoptic_SuppliedLayers_MayReadAnyChannelCount(CustomLayerRole role)
+    {
+        var options = TinyPanopticODISE(3);
+        // Without an override the paper's configuration is read, which only the whole network can afford here.
+        if (role == CustomLayerRole.WholeNetwork) options.ArchitectureOverride = null;
+        options.CustomLayerRole = role;
+        NeuralNetworkArchitecture<double> Gray(List<ILayer<double>>? layers) => new(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 1, outputSize: 3,
+            layers: layers);
+        using var model = new ODISE<double>(Gray(new List<ILayer<double>> { Conv(3, 1) }),
+            new DeterministicTextEncoder<double>(16), new DeterministicVisualEncoder<double>(16, channels: 1), options: options);
+        Assert.Equal(new[] { 1, 3, 32, 32 }, model.Predict(Pattern(1, 1, 32, 32)).Shape.ToArray());
+
+        // The diffusion backbone still reads RGB only.
+        Assert.Throws<ArgumentException>(() => new ODISE<double>(Gray(null),
+            new DeterministicTextEncoder<double>(16), new DeterministicVisualEncoder<double>(16, channels: 1), options: options));
+    }
+
+    [Fact]
+    public void ODISEOptions_RejectDropout()
+    {
+        new ODISEOptions().Validate();
+        new ODISESegmentationOptions().Validate();
+        Assert.Throws<ArgumentException>(() => new ODISEOptions { DropRate = 0.1 }.Validate());
+        Assert.Throws<ArgumentException>(() => new ODISESegmentationOptions { DropRate = 0.1 }.Validate());
+    }
 
     [Fact]
     public void ODISEOptions_CustomLayersReplaceTheBackboneByDefault()
@@ -426,6 +456,32 @@ public class ODISEAndOMGLLaVAArchitectureTests
     {
         using var model = new OMGLLaVA<double>(Architecture(32, 2), new DeterministicTextEncoder<double>(), options: TinyOMGLLaVA());
         Assert.Equal(OMGLLaVANetwork<double>.ParameterCount(OMGLLaVA<double>.Configuration(TinyOMGLLaVA(), 16)), (long)model.GetParameterCount());
+    }
+
+    [Fact]
+    public void OMGLLaVA_Options_RejectInvalidLoraAndRotarySettings_AndCopyTheTokenizerBytes()
+    {
+        void Rejects(Action<OMGLLaVAOptions> change)
+        {
+            var options = TinyOMGLLaVA();
+            options.Validate();
+            change(options);
+            Assert.Throws<ArgumentException>(options.Validate);
+        }
+
+        Rejects(o => o.LoraAlpha = double.NaN);
+        Rejects(o => o.LoraRank = -1);
+        Rejects(o => o.LoraDropout = -0.1);
+        Rejects(o => o.LoraDropout = 1);
+        Rejects(o => o.LoraDropout = double.NaN);
+        Rejects(o => o.LlmRopeTheta = 0);
+        Rejects(o => o.LlmRopeTheta = double.PositiveInfinity);
+
+        var original = TinyOMGLLaVA();
+        original.TokenizerModel = new byte[] { 1, 2, 3 };
+        var copy = new OMGLLaVAOptions(original);
+        original.TokenizerModel[0] = 9;
+        Assert.Equal(new byte[] { 1, 2, 3 }, copy.TokenizerModel);
     }
 
     [Fact]

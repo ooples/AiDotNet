@@ -185,7 +185,7 @@ public partial class ODISE<T> : ODISESegmentation<T>
         int classes = options.NumClasses, textDim = textEncoder.TextEmbeddingDimension;
         if (options.ArchitectureOverride is { } custom)
             return custom with { TextDim = textDim, Decoder = custom.Decoder with { Classes = classes } };
-        var paper = Configuration(SegmentationOptions(options), classes, architecture.InputDepth, textDim);
+        var paper = Configuration(SegmentationOptions(options), classes, textDim);
         return paper with
         {
             Temperature = options.Temperature,

@@ -485,6 +485,43 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Throws<ArgumentException>(() => new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(heads));
     }
 
+    [Fact]
+    public void BertTextEncoder_CreateNetwork_CopiesTheLoadedWeightsWithoutTheCheckpoint()
+    {
+        var options = TinyBertOptions();
+        string checkpoint = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".safetensors");
+        File.Copy(ReferenceFile("bert_text_encoder_reference.safetensors"), checkpoint);
+        AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double> encoder;
+        try
+        {
+            options.WeightsPath = checkpoint;
+            encoder = new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(options);
+        }
+        finally
+        {
+            File.Delete(checkpoint);
+        }
+
+        double[] Weights(AiDotNet.NeuralNetworks.BertNetwork<double> network)
+            => network.OwnedLayers.SelectMany(layer => layer.GetParameters().ToArray()).ToArray();
+        AiDotNet.NeuralNetworks.BertNetwork<double> Copy()
+            => encoder.CreateNetwork(AiDotNet.Tensors.Engines.AiDotNetEngine.Current, new List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>());
+        var original = new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(TinyBertOptions());
+        var expected = Weights(original.CreateNetwork(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+            new List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>()));
+        var hidden = encoder.EncodeTokens("person").tokens.ToArray();
+        Assert.Equal(original.EncodeTokens("person").tokens.ToArray(), hidden);
+
+        var copy = Copy();
+        Assert.Contains(expected, v => v != 0);
+        Assert.Equal(expected, Weights(copy));
+        // The copy has its own storage: changing it changes neither the encoder nor a later copy.
+        foreach (var layer in copy.OwnedLayers)
+            layer.SetParameters(new AiDotNet.Tensors.LinearAlgebra.Vector<double>(layer.GetParameters().ToArray().Select(v => v + 1).ToArray()));
+        Assert.Equal(hidden, encoder.EncodeTokens("person").tokens.ToArray());
+        Assert.Equal(expected, Weights(Copy()));
+    }
+
     // Through the facade: UNINEXT with BERT token prompts (the class-name caption, its mask and positive map) trains.
     [Fact(Timeout = 600000)]
     public async System.Threading.Tasks.Task UNINEXT_BertTokenPrompts_TrainThroughTheBuilder()

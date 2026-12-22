@@ -14,7 +14,7 @@ public class ODISEOptions : SegmentationModelOptions
     public ODISEOptions()
     {
         NumClasses = 133;
-        DropRate = 0.1;
+        DropRate = 0;    // Mask2Former's DROPOUT; the diffusion and CLIP models are frozen
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -206,7 +206,12 @@ public class ODISEOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0 (ODISE applies no dropout).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("ODISE applies no dropout: DropRate must be 0.", nameof(DropRate));
+    }
 }

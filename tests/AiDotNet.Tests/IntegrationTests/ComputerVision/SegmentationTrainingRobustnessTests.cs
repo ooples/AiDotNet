@@ -1287,11 +1287,11 @@ public class SegmentationTrainingRobustnessTests : IDisposable
 }
 
 /// <summary>
-/// TEMPORARY diagnostic for TransUNet's NonDeterministic option-probe verdict: the first control build of every option
+/// Reproducibility of TransUNet's seeded rebuilds, after its NonDeterministic option-probe verdict: the first control build of every option
 /// test fingerprints differently from the second, while later untrained builds agree. This mirrors the option test's
 /// sequence (an unseeded fixture build, the seeded source build, then two seeded clone-plan rebuilds that are observed
 /// and trained) and logs, for each step, the output and parameter fingerprints, the layers that differ from a reference
-/// build, and the thread's initialization-seed state. It only logs; remove it once read.
+/// build, and the thread's initialization-seed state. Every seeded, untrained rebuild must then equal the reference build.
 /// </summary>
 public class SegmentationTransUNetDiagnosticTests
 {
@@ -1364,6 +1364,17 @@ public class SegmentationTransUNetDiagnosticTests
         var layers = model.Layers.Select(l => Hash(l.GetParameters().ToArray())).ToArray();
         var names = model.Layers.Select((l, i) => $"{i}:{l.GetType().Name}(seed {(l as AiDotNet.NeuralNetworks.Layers.LayerBase<double>)?.RandomSeed?.ToString() ?? "none"})").ToArray();
         return new Observation(Hash(output.ToArray()), Hash(model.GetParameters().ToArray()), layers, names);
+    }
+
+    // Checked after the whole sequence is logged, so a failure still shows every step.
+    private static void AssertIdenticalBuilds(Observation reference, IEnumerable<(string Step, Observation Build)> builds)
+    {
+        foreach (var (step, build) in builds)
+        {
+            Assert.True(reference.Layers.SequenceEqual(build.Layers), $"{step}: a seeded rebuild has different layer parameters.");
+            Assert.True(reference.Parameters == build.Parameters, $"{step}: a seeded rebuild has different parameters.");
+            Assert.True(reference.Output == build.Output, $"{step}: a seeded rebuild predicts a different output.");
+        }
     }
 
     private string State()
@@ -1478,6 +1489,8 @@ public class SegmentationTransUNetDiagnosticTests
             ReportStaticChanges($"build {build} static changes", previous, now);
             previous = now;
         }
+
+        AssertIdenticalBuilds(observations[0], observations.Skip(1).Select((o, i) => ($"build {i + 2}", o)));
     }
 
     [Fact]
@@ -1494,6 +1507,12 @@ public class SegmentationTransUNetDiagnosticTests
         Observation reference;
         using (var model = Rebuild()) reference = Observe(model, input);
         Report("(5) rebuild, no shapeProbe", reference, null);
+        var seeded = new List<(string Step, Observation Build)>();
+        void Check(string step, Observation build)
+        {
+            Report(step, build, reference);
+            seeded.Add((step, build));
+        }
 
         // (1) the option test's shapeProbe: an unseeded CreateNetwork, its target and control group read from it.
         using (var shapeProbe = Create())
@@ -1502,7 +1521,7 @@ public class SegmentationTransUNetDiagnosticTests
         }
 
         // (4) a seeded rebuild right after the unseeded build.
-        using (var model = Rebuild()) Report("(4) rebuild after shapeProbe", Observe(model, input), reference);
+        using (var model = Rebuild()) Check("(4) rebuild after shapeProbe", Observe(model, input));
 
         // The harness's seeded source build (options discovery), disposed unobserved.
         Seeded(Create).Dispose();
@@ -1510,7 +1529,7 @@ public class SegmentationTransUNetDiagnosticTests
         // (2) the first control: rebuilt, observed, trained.
         using (var first = Rebuild())
         {
-            Report("(2) first control", Observe(first, input), reference);
+            Check("(2) first control", Observe(first, input));
             Train(first, input, target);
             Report("(2) first control after training", Observe(first, input), null);
         }
@@ -1518,17 +1537,18 @@ public class SegmentationTransUNetDiagnosticTests
         // (3) the second control: rebuilt, observed, trained.
         using (var second = Rebuild())
         {
-            Report("(3) second control", Observe(second, input), reference);
+            Check("(3) second control", Observe(second, input));
             Train(second, input, target);
         }
 
         // Replays: two fresh rebuilds after the trained controls.
-        using (var a = Rebuild()) Report("replay a", Observe(a, input), reference);
-        using (var b = Rebuild()) Report("replay b", Observe(b, input), reference);
+        using (var a = Rebuild()) Check("replay a", Observe(a, input));
+        using (var b = Rebuild()) Check("replay b", Observe(b, input));
 
         // A second unseeded shapeProbe, then a rebuild: does the unseeded build reset what the first control saw?
         using (var shapeProbe = Create()) Observe(shapeProbe, input);
-        using (var model = Rebuild()) Report("(4b) rebuild after a second shapeProbe", Observe(model, input), reference);
+        using (var model = Rebuild()) Check("(4b) rebuild after a second shapeProbe", Observe(model, input));
         Log("end: " + State());
+        AssertIdenticalBuilds(reference, seeded);
     }
 }

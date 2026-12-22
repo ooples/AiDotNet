@@ -27599,6 +27599,16 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ValidateLossFunctionOverride(lossFunction);
 
         LossFunction = lossFunction;
+        OnLossFunctionConfigured(lossFunction);
+    }
+
+    /// <summary>
+    /// Called after <see cref="SetLossFunction"/> adopts a caller's loss. A model that trains an objective of its own
+    /// unless a loss is supplied keeps the constructor's loss argument to tell the two apart; it records the loss here,
+    /// so one configured after construction replaces that objective too, and a clone replays it.
+    /// </summary>
+    private protected virtual void OnLossFunctionConfigured(ILossFunction<T> lossFunction)
+    {
     }
 
     /// <summary>

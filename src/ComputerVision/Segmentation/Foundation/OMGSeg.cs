@@ -87,7 +87,7 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private OMGSegNetwork<T>? _network;
 
     // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
@@ -233,6 +233,10 @@ public partial class OMGSeg<T> : Common.PanopticSegmentationBase<T>, ITrainingOb
         return PaperOptimizerFactory.VerifyHandBuilt(this,
             _network.Image.CreateSolver(solver, CollectShapedTrainableParameters(), Layers, LayersIncludingComponents()));
     }
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
