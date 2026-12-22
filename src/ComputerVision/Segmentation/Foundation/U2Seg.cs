@@ -229,15 +229,30 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
     }
 
     /// <summary>Resolves the lazy layers through one real forward: the network is not a sequential layer chain.</summary>
+    /// <remarks>
+    /// The probe runs every layer in evaluation mode: inference mode alone leaves the FPN's BatchNorms in training mode,
+    /// so the blank probe (run, for one, when a Predict restores training mode) moved their running statistics, and a
+    /// saved or cloned model then predicted differently from the model it came from.
+    /// </remarks>
     protected override void ResolveLazyLayerShapes()
     {
         if (_lazyShapesResolved) return;
         if (_network is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
+        var training = Layers.OfType<LayerBase<T>>().Where(layer => layer.InTrainingMode).ToList();
+        foreach (var layer in training) layer.SetTrainingMode(false);
+        try
         {
-            _network.SemanticLogits(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+            using (InferenceMode.Enter())
+            {
+                _network.SemanticLogits(new Tensor<T>(new[] { 1, _channels, _height, _width }));
+            }
         }
+        finally
+        {
+            foreach (var layer in training) layer.SetTrainingMode(true);
+        }
+
         _lazyShapesResolved = true;
     }
 
