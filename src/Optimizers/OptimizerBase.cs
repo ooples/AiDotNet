@@ -858,6 +858,22 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             input.Model?.Train(input.InputData.XTrain, input.InputData.YTrain);
         }
 
+        if (TrainsOnNonPredictInputs(input.Model))
+        {
+            // The training samples are not Predict inputs (a stage trained on frame pairs), so prediction statistics
+            // are undefined: the model is scored by its own training objective alone.
+            if (!TryTrainingObjectiveFitness(input, out var objectiveOnlyFitness))
+                throw new InvalidOperationException(
+                    "The model trains on inputs Predict does not take, but its training objective cannot be evaluated on tensor data.");
+            var objectiveOnlyFit = new FitDetectorResult<T>();
+            objectiveOnlyFit.Recommendations.Add(
+                "The training inputs are not prediction inputs, so the fit was judged by the model's training objective "
+                + "rather than by prediction statistics.");
+            if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } objectiveOnlyNotice)
+                objectiveOnlyFit.Recommendations.Add(objectiveOnlyNotice);
+            return (objectiveOnlyFitness, objectiveOnlyFit, new ModelEvaluationData<T, TInput, TOutput>());
+        }
+
         // Evaluate the model using inline evaluation
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
@@ -885,7 +901,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         fitness = NumOps.Zero;
         if (input.Model is not ITrainingObjectiveProvider<T> provider
-            || provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised)
+            || (provider.TrainingObjectiveKind == TrainingObjectiveKind.Supervised && !TrainsOnNonPredictInputs(input.Model)))
             return false;
 
         // Score the same split the fitness calculator would: held-out model selection must not silently follow the
@@ -933,6 +949,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             nn?.SetTrainingMode(wasTraining);
         }
     }
+
+    /// <summary>
+    /// Whether the model declares (<see cref="ITrainingInputContract"/>) that its training samples are not inputs to
+    /// <c>Predict</c> and can score itself through <see cref="ITrainingObjectiveProvider{T}"/> instead.
+    /// </summary>
+    private static bool TrainsOnNonPredictInputs(IFullModel<T, TInput, TOutput>? model)
+        => model is ITrainingInputContract contract && !contract.TrainsOnPredictInputs
+            && model is ITrainingObjectiveProvider<T>;
 
     // The training targets do not change between epochs, so their prediction type is inferred once per target object
     // rather than re-scanning every label each epoch.
@@ -1456,6 +1480,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         OptimizationInputData<T, TInput, TOutput> inputData)
     {
         var stepData = EvaluateSolution(solution, inputData);
+        // A model scored by its training objective has no prediction statistics to recompute a score from.
+        if (TrainsOnNonPredictInputs(solution)) return stepData.FitnessScore;
         return FitnessCalculator.CalculateFitnessScore(stepData.EvaluationData);
     }
 

@@ -1177,8 +1177,13 @@ internal sealed class Mask2FormerNetwork<T>
     /// takes the standard step (a loss function was given to the constructor).</param>
     /// <param name="input">The objective input.</param>
     /// <param name="target">The training target.</param>
+    /// <param name="sampledPoints">The generator <paramref name="setPredictionLoss"/> draws its sampled mask points from, or
+    /// null. The evaluation draws them from a fixed seed instead and then puts the generator back, so the value is a
+    /// function of the weights alone: every step advances the generator, and two evaluations around a step otherwise
+    /// compared two different point samples, whose difference (a few tenths on an untrained deep-supervised loss) is
+    /// not the step's.</param>
     internal static T EvaluateTrainingObjective(NeuralNetworkBase<T> model, Func<Tensor<T>, Tensor<T>, Tensor<T>>? setPredictionLoss,
-        Tensor<T> input, Tensor<T> target)
+        Tensor<T> input, Tensor<T> target, Random? sampledPoints = null)
     {
         if (model is null) throw new ArgumentNullException(nameof(model));
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -1187,8 +1192,22 @@ internal sealed class Mask2FormerNetwork<T>
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGradient = new NoGradScope<T>();
         using var notAStep = model.BeginObjectiveEvaluation();
-        return setPredictionLoss(input, target)[0];
+        var live = sampledPoints is null ? null : LayerCloning.CloneRandom(sampledPoints);
+        try
+        {
+            if (sampledPoints is not null)
+                LayerCloning.RestoreRandomInPlace(sampledPoints,
+                    AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(ObjectiveEvaluationPointSeed));
+            return setPredictionLoss(input, target)[0];
+        }
+        finally
+        {
+            if (sampledPoints is not null && live is not null) LayerCloning.RestoreRandomInPlace(sampledPoints, live);
+        }
     }
+
+    /// <summary>The seed of the sampled mask points an objective evaluation draws (see <see cref="EvaluateTrainingObjective"/>).</summary>
+    private const int ObjectiveEvaluationPointSeed = 42;
 
     /// <summary>
     /// Mask2Former's training loss: the set-prediction loss (Hungarian matching on <c>2 (-p) + 5 BCE + 5 Dice</c>; class
