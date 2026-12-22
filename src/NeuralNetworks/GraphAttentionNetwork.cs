@@ -1,71 +1,47 @@
-using AiDotNet.Optimizers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
-using AiDotNet.LoRA.Adapters;
 using AiDotNet.LossFunctions;
+using AiDotNet.LoRA.Adapters;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
 
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Represents a Graph Attention Network (GAT) that uses attention mechanisms to process graph-structured data.
+/// The graph attention network of Velickovic et al. (2018), as in the authors' program (PetarV-/GAT).
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <remarks>
 /// <para>
-/// Graph Attention Networks introduce attention mechanisms to graph neural networks, allowing the model
-/// to learn which neighbors are most important for each node. Unlike GCN which treats all neighbors equally,
-/// GAT learns attention weights that determine how much each neighbor contributes to a node's representation.
+/// Each head of a layer projects the node features and computes from the two ends of every edge how much a node takes from
+/// each neighbour. Hidden layers join their heads and apply ELU; the last layer averages its heads. The outputs are scores
+/// before the softmax, one row per node.
 /// </para>
-/// <para><b>For Beginners:</b> GAT is like having a smart filter for your social network.
-///
-/// **How it works:**
-/// - Each node looks at its neighbors and decides which ones are most important
-/// - Important neighbors get more "attention" (higher weights)
-/// - Less relevant neighbors get less attention
-///
-/// **Example - Movie Recommendations:**
-/// - You're a node connected to movies you've watched
-/// - Some movies better represent your taste than others
-/// - GAT learns to pay more attention to movies that define your preferences
-/// - Result: Better recommendations by focusing on what matters most
-///
-/// **Key Features:**
-/// - **Multi-head attention**: Multiple attention "perspectives" for robustness
-/// - **Dynamic weights**: Attention weights are learned, not fixed
-/// - **Dropout support**: Prevents overfitting during training
-/// - **Configurable heads**: Adjust number of attention heads for your task
-///
-/// **Architecture:**
-/// The standard GAT architecture consists of:
-/// 1. Multiple GAT layers with attention mechanisms
-/// 2. Optional dropout between layers
-/// 3. Final classification or regression head
-///
-/// **When to use GAT:**
-/// - When some neighbors are more informative than others
-/// - When you need interpretable importance scores
-/// - For heterogeneous graphs where relationships vary in importance
-/// - Citation networks, social networks, knowledge graphs
+/// <para>
+/// A build from a graph data loader trains on the whole graph and scores the training nodes only, as in the paper: training
+/// sees the features and connections of the held-out nodes but not their labels. Set
+/// <c>GraphTrainingOptions.HideHeldOutNodes</c> to true to leave those nodes out.
 /// </para>
+/// <para><b>For Beginners:</b> A graph is a set of things (nodes) and the connections between them, such as people and their
+/// friendships. This network labels nodes by looking at their neighbours, and learns which neighbours matter most.</para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var nodeFeatures = Tensor&lt;float&gt;.CreateRandom(new[] { 10, 16 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new GraphAttentionNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(nodeFeatures);
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: 16, outputSize: 3);
+/// var network = new GraphAttentionNetwork&lt;float&gt;(architecture);
+/// var features = Tensor&lt;float&gt;.CreateRandom(new[] { 4, 16 });
+/// var graph = new Tensor&lt;float&gt;(new[] { 4, 4 });
+/// graph[0, 1] = 1f;
+/// graph[1, 2] = 1f;
+/// network.SetAdjacencyMatrix(graph);
+/// var scores = network.Predict(features);
 /// </code>
 /// </example>
+/// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 [ModelDomain(ModelDomain.GraphAnalysis)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.GraphNetwork)]
@@ -74,89 +50,44 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Graph Attention Networks", "https://arxiv.org/abs/1710.10903", Year = 2018, Authors = "Petar Velickovic, Guillem Cucurull, Arantxa Casanova, Adriana Romero, Pietro Lio, Yoshua Bengio")]
-[PaperOptimizer(OptimizerKind.Adam, WeightDecay = 0.0005,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.005, WeightDecay = 0.0005,
                 Provenance = RecipeProvenance.PerDataset,
-                Source = "Velickovic et al. 2018, Sec. 3.3: the Adam optimizer with L2 regularization "
-                        + "of 0.0005 on Cora and Citeseer and 0.001 on Pubmed. No single learning rate "
-                        + "is declared because the paper sets it per dataset -- 0.01 for Pubmed and a "
-                        + "different value for the others -- which is what the per-dataset provenance "
-                        + "records.")]
-public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
+                Source = "PetarV-/GAT execute_cora.py: lr = 0.005, l2_coef = 0.0005. The paper uses 0.01 and 0.001 on Pubmed.")]
+public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>, IGraphInferenceModel<T>, IGraphTrainable<T>
 {
     private readonly GraphAttentionNetworkOptions _options;
-
-    /// <summary>
-    /// The loss function used to calculate the error between predicted and expected outputs.
-    /// </summary>
-    private readonly ILossFunction<T> _lossFunction;
-
-    /// <summary>
-    /// The optimization algorithm used to update the network's parameters during training.
-    /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
-    /// <summary>
-    /// Gets the number of attention heads used in each GAT layer.
-    /// </summary>
+    /// <summary>Gets the number of attention heads of every layer but the last.</summary>
     public int NumHeads { get; }
 
-    /// <summary>
-    /// Gets the dropout rate applied to attention coefficients during training.
-    /// </summary>
+    /// <summary>Gets the dropout on the attention coefficients.</summary>
     public double DropoutRate { get; }
 
-    /// <summary>
-    /// Gets the hidden dimension size for each layer.
-    /// </summary>
+    /// <summary>Gets the width of each hidden layer after its heads are joined.</summary>
     public int HiddenDim { get; }
 
-    /// <summary>
-    /// Gets the number of GAT layers in the network.
-    /// </summary>
+    /// <summary>Gets the number of attention layers.</summary>
     public int NumLayers { get; }
 
-    /// <summary>
-    /// Cached adjacency matrix for forward/backward passes.
-    /// </summary>
+    // The graph set by the caller; null when none was set or a copied network has not looked at its layers yet.
     [Scratch]
     private Tensor<T>? _cachedAdjacencyMatrix;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="GraphAttentionNetwork{T}"/> class with specified architecture.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture defining the structure of the network.</param>
-    /// <param name="numHeads">Number of attention heads per layer (default: 8). Used only when creating default layers.</param>
-    /// <param name="numLayers">Number of GAT layers (default: 2). Used only when creating default layers.</param>
-    /// <param name="dropoutRate">Dropout rate for attention coefficients (default: 0.6).</param>
-    /// <param name="optimizer">Optional optimizer for training.</param>
-    /// <param name="lossFunction">Optional loss function for training.</param>
-    /// <param name="maxGradNorm">Maximum gradient norm for clipping (default: 1.0).</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Creating a GAT network:
-    ///
-    /// ```csharp
-    /// // Create architecture for node classification
-    /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     InputType.OneDimensional,
-    ///     NeuralNetworkTaskType.MultiClassClassification,
-    ///     NetworkComplexity.Simple,
-    ///     inputSize: 1433,    // Cora has 1433 word features
-    ///     outputSize: 7);     // 7 paper categories
-    ///
-    /// // Create GAT with default layers
-    /// var gat = new GraphAttentionNetwork&lt;double&gt;(architecture);
-    ///
-    /// // Or create with custom layers by adding them to architecture
-    /// var gatCustom = new GraphAttentionNetwork&lt;double&gt;(architectureWithCustomLayers);
-    ///
-    /// // Train on graph data
-    /// gat.TrainOnGraph(nodeFeatures, adjacencyMatrix, labels, epochs: 200);
-    /// ```
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
-    /// </summary>
+    [Scratch]
+    private Tensor<T>? _automaticGraph;
+
+    // The features of the last prediction, for GetAttentionWeights.
+    [Scratch]
+    private Tensor<T>? _lastPredicted;
+
+    // The rows of the target that the current step scores; null for all.
+    private int[]? _labelledRows;
+
+    // Whether the rows of the current step's graph already list the nodes each node collects from.
+    private bool _graphIsDirected;
+
+    /// <summary>Creates a network for 128 features and 7 classes.</summary>
     public GraphAttentionNetwork()
         : this(new NeuralNetworkArchitecture<T>(
             inputType: Enums.InputType.OneDimensional,
@@ -166,6 +97,12 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
     {
     }
 
+    /// <summary>Creates the network.</summary>
+    /// <param name="architecture">The numbers of features and classes, and optionally layers that replace the default ones.</param>
+    /// <param name="optimizer">The optimizer; null for the authors' Adam.</param>
+    /// <param name="lossFunction">The loss; null for the default of the task, applied to scores.</param>
+    /// <param name="learningRateScheduler">A schedule for the default optimizer; null keeps the learning rate constant.</param>
+    /// <param name="options">The settings; null for the authors' defaults.</param>
     public GraphAttentionNetwork(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -176,18 +113,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
     {
     }
 
-    /// <summary>
-    /// Initializes the model from an already-resolved options instance.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The base initializer needs MaxGradNorm and runs before the body, so the options must
-    /// be resolved first. Chaining avoids constructing a throwaway options object just to
-    /// read one value off it. Options come first because a nullable and a non-nullable
-    /// reference type are the same type to the compiler, so ordering is what keeps this from
-    /// being a duplicate signature.
-    /// </para>
-    /// </remarks>
+    // The options come first so that the signature differs from the public constructor's; the base needs MaxGradNorm.
     private GraphAttentionNetwork(
         GraphAttentionNetworkOptions options,
         NeuralNetworkArchitecture<T> architecture,
@@ -195,10 +121,17 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         ILossFunction<T>? lossFunction,
         ILearningRateScheduler? learningRateScheduler)
         : base(architecture,
-               lossFunction ?? new CrossEntropyWithLogitsLoss<T>(),
+               lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLogitsLossFunction(architecture.TaskType),
                options.MaxGradNorm)
     {
         options.Validate();
+        if (optimizer is not null && learningRateScheduler is not null)
+        {
+            throw new ArgumentException(
+                "The schedule belongs to the default optimizer. Give your own optimizer its schedule in its options.",
+                nameof(learningRateScheduler));
+        }
+
         _options = options;
         Options = _options;
         NumHeads = _options.NumHeads;
@@ -206,30 +139,28 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         HiddenDim = _options.HiddenSize;
         NumLayers = _options.NumLayers;
 
-        // The graph-aware layer builder intentionally leaves the per-node prediction
-        // head as logits (a global ActivationLayer would normalize nodes together).
-        // Fuse the paper's final softmax with cross-entropy so normalization remains
-        // per node and numerically stable.
-        _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
-        var adamOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        // base_gattn.py: Adam without clipping. Its list of names to leave out of the L2 penalty matches none of the
+        // variables, so the penalty covers the biases too.
+        var adamOptions = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            // Veličković et al. train the Cora/Citeseer GAT with Adam at 0.005.
-            // Their early stopping is validation-driven; an unconditional per-batch
-            // exponential decay is not part of the paper and nearly freezes the
-            // optimizer by the end of a 200-step fit.
-            InitialLearningRate = 0.005,
+            InitialLearningRate = _options.LearningRate,
+            EnableGradientClipping = false,
             LearningRateScheduler = learningRateScheduler,
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         };
+        if (_options.WeightDecay > 0.0)
+        {
+            adamOptions.Regularization = new AiDotNet.Regularization.SelectedWeightsL2Regularization<T>(
+                _options.WeightDecay, () => Layers, layers => layers.SelectMany(AiDotNet.Regularization.SelectedWeightsL2Regularization<T>.WeightsOf));
+        }
+
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOpts));
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOptions));
 
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Initializes the layers of the neural network based on the provided architecture.
-    /// </summary>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
@@ -239,273 +170,301 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         }
         else
         {
-            // Graph networks need per-node activation, not global softmax.
-            // Filter out trailing SoftmaxActivation — it applies softmax over all
-            // (nodes × classes) elements, which is incorrect for multi-node graph output.
-            foreach (var layer in LayerHelper<T>.CreateDefaultGraphAttentionLayers(
-                Architecture, NumHeads, NumLayers, DropoutRate, _options.HiddenSize))
-            {
-                if (layer is ActivationLayer<T>)
-                    continue;
-                Layers.Add(layer);
-            }
+            Layers.AddRange(LayerHelper<T>.CreateDefaultGraphAttentionLayers(Architecture, _options));
         }
     }
 
     /// <summary>
-    /// Performs a forward pass through the network with node features and adjacency matrix.
+    /// Sets the graph that Predict and Train use.
     /// </summary>
-    /// <param name="nodeFeatures">Node feature tensor of shape [batchSize, numNodes, inputFeatures] or [numNodes, inputFeatures].</param>
-    /// <param name="adjacencyMatrix">Adjacency matrix of shape [batchSize, numNodes, numNodes] or [numNodes, numNodes].</param>
-    /// <returns>The output tensor after processing through all layers.</returns>
+    /// <param name="adjacencyMatrix">
+    /// The connection weights, [nodes, nodes], or [batch, nodes, nodes] with one graph per batch item: entry [i, j] is the edge
+    /// from node i to node j. Any value but 0 is a connection; attention does not read its size. The network adds
+    /// the self-loops.
+    /// </param>
+    /// <remarks>
+    /// A clone and a saved and loaded copy keep the graph. Without one, no node has neighbours. A graph that does not cover the
+    /// input's nodes is an error.
+    /// </remarks>
+    public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
+    {
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        _cachedAdjacencyMatrix = adjacencyMatrix;
+        GraphModelGraph<T>.Install(Layers, adjacencyMatrix);
+    }
+
+    /// <summary>Predicts on another graph, without changing the one that Predict and Train use.</summary>
+    /// <param name="nodeFeatures">The node features, [nodes, features] or [batch, nodes, features].</param>
+    /// <param name="adjacencyMatrix">The connections, as for <see cref="SetAdjacencyMatrix"/>.</param>
+    /// <returns>One row of outputs per node.</returns>
     public Tensor<T> Forward(Tensor<T> nodeFeatures, Tensor<T> adjacencyMatrix)
     {
+        if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
+        GraphModelGraph<T>.RequireNodeCount(adjacencyMatrix, NodeCount(nodeFeatures));
+
+        var configured = ConfiguredGraph();
         _cachedAdjacencyMatrix = adjacencyMatrix;
-
-        // Set adjacency matrix on all graph layers
-        foreach (var layer in Layers)
+        try
         {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-            {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-            }
+            return Predict(nodeFeatures);
         }
-
-        // Forward through all layers
-        Tensor<T> output = nodeFeatures;
-        foreach (var layer in Layers)
+        finally
         {
-            output = layer.Forward(output);
+            _cachedAdjacencyMatrix = configured;
+            GraphModelGraph<T>.Install(Layers, configured ?? AutomaticGraph(NodeCount(nodeFeatures)));
         }
-
-        return output;
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Trains the GAT network on graph-structured data.
-    /// </summary>
-    /// <param name="nodeFeatures">Node feature tensor of shape [numNodes, inputFeatures].</param>
-    /// <param name="adjacencyMatrix">Adjacency matrix of shape [numNodes, numNodes].</param>
-    /// <param name="labels">Label tensor for supervised learning.</param>
-    /// <param name="trainMask">Optional boolean mask indicating which nodes to train on.</param>
-    /// <param name="epochs">Number of training epochs (default: 200).</param>
-    /// <param name="learningRate">Learning rate for optimization (default: 0.005).</param>
+    /// <summary>Trains on the whole graph at once, one optimizer step per epoch.</summary>
+    /// <param name="nodeFeatures">Node features of shape [nodes, features].</param>
+    /// <param name="adjacencyMatrix">The connections, as for <see cref="SetAdjacencyMatrix"/>. They stay set afterwards.</param>
+    /// <param name="labels">Labels of shape [nodes, outputs].</param>
+    /// <param name="trainMask">Which nodes are scored; null scores all. The others still take part in the aggregation.</param>
+    /// <param name="epochs">The number of steps.</param>
     public void TrainOnGraph(
         Tensor<T> nodeFeatures,
         Tensor<T> adjacencyMatrix,
         Tensor<T> labels,
         bool[]? trainMask = null,
-        int epochs = 200,
-        double learningRate = 0.005)
+        int epochs = 200)
     {
-        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
-            throw new ArgumentOutOfRangeException(nameof(learningRate));
-
+        if (nodeFeatures is null) throw new ArgumentNullException(nameof(nodeFeatures));
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (epochs <= 0) throw new ArgumentOutOfRangeException(nameof(epochs));
+        var rows = GraphModelGraph<T>.LabelledRows(trainMask, labels);
+        GraphModelGraph<T>.RequireSquare(adjacencyMatrix, nameof(adjacencyMatrix));
         SetAdjacencyMatrix(adjacencyMatrix);
+        for (int epoch = 0; epoch < epochs; epoch++)
+            TrainRows(nodeFeatures, labels, rows);
+    }
 
-        // The mask is applied to the LOSS, not to the labels.
-        //
-        // Zeroing a held-out node's one-hot row does not hold it out. Under this network's default
-        // CrossEntropyWithLogitsLoss the gradient of an all-zero target row is
-        // softmax(logits) - 0 = softmax(logits), which is non-zero: it drives every logit of every
-        // held-out node downward on every step. That is worse than no signal, because it is a
-        // consistent wrong one. MaskedRowLoss instead selects the training rows, so an excluded node
-        // is not on the tape at all and its gradient is exactly zero -- matching what the older
-        // hand-written ComputeLossGradient achieved with its `continue`.
-        //
-        // The forward pass still runs over the whole graph, which is the point of transductive
-        // training: attention over a held-out node's neighbourhood is how the training nodes see it.
-        Tensor<T> trainingLabels = labels;
-        LossFunctionBase<T>? maskedLoss = null;
-        if (trainMask is not null)
-        {
-            if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
-                throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
+    Tensor<T> IGraphInferenceModel<T>.ForwardOnGraph(Tensor<T> nodeFeatures)
+        => Predict(nodeFeatures ?? throw new ArgumentNullException(nameof(nodeFeatures)));
 
-            if (_lossFunction is not LossFunctionBase<T> maskableLoss)
-            {
-                throw new InvalidOperationException(
-                    "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out " +
-                    $"rows can be excluded from the tape; '{_lossFunction.GetType().Name}' does not derive " +
-                    "from it. Train without a mask, or supply a loss that does.");
-            }
+    bool IGraphTrainable<T>.PredictsWholeGraphs => false;
 
-            maskedLoss = new MaskedRowLoss<T>(maskableLoss, trainMask);
-        }
+    Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
 
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer =
-            Math.Abs(learningRate - 0.005) < 1e-15
-                ? _optimizer
-                : new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    this,
-                    new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                    {
-                        InitialLearningRate = learningRate,
-                        UseAMSGrad = false,
-                    });
+    int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
 
-        // Swapped for the duration of the run and restored unconditionally: TrainWithTape reads the
-        // base LossFunction field, and leaving a mask-bound loss installed afterwards would silently
-        // apply this call's node split to every later Predict-time loss evaluation and to any
-        // subsequent training on a different mask.
-        var originalLoss = LossFunction;
-        if (maskedLoss is not null)
-        {
-            LossFunction = maskedLoss;
-        }
+    int[]? IGraphTrainable<T>.DefaultNeighborSampleSizes => null;
 
+    // execute_cora.py trains on the whole graph and masks the labels.
+    bool IGraphTrainable<T>.HidesHeldOutNodes => false;
+
+    int? IGraphTrainable<T>.ModelSeed => _options.Seed;
+
+    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes,
+        bool graphIsDirected)
+    {
+        _cachedAdjacencyMatrix = graph;
+        _graphIsDirected = graphIsDirected;
         try
         {
-            for (int epoch = 0; epoch < epochs; epoch++)
-            {
-                SetTrainingMode(true);
-                try
-                {
-                    TrainWithTape(nodeFeatures, trainingLabels, trainingOptimizer);
-                }
-                finally
-                {
-                    SetTrainingMode(false);
-                }
-            }
+            TrainRows(nodeFeatures, labels, labelledRows);
         }
         finally
         {
-            LossFunction = originalLoss;
+            _graphIsDirected = false;
         }
     }
 
-    /// <summary>
-    /// Computes the gradient of the cross-entropy loss.
-    /// </summary>
-    private Tensor<T> ComputeLossGradient(Tensor<T> predictions, Tensor<T> labels, bool[]? mask)
-    {
-        var gradient = new Tensor<T>(predictions._shape);
-        int numNodes = predictions.Shape[0];
-        int numClasses = predictions.Shape[1];
-        int count = 0;
+    Tensor<T> IGraphTrainable<T>.GraphForSampling(Tensor<T> graph) => GraphModelGraph<T>.ForSampling(Layers, graph);
 
-        // Count training nodes
-        for (int i = 0; i < numNodes; i++)
+    T IGraphTrainable<T>.LossOf(Tensor<T> predictions, Tensor<T> labels)
+        => GraphModelGraph<T>.LossOf(LossFunction, predictions, labels);
+
+    void IGraphTrainable<T>.UseGraph(Tensor<T>? graph)
+    {
+        if (graph is not null)
         {
-            if (mask == null || mask[i]) count++;
+            SetAdjacencyMatrix(graph);
+            return;
         }
 
-        if (count == 0) return gradient;
+        _cachedAdjacencyMatrix = null;
+        GraphModelGraph<T>.Install(Layers, AutomaticGraph(1));
+    }
 
-        var scale = NumOps.Divide(NumOps.One, NumOps.FromDouble(count));
-        if (numNodes == 0 || numClasses == 0) return gradient;
+    private void TrainRows(Tensor<T> nodeFeatures, Tensor<T> labels, int[]? rows)
+    {
+        if (rows is not null && LossFunction is not LossFunctionBase<T>)
+        {
+            throw new InvalidOperationException(
+                "Training on a subset of the nodes needs a loss derived from LossFunctionBase<T>; "
+                + $"'{LossFunction.GetType().Name}' does not derive from it.");
+        }
 
-        // Row softmax with the max as the scan from MinValue found it (strictly larger values only, so NaN
-        // is skipped): a MinValue column in front and ArgMax (first of ties) reproduce it.
-        var logits = Engine.TensorSlice(predictions, [0, 0], [numNodes, numClasses]);
-        var floor = new Tensor<T>([numNodes, 1]);
-        floor.Fill(NumOps.MinValue);
-        var withFloor = Engine.TensorConcatenate(new[] { floor, logits }, 1);
-        var maxIndex = Engine.Reshape(Engine.TensorArgMax(withFloor, 1), [numNodes, 1]);
-        var maxLogit = Engine.TensorTakeAlongDim(withFloor, maxIndex, 1);   // [numNodes, 1]
-        var probs = Engine.TensorExp(Engine.TensorSubtract(logits, maxLogit));
-        var prob = Engine.TensorDivide(probs, Engine.ReduceSum(probs, new[] { 1 }, keepDims: true));
+        _labelledRows = rows;
+        try
+        {
+            Train(nodeFeatures, labels);
+        }
+        finally
+        {
+            _labelledRows = null;
+            SetTrainingMode(false);
+        }
+    }
 
-        // Gradient = (softmax - label) / count, on the masked rows only
-        var rowGradient = Engine.TensorMultiplyScalar(
-            Engine.TensorSubtract(prob, Engine.TensorSlice(labels, [0, 0], [numNodes, numClasses])), scale);
-        if (mask == null)
-            return rowGradient;
+    /// <inheritdoc/>
+    protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (LossFunction is not LossFunctionBase<T> loss) return null;
+        var nodes = AsNodes(input);
+        return
+        [
+            GraphModelGraph<T>.Objective(
+                Layers,
+                () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                nodes, GraphFor(nodes), target, _labelledRows, RunLayers, loss, _graphIsDirected),
+        ];
+    }
 
-        var rowMask = new Tensor<bool>(
-            Enumerable.Range(0, numNodes * numClasses).Select(flat => mask[flat / numClasses]).ToArray(),
-            [numNodes, numClasses]);
-        return Engine.TensorWhere(rowMask, rowGradient, gradient);
+    private Tensor<T> RunLayers(Tensor<T> nodeFeatures)
+    {
+        var output = nodeFeatures;
+        foreach (var layer in Layers) output = layer.Forward(output);
+        return output;
+    }
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+    {
+        var nodes = AsNodes(input);
+        foreach (var layer in Layers) layer.SetTrainingMode(false);
+        GraphModelGraph<T>.Install(Layers, GraphFor(nodes));
+        _lastPredicted = nodes;
+        return RunLayers(nodes);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A compiled prediction runs the same steps as an eager one: it installs the graph and then runs the layers.</remarks>
+    protected override Tensor<T> PredictEager(Tensor<T> input) => PredictCore(input);
+
+    // A single feature vector is a graph of one node.
+    private static Tensor<T> AsNodes(Tensor<T> input) => input.Rank == 1 ? input.Reshape([1, input.Shape[0]]) : input;
+
+    private static int NodeCount(Tensor<T> nodeFeatures)
+        => nodeFeatures.Rank < 2 ? 1 : nodeFeatures.Shape[nodeFeatures.Rank - 2];
+
+    // The caller's graph, or the one a clone or a loaded copy finds in its layers. Null when none was set.
+    private Tensor<T>? ConfiguredGraph()
+        => _cachedAdjacencyMatrix ??= GraphModelGraph<T>.HeldByLayers(
+            Layers, _automaticGraph, graph => GraphModelGraph<T>.IsUnconnected(graph, SelfLoopsAreAdded));
+
+    // Without a graph, every node sees itself only: no edges when the layers add self-loops, and the identity otherwise.
+    private Tensor<T> AutomaticGraph(int numNodes)
+    {
+        if (_automaticGraph is null || _automaticGraph.Shape[0] != numNodes)
+            _automaticGraph = GraphModelGraph<T>.Unconnected(numNodes, SelfLoopsAreAdded);
+        return _automaticGraph;
+    }
+
+    private bool SelfLoopsAreAdded
+    {
+        get
+        {
+            var first = Layers.FirstOrDefault(layer => layer is IGraphConvolutionLayer<T>);
+            if (first is GraphConvolutionalLoRAAdapter<T> adapter) first = adapter.BaseLayer;
+            return first is GraphAttentionLayer<T> { AddsSelfLoops: true };
+        }
+    }
+
+    private Tensor<T> GraphFor(Tensor<T> nodes)
+    {
+        int numNodes = NodeCount(nodes);
+        if (ConfiguredGraph() is not { } configured) return AutomaticGraph(numNodes);
+
+        GraphModelGraph<T>.RequireNodeCount(configured, numNodes);
+        return configured;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A single feature vector is read as a one-node graph.</remarks>
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+        => (AsNodes(input), target);
+
+    /// <inheritdoc/>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        GraphModelGraph<T>.Install(Layers, GraphFor(AsNodes(input)));
+    }
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (input.Rank == 1) input = Engine.Reshape(input, [1, input.Shape[0]]);
+        GraphModelGraph<T>.Install(Layers, GraphFor(input));
+        return base.ForwardForTraining(input);
+    }
+
+    /// <summary>Gets every layer's output for the graph that Predict uses.</summary>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    {
+        var current = AsNodes(input);
+        GraphModelGraph<T>.Install(Layers, GraphFor(current));
+        var activations = new Dictionary<string, Tensor<T>>();
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            current = Layers[i].Forward(current);
+            activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
+        }
+
+        return activations;
     }
 
     /// <summary>
-    /// Gets attention weights from all GAT layers for interpretability.
+    /// Gets how much each node took from each other node in the last prediction, one tensor per attention layer.
     /// </summary>
-    /// <returns>List of attention weight tensors (currently returns nulls as implementation is pending).</returns>
+    /// <returns>
+    /// [heads, nodes, nodes] per layer, or [batch, heads, nodes, nodes] for a batch. Row i holds node i's weights, which add up
+    /// to 1 when the node has a neighbour or a self-loop.
+    /// </returns>
     /// <remarks>
-    /// <para><b>Note:</b> This method is a placeholder. Full attention coefficient retrieval
-    /// requires exposing internal state from GraphAttentionLayer, which will be added in a future update.</para>
+    /// The weights are computed by this call, for the features of the last prediction, the current graph and the current
+    /// parameters.
     /// </remarks>
-    public List<Tensor<T>?> GetAttentionWeights()
+    /// <exception cref="InvalidOperationException">Thrown before the first prediction.</exception>
+    public List<Tensor<T>> GetAttentionWeights()
     {
-        var attentions = new List<Tensor<T>?>();
-
+        var current = _lastPredicted
+            ?? throw new InvalidOperationException("Call Predict first: the attention weights belong to a prediction.");
+        foreach (var layer in Layers) layer.SetTrainingMode(false);
+        GraphModelGraph<T>.Install(Layers, GraphFor(current));
+        var weights = new List<Tensor<T>>();
         foreach (var layer in Layers)
         {
-            if (layer is GraphAttentionLayer<T>)
+            var attention = layer is GraphConvolutionalLoRAAdapter<T> adapter ? adapter.BaseLayer : layer;
+            if (attention is GraphAttentionLayer<T> graphLayer)
             {
-                // Note: GraphAttentionLayer stores attention coefficients internally
-                // but does not expose them via a public method yet
-                attentions.Add(null);
+                weights.Add(layer is GraphConvolutionalLoRAAdapter<T> adapted
+                    ? adapted.AttentionCoefficients(current)
+                    : graphLayer.AttentionCoefficients(current));
             }
+
+            current = layer.Forward(current);
         }
 
-        return attentions;
+        return weights;
     }
 
-    /// <summary>
-    /// Evaluates the model on test data and returns accuracy.
-    /// </summary>
-    /// <param name="nodeFeatures">Node feature tensor.</param>
-    /// <param name="adjacencyMatrix">Adjacency matrix.</param>
-    /// <param name="labels">Ground truth labels.</param>
-    /// <param name="testMask">Boolean mask for test nodes.</param>
-    /// <returns>Classification accuracy on test nodes.</returns>
+    /// <summary>Gets the share of the chosen nodes whose highest score is on the labelled class.</summary>
+    /// <param name="nodeFeatures">Node features of shape [nodes, features].</param>
+    /// <param name="adjacencyMatrix">The connections, as for <see cref="SetAdjacencyMatrix"/>. They do not stay set.</param>
+    /// <param name="labels">One-hot labels of shape [nodes, outputs].</param>
+    /// <param name="testMask">Which nodes count.</param>
     public double Evaluate(
         Tensor<T> nodeFeatures,
         Tensor<T> adjacencyMatrix,
         Tensor<T> labels,
         bool[] testMask)
     {
-        // Set to inference mode
-        foreach (var layer in Layers)
-        {
-            layer.SetTrainingMode(false);
-        }
-
-        var predictions = Forward(nodeFeatures, adjacencyMatrix);
-        int correct = 0;
-        int total = 0;
-
-        int numNodes = predictions.Shape[0];
-        int numClasses = predictions.Shape[1];
-
-        // Predicted class: the first strictly largest prediction. True class: the first positive label (0 if none).
-        var predictedClasses = numNodes == 0 ? Array.Empty<int>()
-            : Engine.TensorArgMax(Engine.TensorSlice(predictions, [0, 0], [numNodes, numClasses]), 1).ToVector().ToArray();
-        var trueClasses = numNodes == 0 ? Array.Empty<int>()
-            : Engine.TensorArgMax(
-                Engine.TensorGreaterThan(Engine.TensorSlice(labels, [0, 0], [numNodes, numClasses]), NumOps.Zero), 1)
-                .ToVector().ToArray();
-
-        for (int i = 0; i < numNodes; i++)
-        {
-            if (!testMask[i]) continue;
-
-            int predClass = predictedClasses[i];
-            int trueClass = trueClasses[i];
-
-            if (predClass == trueClass) correct++;
-            total++;
-        }
-
-        return total > 0 ? (double)correct / total : 0.0;
-    }
-
-    /// <summary>
-    /// Gets the total number of trainable parameters in the network.
-    /// </summary>
-    public new long GetParameterCount()
-    {
-        int count = 0;
-        foreach (var layer in Layers)
-        {
-            count += (int)layer.ParameterCount;
-        }
-        return count;
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (testMask is null) throw new ArgumentNullException(nameof(testMask));
+        return GraphModelGraph<T>.Accuracy(Forward(nodeFeatures, adjacencyMatrix), labels, testMask);
     }
 
     #region LoRA Fine-Tuning Support
@@ -532,15 +491,13 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
     ///
     /// ```csharp
     /// // Create and pre-train a GAT network
-    /// var gat = new GraphAttentionNetwork&lt;double&gt;(128, 64, 7, numHeads: 8);
+    /// var gat = new GraphAttentionNetwork&lt;double&gt;(architecture);
     /// gat.TrainOnGraph(features, adjacency, labels, epochs: 200);
     ///
     /// // Enable LoRA for efficient fine-tuning on new task
     /// gat.EnableLoRAFineTuning(rank: 8, alpha: 16);
     ///
-    /// // Now only ~4% of parameters are trainable!
-    /// // Result is available in the returned value
-    /// // Result is available in the returned value
+    /// // Now only the small adapters are trainable
     ///
     /// // Fine-tune on new data
     /// gat.TrainOnGraph(newFeatures, newAdjacency, newLabels, epochs: 50);
@@ -704,153 +661,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
 
     #endregion
 
-    #region Abstract Method Implementations
-
-    /// <summary>
-    /// Makes a prediction using the trained network.
-    /// </summary>
-    /// <param name="input">The input tensor containing node features.</param>
-    /// <returns>The prediction tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This is the main method for using a trained GAT network.
-    /// Pass in node features and get predictions back. For classification, the output
-    /// will be class probabilities for each node. If no adjacency matrix has been set,
-    /// a self-loop-only matrix is generated as the neutral fallback; call
-    /// <see cref="SetAdjacencyMatrix"/> to supply the true graph.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-
-        Tensor<T> normalizedInput = NormalizeSingleNodeInput(input, out bool wasReshaped);
-        var adjacencyMatrix = EnsureAdjacencyMatrix(normalizedInput);
-
-        // Set all layers to inference mode
-        foreach (var layer in Layers)
-        {
-            layer.SetTrainingMode(false);
-        }
-
-        var output = Forward(normalizedInput, adjacencyMatrix);
-        return wasReshaped ? output.Reshape([output.Shape[^1]]) : output;
-    }
-
-    /// <summary>
-    /// Sets the adjacency matrix for graph operations.
-    /// </summary>
-    /// <param name="adjacencyMatrix">The adjacency matrix defining graph structure (shape [numNodes, numNodes]).</param>
-    public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
-    {
-        _cachedAdjacencyMatrix = adjacencyMatrix;
-    }
-
-    private Tensor<T> EnsureAdjacencyMatrix(Tensor<T> input)
-    {
-        if (input.Rank < 2)
-        {
-            throw new ArgumentException(
-                $"Input must be at least rank 2 ([numNodes, featureDim] or [batch, numNodes, featureDim]). Got rank {input.Rank}.",
-                nameof(input));
-        }
-
-        int numNodes = input.Shape[input.Rank - 2];
-
-        if (_cachedAdjacencyMatrix != null)
-        {
-            if (_cachedAdjacencyMatrix.Shape.Length != 2 ||
-                _cachedAdjacencyMatrix.Shape[0] != numNodes ||
-                _cachedAdjacencyMatrix.Shape[1] != numNodes)
-            {
-                throw new ArgumentException(
-                    $"Adjacency matrix shape [{string.Join(", ", _cachedAdjacencyMatrix._shape)}] does not match node count {numNodes}.",
-                    nameof(_cachedAdjacencyMatrix));
-            }
-
-            return _cachedAdjacencyMatrix;
-        }
-
-        // A feature tensor contains no topology. Preserve each node through the
-        // mandatory GAT self-loop without inventing edges between unrelated samples.
-        // The previous all-ones fallback silently turned ordinary batched training
-        // into one fully connected graph and mixed targets across nodes.
-        var adjacencyMatrix = new Tensor<T>([numNodes, numNodes]);
-        for (int i = 0; i < numNodes; i++)
-            adjacencyMatrix.SetFlat(i * numNodes + i, NumOps.One);
-
-        _cachedAdjacencyMatrix = adjacencyMatrix;
-        return adjacencyMatrix;
-    }
-
-    private static Tensor<T> NormalizeSingleNodeInput(Tensor<T> input, out bool wasReshaped)
-    {
-        if (input.Rank == 1)
-        {
-            wasReshaped = true;
-            return input.Reshape([1, input.Shape[0]]);
-        }
-
-        wasReshaped = false;
-        return input;
-    }
-
     /// <inheritdoc/>
-    /// <remarks>A single node's features and target are read as a one-node graph.</remarks>
-    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
-        => (NormalizeSingleNodeInput(input, out _), target is null ? null : NormalizeSingleNodeInput(target, out _));
-
-    /// <inheritdoc />
-    /// <remarks>
-    /// Computes the adjacency matrix and pushes it into every IGraphConvolutionLayer
-    /// before the tape-recorded forward pass. Without this, graph layers see
-    /// stale or empty adjacency from a previous unrelated call (or none at
-    /// all), which makes their attention weights collapse and produces zero
-    /// loss-gradient → zero parameter updates.
-    /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        var adjacencyMatrix = EnsureAdjacencyMatrix(input);
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-            {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-            }
-        }
-        return base.ForwardForTraining(input);
-    }
-
-    /// <summary>
-    /// Gets the intermediate activations from each layer, ensuring adjacency is set for graph layers.
-    /// </summary>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        Tensor<T> normalizedInput = NormalizeSingleNodeInput(input, out _);
-        var adjacencyMatrix = EnsureAdjacencyMatrix(normalizedInput);
-
-        // Set adjacency on all graph layers before calling Forward on each
-        foreach (var layer in Layers)
-        {
-            if (layer is IGraphConvolutionLayer<T> graphLayer)
-            {
-                graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
-            }
-        }
-
-        var activations = new Dictionary<string, Tensor<T>>();
-        var current = normalizedInput;
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            current = Layers[i].Forward(current);
-            activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
-        }
-
-        return activations;
-    }
-
-    /// <summary>
-    /// Gets metadata about this model for serialization and identification.
-    /// </summary>
-    /// <returns>Model metadata including type and configuration.</returns>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
@@ -859,26 +670,14 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
             {
                 ["NetworkType"] = "GraphAttentionNetwork",
                 ["NumHeads"] = NumHeads,
+                ["NumOutputHeads"] = _options.NumOutputHeads,
                 ["HiddenDim"] = HiddenDim,
                 ["NumLayers"] = NumLayers,
                 ["DropoutRate"] = DropoutRate,
                 ["IsLoRAEnabled"] = IsLoRAEnabled,
-                ["LoRARank"] = LoRARank
-            }
+                ["LoRARank"] = LoRARank,
+            },
+            ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <summary>
-    /// Serializes network-specific data to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer to serialize to.</param>
-
-
-    /// <summary>
-    /// Deserializes network-specific data from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader to deserialize from.</param>
-
-
-    #endregion
 }

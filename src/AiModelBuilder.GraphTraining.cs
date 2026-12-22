@@ -69,7 +69,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             throw new NotSupportedException(
                 $"A graph data loader needs a model that trains on graphs, but the configured model is "
-                + $"{(_model is null ? "missing" : ModelName(_model))}. GraphNeuralNetwork, GraphSAGENetwork and GraphIsomorphismNetwork support it.");
+                + $"{(_model is null ? "missing" : ModelName(_model))}. GraphNeuralNetwork, GraphSAGENetwork, GraphIsomorphismNetwork and "
+                + "GraphAttentionNetwork support it.");
         }
 
         _stoppingLossHistory.Clear();

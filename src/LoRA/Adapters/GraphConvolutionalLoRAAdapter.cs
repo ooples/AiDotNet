@@ -154,6 +154,12 @@ public partial class GraphConvolutionalLoRAAdapter<T> : LoRAAdapterBase<T>, IGra
     Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)
         => GraphNeighborhood<T>.Prepare(_graphBaseLayer, graph, isDirected);
 
+    /// <summary>The attention of an adapted attention layer, with the low-rank update of its weights.</summary>
+    internal Tensor<T> AttentionCoefficients(Tensor<T> input)
+        => _baseLayer is GraphAttentionLayer<T> attention
+            ? attention.AttentionCoefficients(input, _loraLayer.WeightDeltaTensor())
+            : throw new InvalidOperationException($"A {_baseLayer.GetType().Name} has no attention.");
+
     /// <inheritdoc/>
     int ICompiledBindingSource.CompiledBindingVersion
         => _graphBaseLayer is ICompiledBindingSource source ? source.CompiledBindingVersion : 0;

@@ -1,4 +1,5 @@
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Engines;
@@ -54,7 +55,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>, IGraphPreparingLayer<T>
 {
     /// <inheritdoc />
     /// <remarks>
@@ -90,6 +91,33 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private readonly double _dropoutRate;
     private readonly Random _random;
 
+    // The parts of the authors' program that only the internal constructor switches on.
+    private readonly double _featureDropoutRate;
+    private readonly bool _addSelfLoops;
+    private readonly bool _useResidual;
+    private readonly bool _useAttentionBias;
+    private readonly bool _useBiasPerHead;
+    private readonly GraphAggregationDirection _aggregationDirection;
+    private readonly GraphPreparationCache<T> _preparedGraph = new();
+
+    private bool ProjectsResidual => _useResidual && _inputFeatures != _outputFeatures;
+
+    private bool HasAuthorsParts => _featureDropoutRate > 0.0 || _addSelfLoops || _useResidual || _useAttentionBias || _useBiasPerHead
+        || _aggregationDirection != GraphAggregationDirection.EdgeTargets;
+
+    private GraphPreparation Preparation
+        => new(_aggregationDirection, _addSelfLoops, GraphNormalization.None, 0.0, ConnectionsOnly: _addSelfLoops);
+
+    /// <summary>Whether the layer adds a self-loop to every node.</summary>
+    internal bool AddsSelfLoops => _addSelfLoops;
+
+    GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
+
+    object IGraphPreparingLayer<T>.PreparationKey => Preparation;
+
+    Tensor<T> IGraphPreparingLayer<T>.PrepareGraph(Tensor<T> graph, bool isDirected)
+        => _preparedGraph.Prepare(graph, isDirected, Preparation, custom: null);
+
     /// <summary>
     /// Weight tensor for each attention head. Shape: [numHeads, inputFeatures, outputFeatures].
     /// </summary>
@@ -103,11 +131,23 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private Tensor<T> _attentionWeights;
 
     /// <summary>
-    /// Bias tensor for the output transformation. Shape: [outputFeatures].
+    /// Bias tensor for the output transformation: one number per output, or per output of each head.
     /// </summary>
     [TrainableParameter(Role = PersistentTensorRole.Biases)]
 
     private Tensor<T> _bias;
+
+    /// <summary>What each head adds to the collecting node's and the neighbour's score. Shape: [numHeads, 2].</summary>
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useAttentionBias))]
+    private Tensor<T> _attentionBias;
+
+    /// <summary>The projection of the residual connection. Shape: [numHeads, inputFeatures, outputFeatures].</summary>
+    [TrainableParameter(Role = PersistentTensorRole.Weights, Condition = nameof(ProjectsResidual))]
+    private Tensor<T> _residualWeights;
+
+    /// <summary>The bias of the residual projection. Shape: [numHeads * outputFeatures].</summary>
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(ProjectsResidual))]
+    private Tensor<T> _residualBias;
 
     /// <summary>
     /// The adjacency matrix defining graph structure.
@@ -189,14 +229,64 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// Initializes a new instance of the <see cref="GraphAttentionLayer{T}"/> class.
     /// </summary>
     public GraphAttentionLayer(
-        [LayerState] int inputFeatures,
-        [LayerState] int outputFeatures,
-        [LayerState] int numHeads = 1,
-        [LayerState] double alpha = 0.2,
-        [LayerState] double dropoutRate = 0.0,
+        int inputFeatures,
+        int outputFeatures,
+        int numHeads = 1,
+        double alpha = 0.2,
+        double dropoutRate = 0.0,
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null,
-        [LayerState] bool concatenateHeads = false)
+        bool concatenateHeads = false)
+        : this(
+            inputFeatures,
+            outputFeatures,
+            numHeads,
+            alpha,
+            dropoutRate,
+            activationFunction,
+            initializationStrategy,
+            concatenateHeads,
+            featureDropoutRate: 0.0,
+            addSelfLoops: false,
+            useResidual: false,
+            useAttentionBias: false,
+            useBiasPerHead: false,
+            GraphAggregationDirection.EdgeTargets)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a layer with the parts of the authors' program that the other constructor leaves out.
+    /// </summary>
+    /// <param name="inputFeatures">The width of the input.</param>
+    /// <param name="outputFeatures">The width of each head's output.</param>
+    /// <param name="numHeads">The number of heads.</param>
+    /// <param name="alpha">The slope of the LeakyReLU for negative attention scores.</param>
+    /// <param name="dropoutRate">The dropout on the attention coefficients.</param>
+    /// <param name="activationFunction">The activation of the combined heads.</param>
+    /// <param name="initializationStrategy">The initial weights; null for the default.</param>
+    /// <param name="concatenateHeads">Whether the heads are joined instead of averaged.</param>
+    /// <param name="featureDropoutRate">The dropout on each head's input and on its projected features.</param>
+    /// <param name="addSelfLoops">Whether every node also attends to itself.</param>
+    /// <param name="useResidual">Whether each head adds its input, projected when the widths differ.</param>
+    /// <param name="useAttentionBias">Whether each head adds two trained numbers to its attention scores.</param>
+    /// <param name="useBiasPerHead">Whether averaged heads each have a bias instead of sharing one.</param>
+    /// <param name="aggregationDirection">Which end of an edge collects.</param>
+    internal GraphAttentionLayer(
+        [LayerState] int inputFeatures,
+        [LayerState] int outputFeatures,
+        [LayerState] int numHeads,
+        [LayerState] double alpha,
+        [LayerState] double dropoutRate,
+        IActivationFunction<T>? activationFunction,
+        IInitializationStrategy<T>? initializationStrategy,
+        [LayerState] bool concatenateHeads,
+        [LayerState] double featureDropoutRate,
+        [LayerState] bool addSelfLoops,
+        [LayerState] bool useResidual,
+        [LayerState] bool useAttentionBias,
+        [LayerState] bool useBiasPerHead,
+        [LayerState] GraphAggregationDirection aggregationDirection)
         : base(
             [inputFeatures],
             [concatenateHeads ? checked(outputFeatures * numHeads) : outputFeatures],
@@ -211,28 +301,56 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         _combinedOutputFeatures = concatenateHeads ? checked(outputFeatures * numHeads) : outputFeatures;
         _alpha = NumOps.FromDouble(alpha);
         _dropoutRate = dropoutRate;
-        // Seed from the layer's RandomSeed (wired from architecture.RandomSeed via the
-        // LayerInitializationSeedScope) so weight init AND the training-time dropout mask are
-        // REPRODUCIBLE and order/platform-independent. The prior CreateSecureRandom() drew from a
-        // non-deterministic source, so the attention weights (and dropout) differed every run —
-        // which made training outcomes depend on the draw (some draws diverged to NaN) and
-        // Clone/ScaledInput invariants pass on one machine but fail on another. Falls back to a
-        // secure RNG only when no seed was requested (production default).
+        _featureDropoutRate = featureDropoutRate;
+        _addSelfLoops = addSelfLoops;
+        _useResidual = useResidual;
+        _useAttentionBias = useAttentionBias;
+        _useBiasPerHead = useBiasPerHead;
+        _aggregationDirection = aggregationDirection;
+        // From the layer's seed when there is one, so that the weights and the dropout masks can be reproduced.
         _random = RandomSeed.HasValue
             ? RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Initialize weights as Tensors for GPU acceleration
         _weights = new Tensor<T>([_numHeads, _inputFeatures, _outputFeatures]);
         _attentionWeights = new Tensor<T>([_numHeads, 2 * _outputFeatures]);
-        _bias = new Tensor<T>([_combinedOutputFeatures]);
+        _bias = new Tensor<T>([_useBiasPerHead ? checked(_numHeads * _outputFeatures) : _combinedOutputFeatures]);
+        _attentionBias = _useAttentionBias ? new Tensor<T>([_numHeads, 2]) : new Tensor<T>([0]);
+        _residualWeights = ProjectsResidual ? new Tensor<T>([_numHeads, _inputFeatures, _outputFeatures]) : new Tensor<T>([0]);
+        _residualBias = new Tensor<T>([ProjectsResidual ? checked(_numHeads * _outputFeatures) : 0]);
 
         InitializeParameters();
+        if (HasAuthorsParts && initializationStrategy is null)
+        {
+            // tf.layers.conv1d: Glorot-uniform kernels, one per head, and biases of 0.
+            FillGlorotUniform(_weights, _inputFeatures, _outputFeatures);
+            FillGlorotUniform(_attentionWeights, _outputFeatures, 1);
+        }
 
-        // Register trainable parameters for GPU memory optimization
         RegisterTrainableParameter(_weights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_attentionWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
+        if (_useAttentionBias)
+        {
+            _attentionBias.Fill(NumOps.Zero);
+            RegisterTrainableParameter(_attentionBias, PersistentTensorRole.Biases);
+        }
+
+        if (ProjectsResidual)
+        {
+            FillGlorotUniform(_residualWeights, _inputFeatures, _outputFeatures);
+            _residualBias.Fill(NumOps.Zero);
+            RegisterTrainableParameter(_residualWeights, PersistentTensorRole.Weights);
+            RegisterTrainableParameter(_residualBias, PersistentTensorRole.Biases);
+        }
+    }
+
+    private void FillGlorotUniform(Tensor<T> tensor, int fanIn, int fanOut)
+    {
+        double limit = Math.Sqrt(6.0 / (fanIn + fanOut));
+        var values = tensor.AsWritableSpan();
+        for (int i = 0; i < values.Length; i++)
+            values[i] = NumOps.FromDouble(((_random.NextDouble() * 2.0) - 1.0) * limit);
     }
 
     /// <summary>
@@ -298,6 +416,12 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
         if (sourceIndices.Length != targetIndices.Length)
             throw new ArgumentException($"Source and target index tensors must have the same length. Got {sourceIndices.Length} and {targetIndices.Length}.");
+
+        if (HasAuthorsParts)
+        {
+            throw new NotSupportedException(
+                "This layer was built by a network that prepares the graph itself. Use SetAdjacencyMatrix.");
+        }
 
         _edgeSourceIndices = sourceIndices;
         _edgeTargetIndices = targetIndices;
@@ -388,6 +512,13 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             batchSize = flatBatch;
             numNodes = input.Shape[rank - 2];
             processInput = Engine.Reshape(input, [flatBatch, input.Shape[rank - 2], input.Shape[rank - 1]]);
+        }
+
+        if (HasAuthorsParts)
+        {
+            var graph = GraphInUse();
+            var attended = AttendWithAuthorsParts(processInput, effectiveWeights, graph, batchSize, numNodes);
+            return RestoreDenseOutputRank(ApplyActivation(attended), rank, numNodes);
         }
 
         Tensor<T> output;
@@ -487,9 +618,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // that every replay refreshes: a CSR pattern or mask built from it on the host here would be frozen into the
         // plan with the traced step's graph. Such a forward takes the dense path with the mask recorded from the live
         // adjacency instead. A graph that stays fixed across steps (the layer's own) keeps the sparse kernel.
-        bool graphIsReplayedData = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
-            && GraphStepAdjacency<T>.IsStepData(adjacency);
+        bool graphIsReplayedData = IsReplayedData(adjacency);
         var csr = CsrAttentionOperations<T>.Available;
         var csrGraph = csr is not null && adjacency2D && adjacency.Shape[0] == numNodes && UseSparseAttention && !graphIsReplayedData
             ? GetCsrGraph(adjacency, csr) : null;
@@ -603,6 +732,166 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     }
 
     /// <summary>Reshapes a [batch, nodes, combinedFeatures] output back to the input's rank.</summary>
+    private static bool IsReplayedData(Tensor<T> graph)
+        => AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsInferenceTrace
+            && GraphStepAdjacency<T>.IsStepData(graph);
+
+    // The network prepares the graphs of a training step before it runs.
+    private Tensor<T> GraphInUse()
+    {
+        var graph = _adjacencyMatrix ?? throw new InvalidOperationException("The graph must be set before the layer runs.");
+        return GraphStepAdjacency<T>.IsStepData(graph) ? graph : _preparedGraph.Prepare(graph, isDirected: false, Preparation, custom: null);
+    }
+
+    /// <summary>
+    /// The authors' attn_head for every head at once: dropout on each head's own copy of the input, on the coefficients and
+    /// on the values, scores from the projected features before that last dropout, and a residual connection.
+    /// </summary>
+    private Tensor<T> AttendWithAuthorsParts(Tensor<T> input, Tensor<T> weights, Tensor<T> graph, int batchSize, int numNodes)
+    {
+        int rows = batchSize * numNodes;
+        bool dropsFeatures = _featureDropoutRate > 0.0 && IsTrainingMode;
+        double coefficientDropout = IsTrainingMode ? _dropoutRate : 0.0;
+        var nodes = Engine.Reshape(input, [rows, _inputFeatures]);
+        var headInputs = dropsFeatures
+            ? DropFeatures(Engine.TensorTile(Engine.Reshape(nodes, [1, rows, _inputFeatures]), [_numHeads, 1, 1]))
+            : null;
+        var projected = ProjectHeads(nodes, headInputs, weights);
+        var (features, attention) = ScoredFeatures(projected, dropsFeatures ? DropFeatures(projected) : null);
+
+        int width = features.Shape[2];
+        var csr = CsrAttentionOperations<T>.Available;
+        var pattern = csr is not null && graph.Rank == 2 && UseSparseAttention && !IsReplayedData(graph) ? GetCsrGraph(graph, csr) : null;
+        Tensor<T> attended;
+        if (csr is not null && pattern is not null)
+        {
+            attended = csr.Aggregate(
+                Engine, Engine.Reshape(features, [rows, _numHeads * width]), attention, pattern, NumOps.ToDouble(_alpha),
+                coefficientDropout, coefficientDropout > 0.0 ? _random : null);
+        }
+        else
+        {
+            var coefficients = Coefficients(features, attention, graph, batchSize, numNodes);
+            if (coefficientDropout > 0.0)
+            {
+                coefficients = Engine.TensorMultiply(
+                    coefficients, AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(coefficients._shape, _random, coefficientDropout));
+            }
+
+            var byHead = Engine.TensorPermute(Engine.Reshape(features, [batchSize, numNodes, _numHeads, width]), [0, 2, 1, 3]);
+            attended = Engine.BatchMatMul(
+                Engine.Reshape(coefficients, [batchSize * _numHeads, numNodes, numNodes]),
+                Engine.Reshape(byHead, [batchSize * _numHeads, numNodes, width]));
+            attended = Engine.TensorPermute(Engine.Reshape(attended, [batchSize, _numHeads, numNodes, width]), [0, 2, 1, 3]);
+        }
+
+        // The values come first in the features; what follows them only entered the scores.
+        attended = Engine.Reshape(attended, [rows, _numHeads, width]);
+        if (width != _outputFeatures) attended = Engine.TensorSlice(attended, [0, 0, 0], [rows, _numHeads, _outputFeatures]);
+        if (_useBiasPerHead) attended = Engine.TensorAdd(attended, Engine.Reshape(_bias, [1, _numHeads, _outputFeatures]));
+        if (_useResidual) attended = Engine.TensorAdd(attended, Residual(nodes, headInputs, rows));
+
+        var combined = _concatenateHeads || _numHeads == 1
+            ? Engine.Reshape(attended, [batchSize, numNodes, _combinedOutputFeatures])
+            : Engine.Reshape(Engine.ReduceMean(attended, [1], keepDims: false), [batchSize, numNodes, _outputFeatures]);
+        return _useBiasPerHead ? combined : Engine.TensorAdd(combined, Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]));
+    }
+
+    private Tensor<T> DropFeatures(Tensor<T> values)
+        => Engine.TensorMultiply(
+            values, AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(values._shape, _random, _featureDropoutRate));
+
+    // [rows, heads, outputFeatures]
+    private Tensor<T> ProjectHeads(Tensor<T> nodes, Tensor<T>? headInputs, Tensor<T> weights)
+    {
+        if (headInputs is not null) return Engine.TensorPermute(Engine.BatchMatMul(headInputs, weights), [1, 0, 2]);
+        var allHeads = Engine.Reshape(Engine.TensorPermute(weights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
+        return Engine.Reshape(Engine.TensorMatMul(nodes, allHeads), [nodes.Shape[0], _numHeads, _outputFeatures]);
+    }
+
+    private Tensor<T> Residual(Tensor<T> nodes, Tensor<T>? headInputs, int rows)
+    {
+        if (ProjectsResidual)
+        {
+            return Engine.TensorAdd(
+                ProjectHeads(nodes, headInputs, _residualWeights), Engine.Reshape(_residualBias, [1, _numHeads, _outputFeatures]));
+        }
+
+        return headInputs is not null
+            ? Engine.TensorPermute(headInputs, [1, 0, 2])
+            : Engine.TensorTile(Engine.Reshape(nodes, [rows, 1, _inputFeatures]), [1, _numHeads, 1]);
+    }
+
+    // The attention operations score and aggregate the same features. Values that differ from the scored features, and the
+    // attention bias, therefore become extra features: [values, scored features, 1] with the attention vector [0, a, bias].
+    private (Tensor<T> Features, Tensor<T> Attention) ScoredFeatures(Tensor<T> projected, Tensor<T>? values)
+    {
+        var features = new List<Tensor<T>>();
+        if (values is not null) features.Add(values);
+        features.Add(projected);
+        if (_useAttentionBias) features.Add(Constant([projected.Shape[0], _numHeads, 1], NumOps.One));
+        if (features.Count == 1) return (projected, _attentionWeights);
+
+        var attention = new List<Tensor<T>>();
+        for (int half = 0; half < 2; half++)
+        {
+            if (values is not null) attention.Add(Constant([_numHeads, _outputFeatures], NumOps.Zero));
+            attention.Add(Engine.TensorSlice(_attentionWeights, [0, half * _outputFeatures], [_numHeads, _outputFeatures]));
+            if (_useAttentionBias) attention.Add(Engine.TensorSlice(_attentionBias, [0, half], [_numHeads, 1]));
+        }
+
+        return (Engine.TensorConcatenate(features.ToArray(), 2), Engine.TensorConcatenate(attention.ToArray(), 1));
+    }
+
+    private static Tensor<T> Constant(int[] shape, T value)
+    {
+        var tensor = new Tensor<T>(shape);
+        tensor.Fill(value);
+        return tensor;
+    }
+
+    // [batch, heads, nodes, nodes]: row i holds how much node i takes from each node, and only zeros without neighbours.
+    private Tensor<T> Coefficients(Tensor<T> features, Tensor<T> attention, Tensor<T> graph, int batchSize, int numNodes)
+    {
+        int width = features.Shape[2];
+        var byHead = Engine.TensorPermute(Engine.Reshape(features, [batchSize, numNodes, _numHeads, width]), [0, 2, 1, 3]);
+        Tensor<T> Scores(int half) => Engine.ReduceSum(
+            Engine.TensorMultiply(
+                byHead, Engine.Reshape(Engine.TensorSlice(attention, [0, half * width], [_numHeads, width]), [1, _numHeads, 1, width])),
+            [3], keepDims: false);
+
+        var scores = Engine.LeakyReLU(
+            Engine.TensorAdd(
+                Engine.Reshape(Scores(0), [batchSize, _numHeads, numNodes, 1]),
+                Engine.Reshape(Scores(1), [batchSize, _numHeads, 1, numNodes])),
+            _alpha);
+        // Recorded operations on the graph, so that a compiled step reads each step's own.
+        var blocked = Engine.TensorMultiplyScalar(
+            Engine.TensorEquals(Engine.Reshape(graph, [graph.Rank == 3 ? graph.Shape[0] : 1, 1, numNodes, numNodes]), NumOps.Zero),
+            NumOps.FromDouble(-1e9));
+        var hasNeighbour = Engine.TensorEquals(Engine.ReduceMax(blocked, new[] { 3 }, true), NumOps.Zero);
+        return Engine.TensorMultiply(Engine.Softmax(Engine.TensorAdd(scores, blocked), 3), hasNeighbour);
+    }
+
+    /// <summary>
+    /// How much each node takes from each other node for this input and the graph that is set, without dropout:
+    /// [heads, nodes, nodes], or [batch, heads, nodes, nodes] for a batch.
+    /// </summary>
+    internal Tensor<T> AttentionCoefficients(Tensor<T> input, Tensor<T>? weightDelta = null)
+    {
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int numNodes = input.Shape[input.Rank - 2];
+        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
+        var weights = weightDelta is null
+            ? _weights
+            : Engine.TensorAdd(_weights, Engine.Reshape(weightDelta, [1, _inputFeatures, _outputFeatures]));
+        var projected = ProjectHeads(Engine.Reshape(input, [batchSize * numNodes, _inputFeatures]), null, weights);
+        var (features, attention) = ScoredFeatures(projected, null);
+        var coefficients = Coefficients(features, attention, GraphInUse(), batchSize, numNodes);
+        return input.Rank == 3 ? coefficients : Engine.Reshape(coefficients, [_numHeads, numNodes, numNodes]);
+    }
+
     private Tensor<T> RestoreDenseOutputRank(Tensor<T> activatedOutput, int rank, int numNodes)
     {
         if (rank == 1)

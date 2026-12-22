@@ -2585,51 +2585,43 @@ public static partial class LayerHelper<T>
         int numLayers = 2,
         double dropoutRate = 0.6,
         int hiddenSize = 64)
+        => CreateDefaultGraphAttentionLayers(architecture, new AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions
+        {
+            NumHeads = numHeads, NumLayers = numLayers, DropoutRate = dropoutRate, HiddenSize = hiddenSize,
+        });
+
+    /// <summary>
+    /// The layers of the authors' GAT: attention layers with joined heads and ELU, then one with averaged heads that returns
+    /// scores.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGraphAttentionLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.NeuralNetworks.Options.GraphAttentionNetworkOptions options)
     {
+        options.Validate();
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
-        {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
-        }
-        if (hiddenSize <= 0 || numHeads <= 0 || hiddenSize % numHeads != 0)
+
+        int inputWidth = architecture.CalculatedInputSize;
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            throw new ArgumentException(
-                $"hiddenSize ({hiddenSize}) must be a positive multiple of numHeads ({numHeads}).", nameof(hiddenSize));
-        }
-
-        int inputSize = architecture.CalculatedInputSize;
-        int outputSize = architecture.OutputSize;
-
-        int currentInputDim = inputSize;
-
-        // Add GAT layers
-        for (int i = 0; i < numLayers; i++)
-        {
-            bool isLastLayer = (i == numLayers - 1);
-            int outputDim = isLastLayer ? outputSize : hiddenSize / numHeads;
-            int heads = isLastLayer ? 1 : numHeads;
-
+            bool isLast = i == options.NumLayers - 1;
             yield return new GraphAttentionLayer<T>(
-                inputFeatures: currentInputDim,
-                outputFeatures: outputDim,
-                numHeads: heads,
-                dropoutRate: dropoutRate,
-                // The LeakyReLU with slope 0.2 belongs inside the attention-score
-                // function e_ij. The paper applies ELU to the concatenated hidden-head
-                // representation; using a second LeakyReLU here changes the GAT block.
-                activationFunction: isLastLayer ? null : new ELUActivation<T>(),
-                concatenateHeads: !isLastLayer);
-
-            currentInputDim = isLastLayer ? outputDim : outputDim * heads;
-        }
-
-        // Add final activation based on task type
-        if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
-        {
-            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
+                inputWidth,
+                isLast ? architecture.OutputSize : options.HiddenSize / options.NumHeads,
+                isLast ? options.NumOutputHeads : options.NumHeads,
+                options.LeakyReLUSlope,
+                options.DropoutRate,
+                isLast ? new IdentityActivation<T>() : new ELUActivation<T>(),
+                initializationStrategy: null,
+                concatenateHeads: !isLast,
+                options.FeatureDropoutRate,
+                options.AddSelfLoops,
+                useResidual: options.UseResidual && i > 0 && !isLast,
+                options.UseAttentionBias,
+                useBiasPerHead: true,
+                options.DirectionOfLayer(i, options.NumLayers));
+            inputWidth = options.HiddenSize;
         }
     }
 
