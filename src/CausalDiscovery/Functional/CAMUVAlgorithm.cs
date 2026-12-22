@@ -156,6 +156,9 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
         var rowsForTests = testIndex;
         var columnKernels = kernels;
 
+        // The Bonferroni-corrected p-value, not capped at 1: the sink is the candidate with the largest value (the
+        // reference's _get_child compares raw p-values), and a cap makes every clearly independent residual tie at 1,
+        // so the column order chose the sink.
         double IndependencePValue(int target, IReadOnlyList<int> predictors, IReadOnlyList<int> tested)
         {
             if (tested.Count == 0) return 1.0;
@@ -167,7 +170,7 @@ public class CAMUVAlgorithm<T> : FunctionalBase<T>
             double smallest = 1.0;
             foreach (int c in tested)
                 smallest = Math.Min(smallest, HsicGammaTest(residualKernel, columnKernels[c]).PValue);
-            return Math.Min(1.0, smallest * tested.Count);
+            return smallest * tested.Count;
         }
 
         // Phase 1: causal order by repeatedly removing the sink.
