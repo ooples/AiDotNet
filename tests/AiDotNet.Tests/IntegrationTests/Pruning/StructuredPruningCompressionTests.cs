@@ -142,6 +142,58 @@ public class StructuredPruningCompressionTests
         Assert.Null(network.PruningSchedule);
     });
 
+    // Without a layer normalization the pruned neurons are zeroed and removed after training; with one they are removed as
+    // soon as they are pruned.
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public Task Each_distillation_generation_is_pruned_from_full_width(bool streaming, bool layerNorm) => WithCpuEngine(async () =>
+    {
+        var network = Chain(1, layerNorm: layerNorm);
+        var x = Tensor(3, 1.0, Rows, InputDim);
+        var y = new Tensor<float>(new[] { Rows, Classes });
+        for (int row = 0; row < Rows; row++) y[row, row % Classes] = 1f;
+
+        int LiveNeurons()
+        {
+            var parameters = network.Layers[0].GetParameters().ToArray();
+            int width = parameters.Length / (InputDim + 1);
+            return Enumerable.Range(0, width).Count(n => Enumerable.Range(0, InputDim).Any(i => parameters[i * width + n] != 0f));
+        }
+
+        var live = new List<int>();
+        var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+        {
+            TeacherForward = input => Tensor(5, 1.0, input.Shape[0], Classes),
+            SelfDistillationGenerations = 2,
+            BatchSize = Rows,
+            UseEarlyStopping = false,
+            OnEpochComplete = (_, _) => live.Add(LiveNeurons()),
+        };
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 0.01, MaxIterations = Epochs }))
+            .ConfigureCompilation(CompilationOptions.Eager)
+            .ConfigureKnowledgeDistillation(kd)
+            .ConfigureModelCompressionStrategy(NeuronPruning(taylor: false, stepsBetween: 2));
+        if (streaming)
+            _ = await builder.ConfigureDataLoader(Streaming(x, y, Rows)).BuildAsync();
+        else
+            _ = await builder.BuildAsync(x, y);
+
+        // An epoch is one step: a quarter goes after the first, another after the third. The second generation repeats that
+        // from all 16 neurons.
+        var generation = new[] { 12, 12, 8, 8, 8, 8 };
+        Assert.Equal(generation.Concat(generation), live);
+        Assert.Equal(InputDim * 8 + 8, Parameters(network.Layers[0]));
+        Assert.Equal(network.Layers.Sum(Parameters), network.GetParameters().Length);
+        AssertFinite(network.Predict(x));
+        Assert.Null(network.PruningSchedule);
+    });
+
     [Fact(Timeout = 120000)]
     public Task Slimming_keeps_what_the_zeroed_network_computes() => WithCpuEngine(() =>
     {
@@ -238,6 +290,35 @@ public class StructuredPruningCompressionTests
         var slimmed = layer.Forward(x).ToArray();
         Assert.Equal(zeroed.Length, slimmed.Length);
         for (int i = 0; i < zeroed.Length; i++) Assert.Equal(zeroed[i], slimmed[i], 4);
+        return Task.CompletedTask;
+    });
+
+    [Theory(Timeout = 120000)]
+    [InlineData(PositionalEncodingType.None)]
+    [InlineData(PositionalEncodingType.Rotary)]
+    public Task Attention_takes_its_removed_width_back_from_an_unpruned_copy(PositionalEncodingType encoding) => WithCpuEngine(() =>
+    {
+        MultiHeadAttentionLayer<float> Attention()
+        {
+            var created = new MultiHeadAttentionLayer<float>(headCount: 2, headDimension: 4);
+            created.ConfigurePositionalEncoding(encoding);
+            created.SetTrainingMode(false);
+            _ = created.Forward(Tensor(8, 1.0, 1, 3, 8));
+            created.SetParameters(Random(9, created.GetParameters().Length, 0.5));
+            return created;
+        }
+
+        var x = Tensor(8, 1.0, 1, 3, 8);
+        var original = Attention();
+        var pruned = Attention();
+        var expected = original.Forward(x).ToArray();
+        ((IChannelPrunableLayer<float>)pruned).SlimChannels(new[] { 2, 3 });
+        Assert.NotEqual(original.GetParameters().Length, pruned.GetParameters().Length);
+
+        ((IChannelPrunableLayer<float>)pruned).RestoreChannels(original);
+
+        Assert.Equal(original.GetParameters().ToArray(), pruned.GetParameters().ToArray());
+        Assert.Equal(expected, pruned.Forward(x).ToArray());
         return Task.CompletedTask;
     });
 

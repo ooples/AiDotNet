@@ -133,8 +133,9 @@ internal sealed class YoloSegmentationTargets
             }
         while (capacity < objects) capacity *= 2;
         values.AddRange(new double[header + 5 * capacity - values.Count]);
-        var masks = new Tensor<double>(Masks.SelectMany(m => m.Select(id => (double)id)).ToArray(),
-            new[] { ImageCount, MaskHeight, MaskWidth }).Cast<T>();
+        // Packed as well: a narrow T has no value for every object number (Half has none for 2049).
+        var ids = Training.CompiledStepHostObjective<T>.Pack(Masks.SelectMany(m => m.Select(id => (double)id)).ToArray());
+        var masks = new Tensor<T>(new[] { ids.Shape[0], ImageCount, MaskHeight, MaskWidth }, new Vector<T>(ids.ToArray()));
         return (Training.CompiledStepHostObjective<T>.Pack(values), masks);
     }
 
@@ -144,8 +145,9 @@ internal sealed class YoloSegmentationTargets
         if (objects is null) throw new ArgumentNullException(nameof(objects));
         if (masks is null) throw new ArgumentNullException(nameof(masks));
         var values = Training.CompiledStepHostObjective<T>.Unpack(objects);
-        var ids = masks.Contiguous().Cast<double>().ToArray();
-        int images = masks.Shape[0], cells = masks.Shape[1] * masks.Shape[2], next = 2 + images;
+        int images = masks.Shape[1], cells = masks.Shape[2] * masks.Shape[3], next = 2 + images;
+        var ids = Training.CompiledStepHostObjective<T>.Unpack(
+            new Tensor<T>(new[] { masks.Shape[0], images * cells }, new Vector<T>(masks.ToArray())));
         var classes = new int[images][];
         var boxes = new double[images][];
         var maps = new int[images][];
@@ -163,7 +165,7 @@ internal sealed class YoloSegmentationTargets
             for (int p = 0; p < cells; p++) maps[b][p] = (int)Math.Round(ids[b * cells + p]);
         }
         return new YoloSegmentationTargets((int)Math.Round(values[0]), (int)Math.Round(values[1]),
-            masks.Shape[1], masks.Shape[2], classes, boxes, maps);
+            masks.Shape[2], masks.Shape[3], classes, boxes, maps);
     }
 
     private static double[] DetectionBox<T>(DetectionTrainingTarget<T> box)

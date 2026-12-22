@@ -143,6 +143,7 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         options ??= new TESTOptions<T>();
         _options = options;
         Options = _options;
+        CopyOptionsToFields(options); // Before the session is opened: invalid options must not leave one behind.
 
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
@@ -151,8 +152,6 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-
-        CopyOptionsToFields(options);
     }
 
     /// <summary>
@@ -168,7 +167,9 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         options ??= new TESTOptions<T>();
         _options = options;
         Options = _options;
-        if (options.Seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(options.Seed.Value);
+        // The precedence of the layers' own seeds: an explicit architecture seed, then the options'.
+        int? seed = architecture.HasExplicitRandomSeed ? architecture.RandomSeed : options.Seed ?? architecture.RandomSeed;
+        if (seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(seed.Value);
 
         _useNativeMode = true;
         OnnxSession = null;
@@ -379,6 +380,10 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         };
     }
 
+    /// <inheritdoc/>
+    private protected override bool AccumulatesDeclaredObjective
+        => _useNativeMode && _alignmentWeight > 0 && Layers.Any(layer => layer is PrototypeAlignmentLayer<T>);
+
     private Tensor<T> RunLayers(Tensor<T> x, int from, int to)
     {
         for (int i = from; i < to; i++) x = Layers[i].Forward(x);
@@ -420,17 +425,15 @@ public partial class TEST<T> : TimeSeriesFoundationModelBase<T>
         var positive = Unit(engine.TensorMatMul(augmented, pivots), 0);
         var negative = Unit(others, 0);
         var toPositive = engine.ReduceSum(engine.TensorMultiply(anchor, positive), new[] { 0 }, false);          // [P]
-        var toNegative = engine.ReduceSum(engine.TensorMultiply(anchor, negative), new[] { 0 }, false);          // [P]
         // Cosines are at most 1, so the exponentials need no shift. One pair of [P, P] matrices for the uniformity term.
         var columns = engine.TensorTranspose(anchor);
         var spread = engine.TensorLog(engine.ReduceSum(engine.TensorExp(engine.TensorConcatenate(new[]
         {
             engine.TensorMatMul(columns, positive), engine.TensorMatMul(columns, negative),
         }, 1)), new[] { 1 }, false));                                                                            // [P]
-        var difference = engine.TensorSubtract(toNegative, toPositive);
+        // Eq. 2 after its arrow: this term takes the place of the alignment and difference terms before it.
         var uniformity = engine.TensorSubtract(spread, toPositive);
-        var contrast = engine.TensorDivideScalar(
-            engine.ReduceSum(engine.TensorAdd(difference, uniformity), new[] { 0 }, false), ops.FromDouble(features));
+        var contrast = engine.TensorDivideScalar(engine.ReduceSum(uniformity, new[] { 0 }, false), ops.FromDouble(features));
         return engine.TensorSubtract(engine.Reshape(contrast, new[] { 1 }),
             engine.Reshape(engine.ReduceMean(similarity, new[] { 0, 1 }, false), new[] { 1 }));
     }
