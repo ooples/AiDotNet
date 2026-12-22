@@ -506,6 +506,34 @@ public class PerParameterStepCountTests
         }
     });
 
+    /// <summary>A streaming step that is handed no gradient at all is a step on zeros for ScaledAdam.</summary>
+    [Fact]
+    public void ScaledAdam_StreamingStepWithoutAnyGradientStillSteps() => OnCpu(() =>
+    {
+        var streamed = Parameters();
+        var direct = Parameters();
+        var withStreaming = ScaledAdam(1);
+        var withZeros = ScaledAdam(1);
+        var adapter = Assert.IsAssignableFrom<IStagedClippingStreamingOptimizer<double>>(withStreaming.CreateStreamingStepAdapter());
+        for (int t = 1; t <= 4; t++)
+        {
+            bool any = t % 2 == 1;
+            var before = streamed[0].ToArray();
+            adapter.RegisterStepParameterOrder(streamed);
+            adapter.BeginStep();
+            if (any)
+                for (int p = 0; p < streamed.Length; p++) adapter.Apply(streamed[p], Gradient(streamed[p], p, t));
+            adapter.EndStep();
+            withZeros.Step(new TapeStepContext<double>(
+                direct,
+                direct.Select((p, i) => (p, g: any ? Gradient(p, i, t) : new Tensor<double>(p.Shape.ToArray())))
+                    .ToDictionary(pair => pair.p, pair => pair.g),
+                0.0));
+            Assert.NotEqual(before, streamed[0].ToArray());
+            for (int p = 0; p < direct.Length; p++) Assert.Equal(direct[p].ToArray(), streamed[p].ToArray());
+        }
+    });
+
     /// <summary>
     /// LAMB and LARS scale each parameter by norms of the whole parameter, so two ranks equal one process also when the
     /// shard boundary cuts a parameter: here the matrix, whose segments are flat although it takes weight decay.
@@ -800,6 +828,8 @@ public class PerParameterStepCountTests
             Assert.NotNull(optimizer.Agree(frozenMiddle));
             var error = Assert.Throws<InvalidOperationException>(() => optimizer.Agree(new Gradients((2, false), (3, false), (1, true))));
             Assert.Contains("1 of 3 changed", error.Message);
+            optimizer.Reset();
+            Assert.NotNull(optimizer.Agree(new Gradients((2, false), (3, false), (1, true))));
 
             // The part of the vector from element 1 on, as a shard holds it.
             var updated = new Vector<double>(new[] { 10.0, 20.0, 30.0, 40.0, 50.0 });

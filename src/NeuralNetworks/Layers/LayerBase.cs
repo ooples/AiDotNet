@@ -10159,10 +10159,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
 
     /// <summary>
     /// Runs after every successful optimizer step of the network that holds this layer, for a layer whose parameters
-    /// must stay in a set the optimizer does not know about (S4 keeps its state matrix stable).
+    /// must stay in a set the optimizer does not know about (S4 keeps its state matrix stable). By default it reaches the
+    /// child layers the step trained; an override constrains the layer's own parameters.
     /// </summary>
     internal virtual void ConstrainParametersAfterOptimizerStep()
     {
+        foreach (var child in GetSubLayers())
+            if (!IsFrozenChildOf(this, child)) (child as LayerBase<T>)?.ConstrainParametersAfterOptimizerStep();
     }
 
     /// <summary>
