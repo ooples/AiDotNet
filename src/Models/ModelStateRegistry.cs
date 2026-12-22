@@ -2684,11 +2684,19 @@ public sealed class ModelStateRegistry<T>
 
                 var properties = ScalarOptionProperties(options.GetType());
                 w.Write(NamedOptionsFormat);
-                w.Write(properties.Count);
+                var tracked = options as IRemembersSetOptions;
+                w.Write(properties.Count + (tracked is null ? 0 : 1));
                 foreach (var property in properties)
                 {
                     w.Write(property.Name);
                     WriteScalarOption(w, property.GetValue(options));
+                }
+
+                // An entry like any other, so a reader that does not know it skips it by name.
+                if (tracked is not null)
+                {
+                    w.Write(SetOptionsEntry);
+                    WriteScalarOption(w, tracked.SetOptionNames);
                 }
             },
             r =>
@@ -2703,6 +2711,7 @@ public sealed class ModelStateRegistry<T>
                     ? new List<System.Reflection.PropertyInfo>()
                     : ScalarOptionProperties(options.GetType());
                 var assignments = new List<(System.Reflection.PropertyInfo Property, object? Value)>();
+                string setOptionNames = string.Empty;
 
                 if (marker == NamedOptionsFormat)
                 {
@@ -2713,6 +2722,7 @@ public sealed class ModelStateRegistry<T>
                         string propertyName = r.ReadString();
                         byName.TryGetValue(propertyName, out var target);
                         var value = ReadScalarOption(r, target?.PropertyType);
+                        if (propertyName == SetOptionsEntry) setOptionNames = value as string ?? string.Empty;
                         if (options is not null && target is not null) assignments.Add((target, value));
                     }
                 }
@@ -2751,6 +2761,7 @@ public sealed class ModelStateRegistry<T>
                 {
                     var live = get() ?? options;   // re-fetched: an earlier entry may have replaced the options object
                     foreach (var (property, value) in assignments) property.SetValue(live, value);
+                    if (live is IRemembersSetOptions tracked) tracked.SetOptionNames = setOptionNames;
                 };
 
                 bool aliased = false;
@@ -2792,6 +2803,9 @@ public sealed class ModelStateRegistry<T>
     // Negative so it cannot be confused with the non-negative property count used by legacy
     // positional option payloads. -1 remains the established null-options marker.
     private const int NamedOptionsFormat = -2;
+
+    // The entry that lists which settings the user made. Not a valid property name, so it cannot collide with one.
+    private const string SetOptionsEntry = "#set";
 
     private const byte OptionNull = 0;
     private const byte OptionBool = 1;

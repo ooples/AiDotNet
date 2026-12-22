@@ -161,6 +161,80 @@ public sealed class ModelStateRegistryTests
         Assert.Equal("checkpoint", restored.Label);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SavedOptions_KeepAnOldDefault_AndWhetherTheUserSetTheValue(bool userSetsIt)
+    {
+        var saved = new RememberingOptions(defaultMode: 1);
+        if (userSetsIt) saved.Mode = 1;
+
+        // The same class after an update that changed the default.
+        var restored = RoundTripOptions(saved, new RememberingOptions(defaultMode: 2), out var commit, out _);
+        commit();
+        Assert.Equal(1, restored.Mode);
+        Assert.Equal(userSetsIt, restored.ModeIsSet);
+    }
+
+    [Fact]
+    public void SavedOptions_WithoutTheListOfSetValues_CountAsNotSet()
+    {
+        var writing = new ModelStateRegistry<double>();
+        writing.DeclareOptions("options", () => new UntrackedOptions { Mode = 1 });
+        using var payload = Write(writing);
+        var restored = new RememberingOptions(defaultMode: 2);
+        var reading = new ModelStateRegistry<double>();
+        reading.DeclareOptions("options", () => restored);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        reading.ReadAll(reader);
+        Assert.Equal(1, restored.Mode);
+        Assert.False(restored.ModeIsSet);
+    }
+
+    [Fact]
+    public void SavedListOfSetValues_IsSkippedByAClassThatDoesNotKnowIt()
+    {
+        var source = new RememberingOptions(defaultMode: 1) { Mode = 3 };
+        var writing = new ModelStateRegistry<double>();
+        writing.DeclareOptions("options", () => source);
+        using var payload = Write(writing);
+        var restored = new UntrackedOptions();
+        var reading = new ModelStateRegistry<double>();
+        reading.DeclareOptions("options", () => restored);
+        using var reader = new BinaryReader(payload, System.Text.Encoding.UTF8, leaveOpen: true);
+        reading.ReadAll(reader);
+        Assert.Equal(payload.Length, payload.Position);
+        Assert.Equal(3, restored.Mode);
+    }
+
+    private sealed class UntrackedOptions
+    {
+        public int Mode { get; set; }
+    }
+
+    private sealed class RememberingOptions(int defaultMode) : IRemembersSetOptions
+    {
+        private int _mode = defaultMode;
+
+        public int Mode
+        {
+            get => _mode;
+            set
+            {
+                _mode = value;
+                ModeIsSet = true;
+            }
+        }
+
+        internal bool ModeIsSet { get; private set; }
+
+        string IRemembersSetOptions.SetOptionNames
+        {
+            get => ModeIsSet ? nameof(Mode) : string.Empty;
+            set => ModeIsSet = value == nameof(Mode);
+        }
+    }
+
     private static TOptions RoundTripOptions<TOptions>(
         TOptions source, TOptions destination, out Action commit, out bool hasFallibleCommit)
         where TOptions : class
