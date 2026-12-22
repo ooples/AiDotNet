@@ -4,6 +4,8 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.Basic;
+using AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -126,4 +128,21 @@ public class UsedSeedTests : IDisposable
     [Fact]
     public void ASplitter_ReportsItsSeed()
         => Assert.Equal(9, new TrainTestSplitter<double>(randomSeed: 9).UsedSeed);
+
+    [Fact]
+    public void AnUnseededSplitter_ReportsASeedThatRepeatsTheSplit()
+    {
+        var data = new Matrix<double>(50, 1);
+        var original = new TrainTestSplitter<double>();
+        var split = original.Split(data);
+        Assert.NotNull(original.UsedSeed);
+
+        var repeated = new TrainTestSplitter<double>(randomSeed: original.UsedSeed).Split(data);
+
+        Assert.Equal(split.TestIndices, repeated.TestIndices);
+    }
+
+    [Fact]
+    public void ASplitterThatDrawsNothing_ReportsNoSeed()
+        => Assert.Null(new LeaveOneOutSplitter<double>().UsedSeed);
 }
