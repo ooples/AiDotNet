@@ -54,6 +54,10 @@ public class ModelSaveOptions : ModelOptions
     /// <value><c>true</c> to include them; <c>false</c> (the default) for a file without them.</value>
     /// <remarks>
     /// <para>
+    /// The rows that the model itself holds are included too, such as those of a clustering model, whose own
+    /// <c>SaveTrainingRows</c> option is for saving that model without a result.
+    /// </para>
+    /// <para>
     /// Anyone who can read the file can read those rows. Turn this on only for files that stay where the data is
     /// allowed to be.
     /// </para>

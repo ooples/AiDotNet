@@ -6160,14 +6160,18 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             {
                 // Persist a model-owned snapshot so deserialization can restore state without relying on JSON for model internals.
                 // Wrap in InternalOperation to avoid double-counting (guard already fired above)
-                using (ModelPersistenceGuard.InternalOperation())
+                // The metadata holds a snapshot of the model as well, so the choice about its rows covers both.
+                using (SavedTrainingRows.Include(includeTrainingData))
                 {
-                    SerializedModelData = modelToSerialize.Serialize();
-                    CompiledProgram = ExportCompiledProgram();
-                }
+                    using (ModelPersistenceGuard.InternalOperation())
+                    {
+                        SerializedModelData = modelToSerialize.Serialize();
+                        CompiledProgram = ExportCompiledProgram();
+                    }
 
-                // Refresh metadata for consistency and to keep ModelMetaData aligned with the persisted snapshot.
-                ModelMetaData = modelToSerialize.GetModelMetadata();
+                    // Refresh metadata for consistency and to keep ModelMetaData aligned with the persisted snapshot.
+                    ModelMetaData = modelToSerialize.GetModelMetadata();
+                }
             }
 
             // Create JSON settings with custom converters and safe type binding
@@ -6208,7 +6212,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             }
 
             // Serialize the object to JSON bytes
-            var jsonString = JsonConvert.SerializeObject(this, settings);
+            // Further models, such as ensemble members, are serialized while the JSON is written.
+            string jsonString;
+            using (SavedTrainingRows.Include(includeTrainingData))
+            {
+                jsonString = JsonConvert.SerializeObject(this, settings);
+            }
+
             var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
 
             // Apply compression if configured
