@@ -18213,7 +18213,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // The state is amplitude-encoded, so only the input's direction reaches the circuit: the same signs at unit
                 // scale must give the same finite output, and a state that collapsed to zero would give the zero input's.
                 sb.AppendLine("        var unitInput = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape);");
-                sb.AppendLine("        for (int i = 0; i < unitInput.Length; i++) unitInput[i] = (i & 1) == 0 ? 1.0 : -1.0;");
+                sb.AppendLine("        for (int i = 0; i < unitInput.Length; i++) unitInput[i] = (i & 1) == 0 ? 1.0f : -1.0f;");
                 sb.AppendLine("        var unitOutput = network.Predict(unitInput);");
                 sb.AppendLine("        var zeroOutput = network.Predict(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(InputShape));");
                 sb.AppendLine("        Xunit.Assert.Equal(unitOutput.Length, output.Length);");
