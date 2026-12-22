@@ -344,111 +344,14 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var configuredMask = GetValidatedWeightDecayMask(parameters.Length);
-        var rateMask = GetValidatedLearningRateMask(parameters.Length);
 
-        // Right-size _m/_v/_vMax to gradient on first call or after lazy-layer
-        // expansion. Mirrors the AdamOptimizer #1221 fix: lazy-shape models
-        // (e.g. Transformers) report a truncated parameter count before the
-        // first forward pass materialises layer weights, then expand mid-Train.
-        // Without this guard, the next Engine.Add(mScaled, gradScaled) throws
-        // "Vector lengths must match" because _m is sized to the pre-expansion
-        // parameter count while gradient is sized to the post-expansion count.
-        if (_m.Length != gradient.Length)
-        {
-            var newM = new Vector<T>(gradient.Length);
-            var newV = new Vector<T>(gradient.Length);
-            int copyLen = Math.Min(_m.Length, gradient.Length);
-            _m.AsSpan().Slice(0, copyLen).CopyTo(newM.AsWritableSpan());
-            _v.AsSpan().Slice(0, copyLen).CopyTo(newV.AsWritableSpan());
-            _m = newM;
-            _v = newV;
-            if (_options.UseAMSGrad)
-            {
-                var newVMax = new Vector<T>(gradient.Length);
-                if (_vMax != null)
-                {
-                    int copyVMax = Math.Min(_vMax.Length, gradient.Length);
-                    _vMax.AsSpan().Slice(0, copyVMax).CopyTo(newVMax.AsWritableSpan());
-                }
-                _vMax = newVMax;
-            }
-        }
-
-        T oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
-        T oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
-        T biasCorrection1 = NumOps.Subtract(NumOps.One, NumOps.Power(_currentBeta1, NumOps.FromDouble(_t)));
-        T biasCorrection2 = NumOps.Subtract(NumOps.One, NumOps.Power(_currentBeta2, NumOps.FromDouble(_t)));
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(_m, _currentBeta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update biased second moment: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var vScaled = (Vector<T>)Engine.Multiply(_v, _currentBeta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Compute bias-corrected first moment: mHat = m / (1 - beta1^t)
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1);
-
-        // Compute bias-corrected second moment: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrection2);
-
-        // Handle AMSGrad variant using vectorized max operation
-        Vector<T> vHatEffective;
-        if (_options.UseAMSGrad && _vMax != null)
-        {
-            // vMax = max(vMax, v) over the RAW second moment, bias-corrected at use - PyTorch
-            // AdamW(amsgrad=True) and the fused AMSGrad kernel this optimizer dispatches to.
-            _vMax = (Vector<T>)Engine.Max(_vMax, _v);
-            vHatEffective = (Vector<T>)Engine.Divide(_vMax, biasCorrection2);
-        }
-        else
-        {
-            vHatEffective = vHat;
-        }
-
-        // Compute Adam update: update = mHat / (sqrt(vHat) + epsilon)
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHatEffective);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var adamUpdate = (Vector<T>)Engine.Divide(mHat, denominator);
-
-        // Scale Adam update by learning rate
-        var scaledAdamUpdate = (Vector<T>)Engine.Multiply(adamUpdate, CurrentLearningRate);
-
-        // DECOUPLED WEIGHT DECAY: Apply weight decay directly to parameters
-        // AdamW: parameters = parameters - lr * adam_update - lr * weight_decay * parameters
-        var weightDecayTerm = (Vector<T>)Engine.Multiply(parameters, weightDecay);
-        // Per-parameter exemption (see AdamWOptimizerOptions.WeightDecayMask). Null means decay
-        // everything, which is the behaviour every caller had before the mask existed.
-        if (configuredMask is { } decayMask)
-            weightDecayTerm = Engine.Multiply(weightDecayTerm, decayMask);
-        var scaledWeightDecay = (Vector<T>)Engine.Multiply(weightDecayTerm, CurrentLearningRate);
-        if (rateMask is { } rates)
-        {
-            scaledAdamUpdate = Engine.Multiply(scaledAdamUpdate, rates);
-            scaledWeightDecay = Engine.Multiply(scaledWeightDecay, rates);
-        }
-
-        // Combine: parameters = parameters - scaledAdamUpdate - scaledWeightDecay
-        var afterAdamUpdate = (Vector<T>)Engine.Subtract(parameters, scaledAdamUpdate);
-        var updatedParams = (Vector<T>)Engine.Subtract(afterAdamUpdate, scaledWeightDecay);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

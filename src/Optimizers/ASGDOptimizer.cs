@@ -279,7 +279,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     private Vector<T>? AveragedParametersFor(IFullModel<T, TInput, TOutput> solution)
     {
         if (solution is not AiDotNet.Interfaces.INeuralNetwork<T>)
-            return _ax != null && _t > _options.T0 ? _ax : null;
+            return _tapeStep > _options.T0 ? JoinedAverage() : null;
 
         if (_tapeAx.IsEmpty || _tapeStep <= _options.T0)
             return null;
@@ -317,7 +317,12 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// <para><b>For Beginners:</b> Returns the running average of everywhere the model has been. Once averaging
     /// has started, this is usually a better model than the current one.</para>
     /// </remarks>
-    public Vector<T>? GetAveragedParameters() => _ax;
+    public Vector<T>? GetAveragedParameters() => JoinedAverage() ?? _ax;
+
+    private Vector<T>? JoinedAverage() =>
+        JoinedParameterStep<T>.Current(this) is { Count: 1 } joined && _tapeAx.TryGetValue(joined[0], out var average)
+            ? new Vector<T>(average.ToArray())
+            : null;
 
     /// <summary>
     /// Updates the current solution using the ASGD update rule.
@@ -334,10 +339,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var newParameters = UpdateParameters(parameters, gradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newParameters);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

@@ -269,65 +269,14 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Nadam Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        // Dozat (2016), Alg. 8 with constant momentum: the momentum term is bias-corrected with 1 - beta1^(t+1) (it
-        // stands for the NEXT step's momentum), the gradient term with 1 - beta1^t. Using 1 - beta1^t for both made
-        // the first steps up to ~2x off the fused kernel and the paper.
-        T biasCorrectionM = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrectionMNext = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t + 1));
-        T biasCorrectionV = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-        T nesterovFactor = NumOps.Divide(oneMinusBeta1, biasCorrectionM);
-        // Dozat (2016) Alg. 2 with constant mu = beta1: the look-ahead momentum is bias-corrected by the NEXT
-        // step's (1 - beta1^(t+1)); the current gradient (nesterovFactor) by this step's (1 - beta1^t). This is
-        // PyTorch NAdam at constant momentum and what the fused and GPU Nadam kernels compute.
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        var beta1TimesM = (Vector<T>)Engine.Multiply((_m ?? throw new InvalidOperationException("_m is null where it is required.")), beta1);
-        var oneMinusBeta1TimesGrad = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(beta1TimesM, oneMinusBeta1TimesGrad);
-
-        // Update biased second raw moment estimate: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var beta2TimesV = (Vector<T>)Engine.Multiply((_v ?? throw new InvalidOperationException("_v is null where it is required.")), beta2);
-        var oneMinusBeta2TimesGradSq = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        _v = (Vector<T>)Engine.Add(beta2TimesV, oneMinusBeta2TimesGradSq);
-
-        // Look-ahead first moment: mHat = m / (1 - beta1^(t+1))
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrectionMNext);
-
-        // Compute bias-corrected second raw moment estimate: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorrectionV);
-
-        // Compute the Nesterov momentum term: mHatNesterov = beta1 * mHat + nesterovFactor * gradient
-        var beta1TimesMHat = (Vector<T>)Engine.Multiply(mHat, beta1);
-        var nesterovGrad = (Vector<T>)Engine.Multiply(gradient, nesterovFactor);
-        var mHatNesterov = (Vector<T>)Engine.Add(beta1TimesMHat, nesterovGrad);
-
-        // Update parameters: update = (lr * mHatNesterov) / (sqrt(vHat) + epsilon)
-        var sqrtVHat = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = new Vector<T>(Enumerable.Repeat(epsilon, sqrtVHat.Length));
-        var denominator = (Vector<T>)Engine.Add(sqrtVHat, epsilonVec);
-        var lrTimesMHatNesterov = (Vector<T>)Engine.Multiply(mHatNesterov, CurrentLearningRate);
-        var update = (Vector<T>)Engine.Divide(lrTimesMHatNesterov, denominator);
-
-        // params = params - update
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

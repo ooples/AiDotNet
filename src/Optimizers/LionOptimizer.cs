@@ -283,50 +283,14 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Lion Update using IEngine (Phase B: US-GPU-015) ===
-        // c_t = beta1 * m_{t-1} + (1 - beta1) * g_t
-        // theta_t = theta_{t-1} - lr * (sign(c_t) + lambda * theta_{t-1})
-        // m_t = beta2 * m_{t-1} + (1 - beta2) * g_t
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        var effectiveLearningRate = CurrentLearningRate;
-
-        // Step 1: Interpolate between momentum and gradient
-        var oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
-        var beta1TimesM = (Vector<T>)Engine.Multiply(_m, _currentBeta1);
-        var oneMinusBeta1TimesGrad = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        var interpolated = (Vector<T>)Engine.Add(beta1TimesM, oneMinusBeta1TimesGrad);
-
-        // Step 2: Compute sign of interpolated values
-        var signVec = (Vector<T>)Engine.Sign(interpolated);
-
-        // Step 3: Apply weight decay if needed
-        var update = signVec;
-        if (!NumOps.Equals(weightDecay, NumOps.Zero))
-        {
-            var weightDecayTerm = (Vector<T>)Engine.Multiply(parameters, weightDecay);
-            update = (Vector<T>)Engine.Add(update, weightDecayTerm);
-        }
-
-        // Step 4: Update parameters
-        var lrTimesUpdate = (Vector<T>)Engine.Multiply(update, CurrentLearningRate);
-        var newParameters = (Vector<T>)Engine.Subtract(parameters, lrTimesUpdate);
-
-        // Step 5: Update momentum for next iteration
-        var oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
-        var beta2TimesM = (Vector<T>)Engine.Multiply(_m, _currentBeta2);
-        var oneMinusBeta2TimesGrad = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta2);
-        _m = (Vector<T>)Engine.Add(beta2TimesM, oneMinusBeta2TimesGrad);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newParameters);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

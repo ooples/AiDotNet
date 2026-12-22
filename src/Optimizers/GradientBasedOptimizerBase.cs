@@ -657,6 +657,79 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Whether the running step's one parameter tensor holds all of the caller's parameters joined together, so its
+    /// rank says nothing about them.
+    /// </summary>
+    private protected bool StepsJoinedParameters { get; private set; }
+
+    /// <summary>
+    /// Whether the joined step's parameter tensor <paramref name="index"/> is a layer the caller exempts from the
+    /// layer-wise learning rate.
+    /// </summary>
+    private protected bool IsExemptJoinedLayer(int index) =>
+        StepsJoinedParameters && _exemptJoinedLayers is not null && _exemptJoinedLayers.Contains(index);
+
+    private HashSet<int>? _exemptJoinedLayers;
+
+    /// <summary>
+    /// Returns a model that holds <paramref name="solution"/>'s parameters after one tape step on
+    /// <paramref name="gradient"/>. <paramref name="solution"/> keeps its own values.
+    /// </summary>
+    /// <param name="solution">The model to step; one without live parameter tensors of its own.</param>
+    /// <param name="gradient">The gradient of all its parameters, joined.</param>
+    /// <param name="layerEnds">Where each layer ends in the joined parameters, or null for a single layer. Parameters
+    /// after the last end keep their values.</param>
+    /// <param name="exemptLayers">The layers that step without the layer-wise learning rate.</param>
+    private protected IFullModel<T, TInput, TOutput> StepJoinedSolution(
+        IFullModel<T, TInput, TOutput> solution, Vector<T> gradient, int[]? layerEnds = null, int[]? exemptLayers = null)
+    {
+        var parameterizable = InterfaceGuard.Parameterizable(solution);
+        _exemptJoinedLayers = exemptLayers is { Length: > 0 } ? new HashSet<int>(exemptLayers) : null;
+        try
+        {
+            return parameterizable.WithParameters(
+                JoinedParameterStep<T>.Run(this, parameterizable.GetParameters(), gradient, layerEnds));
+        }
+        finally
+        {
+            _exemptJoinedLayers = null;
+        }
+    }
+
+    /// <summary>
+    /// Every optimization run of a model without live parameter tensors starts with fresh state.
+    /// </summary>
+    private protected override void OnWorkingSolutionInitializing(IFullModel<T, TInput, TOutput> model)
+    {
+        if (model is not AiDotNet.Interfaces.INeuralNetwork<T>) RestartJoinedState();
+    }
+
+    /// <summary>Drops the state of the joined parameters, so the next joined step is a first step.</summary>
+    internal virtual void RestartJoinedState()
+    {
+        JoinedParameterStep<T>.Forget(this);
+        ClearSerializedTapeState();
+        foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
+    }
+
+    /// <summary>
+    /// Steps on one tensor that joins all of the caller's parameters. The gradient is final: it is not clipped.
+    /// </summary>
+    internal void StepJoinedParameters(TapeStepContext<T> context)
+    {
+        MarkGradientsClippedAhead(context.Gradients);
+        StepsJoinedParameters = true;
+        try
+        {
+            Step(context);
+        }
+        finally
+        {
+            StepsJoinedParameters = false;
+        }
+    }
+
+    /// <summary>
     /// Gets whether this optimizer requires replacing standalone layer parameter tensors with offset-sliced views
     /// into a contiguous <c>ParameterBuffer&lt;T&gt;</c>. False for first-order optimizers so standalone parameter
     /// tensors keep <c>CoversWholeVector == true</c> (<c>_storageOffset == 0</c>) for device residency and SIMD paths.
@@ -1922,8 +1995,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // CRITICAL: Apply gradients to originalParameters (explicitly passed in),
         // NOT to model.GetParameters(). This prevents double-stepping.
         //
-        // UpdateParameters applies optimizer-specific logic: params_new = params_old - optimizer_update(gradients)
-        var updatedParameters = UpdateParameters(originalParameters, gradients);
+        var updatedParameters = JoinedParameterStep<T>.Run(this, originalParameters, gradients);
 
         // Create new model instance with updated parameters
         return InterfaceGuard.Parameterizable(model).WithParameters(updatedParameters);
@@ -3037,8 +3109,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // Fall through to legacy path if synthesis declined (e.g. no chunks).
         }
         var parameterizable = InterfaceGuard.Parameterizable(currentSolution);
-        var parameters = parameterizable.GetParameters();
-        var newParameters = UpdateParameters(parameters, gradient);
+        var newParameters = JoinedParameterStep<T>.Run(this, parameterizable.GetParameters(), gradient);
 
         // In-place update: SetParameters modifies the existing model directly,
         // avoiding the Clone+Serialize+Deserialize overhead of WithParameters.

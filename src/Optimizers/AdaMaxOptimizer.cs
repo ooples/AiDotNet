@@ -336,52 +336,14 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // Initialize state vectors if needed
-        if (_m == null || _u == null || _m.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _u = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // === Vectorized AdaMax Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(_m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update exponentially weighted infinity norm: u = max(beta2 * u, |gradient|)
-        // Fully vectorized using IEngine (Phase B: US-GPU-015)
-        var uScaled = (Vector<T>)Engine.Multiply(_u, beta2);
-        var absGradient = (Vector<T>)Engine.Abs(gradient);
-        _u = (Vector<T>)Engine.Max(uScaled, absGradient);
-
-        // Compute bias-corrected learning rate
-        T alpha = NumOps.Divide(CurrentLearningRate, NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t)));
-
-        // Update parameters: params = params - (alpha * m) / (u + epsilon)
-        // Add epsilon to prevent 0/0 division when gradients are always zero
-        T epsilon = NumOps.FromDouble(1e-8);
-        var epsilonVec = Vector<T>.CreateDefault(_u.Length, epsilon);
-        var uSafe = (Vector<T>)Engine.Add(_u, epsilonVec);
-        var alphaMScaled = (Vector<T>)Engine.Multiply(_m, alpha);
-        var update = (Vector<T>)Engine.Divide(alphaMScaled, uSafe);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

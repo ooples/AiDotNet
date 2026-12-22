@@ -225,7 +225,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
             {
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                UpdateAccumulatedSquaredGradients(gradient);
                 var newSolution = UpdateSolution(currentSolution, gradient);
                 currentSolution = newSolution;
             }
@@ -258,32 +257,6 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     }
 
     /// <summary>
-    /// Updates the accumulated squared gradients used in the Adagrad algorithm.
-    /// </summary>
-    /// <param name="gradient">The current gradient vector.</param>
-    /// <remarks>
-    /// <para>
-    /// This method updates the accumulated squared gradients by adding the square of each gradient component.
-    /// These accumulated values are used to adapt the learning rate for each parameter.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like updating the optimizer's memory of past improvements.
-    /// 
-    /// For each piece of the solution:
-    /// 1. Square the current improvement (gradient)
-    /// 2. Add this square to the memory of past improvements
-    /// 
-    /// This memory helps the optimizer decide how much to change each part of the solution in future steps.
-    /// Parts with a history of larger improvements will get smaller changes, and vice versa.
-    /// </para>
-    /// </remarks>
-    private void UpdateAccumulatedSquaredGradients(Vector<T> gradient)
-    {
-        // === Vectorized using IEngine (Phase B: US-GPU-015) ===
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        _accumulatedSquaredGradients = (Vector<T>)Engine.Add((_accumulatedSquaredGradients ?? throw new InvalidOperationException("_accumulatedSquaredGradients is null where it is required.")), gradSquared);
-    }
-
-    /// <summary>
     /// Updates the current solution using the Adagrad update rule.
     /// </summary>
     /// <param name="currentSolution">The current solution model.</param>
@@ -309,32 +282,14 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // === Vectorized Adagrad Update using IEngine (Phase B: US-GPU-015) ===
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Calculate adaptive learning rates: lr / (sqrt(accSqGrad) + eps)
-        var sqrtAccSqGrad = (Vector<T>)Engine.Sqrt((_accumulatedSquaredGradients ?? throw new InvalidOperationException("_accumulatedSquaredGradients is null where it is required.")));
-        var epsilonVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(sqrtAccSqGrad, epsilonVec);
-        var currentLrVec = Vector<T>.CreateDefault(sqrtAccSqGrad.Length, CurrentLearningRate);
-        var adaptiveLearningRates = (Vector<T>)Engine.Divide(currentLrVec, denominator);
-
-        // Calculate updates: adaptiveLr * gradient
-        var updates = (Vector<T>)Engine.Multiply(adaptiveLearningRates, gradient);
-
-        // Update parameters: params - updates
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, updates);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>

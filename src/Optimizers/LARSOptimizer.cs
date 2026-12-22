@@ -197,14 +197,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
 
-                // Route through UpdateSolution (NOT UpdateSolutionWithLARS
-                // directly) so the #1413 NN-branch in the UpdateSolution
-                // override actually engages — calling
-                // UpdateSolutionWithLARS here would skip the
-                // INeuralNetwork<T> dispatch and force every NN model
-                // through the legacy flat-vector path. UpdateSolution
-                // applies GetWarmupLearningRate() internally on the non-NN
-                // path so behaviour for non-NN solvers is unchanged.
                 var newSolution = UpdateSolution(currentSolution, gradient);
 
                 currentSolution = newSolution;
@@ -253,105 +245,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     }
 
     /// <summary>
-    /// Updates the solution using the LARS algorithm with layer-wise adaptive rate scaling.
-    /// </summary>
-    private IFullModel<T, TInput, TOutput> UpdateSolutionWithLARS(
-        IFullModel<T, TInput, TOutput> currentSolution,
-        Vector<T> gradient,
-        double effectiveLr)
-    {
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-
-        // Get layer boundaries or treat as single layer
-        var layerBoundaries = _options.LayerBoundaries ?? [parameters.Length];
-        var skipLayers = new HashSet<int>(_options.SkipLARSLayers ?? []);
-
-        int layerStart = 0;
-        var layerIndex = 0;
-
-        // Pre-compute constants
-        T momentum = NumOps.FromDouble(_options.Momentum);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
-        T trustCoeff = NumOps.FromDouble(_options.TrustCoefficient);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T baseLr = NumOps.FromDouble(effectiveLr);
-        T one = NumOps.One;
-        T zero = NumOps.Zero;
-
-        // Process each layer
-        foreach (var layerEnd in layerBoundaries)
-        {
-            int layerSize = layerEnd - layerStart;
-            if (layerSize <= 0)
-            {
-                layerIndex++;
-                continue;
-            }
-
-            // Extract layer parameters and gradients
-            var layerParams = ExtractLayerVector(parameters, layerStart, layerSize);
-            var layerGrad = ExtractLayerVector(gradient, layerStart, layerSize);
-
-            // Compute layer-wise LARS scaling
-            T localLr;
-            if (skipLayers.Contains(layerIndex))
-            {
-                // Skip LARS for this layer, use base learning rate only
-                localLr = baseLr;
-            }
-            else
-            {
-                // LARS scaling: trust_coeff * ||w|| / (||g|| + weight_decay * ||w|| + epsilon)
-                localLr = LarsLocalLearningRate(baseLr, VectorHelper.L2Norm(layerParams), VectorHelper.L2Norm(layerGrad),
-                    weightDecay, trustCoeff, epsilon);
-            }
-
-            // Compute update with weight decay: update = g + weight_decay * w
-            var weightDecayTerm = (Vector<T>)Engine.Multiply(layerParams, weightDecay);
-            var updateWithDecay = (Vector<T>)Engine.Add(layerGrad, weightDecayTerm);
-
-            // Scale by local learning rate
-            var scaledUpdate = (Vector<T>)Engine.Multiply(updateWithDecay, localLr);
-
-            // Apply momentum: v = momentum * v + scaled_update
-            var layerVelocity = ExtractLayerVector(_velocity, layerStart, layerSize);
-            var velocityScaled = (Vector<T>)Engine.Multiply(layerVelocity, momentum);
-
-            Vector<T> newVelocity;
-            if (_options.UseNesterov)
-            {
-                // Nesterov momentum: v = momentum * v + scaled_update
-                // update = momentum * v + scaled_update
-                newVelocity = (Vector<T>)Engine.Add(velocityScaled, scaledUpdate);
-                var nesterovUpdate = (Vector<T>)Engine.Add(
-                    (Vector<T>)Engine.Multiply(newVelocity, momentum),
-                    scaledUpdate);
-                scaledUpdate = nesterovUpdate;
-            }
-            else
-            {
-                // Standard momentum
-                newVelocity = (Vector<T>)Engine.Add(velocityScaled, scaledUpdate);
-                scaledUpdate = newVelocity;
-            }
-
-            // Update velocity buffer
-            UpdateLayerVector(_velocity, newVelocity, layerStart, layerSize);
-
-            // Update parameters: w = w - v
-            var newLayerParams = (Vector<T>)Engine.Subtract(layerParams, scaledUpdate);
-
-            // Write back to parameters
-            UpdateLayerVector(parameters, newLayerParams, layerStart, layerSize);
-
-            layerStart = layerEnd;
-            layerIndex++;
-        }
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(parameters);
-    }
-
-    /// <summary>
     /// Updates the current solution using the LARS update rule.
     /// </summary>
     protected override IFullModel<T, TInput, TOutput> UpdateSolution(
@@ -360,14 +253,14 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        return UpdateSolutionWithLARS(currentSolution, gradient, GetWarmupLearningRate());
+
+        return StepJoinedSolution(currentSolution, gradient, _options.LayerBoundaries, _options.SkipLARSLayers);
     }
 
     /// <summary>
@@ -500,14 +393,16 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             shardNorms.Reduce();
         }
 
+        int layerIndex = -1;
         foreach (var param in context.Parameters)
         {
+            layerIndex++;
             if (param.Length == 0)
                 continue;
 
             // True sparse fast path: ‖p‖₂ via full-param read; ‖g‖₂² over touched values
             // (= dense ‖g‖₂² since untouched g = 0); scatter velocity + param updates.
-            if (SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
+            if (!_options.UseNesterov && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
                 var velSp = _tapeVelocity.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLarsSparse(
@@ -551,7 +446,7 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var paramSmall = Engine.TensorLessThan(paramNorm, epsilon);
             var gradSmall = Engine.TensorLessThan(gradNorm, epsilon);
             var trustRatio = Engine.TensorWhere(paramSmall, ones, Engine.TensorWhere(gradSmall, ones, larsScale));
-            var localLr = Engine.TensorMultiplyScalar(trustRatio, baseLr);
+            var localLr = Engine.TensorMultiplyScalar(IsExemptJoinedLayer(layerIndex) ? ones : trustRatio, baseLr);
 
             // grad_with_decay = grad + weightDecay * param
             var gradWithDecay = Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, weightDecay));
@@ -562,7 +457,10 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             Engine.TensorCopy(velNew, vel);
 
             // param -= velocity
-            Engine.TensorSubtractInPlace(param, vel);
+            // Nesterov looks one momentum step ahead of the velocity it just updated.
+            Engine.TensorSubtractInPlace(
+                param,
+                _options.UseNesterov ? Engine.TensorAdd(Engine.TensorMultiplyScalar(vel, momentum), scaledGrad) : vel);
         }
     }
 

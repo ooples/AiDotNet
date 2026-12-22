@@ -455,9 +455,7 @@ public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase
             return base.UpdateSolution(currentSolution, gradient);
         }
 
-        var parameterized = InterfaceGuard.Parameterizable(currentSolution);
-        var updated = UpdateParameters(parameterized.GetParameters(), gradient);
-        return parameterized.WithParameters(updated);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
