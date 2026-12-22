@@ -118,7 +118,7 @@ public class SpanNerDecodingTests
     public void NegativeSampling_KeepsEveryEntityAndTheGivenNumberOfOtherSpansPerSentence()
     {
         var options = Options();
-        options.NegativeSpanSampleRatio = 30;
+        options.NegativeSpansPerSentence = 30;
         var model = new SpERTNER<double>(Architecture(), options);
         var sampled = model.SampleNegatives(SpanTargets(), seqLen: 12);
         for (int sentence = 0; sentence < 2; sentence++) Assert.Equal(new[] { 5, 30, 109 }, Counts(sampled, sentence));
@@ -132,7 +132,7 @@ public class SpanNerDecodingTests
     public void NegativeSampling_IsOffForModelsThatTrainOnEverySpanUnlessAskedFor()
     {
         var options = Options();
-        options.NegativeSpanSampleRatio = 30;
+        options.NegativeSpansPerSentence = 30;
         var model = new PURENER<double>(Architecture(), options);
         Assert.Equal(SpanTargets().ToArray(), model.SampleNegatives(SpanTargets(), seqLen: 12).ToArray());
         options.UseNegativeSampling = true;
