@@ -104,6 +104,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
@@ -229,11 +230,16 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     /// <returns>The cluster assignment for this point.</returns>
     public int PartialFit(Vector<T> point)
     {
-        if (_centers.Rows == 0)
+        // A changed feature selection discards the fit, and the old centers with it.
+        if (_centers.Rows == 0 || !IsTrained)
         {
             throw new InvalidOperationException("Model must be initialized before calling PartialFit. " +
                 "Call Train with initial data first, or use InitializeWithRandom.");
         }
+
+        var row = new Matrix<T>(1, point.Length);
+        for (int j = 0; j < point.Length; j++) row[0, j] = point[j];
+        point = TrainingColumns(row, continues: true).GetRow(0);
 
         if (_totalPointsSeen == 0 && _options.LearningRate is double rate)
         {
@@ -254,8 +260,9 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     public void InitializeWithRandom(int numFeatures, T[]? minValues = null, T[]? maxValues = null)
     {
         int k = _options.NumClusters;
-        int d = numFeatures;
-        NumFeatures = d;
+        if (minValues is not null) minValues = SelectedColumns(new Vector<T>(minValues)).ToArray();
+        if (maxValues is not null) maxValues = SelectedColumns(new Vector<T>(maxValues)).ToArray();
+        int d = TrainingColumns(new Matrix<T>(0, numFeatures)).Columns;
         NumClusters = k;
 
         _centers = new Matrix<T>(k, d);
@@ -283,6 +290,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         int n = x.Rows;

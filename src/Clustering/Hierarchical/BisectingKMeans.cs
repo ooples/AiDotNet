@@ -108,6 +108,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         ValidateInputData(x);
 
         int n = x.Rows;
@@ -314,6 +315,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
 

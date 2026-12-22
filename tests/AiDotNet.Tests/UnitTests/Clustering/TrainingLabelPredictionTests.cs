@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Clustering.Options;
@@ -51,24 +52,37 @@ public class TrainingLabelPredictionTests
     }
 
     [Fact]
-    public void NearestRowIndices_MatchesTheFullDistanceArgMinAcrossBlockBoundaries()
+    public void RowLookup_FindsTheFirstEqualRow()
     {
-        var random = new Random(7);
-        var x = new Matrix<double>(37, 3);
-        var y = new Matrix<double>(11, 3);
-        for (int i = 0; i < x.Rows; i++) for (int j = 0; j < 3; j++) x[i, j] = random.NextDouble() * 10;
-        for (int i = 0; i < y.Rows; i++) for (int j = 0; j < 3; j++) y[i, j] = random.NextDouble() * 10;
-        // A tie: query row 5 is equidistant from training rows 2 and 4 only if they coincide, so make them coincide.
-        for (int j = 0; j < 3; j++) y[4, j] = y[2, j];
-        for (int j = 0; j < 3; j++) x[5, j] = y[2, j];
-
-        var expected = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.Distances(x, y));
-        // 33 elements per block = one query row (11 x 3) per block; 100 = three rows per block, with a ragged last block.
-        foreach (int blockElements in new[] { 1, 33, 100, 1 << 22 })
+        var stored = new Matrix<double>(new double[,] { { 1, 2 }, { 2, 1 }, { 1, 2 }, { 0.0, 5 }, { 1e300, -1e-300 } });
+        var queries = new Matrix<double>(new double[,]
         {
-            Assert.Equal(expected, ClusteringTensorOps.NearestRowIndices(x, y, blockElements));
-        }
+            { 2, 1 }, { 1, 2 }, { -0.0, 5 }, { 1e300, -1e-300 }, { 1, 2 + 1e-15 }, { 5, 0 }, { double.NaN, 2 },
+        });
+        Assert.Equal(new[] { 1, 0, 3, 4, -1, -1, -1 }, RowLookup.Of(stored).Find(queries));
+        Assert.Equal(new[] { -1 }, RowLookup.Of(new Matrix<double>(0, 2)).Find(new Matrix<double>(1, 2)));
+    }
 
-        Assert.Equal(2, expected[5]);
+    [Fact]
+    public void RowLookup_AgreesWithAFullSearch()
+    {
+        // Few distinct values, so most queries have several equal stored rows.
+        var random = new Random(7);
+        var stored = new Matrix<float>(300, 3);
+        var queries = new Matrix<float>(200, 3);
+        for (int i = 0; i < 300; i++) for (int j = 0; j < 3; j++) stored[i, j] = random.Next(5) / 3f;
+        for (int i = 0; i < 200; i++) for (int j = 0; j < 3; j++) queries[i, j] = random.Next(6) / 3f;
+
+        var expected = Enumerable.Range(0, 200).Select(q =>
+        {
+            for (int row = 0; row < 300; row++)
+            {
+                if (Enumerable.Range(0, 3).All(j => stored[row, j] == queries[q, j])) return row;
+            }
+
+            return -1;
+        }).ToArray();
+        Assert.Contains(-1, expected);
+        Assert.Equal(expected, RowLookup.Of(stored).Find(queries));
     }
 }

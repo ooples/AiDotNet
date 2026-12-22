@@ -99,6 +99,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
@@ -256,6 +257,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)
@@ -277,6 +279,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     /// <returns>Membership matrix (n_samples x n_clusters).</returns>
     public Matrix<T> PredictMembership(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         int n = x.Rows;

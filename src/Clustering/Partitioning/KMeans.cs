@@ -107,10 +107,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     {
         base.RegisterState(state);
         DistanceMetricState.Declare(state, () => _options);
-        state.DeclareString(
-            nameof(UsedSeed),
-            () => UsedSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            seed => UsedSeed = seed is null ? null : int.Parse(seed, System.Globalization.CultureInfo.InvariantCulture));
+        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>
@@ -157,6 +154,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
 
     private void Fit(Matrix<T> x, double[]? weights)
     {
+        x = TrainingColumns(x);
         ValidateInputData(x);
         if (weights is not null && _options.InitialCenters is null
             && weights.Count(weight => weight > 0.0) < _options.NumClusters)
@@ -169,8 +167,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         NumClusters = _options.NumClusters;
 
         // Every fit starts its own random stream, so a seeded refit on the same data gives the same clusters.
-        int seed = _options.Seed ?? RandomHelper.CreateSecureRandom().Next();
-        _random = RandomHelper.CreateSeededRandom(seed);
+        _random = FitSeed.Start(_options.Seed, out int seed);
         UsedSeed = seed;
 
         // The data, its row norms and the convergence threshold serve every initialization.
@@ -199,6 +196,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
 
@@ -209,6 +207,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// <inheritdoc />
     public override Matrix<T> Transform(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
 
@@ -224,6 +223,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// <returns>Minus the inertia of <paramref name="x"/>.</returns>
     public T Score(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
 
@@ -415,7 +415,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
 
     private Matrix<T> InitializeCenters(KMeansData data)
     {
-        if (_options.InitialCenters is not null) return _options.InitialCenters;
+        if (_options.InitialCenters is { } given) return SelectedColumns(given);
 
         return _options.InitMethod switch
         {
@@ -1021,20 +1021,21 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
                 $"Number of samples ({x.Rows}) must be at least the number of clusters ({_options.NumClusters}).");
         }
 
-        if (_options.InitialCenters is not null)
+        if (_options.InitialCenters is { } centers)
         {
-            if (_options.InitialCenters.Rows != _options.NumClusters)
+            var given = SelectedColumns(centers);
+            if (given.Rows != _options.NumClusters)
             {
                 throw new ArgumentException(
-                    $"Initial centers rows ({_options.InitialCenters.Rows}) must equal NumClusters ({_options.NumClusters}).");
+                    $"Initial centers rows ({given.Rows}) must equal NumClusters ({_options.NumClusters}).");
             }
-            if (_options.InitialCenters.Columns != x.Columns)
+            if (given.Columns != x.Columns)
             {
                 throw new ArgumentException(
-                    $"Initial centers columns ({_options.InitialCenters.Columns}) must equal data columns ({x.Columns}).");
+                    $"Initial centers columns ({given.Columns}) must equal data columns ({x.Columns}).");
             }
 
-            if (ClusteringTensorOps.ContainsNonFinite(_options.InitialCenters))
+            if (ClusteringTensorOps.ContainsNonFinite(given))
             {
                 throw new ArgumentException("The initial centers contain NaN or Infinity values.");
             }

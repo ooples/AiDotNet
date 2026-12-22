@@ -133,6 +133,10 @@ public class AdjustedRandIndex<T> : IExternalClusterMetric<T>
             sumB += Choose2((int)b);
         }
 
+        // The same partition, also when it is one cluster or all singletons, where the formula below is 0/0.
+        if (sumNij == sumA && sumNij == sumB)
+            return 1.0;
+
         // Total pairs
         long totalPairs = Choose2(n);
 

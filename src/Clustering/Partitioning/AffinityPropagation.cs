@@ -102,8 +102,12 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override bool ColumnsAreFeatures => _options.AffinityType != AffinityPropagationAffinityType.Precomputed;
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         NumFeatures = x.Columns;
 
@@ -302,6 +306,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (_exemplarIndices is null || _exemplarIndices.Length == 0)

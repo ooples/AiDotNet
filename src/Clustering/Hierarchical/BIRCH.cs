@@ -98,6 +98,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -368,6 +369,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     /// <summary>Each row's cluster: the global cluster of its nearest leaf subcluster (scikit-learn's Birch.predict).</summary>
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         var centers = _subclusterCenters;

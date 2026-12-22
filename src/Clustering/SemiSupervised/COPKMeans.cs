@@ -107,6 +107,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         if (_options.MaxIterations <= 0)
         {
             throw new ArgumentOutOfRangeException("MaxIterations", _options.MaxIterations,
@@ -406,6 +407,7 @@ public partial class COPKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

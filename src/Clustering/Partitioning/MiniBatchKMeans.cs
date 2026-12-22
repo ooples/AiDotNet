@@ -110,10 +110,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     {
         base.RegisterState(state);
         DistanceMetricState.Declare(state, () => _options);
-        state.DeclareString(
-            nameof(UsedSeed),
-            () => UsedSeed?.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            seed => UsedSeed = seed is null ? null : int.Parse(seed, System.Globalization.CultureInfo.InvariantCulture));
+        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <inheritdoc />
@@ -175,6 +172,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         var centers = FittedCenters();
         ValidateBatch(x, centers.Columns);
         return ClusteringTensorOps.FromIntArray<T>(
@@ -184,6 +182,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     /// <inheritdoc />
     public override Matrix<T> Transform(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         var centers = FittedCenters();
         ValidateBatch(x, centers.Columns);
         return (_options.DistanceMetric ?? new EuclideanDistance<T>()).ComputePairwise(x, centers);
@@ -232,6 +231,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
 
     private void Fit(Matrix<T> x, double[]? weights)
     {
+        x = TrainingColumns(x);
         ValidateFirstBatch(x, weights);
         var metric = RowMetric.Of(_options.DistanceMetric);
         var data = new Batch(x, weights);
@@ -295,6 +295,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
 
     private void FitBatch(Matrix<T> x, double[]? weights)
     {
+        x = TrainingColumns(x, continues: ClusterCenters is { Rows: > 0, Columns: > 0 });
         var metric = RowMetric.Of(_options.DistanceMetric);
         double[] centers;
         Batch batch;
@@ -325,8 +326,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     /// <summary>Starts a new random stream, so a seeded refit on the same data gives the same clusters.</summary>
     private void BeginFit(Matrix<T> x)
     {
-        int seed = _options.Seed ?? RandomHelper.CreateSecureRandom().Next();
-        _random = RandomHelper.CreateSeededRandom(seed);
+        _random = FitSeed.Start(_options.Seed, out int seed);
         UsedSeed = seed;
         NumFeatures = x.Columns;
         NumClusters = _options.NumClusters;
@@ -469,7 +469,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
 
     private double[] InitialCenters(Batch data, int initSize, RowMetric metric)
     {
-        if (_options.InitialCenters is { } given) return RowMetric.ToRowMajor(given);
+        if (_options.InitialCenters is { } given) return RowMetric.ToRowMajor(SelectedColumns(given));
 
         // Drawn from a sample when the data is larger, unless too few of the sampled rows carry weight.
         var sample = data;
@@ -681,8 +681,9 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
                 $"Number of samples ({x.Rows}) must be at least the number of clusters ({_options.NumClusters}).");
         }
 
-        if (_options.InitialCenters is { } given)
+        if (_options.InitialCenters is { } centers)
         {
+            var given = SelectedColumns(centers);
             if (given.Rows != _options.NumClusters || given.Columns != x.Columns)
             {
                 throw new ArgumentException(

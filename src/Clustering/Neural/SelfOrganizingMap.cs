@@ -109,6 +109,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -251,6 +252,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <returns>Grid position (row, column).</returns>
     public (int row, int col) GetGridPosition(Vector<T> point)
     {
+        point = SelectedColumns(point);
         ValidateIsTrained();
 
         int d = NumFeatures;
@@ -321,6 +323,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         // Return stored labels for in-sample prediction (preserves merge results)

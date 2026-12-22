@@ -180,6 +180,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
 
     private void Fit(Matrix<T> x, double[]? weights)
     {
+        x = TrainingColumns(x);
         ValidateInputData(x);
 
         int n = x.Rows;
@@ -349,6 +350,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
 
@@ -398,6 +400,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// <inheritdoc />
     public override Matrix<T> Transform(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

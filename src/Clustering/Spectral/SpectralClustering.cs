@@ -92,8 +92,12 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override bool ColumnsAreFeatures => _options.Affinity != AffinityType.Precomputed;
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         RetainLabelledTrainingRows(x);
         int n = x.Rows;
         int d = x.Columns;
@@ -340,6 +344,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (ClusterCenters is null || NumClusters == 0)

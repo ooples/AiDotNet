@@ -113,6 +113,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -291,6 +292,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// <returns>The estimated density.</returns>
     public T GetDensity(Vector<T> point)
     {
+        point = SelectedColumns(point);
         ValidateIsTrained();
 
         if (ClusterCenters is null || _attractors is null || _attractorDensities is null)
@@ -332,6 +334,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
+        x = SelectedColumns(x);
         ValidateIsTrained();
 
         if (x.Rows == 0)
