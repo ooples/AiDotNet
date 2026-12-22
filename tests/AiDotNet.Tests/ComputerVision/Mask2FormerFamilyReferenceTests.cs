@@ -598,6 +598,66 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void XDecoder_BaseConfiguration_IsOfficialDaViTD3()
+    {
+        // microsoft/X-Decoder v2.0 configs/xdecoder/davitd3_unicl_lang.yaml with modeling/vision/backbone/davit.py (no
+        // official X-Decoder Base checkpoint was released): patch kernels 7/2/2/2, strides 4/2/2/2, paddings 3/0/0/0,
+        // widths 128/256/512/1024, depths 1/1/9/1, heads and groups 4/8/16/32, window 7, drop path 0.3. sum(p.numel()) of
+        // the official DaViT built on CPU with those settings is 86,927,360 (tools/reference-data/davit_reference.py). The
+        // pixel decoder's input projections take 128..1024 channels (+480 x 512 over Tiny).
+        var c = XDecoder<double>.PaperConfiguration(XDecoderModelSize.Base, 133, 101, 512, 512);
+        Assert.Equal(MultiScaleBackboneKind.DaViT, c.Backbone.Kind);
+        var davit = c.Backbone.DaViTConfiguration ?? throw new InvalidOperationException("X-Decoder Base has no DaViT configuration.");
+        Assert.Equal(new[] { 7, 2, 2, 2 }, davit.PatchSizes);
+        Assert.Equal(new[] { 4, 2, 2, 2 }, davit.PatchStrides);
+        Assert.Equal(new[] { 1, 1, 9, 1 }, davit.Depths);
+        Assert.Equal(7, davit.WindowSize);
+        Assert.Equal(0.3, davit.DropPathRate);
+        Assert.Equal(new[] { 128, 256, 512, 1024 }, c.Backbone.Channels);
+        var reference = SegmentationReferenceData.Load("davit_reference.json");
+        Assert.Equal(reference.Case("davit_d3").GetProperty("parameter_count").GetInt64(), c.Backbone.ParameterCount());
+        Assert.Equal(86_927_360, c.Backbone.ParameterCount());
+        Assert.Equal(31_702_016, c.PixelDecoderParameterCount());
+        Assert.Equal(38_730_240, c.DecoderSpec.ParameterCount());
+        Assert.Equal(157_621_761, c.ParameterCount());
+    }
+
+    [Fact]
+    public void DaViTBackbone_MatchesOfficialImplementation()
+    {
+        // tools/reference-data/davit_reference.py: the official davit.py (microsoft/X-Decoder v2.0) at a small
+        // configuration with DaViT-d3's structure (kernels 7/2/2/2, strides 4/2/2/2, paddings 3/0/0/0, pre-norm
+        // false/true/true/true, spatial and channel blocks), widths 8/16/32/64, depths 1/1/2/1, heads and groups 2/2/4/4,
+        // window 3 (every stage padded to whole windows); weights from the shared formula, two images, float64, eval.
+        var data = SegmentationReferenceData.Load("davit_reference.json");
+        var expected = data.Case("small");
+        var configuration = new DaViTConfiguration
+        {
+            EmbedDims = new[] { 8, 16, 32, 64 },
+            Depths = new[] { 1, 1, 2, 1 },
+            Heads = new[] { 2, 2, 4, 4 },
+            Groups = new[] { 2, 2, 4, 4 },
+            WindowSize = 3,
+        };
+        Assert.Equal(expected.GetProperty("parameter_count").GetInt64(), configuration.ParameterCount());
+        var layers = new System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<double>>();
+        var backbone = new MultiScaleBackboneConfiguration
+        {
+            Kind = MultiScaleBackboneKind.DaViT,
+            DaViTConfiguration = configuration,
+            Depths = configuration.Depths,
+            Widths = configuration.EmbedDims,
+        };
+        var network = (DaViTMultiScaleBackbone<double>)MultiScaleBackbones.Create(
+            AiDotNet.Tensors.Engines.AiDotNetEngine.Current, layers, backbone, new Random(0));
+        Assert.Equal(configuration.ParameterCount(), layers.Sum(l => (long)l.TrainableParameterCount));
+        network.Network.LoadTorchWeights(SegmentationReferenceData.Source(), "");
+        foreach (var layer in layers) layer.SetTrainingMode(false);
+        var stages = network.Forward(SegmentationReferenceData.Input(SegmentationReferenceData.Ints(expected.GetProperty("input_shape"))));
+        for (int s = 0; s < 4; s++) data.AssertMatches($"res{s + 2}", expected.GetProperty($"res{s + 2}"), stages[s], 1e-9);
+    }
+
+    [Fact]
     public void XDecoder_TinyConfiguration_CountShapeAndTrainingStep()
     {
         var configuration = new XDecoderConfiguration

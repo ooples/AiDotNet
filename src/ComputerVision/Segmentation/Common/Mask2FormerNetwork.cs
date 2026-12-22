@@ -30,6 +30,10 @@ internal enum MultiScaleBackboneKind
     /// <summary>The shared <see cref="FocalNetBackbone{T}"/> (X-Decoder's <c>D2FocalNet</c>), configured by
     /// <see cref="MultiScaleBackboneConfiguration.FocalConfiguration"/>.</summary>
     FocalNet,
+
+    /// <summary>The shared <see cref="DaViTBackbone{T}"/> (X-Decoder's <c>D2DaViT</c>), configured by
+    /// <see cref="MultiScaleBackboneConfiguration.DaViTConfiguration"/>.</summary>
+    DaViT,
 }
 
 /// <summary>
@@ -149,6 +153,10 @@ internal sealed record MultiScaleBackboneConfiguration
         Widths = Enumerable.Range(0, 4).Select(focal.StageChannels).ToArray(),
     };
 
+    /// <summary>DaViT's configuration, read when <see cref="Kind"/> is <see cref="MultiScaleBackboneKind.DaViT"/>; set
+    /// <see cref="Depths"/> and <see cref="Widths"/> to its depths and stage widths.</summary>
+    public DaViTConfiguration? DaViTConfiguration { get; init; }
+
     /// <summary>A ConvNeXt trunk (ConvNeXt-B: 128, ConvNeXt-L: 192; depths 3-3-27-3).</summary>
     public static MultiScaleBackboneConfiguration ConvNeXt(int width, int[] depths, int inputChannels = 3) => new()
     {
@@ -185,6 +193,8 @@ internal sealed record MultiScaleBackboneConfiguration
     {
         if (Kind == MultiScaleBackboneKind.FocalNet)
             return (FocalConfiguration ?? throw new InvalidOperationException("A FocalNet backbone needs its configuration.")).ParameterCount();
+        if (Kind == MultiScaleBackboneKind.DaViT)
+            return (DaViTConfiguration ?? throw new InvalidOperationException("A DaViT backbone needs its configuration.")).ParameterCount();
         if (Kind == MultiScaleBackboneKind.ConvNeXt)
         {
             long c0 = Widths[0];
@@ -263,6 +273,7 @@ internal static class MultiScaleBackbones
             MultiScaleBackboneKind.ConvNeXt => new ConvNeXtMultiScaleBackbone<T>(engine, layers, c),
             MultiScaleBackboneKind.DiNAT => new DiNATMultiScaleBackbone<T>(engine, layers, c, random),
             MultiScaleBackboneKind.FocalNet => new FocalNetMultiScaleBackbone<T>(engine, layers, c, random),
+            MultiScaleBackboneKind.DaViT => new DaViTMultiScaleBackbone<T>(engine, layers, c, random),
             _ => new SwinMultiScaleBackbone<T>(engine, layers, c),
         };
 }

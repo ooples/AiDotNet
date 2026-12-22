@@ -52,8 +52,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <c>"a photo of a {name}."</c> for each of <see cref="XDecoderOptions.ClassNames"/> (with the reference's
 /// <c>-other</c>/<c>-merged</c>/<c>-stuff</c> suffixes stripped) plus <c>"A background in coco."</c>, and the text space
 /// is the encoder's width; they are model state, kept through save/restore and clones. Deviations: Tiny's backbone is the
-/// official FocalNet-T and Large's the official FocalNet-L (<c>focall_unicl_lang.yaml</c>), while Base, whose official
-/// counterpart is DaViT-d3 (<c>davitd3_unicl_lang.yaml</c>), uses Swin-B; the reference's evaluation averages each class over its 80-template ImageNet prompt
+/// official FocalNet-T, Large's the official FocalNet-L (<c>focall_unicl_lang.yaml</c>) and Base's the official DaViT-d3
+/// (<c>davitd3_unicl_lang.yaml</c>, <c>modeling/vision/backbone/davit.py</c>), for which no official X-Decoder Base
+/// checkpoint was released; the reference's evaluation averages each class over its 80-template ImageNet prompt
 /// ensemble (and samples one template per class in training), while this encodes the single CLIP prompt above; X-Decoder's
 /// own 12-layer language encoder and the captioning path are not built (any CLIP-style <see cref="AiDotNet.VisionLanguage.Interfaces.ITextEncoder{T}"/>
 /// supplies the text embeddings); without an encoder the class embeddings are a fixed orthonormal set; and training uses
@@ -215,17 +216,29 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     /// depths 2-2-6-2, focal levels and windows 3, overlapped convolutional embedding, post-norm, layer scale, scaling
     /// modulator) on the shared FocalNet; Large is the official FocalNet-L (<c>focall_unicl_lang.yaml</c>, the released
     /// <c>xdecoder_focall_last.pt</c>: <c>focal</c>, 192, depths 2-2-18-2, focal levels 4, windows 3, the same embedding,
-    /// post-norm, layer scale and modulator) on the shared FocalNet; Base keeps Swin-B (128, 2-2-18-2, window 12), since
-    /// its official counterpart is DaViT-d3 (<c>davitd3_unicl_lang.yaml</c>), which the library has no multi-scale build of;
+    /// post-norm, layer scale and modulator) on the shared FocalNet; Base is the official DaViT-d3 of microsoft/X-Decoder
+    /// v2.0's <c>configs/xdecoder/davitd3_unicl_lang.yaml</c> (<c>modeling/vision/backbone/davit.py</c>: patch kernels
+    /// 7/2/2/2, strides 4/2/2/2, widths 128/256/512/1024, depths 1/1/9/1, heads and groups 4/8/16/32, window 7) on the
+    /// shared DaViT blocks, an architecture-only configuration since no official X-Decoder Base checkpoint was released;
     /// the 512-wide pixel decoder and decoder; 101 queries; a 512-wide text space. Every backbone's
     /// stochastic depth is <paramref name="dropPath"/> (<c>DROP_PATH_RATE</c> 0.3, <see cref="XDecoderOptions.DropRate"/>).
     /// </summary>
     internal static XDecoderConfiguration PaperConfiguration(XDecoderModelSize size, int classes, int queries,
         int height, int width, int channels = 3, double dropPath = 0.3)
     {
+        var davit = new Common.DaViTConfiguration { InputChannels = channels, DropPathRate = dropPath };
         var backbone = size switch
         {
-            XDecoderModelSize.Base => Common.MultiScaleBackboneConfiguration.Swin(128, new[] { 2, 2, 18, 2 }, new[] { 4, 8, 16, 32 }, 12, height, width, dropPath, channels),
+            XDecoderModelSize.Base => new Common.MultiScaleBackboneConfiguration
+            {
+                Kind = Common.MultiScaleBackboneKind.DaViT,
+                DaViTConfiguration = davit,
+                InputChannels = channels,
+                ImageHeight = height,
+                ImageWidth = width,
+                Depths = davit.Depths,
+                Widths = davit.EmbedDims,
+            },
             XDecoderModelSize.Large => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.Large() with { InputChannels = channels, DropPathRate = dropPath }),
             _ => Common.MultiScaleBackboneConfiguration.Focal(Common.FocalNetConfiguration.SeemTiny() with { InputChannels = channels, DropPathRate = dropPath }),
         };

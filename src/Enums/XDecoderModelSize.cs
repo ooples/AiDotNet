@@ -26,7 +26,8 @@ public enum XDecoderModelSize
     Tiny,
 
     /// <summary>
-    /// Base backbone (~86M params). Standard configuration.
+    /// Base backbone: the official DaViT-d3 (~87M params, <c>davitd3_unicl_lang.yaml</c>); no official X-Decoder Base
+    /// checkpoint was released. Standard configuration.
     /// </summary>
     Base,
 
