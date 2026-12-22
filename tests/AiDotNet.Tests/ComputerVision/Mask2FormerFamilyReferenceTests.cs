@@ -819,6 +819,30 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void U2Seg_ReportsOneThingClassAndTheStuffClusters()
+    {
+        using var model = TinyPanopticU2Seg();
+        Assert.Equal(1, model.NumThingClasses);
+        Assert.Equal(Classes - 1, model.NumStuffClasses);
+    }
+
+    [Fact]
+    public void TargetsFromInstanceIds_SparseIds_GiveOneRowPerInstanceInIdOrder()
+    {
+        // Sized by the largest id, these would need billions of entries.
+        var ids = new Tensor<float>(new float[] { 0, 2000000000, 2000000000, 5, -1, 5 }, new[] { 2, 3 });
+        var classes = new Tensor<float>(new float[] { 0, 1, 1, 0, 1, 0 }, new[] { 2, 3 });
+        var targets = AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2);
+        Assert.Equal(new[] { 0, 1 }, targets.Classes.ToArray());
+        Assert.Equal(new[] { 2, 1, 2, 3 }, targets.Masks.Shape.ToArray());
+        Assert.Equal(new float[] { 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0 }, targets.Masks.ToArray());
+
+        classes[0, 0] = 1000000000;
+        Assert.Throws<ArgumentException>(() =>
+            AiDotNet.ComputerVision.Segmentation.Panoptic.CascadeMaskRCNNHead<float>.TargetsFromInstanceIds(ids, classes, 2));
+    }
+
+    [Fact]
     public void U2Seg_CascadeParameters_ChangeThePanopticPrediction()
     {
         using var model = TinyPanopticU2Seg();
