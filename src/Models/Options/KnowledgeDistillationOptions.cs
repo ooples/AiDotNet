@@ -19,7 +19,7 @@ namespace AiDotNet.Models.Options;
 /// <code>
 /// var options = new KnowledgeDistillationOptions&lt;double, Vector&lt;double&gt;, Vector&lt;double&gt;&gt;
 /// {
-///     TeacherModelType = TeacherModelType.NeuralNetwork,
+///     Teacher = teacher,  // the trained model to learn from
 ///     Strategy = null,    // null =&gt; response-based (standard Hinton) default
 ///     Temperature = 3.0,  // Soft predictions
 ///     Alpha = 0.3,        // 30% hard labels, 70% teacher
@@ -34,22 +34,10 @@ namespace AiDotNet.Models.Options;
 public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
 {
     /// <summary>
-    /// Gets or sets the type of teacher model to use.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The teacher is the "expert" model. Choose:
-    /// - NeuralNetwork: Standard pre-trained model
-    /// - Ensemble: Multiple teachers for better knowledge
-    /// - Self: Model teaches itself (no separate teacher needed)</para>
-    /// </remarks>
-    public TeacherModelType TeacherModelType { get; set; } = TeacherModelType.NeuralNetwork;
-
-    /// <summary>
     /// Gets or sets the teacher model instance (if using pre-instantiated teacher).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.
-    /// If null, one will be created based on TeacherModelType.</para>
+    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.</para>
     /// </remarks>
     public ITeacherModel<TInput, TOutput>? Teacher { get; set; }
 
@@ -461,14 +449,6 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     }
 
     private double _earlyStoppingMinDelta = 0.001;
-
-    /// <summary>
-    /// Gets or sets output dimension for models (if not inferrable from teacher).
-    /// </summary>
-    /// <remarks>
-    /// <para>Usually inferred automatically. Set manually if needed.</para>
-    /// </remarks>
-    public int? OutputDimension { get; set; }
 
     /// <summary>
     /// Gets or sets the number of multi-token prediction (MTP) lookahead steps <c>D</c> trained on the student during
