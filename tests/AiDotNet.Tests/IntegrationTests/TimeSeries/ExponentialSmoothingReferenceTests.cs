@@ -211,8 +211,8 @@ public class ExponentialSmoothingReferenceTests
 
         model.SetParameters(parameters);
 
-        // The recursion by hand with the new alpha: the forecast starts from the level it leaves, not a stored one.
-        double beta = parameters[1], level = parameters[3], trend = parameters[4], squares = 0.0;
+        // The starting level and trend follow alpha, beta, gamma and phi. The recursion by hand with the new alpha: the forecast starts from the level it leaves, not a stored one.
+        double beta = parameters[1], level = parameters[4], trend = parameters[5], squares = 0.0;
         foreach (double value in y)
         {
             double predicted = level + trend, next = 0.4 * value + 0.6 * predicted;
