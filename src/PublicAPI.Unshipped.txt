@@ -30098,3 +30098,28 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.OrderIndependentOrientation.get -
 AiDotNet.Models.Options.CausalDiscoveryOptions.OrderIndependentOrientation.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenEdgesAllowHiddenCauses.set -> void
+AiDotNet.CausalDiscovery.Functional.VARLiNGAMAlgorithm<T>.LaggedGraph.get -> AiDotNet.CausalDiscovery.LaggedCausalGraph<T>?
+AiDotNet.CausalDiscovery.CausalGraph<T>.GetErrorIndependencePValues(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! data) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Enums.LingamMeasure
+AiDotNet.Enums.LingamMeasure.PairwiseLikelihood = 0 -> AiDotNet.Enums.LingamMeasure
+AiDotNet.Enums.LingamMeasure.Kernel = 1 -> AiDotNet.Enums.LingamMeasure
+AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Enums.LagSelectionCriterion.Bic = 0 -> AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Enums.LagSelectionCriterion.Aic = 1 -> AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Enums.LagSelectionCriterion.HannanQuinn = 2 -> AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Enums.LagSelectionCriterion.FinalPredictionError = 3 -> AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Enums.LagSelectionCriterion.None = 4 -> AiDotNet.Enums.LagSelectionCriterion
+AiDotNet.Models.Options.CausalDiscoveryOptions.LingamMeasure.get -> AiDotNet.Enums.LingamMeasure?
+AiDotNet.Models.Options.CausalDiscoveryOptions.LingamMeasure.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RequiredPaths.get -> (int From, int To)[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RequiredPaths.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenPaths.get -> (int From, int To)[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ForbiddenPaths.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ApplyPathsSoftly.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ApplyPathsSoftly.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.LagSelection.get -> AiDotNet.Enums.LagSelectionCriterion?
+AiDotNet.Models.Options.CausalDiscoveryOptions.LagSelection.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.set -> void

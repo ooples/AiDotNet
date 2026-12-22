@@ -6,6 +6,8 @@ starts from random numbers, so its data sets are ones on which 20 different star
 set for DirectLiNGAM has an edge whose standardized effect is below 0.1. The series for
 VAR-LiNGAM are centred before they go to lingam, which expects that.
 
+"options" holds results with one option changed. Every one differs from the result with the defaults, which is asserted here.
+
 pip install lingam==1.13.0
 python scripts/reference-fixtures/causal_lingam.py
 """
@@ -14,9 +16,11 @@ import pathlib
 
 import lingam
 import numpy as np
+from lingam.utils import make_prior_knowledge
 
 OUT = (pathlib.Path(__file__).resolve().parents[2] / "tests/AiDotNet.Tests/IntegrationTests/CausalDiscovery"
        / "ReferenceData/causal_lingam_reference.json")
+SMALL_SEED, SHORT_SEED, SHIFTED_SEED = 41, 56, 62
 
 
 def sample(seed, n, d, noise, scales=False):
@@ -44,6 +48,60 @@ def series(seed, n):
     return np.round(x[100:] + [20, -3, 0], 6)
 
 
+def options(cases):
+    """Results with one option changed, on the data of the case with index "case"."""
+    found = []
+
+    def add(case, effects, **changed):
+        default = np.array(cases[case]["effects"])
+        assert default.shape != effects.shape or not np.allclose(default, effects, rtol=1e-6), changed
+        found.append({"case": case, "effects": effects.tolist(), **changed})
+
+    def direct(case, **settings):
+        return lingam.DirectLiNGAM(**settings).fit(np.array(cases[case]["data"])).adjacency_matrix_
+
+    def var(case, centre=True, **settings):
+        x = np.array(cases[case]["data"])
+        model = lingam.VARLiNGAM(**settings).fit(x - x.mean(axis=0) if centre else x)
+        return np.concatenate(list(model.adjacency_matrices_), axis=1)
+
+    small = len(cases)
+    x = sample(SMALL_SEED, 60, 4, "uniform")
+    cases.append({"algorithm": "Small", "data": x.tolist(),
+                  "effects": lingam.DirectLiNGAM().fit(x).adjacency_matrix_.tolist()})
+    add(small, direct(small, measure="kernel"), measure="Kernel")
+    effects = np.array(cases[small]["effects"])
+    target, source = np.argwhere(effects != 0)[0].tolist()
+    required, forbidden = [[target, source]], [[k, target] for k in range(4) if k not in (target, source)]
+    knowledge = make_prior_knowledge(4, paths=required, no_paths=forbidden)
+    add(small, direct(small, prior_knowledge=knowledge), required=required, forbidden=forbidden)
+    # Known paths only guide the search here, and the order they would fix is not taken.
+    order = lingam.DirectLiNGAM().fit(x).causal_order_
+    forbidden = [[int(order[0]), int(order[1])]]
+    knowledge = make_prior_knowledge(4, no_paths=forbidden)
+    soft = direct(small, prior_knowledge=knowledge, apply_prior_knowledge_softly=True)
+    assert not np.allclose(soft, direct(small, prior_knowledge=knowledge))
+    add(small, soft, forbidden=forbidden, softly=True)
+
+    last = next(k for k, c in enumerate(cases) if c.get("maxLag") == 4)
+    noisy = len(cases)
+    x = series(SHORT_SEED, 150)
+    cases.append({"algorithm": "Short", "maxLag": 4, "data": x.tolist(), "effects": None})
+    cases[noisy]["effects"] = var(noisy, lags=4).tolist()
+    for name, criterion in (("Aic", "aic"), ("HannanQuinn", "hqic"), ("FinalPredictionError", "fpe"), ("None", "none")):
+        add(noisy, var(noisy, lags=4, criterion=criterion), criterion=name)
+    add(last, var(last, lags=4, prune=False), prune=False)
+    # A mean of 20 changes the causal order that lingam finds here.
+    x = series(SHIFTED_SEED, 150)
+    cases.append({"algorithm": "Short", "maxLag": 1, "data": x.tolist(), "effects": None})
+    cases[-1]["effects"] = var(len(cases) - 1).tolist()
+    add(len(cases) - 1, var(len(cases) - 1, centre=False), centre=False)
+
+    model = lingam.DirectLiNGAM().fit(np.array(cases[small]["data"]))
+    found.append({"case": small, "pValues": model.get_error_independence_p_values(np.array(cases[small]["data"])).tolist()})
+    return found
+
+
 def main():
     cases = []
     for seed, noise, scales in ((1, "uniform", False), (2, "laplace", True), (22, "exponential", False)):
@@ -61,7 +119,7 @@ def main():
         assert len(model.adjacency_matrices_) == 1 + min(max_lag, 2)
         cases.append({"algorithm": "Var", "maxLag": max_lag, "data": x.tolist(),
                       "effects": np.concatenate(list(model.adjacency_matrices_), axis=1).tolist()})
-    OUT.write_text(json.dumps({"cases": cases}, separators=(",", ":")) + "\n", encoding="ascii", newline="\n")
+    OUT.write_text(json.dumps({"cases": cases, "options": options(cases)}, separators=(",", ":")) + "\n", encoding="ascii", newline="\n")
     print(OUT, OUT.stat().st_size)
 
 

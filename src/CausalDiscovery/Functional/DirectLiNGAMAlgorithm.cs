@@ -12,8 +12,7 @@ namespace AiDotNet.CausalDiscovery.Functional;
 /// <para>
 /// DirectLiNGAM avoids the ICA step entirely and instead uses a direct regression-based
 /// approach to identify the causal ordering. It iteratively finds the "root" variable
-/// (the one with the most independent residuals, scored with the pairwise likelihood-ratio measure of
-/// Hyvarinen and Smith 2013) and removes its effect.
+/// (the one with the most independent residuals, scored with a <see cref="LingamMeasure"/>) and removes its effect.
 /// </para>
 /// <para>
 /// <b>Algorithm:</b>
@@ -49,6 +48,8 @@ namespace AiDotNet.CausalDiscovery.Functional;
 public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
 {
     private readonly double _threshold;
+    private readonly LingamMeasure _measure;
+    private readonly PathKnowledge? _paths;
 
     /// <inheritdoc/>
     public override string Name => "DirectLiNGAM";
@@ -61,18 +62,33 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     /// <param name="options">
     /// Used here: <see cref="CausalDiscoveryOptions.EdgeThreshold"/>, compared with effects between standardized
-    /// variables (default 0: every edge that the adaptive lasso selects is kept).
+    /// variables (default 0: every edge that the adaptive lasso selects is kept),
+    /// <see cref="CausalDiscoveryOptions.LingamMeasure"/> (default PairwiseLikelihood),
+    /// <see cref="CausalDiscoveryOptions.RequiredPaths"/>, <see cref="CausalDiscoveryOptions.ForbiddenPaths"/> (default
+    /// none) and <see cref="CausalDiscoveryOptions.ApplyPathsSoftly"/> (default false).
     /// </param>
     public DirectLiNGAMAlgorithm(CausalDiscoveryOptions? options = null)
     {
         RejectForeignOptions(options);
         _threshold = EdgeThresholdOf(options);
+        _measure = options?.LingamMeasure ?? LingamMeasure.PairwiseLikelihood;
+        if (!Enum.IsDefined(typeof(LingamMeasure), _measure))
+            throw new ArgumentException($"There is no LingamMeasure {_measure}.", nameof(options));
+        if (options?.RequiredPaths is not null || options?.ForbiddenPaths is not null)
+            _paths = new PathKnowledge(options.RequiredPaths, options.ForbiddenPaths, options.ApplyPathsSoftly ?? false);
     }
+
+    /// <inheritdoc/>
+    private protected override MethodSpecificOptions HonouredOptions
+        => MethodSpecificOptions.LingamMeasure | MethodSpecificOptions.RequiredPaths
+            | MethodSpecificOptions.ForbiddenPaths | MethodSpecificOptions.ApplyPathsSoftly;
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
+        _paths?.CheckVariables(data.Columns);
         double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
-        return GraphOfOrder(data, LingamSolver.DirectOrder(values, data.Rows, data.Columns), _threshold);
+        int[] order = LingamSolver.DirectOrder(values, data.Rows, data.Columns, _measure, _paths);
+        return GraphOfOrder(data, order, _threshold, _paths);
     }
 }

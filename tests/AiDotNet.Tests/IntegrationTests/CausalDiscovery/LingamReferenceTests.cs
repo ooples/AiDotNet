@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.CausalDiscovery;
 using AiDotNet.CausalDiscovery.Functional;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
@@ -25,13 +26,39 @@ public class LingamReferenceTests
         public double[][] Effects { get; set; } = Array.Empty<double[]>();
     }
 
-    private static readonly Lazy<Case[]> Cases = new(() =>
+    /// <summary>A result with one option changed, on the data of a case.</summary>
+    private sealed class OptionCase
+    {
+        public int Case { get; set; }
+        public double[][]? Effects { get; set; }
+        public double[][]? PValues { get; set; }
+        public string? Measure { get; set; }
+        public int[][]? Required { get; set; }
+        public int[][]? Forbidden { get; set; }
+        public bool? Softly { get; set; }
+        public string? Criterion { get; set; }
+        public bool? Prune { get; set; }
+        public bool? Centre { get; set; }
+    }
+
+    private static readonly Lazy<JObject> Fixture = new(() =>
     {
         string path = Path.Combine(AppContext.BaseDirectory, "IntegrationTests", "CausalDiscovery", "ReferenceData",
             "causal_lingam_reference.json");
-        return JObject.Parse(File.ReadAllText(path))["cases"]?.ToObject<Case[]>()
-            ?? throw new InvalidDataException("The fixture has no cases.");
+        return JObject.Parse(File.ReadAllText(path));
     });
+
+    private static readonly Lazy<Case[]> Cases = new(() => Read<Case[]>("cases"));
+
+    private static readonly Lazy<OptionCase[]> OptionCases = new(() => Read<OptionCase[]>("options"));
+
+    private static TValue Read<TValue>(string key) where TValue : class
+        => Fixture.Value[key]?.ToObject<TValue>() ?? throw new InvalidDataException($"The fixture has no '{key}'.");
+
+    private static TEnum? Named<TEnum>(string? name) where TEnum : struct
+        => name is null ? null : (TEnum)Enum.Parse(typeof(TEnum), name);
+
+    private static (int From, int To)[]? Paths(int[][]? pairs) => pairs?.Select(p => (p[0], p[1])).ToArray();
 
     private static Case[] Of(string algorithm) => Cases.Value.Where(c => c.Algorithm == algorithm).ToArray();
 
@@ -187,5 +214,123 @@ public class LingamReferenceTests
         await Task.Yield();
         var rows = Of("Ica")[0].Data.Select(r => r.Append(r[0] + (2 * r[1])).ToArray()).ToArray();
         Assert.Throws<ArgumentException>(() => { new ICALiNGAMAlgorithm<double>().DiscoverStructure(ToMatrix(rows)); });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task DirectLingamOptions_GiveTheEffectsOfLingam()
+    {
+        await Task.Yield();
+        var changed = OptionCases.Value.Where(o => Cases.Value[o.Case].Algorithm == "Small" && o.Effects is not null).ToArray();
+        Assert.Equal(3, changed.Length);
+        foreach (var expected in changed)
+        {
+            var options = new CausalDiscoveryOptions
+            {
+                LingamMeasure = Named<LingamMeasure>(expected.Measure),
+                RequiredPaths = Paths(expected.Required),
+                ForbiddenPaths = Paths(expected.Forbidden),
+                ApplyPathsSoftly = expected.Softly,
+            };
+            var found = new DirectLiNGAMAlgorithm<double>(options)
+                .DiscoverStructure(ToMatrix(Cases.Value[expected.Case].Data)).AdjacencyMatrix;
+            var effects = expected.Effects ?? throw new InvalidDataException("No effects.");
+            for (int target = 0; target < found.Rows; target++)
+                for (int source = 0; source < found.Rows; source++)
+                    AssertClose(effects[target][source], found[source, target], $"{expected.Measure} {source}->{target}");
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task VarLingamOptions_GiveTheLaggedEffectsOfLingam()
+    {
+        await Task.Yield();
+        var changed = OptionCases.Value.Where(o => o.Criterion is not null || o.Prune is not null || o.Centre is not null).ToArray();
+        Assert.Equal(6, changed.Length);
+        foreach (var expected in changed)
+        {
+            var testCase = Cases.Value[expected.Case];
+            var method = new VARLiNGAMAlgorithm<double>(new CausalDiscoveryOptions
+            {
+                MaxLag = testCase.MaxLag,
+                LagSelection = Named<LagSelectionCriterion>(expected.Criterion),
+                PruneLaggedEffects = expected.Prune,
+                CentreSeries = expected.Centre,
+            });
+            Assert.Null(method.LaggedGraph);
+            method.DiscoverStructure(ToMatrix(testCase.Data), new[] { "a", "b", "c" });
+            var lagged = method.LaggedGraph ?? throw new InvalidOperationException("No lagged graph.");
+            var effects = expected.Effects ?? throw new InvalidDataException("No effects.");
+            string name = $"{expected.Criterion} {expected.Prune} {expected.Centre}";
+            Assert.Equal(new[] { "a", "b", "c" }, lagged.FeatureNames);
+            Assert.True(effects[0].Length == 3 * (lagged.MaxLag + 1), $"{name}: {lagged.MaxLag} lags.");
+            for (int target = 0; target < 3; target++)
+            {
+                for (int column = 0; column < effects[0].Length; column++)
+                {
+                    if (column == target) continue;
+                    double actual = lagged.GetWeight(column % 3, target, column / 3);
+                    Assert.True(Math.Abs(actual - effects[target][column]) <= 1e-9, $"{name}, {column}->{target}: {actual:R}");
+                }
+            }
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ErrorIndependence_IsThatOfLingam()
+    {
+        await Task.Yield();
+        var expected = Assert.Single(OptionCases.Value, o => o.PValues is not null);
+        var pValues = expected.PValues ?? throw new InvalidDataException("No p-values.");
+        var data = ToMatrix(Cases.Value[expected.Case].Data);
+        var graph = new DirectLiNGAMAlgorithm<double>().DiscoverStructure(data);
+        var found = graph.GetErrorIndependencePValues(data);
+        for (int i = 0; i < found.Rows; i++)
+            for (int j = 0; j < found.Columns; j++)
+                Assert.Equal(pValues[i][j], found[i, j], 9);
+
+        Assert.Throws<ArgumentException>(() => { graph.GetErrorIndependencePValues(new Matrix<double>(20, data.Columns + 1)); });
+        Assert.Throws<ArgumentException>(() => { graph.GetErrorIndependencePValues(new Matrix<double>(5, data.Columns)); });
+        var summary = new VARLiNGAMAlgorithm<double>().DiscoverStructure(data);
+        Assert.Throws<InvalidOperationException>(() => { summary.GetErrorIndependencePValues(data); });
+        var undirected = new EdgeEndpoint[2, 2];
+        undirected[0, 1] = undirected[1, 0] = EdgeEndpoint.Tail;
+        var open = new CausalGraph<double>(new Matrix<double>(new double[,] { { 0, 1 }, { 1, 0 } }), new[] { "a", "b" },
+            undirected, undirected);
+        Assert.Throws<InvalidOperationException>(() => { open.GetErrorIndependencePValues(new Matrix<double>(20, 2)); });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ContradictoryPaths_Throw()
+    {
+        await Task.Yield();
+        void Rejects((int From, int To)[]? required, (int From, int To)[]? forbidden, bool? softly = null)
+            => Assert.Throws<ArgumentException>(() =>
+            {
+                Method("Direct", new CausalDiscoveryOptions
+                {
+                    RequiredPaths = required, ForbiddenPaths = forbidden, ApplyPathsSoftly = softly,
+                });
+            });
+
+        Rejects(new[] { (0, 1), (1, 2), (2, 0) }, null);
+        Rejects(new[] { (0, 1) }, new[] { (0, 1) }, true);
+        Rejects(new[] { (0, 1), (1, 2) }, new[] { (0, 2) }, true);
+        Rejects(new[] { (1, 1) }, null);
+        Rejects(null, new[] { (-1, 0) });
+
+        // Each path forbidden in one direction only puts its end first, so these three leave no order.
+        var circle = new[] { (0, 1), (1, 2), (2, 0) };
+        Rejects(null, circle);
+        var data = ToMatrix(Of("Small")[0].Data);
+        var guided = Method("Direct", new CausalDiscoveryOptions { ForbiddenPaths = circle, ApplyPathsSoftly = true })
+            .DiscoverStructure(data).AdjacencyMatrix;
+        foreach (var (from, to) in circle) Assert.Equal(0.0, guided[from, to]);
+
+        // Only the data show that a variable does not exist, and only some methods have these options.
+        var tooLarge = Method("Direct", new CausalDiscoveryOptions { RequiredPaths = new[] { (0, 9) } });
+        Assert.Throws<ArgumentException>(() => { tooLarge.DiscoverStructure(data); });
+        Assert.Throws<ArgumentException>(() => { Method("Ica", new CausalDiscoveryOptions { RequiredPaths = new[] { (0, 1) } }); });
+        Assert.Throws<ArgumentException>(() => { Method("Ica", new CausalDiscoveryOptions { LingamMeasure = LingamMeasure.Kernel }); });
+        Assert.Throws<ArgumentException>(() => { Method("Direct", new CausalDiscoveryOptions { CentreSeries = false }); });
     }
 }

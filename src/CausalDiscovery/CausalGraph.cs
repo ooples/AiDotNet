@@ -643,6 +643,67 @@ public class CausalGraph<T>
             GetIndex(targetVariableName), observationalData);
     }
 
+    /// <summary>
+    /// Tests the main assumption of linear methods such as LiNGAM: that what each variable's parents leave unexplained is
+    /// independent of what the other variables' parents leave unexplained.
+    /// </summary>
+    /// <param name="data">The samples, one column per variable of the graph, in the units the graph was found in.</param>
+    /// <returns>
+    /// The p-value of a kernel independence test (HSIC) for every pair of variables, and 0 on the diagonal. A small value
+    /// speaks against independence: a hidden common cause, a wrong edge or an effect that is not linear.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// The graph has edges without a direction, or it is a summary over time lags, so its weights are not the effects in one
+    /// linear equation per variable.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// The number of columns differs from the graph, there are fewer than 6 samples, or a value is not finite.
+    /// </exception>
+    /// <remarks>
+    /// <para>
+    /// The weights must be linear effects. Methods whose weights mean something else, such as strengths of nonlinear
+    /// effects, don't fit this test. The time grows with the square of the number of samples.
+    /// </para>
+    /// </remarks>
+    public Matrix<T> GetErrorIndependencePValues(Matrix<T> data)
+    {
+        Guard.NotNull(data);
+        int n = data.Rows, d = NumVariables;
+        if (IsLaggedSummary)
+            throw new InvalidOperationException("The weights of a summary over time lags are not the effects within one time step.");
+        if (data.Columns != d)
+            throw new ArgumentException($"The graph has {d} variables, but the data have {data.Columns} columns.", nameof(data));
+        if (n < HsicTest.MinimumSamples)
+            throw new ArgumentException($"The test needs at least {HsicTest.MinimumSamples} samples, got {n}.", nameof(data));
+
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        if (values.Any(v => double.IsNaN(v) || double.IsInfinity(v)))
+            throw new ArgumentException("Data must be finite.", nameof(data));
+        double[] weights = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(AdjacencyMatrix));
+        var kernels = new HsicTest.Kernel[d];
+        for (int j = 0; j < d; j++)
+        {
+            var error = new double[n];
+            for (int i = 0; i < n; i++) error[i] = values[(i * d) + j];
+            for (int source = 0; source < d; source++)
+            {
+                double weight = weights[(source * d) + j];
+                if (weight == 0) continue;
+                if (_sourceMarks[source, j] != EdgeEndpoint.Tail || _targetMarks[source, j] != EdgeEndpoint.Arrow)
+                    throw new InvalidOperationException($"The edge between {FeatureNames[source]} and {FeatureNames[j]} has no direction.");
+                for (int i = 0; i < n; i++) error[i] -= weight * values[(i * d) + source];
+            }
+
+            kernels[j] = new HsicTest.Kernel(error);
+        }
+
+        var pValues = new double[d * d];
+        for (int a = 0; a < d; a++)
+            for (int b = a + 1; b < d; b++)
+                pValues[(a * d) + b] = pValues[(b * d) + a] = HsicTest.PValue(kernels[a], kernels[b]);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(pValues), new[] { d, d }).ToMatrix();
+    }
+
     /// <summary>Whether the weights summarize a time-lagged graph instead of relating values of the same time.</summary>
     [JsonProperty("LaggedSummary")]
     internal bool IsLaggedSummary { get; set; }

@@ -294,14 +294,12 @@ public abstract class FunctionalBase<T> : CausalDiscoveryBase<T>
 
     /// <summary>
     /// The graph of a causal order: the direct effects of the variables before each variable, without those whose
-    /// standardized size is below <paramref name="threshold"/>.
+    /// standardized size is below <paramref name="threshold"/> and those that <paramref name="paths"/> rules out.
     /// </summary>
-    private protected Matrix<T> GraphOfOrder(Matrix<T> data, IReadOnlyList<int> order, double threshold)
+    private protected Matrix<T> GraphOfOrder(Matrix<T> data, IReadOnlyList<int> order, double threshold,
+        PathKnowledge? paths = null)
     {
-        var predecessors = Enumerable.Range(0, data.Columns).Select(_ => (IReadOnlyList<int>)Array.Empty<int>()).ToArray();
-        for (int position = 0; position < order.Count; position++)
-            predecessors[order[position]] = order.Take(position).ToArray();
-        var (raw, standardized) = EstimateDirectEffects(data, predecessors);
+        var (raw, standardized) = EstimateDirectEffects(data, LingamSolver.Predecessors(order, data.Columns, paths));
         return KeepStandardizedEffectsAbove(raw, standardized, threshold);
     }
 

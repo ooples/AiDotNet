@@ -81,6 +81,13 @@ public class CausalDiscoveryOptions : ModelOptions
         IndependenceTest = other.IndependenceTest;
         OrderIndependentOrientation = other.OrderIndependentOrientation;
         ForbiddenEdgesAllowHiddenCauses = other.ForbiddenEdgesAllowHiddenCauses;
+        LingamMeasure = other.LingamMeasure;
+        RequiredPaths = other.RequiredPaths?.ToArray();
+        ForbiddenPaths = other.ForbiddenPaths?.ToArray();
+        ApplyPathsSoftly = other.ApplyPathsSoftly;
+        LagSelection = other.LagSelection;
+        PruneLaggedEffects = other.PruneLaggedEffects;
+        CentreSeries = other.CentreSeries;
     }
 
     /// <summary>
@@ -539,4 +546,72 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </para>
     /// </remarks>
     public bool? ForbiddenEdgesAllowHiddenCauses { get; set; }
+
+    /// <summary>
+    /// How DirectLiNGAM measures which variable is not caused by the others. Default: null (PairwiseLikelihood). Any other
+    /// method throws when this is set.
+    /// </summary>
+    public LingamMeasure? LingamMeasure { get; set; }
+
+    /// <summary>
+    /// Pairs of column indices for which DirectLiNGAM knows that the first variable affects the second, directly or through
+    /// other variables. Default: null (none).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first variable then comes before the second in the causal order. That alone does not put an edge between them:
+    /// edges are still those that the data support. A cycle, or a path that <see cref="ForbiddenPaths"/> contradicts, throws.
+    /// Any other method throws when this is set; for direct effects see <see cref="RequiredEdges"/>.
+    /// </para>
+    /// </remarks>
+    public (int From, int To)[]? RequiredPaths { get; set; }
+
+    /// <summary>
+    /// Pairs of column indices for which DirectLiNGAM knows that the first variable does not affect the second, neither
+    /// directly nor through other variables. Default: null (none).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// There is then no edge from the first variable to the second. As in lingam, forbidding only one direction also puts
+    /// the second variable before the first; forbid both directions when neither affects the other. Any other method throws
+    /// when this is set.
+    /// </para>
+    /// </remarks>
+    public (int From, int To)[]? ForbiddenPaths { get; set; }
+
+    /// <summary>
+    /// Whether <see cref="RequiredPaths"/> and <see cref="ForbiddenPaths"/> only guide DirectLiNGAM's search for the next
+    /// variable, instead of fixing the order. Default: null (false). Any other method throws when this is set.
+    /// </summary>
+    /// <remarks>
+    /// <para>Edges against <see cref="ForbiddenPaths"/> are left out either way.</para>
+    /// </remarks>
+    public bool? ApplyPathsSoftly { get; set; }
+
+    /// <summary>
+    /// How VAR-LiNGAM chooses the number of lags, up to <see cref="MaxLag"/>. Default: null (Bic). Any other method throws
+    /// when this is set.
+    /// </summary>
+    public LagSelectionCriterion? LagSelection { get; set; }
+
+    /// <summary>
+    /// Whether VAR-LiNGAM estimates the effects within a time step and from earlier ones together with an adaptive lasso,
+    /// which removes the effects that the data don't support. Default: null (true). Any other method throws when this is set.
+    /// </summary>
+    /// <remarks>
+    /// <para>When this is false, the lagged effects follow from the vector autoregression, and hardly any is exactly zero.</para>
+    /// </remarks>
+    public bool? PruneLaggedEffects { get; set; }
+
+    /// <summary>
+    /// Whether VAR-LiNGAM subtracts the mean of each series first. Default: null (true). Any other method throws when this
+    /// is set.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// false gives the result of the Python package lingam, which has no intercept and leaves centring to its caller. That
+    /// changes the causal order when a mean is far from zero: with a mean of 10 on 57 of 100 simulated data sets.
+    /// </para>
+    /// </remarks>
+    public bool? CentreSeries { get; set; }
 }

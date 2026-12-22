@@ -20,7 +20,21 @@ internal enum MethodSpecificOptions
     ForbiddenEdges = 128,
     IndependenceTest = 256,
     OrderIndependentOrientation = 512,
-    ForbiddenEdgesAllowHiddenCauses = 1024
+    ForbiddenEdgesAllowHiddenCauses = 1024,
+    /// <summary><see cref="CausalDiscoveryOptions.LingamMeasure"/>.</summary>
+    LingamMeasure = 2048,
+    /// <summary><see cref="CausalDiscoveryOptions.RequiredPaths"/>.</summary>
+    RequiredPaths = 4096,
+    /// <summary><see cref="CausalDiscoveryOptions.ForbiddenPaths"/>.</summary>
+    ForbiddenPaths = 8192,
+    /// <summary><see cref="CausalDiscoveryOptions.ApplyPathsSoftly"/>.</summary>
+    ApplyPathsSoftly = 16384,
+    /// <summary><see cref="CausalDiscoveryOptions.LagSelection"/>.</summary>
+    LagSelection = 32768,
+    /// <summary><see cref="CausalDiscoveryOptions.PruneLaggedEffects"/>.</summary>
+    PruneLaggedEffects = 65536,
+    /// <summary><see cref="CausalDiscoveryOptions.CentreSeries"/>.</summary>
+    CentreSeries = 131072
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -40,6 +54,13 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.IndependenceTest, options.IndependenceTest.HasValue);
         Check(MethodSpecificOptions.OrderIndependentOrientation, options.OrderIndependentOrientation.HasValue);
         Check(MethodSpecificOptions.ForbiddenEdgesAllowHiddenCauses, options.ForbiddenEdgesAllowHiddenCauses.HasValue);
+        Check(MethodSpecificOptions.LingamMeasure, options.LingamMeasure.HasValue);
+        Check(MethodSpecificOptions.RequiredPaths, options.RequiredPaths is not null);
+        Check(MethodSpecificOptions.ForbiddenPaths, options.ForbiddenPaths is not null);
+        Check(MethodSpecificOptions.ApplyPathsSoftly, options.ApplyPathsSoftly.HasValue);
+        Check(MethodSpecificOptions.LagSelection, options.LagSelection.HasValue);
+        Check(MethodSpecificOptions.PruneLaggedEffects, options.PruneLaggedEffects.HasValue);
+        Check(MethodSpecificOptions.CentreSeries, options.CentreSeries.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {

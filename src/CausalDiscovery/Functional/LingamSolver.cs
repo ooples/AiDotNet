@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.CausalDiscovery.Functional;
 
 /// <summary>
@@ -20,17 +22,31 @@ internal static class LingamSolver
 
     /// <summary>
     /// The causal order of DirectLiNGAM: repeatedly the variable with the least evidence of being an effect of another
-    /// remaining variable (the pairwise likelihood ratio of Hyvarinen and Smith 2013), which is then regressed out.
+    /// remaining variable, which is then regressed out.
     /// </summary>
-    public static int[] DirectOrder(double[] data, int n, int d)
+    public static int[] DirectOrder(double[] data, int n, int d, LingamMeasure measure = LingamMeasure.PairwiseLikelihood,
+        PathKnowledge? paths = null)
     {
         var columns = ScaledCentredColumns(data, n, d);
         var original = columns.Select(c => Spread(c)).ToArray();
+        if (measure == LingamMeasure.Kernel)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                if (!(original[j] > NegligibleSpread)) continue;
+                for (int i = 0; i < n; i++) columns[j][i] /= original[j];
+                original[j] = 1;
+            }
+        }
+
         var remaining = Enumerable.Range(0, d).ToList();
         var order = new int[d];
         for (int position = 0; position < d; position++)
         {
-            int root = LeastAffected(columns, original, remaining);
+            var (candidates, affected) = Candidates(remaining, paths);
+            int root = candidates.Length == 1 ? candidates[0]
+                : measure == LingamMeasure.Kernel ? LeastDependent(columns, original, remaining, candidates)
+                : LeastAffected(columns, original, remaining, candidates, affected);
             order[position] = root;
             remaining.Remove(root);
             double variance = Dot(columns[root], columns[root]);
@@ -45,11 +61,34 @@ internal static class LingamSolver
         return order;
     }
 
-    private static int LeastAffected(double[][] columns, double[] original, List<int> remaining)
+    /// <summary>
+    /// The variables that can come next according to the known paths, and those that <c>lingam</c> then takes as they are
+    /// instead of regressing them on a candidate, because no candidate affects them.
+    /// </summary>
+    private static (int[] Candidates, HashSet<int> Unaffected) Candidates(List<int> remaining, PathKnowledge? paths)
+    {
+        var none = new HashSet<int>();
+        if (paths is null) return (remaining.ToArray(), none);
+        if (!paths.Softly) return (remaining.Where(j => !paths.HasEarlier(j, remaining)).ToArray(), none);
+
+        IEnumerable<int> Others(int j) => remaining.Where(k => k != j);
+        var candidates = remaining.Where(j => Others(j).All(k => paths.Forbids(k, j))).ToArray();
+        if (candidates.Length == 0)
+        {
+            candidates = remaining.Where(j => !Others(j).Any(k => paths.Requires(k, j))
+                && !Others(j).All(k => paths.Forbids(j, k))).ToArray();
+        }
+
+        if (candidates.Length == 0) return (remaining.ToArray(), none);
+        return (candidates, new HashSet<int>(remaining.Where(j => !candidates.Contains(j)
+            && candidates.All(k => paths.Forbids(k, j)))));
+    }
+
+    /// <summary>The candidate with the least evidence in the pairwise likelihood ratios of being an effect.</summary>
+    private static int LeastAffected(double[][] columns, double[] original, List<int> remaining, int[] candidates,
+        HashSet<int> unaffected)
     {
         int count = remaining.Count;
-        if (count == 1) return remaining[0];
-
         var standardized = new double[count][];
         var entropy = new double[count];
         for (int a = 0; a < count; a++)
@@ -65,24 +104,30 @@ internal static class LingamSolver
 
         // evidence[a]: the sum over b of min(0, R(a, b))^2, where R(a, b) > 0 speaks for a -> b and R(b, a) = -R(a, b).
         var evidence = new double[count];
+        var isCandidate = remaining.Select(j => candidates.Contains(j)).ToArray();
         for (int a = 0; a < count; a++)
         {
             for (int b = a + 1; b < count; b++)
             {
-                if (standardized[a] is not { } x || standardized[b] is not { } y) continue;
-                double ratio = LikelihoodRatio(x, y, entropy[a], entropy[b]);
+                if (standardized[a] is not { } x || standardized[b] is not { } y || !(isCandidate[a] || isCandidate[b])) continue;
+                double ratio = LikelihoodRatio(x, y, entropy[a], entropy[b],
+                    unaffected.Contains(remaining[a]), unaffected.Contains(remaining[b]));
                 evidence[ratio < 0 ? a : b] += ratio * ratio;
             }
         }
 
-        int best = 0;
-        for (int a = 1; a < count; a++)
-            if (evidence[a] < evidence[best]) best = a;
+        int best = -1;
+        for (int a = 0; a < count; a++)
+            if (isCandidate[a] && (best < 0 || evidence[a] < evidence[best])) best = a;
         return remaining[best];
     }
 
-    /// <summary>[H(y) + H(x given y)] - [H(x) + H(y given x)] for standardized x and y; 0 for collinear ones.</summary>
-    private static double LikelihoodRatio(double[] x, double[] y, double entropyX, double entropyY)
+    /// <summary>
+    /// [H(y) + H(x given y)] - [H(x) + H(y given x)] for standardized x and y; 0 for collinear ones. A variable that is
+    /// known to be unaffected by the other one stands for its own residual.
+    /// </summary>
+    private static double LikelihoodRatio(double[] x, double[] y, double entropyX, double entropyY, bool xUnaffected,
+        bool yUnaffected)
     {
         int n = x.Length;
         double rho = Dot(x, y) / n;
@@ -96,7 +141,119 @@ internal static class LingamSolver
 
         double spreadX = Spread(xGivenY), spreadY = Spread(yGivenX);
         if (!(spreadX > NegligibleSpread) || !(spreadY > NegligibleSpread)) return 0;
-        return entropyY + Entropy(xGivenY, spreadX) - entropyX - Entropy(yGivenX, spreadY);
+        return entropyY + (xUnaffected ? entropyX : Entropy(xGivenY, spreadX))
+            - entropyX - (yUnaffected ? entropyY : Entropy(yGivenX, spreadY));
+    }
+
+    /// <summary>
+    /// The candidate that shares the least information with what is left of the other variables after regressing them on
+    /// it (the kernel generalized variance of Bach and Jordan 2002).
+    /// </summary>
+    private static int LeastDependent(double[][] columns, double[] original, List<int> remaining, int[] candidates)
+    {
+        int best = -1;
+        double least = 0;
+        foreach (int candidate in candidates)
+        {
+            double total = 0;
+            var x = columns[candidate];
+            if (Varies(x, original[candidate]))
+            {
+                double variance = Dot(x, x);
+                var kernel = new LowRankKernel(x);
+                foreach (int other in remaining)
+                {
+                    if (other == candidate) continue;
+                    var residual = (double[])columns[other].Clone();
+                    AddScaled(residual, -Dot(residual, x) / variance, x);
+                    total += LowRankKernel.MutualInformation(kernel, new LowRankKernel(residual));
+                }
+            }
+
+            if (best >= 0 && !(total < least)) continue;
+            best = candidate;
+            least = total;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// The Gaussian kernel matrix K of one variable as U S U' (its other eigenvalues are zero up to rounding), and the
+    /// eigenvalues S / (S + n kappa / 2) of the regularized K.
+    /// </summary>
+    private sealed class LowRankKernel
+    {
+        private readonly double[][] _vectors;
+        private readonly double[] _shrunk;
+
+        public LowRankKernel(double[] x)
+        {
+            int n = x.Length;
+            var (kappa, sigma) = n > 1000 ? (2e-3, 0.5) : (2e-2, 1.0);
+
+            // Cholesky with the largest remaining diagonal element first, until nothing is left of the diagonal.
+            var remainder = Enumerable.Repeat(1.0, n).ToArray();
+            var factor = new List<double[]>();
+            while (factor.Count < n)
+            {
+                int pivot = 0;
+                for (int i = 1; i < n; i++) if (remainder[i] > remainder[pivot]) pivot = i;
+                if (remainder[pivot] < 1e-14) break;
+                double root = Math.Sqrt(remainder[pivot]);
+                var column = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    double difference = x[i] - x[pivot];
+                    column[i] = Math.Exp(-(difference * difference) / (2 * sigma * sigma));
+                }
+
+                foreach (var earlier in factor) AddScaled(column, -earlier[pivot], earlier);
+                for (int i = 0; i < n; i++)
+                {
+                    column[i] /= root;
+                    remainder[i] -= column[i] * column[i];
+                }
+
+                remainder[pivot] = 0;
+                factor.Add(column);
+            }
+
+            var gram = new double[factor.Count, factor.Count];
+            for (int a = 0; a < factor.Count; a++)
+                for (int b = a; b < factor.Count; b++) gram[a, b] = gram[b, a] = Dot(factor[a], factor[b]);
+            var (values, rotation) = Eigen(gram);
+            var kept = Enumerable.Range(0, values.Length).Where(k => values[k] > 1e-13 * n).ToArray();
+            _shrunk = kept.Select(k => values[k] / (values[k] + (n * kappa / 2))).ToArray();
+            _vectors = kept.Select(k =>
+            {
+                var vector = new double[n];
+                for (int a = 0; a < factor.Count; a++) AddScaled(vector, rotation[a, k] / Math.Sqrt(values[k]), factor[a]);
+                return vector;
+            }).ToArray();
+        }
+
+        /// <summary>
+        /// -log det(I - P P') / 2 with P the product of the regularized kernels, which is what <c>lingam</c> computes from
+        /// the singular values of a matrix of twice the number of samples.
+        /// </summary>
+        public static double MutualInformation(LowRankKernel first, LowRankKernel second)
+        {
+            int p = first._vectors.Length, q = second._vectors.Length;
+            var product = new double[p][];
+            for (int a = 0; a < p; a++)
+            {
+                product[a] = new double[q];
+                for (int b = 0; b < q; b++)
+                    product[a][b] = first._shrunk[a] * Dot(first._vectors[a], second._vectors[b]) * second._shrunk[b];
+            }
+
+            var matrix = new double[p, p];
+            for (int a = 0; a < p; a++)
+                for (int b = a; b < p; b++)
+                    matrix[a, b] = matrix[b, a] = (a == b ? 1 : 0) - Dot(product[a], product[b]);
+            return Eigen(matrix).Values.Sum(v => -Math.Log(Math.Max(v, 1e-300)) / 2);
+        }
     }
 
     /// <summary>Hyvarinen's (1998) approximation of the differential entropy of values / scale.</summary>
@@ -571,19 +728,27 @@ internal static class LingamSolver
     // ---------------------------------------------------------------- VAR-LiNGAM
 
     /// <summary>
-    /// VAR-LiNGAM: a vector autoregression of the centred series, whose order up to <paramref name="maxLag"/> is chosen by
-    /// BIC, gives the residuals for the causal order; the direct effects of the variables earlier in that order and of all
-    /// lagged variables are then estimated together by <see cref="DirectEffects"/>.
+    /// VAR-LiNGAM: a vector autoregression gives the residuals for the causal order; the direct effects of the variables
+    /// earlier in that order and of all lagged variables are then estimated together by <see cref="DirectEffects"/>.
     /// </summary>
-    /// <remarks>
-    /// <c>lingam</c> does not centre the series although its autoregression has no intercept, which changes the causal
-    /// order when a mean is far from zero. With means of zero the results are the same.
-    /// </remarks>
+    /// <param name="data">Row-major [n x d] series.</param>
+    /// <param name="n">Number of time steps.</param>
+    /// <param name="d">Number of series.</param>
+    /// <param name="maxLag">Largest number of lags.</param>
+    /// <param name="criterion">How the number of lags is chosen.</param>
+    /// <param name="prune">
+    /// False leaves the effects as they follow from the autoregression and from DirectLiNGAM on its residuals.
+    /// </param>
+    /// <param name="centre">
+    /// Whether to centre the series. <c>lingam</c> does not, although its autoregression has no intercept, which changes
+    /// the causal order when a mean is far from zero.
+    /// </param>
     /// <returns>
-    /// The chosen lag L, and row-major [d x d (L + 1)] effects on every variable of the variables at lag 0, 1, ..., L, in
-    /// the units of the data and between standardized variables.
+    /// The number of lags L, and row-major [d x d (L + 1)] effects on every variable of the variables at lag 0, 1, ..., L,
+    /// in the units of the data and between standardized variables.
     /// </returns>
-    public static (int Lag, double[] Raw, double[] Standardized) VarEffects(double[] data, int n, int d, int maxLag)
+    public static (int Lag, double[] Raw, double[] Standardized) VarEffects(double[] data, int n, int d, int maxLag,
+        LagSelectionCriterion criterion = LagSelectionCriterion.Bic, bool prune = true, bool centre = true)
     {
         if (n - maxLag <= d * (maxLag + 1))
         {
@@ -592,37 +757,92 @@ internal static class LingamSolver
                 nameof(data));
         }
 
-        var mean = new double[d];
-        for (int i = 0; i < data.Length; i++) mean[i % d] += data[i] / n;
-        var centred = new double[data.Length];
-        foreach (int j in VaryingColumns(data, n, d))
-            for (int t = 0; t < n; t++) centred[(t * d) + j] = data[(t * d) + j] - mean[j];
-
-        int lag = 1;
-        double[] residuals = Array.Empty<double>();
-        double best = double.PositiveInfinity;
-        for (int candidate = 1; candidate <= maxLag; candidate++)
+        var series = centre ? Centred(data, n, d) : data;
+        int lag = criterion == LagSelectionCriterion.None ? maxLag : 1;
+        var fit = Autoregression(series, n, d, lag, criterion);
+        for (int candidate = lag + 1; candidate <= maxLag; candidate++)
         {
-            var (fitted, criterion) = Autoregression(centred, n, d, candidate);
-            if (candidate > 1 && !(criterion < best)) continue;
-            (lag, residuals, best) = (candidate, fitted, criterion);
+            var other = Autoregression(series, n, d, candidate, criterion);
+            if (other.Score < fit.Score) (lag, fit) = (candidate, other);
         }
 
         int rows = n - lag, width = d * (lag + 1);
-        var order = DirectOrder(residuals, rows, d);
+        var order = DirectOrder(fit.Residuals, rows, d);
+        if (!prune) return Unpruned(series, d, lag, rows, order, fit.Coefficients, fit.Residuals);
+
         var design = new double[rows * width];
         for (int t = 0; t < rows; t++)
             for (int back = 0; back <= lag; back++)
-                Array.Copy(centred, (t + lag - back) * d, design, (t * width) + (back * d), d);
+                Array.Copy(series, (t + lag - back) * d, design, (t * width) + (back * d), d);
 
-        var candidates = Enumerable.Range(0, width).Select(_ => (IReadOnlyList<int>)Array.Empty<int>()).ToArray();
-        for (int position = 0; position < d; position++)
-            candidates[order[position]] = order.Take(position).Concat(Enumerable.Range(d, d * lag)).ToArray();
+        var candidates = Predecessors(order, width);
+        foreach (int target in order)
+            candidates[target] = candidates[target].Concat(Enumerable.Range(d, d * lag)).ToArray();
         var (raw, standardized) = DirectEffects(design, rows, width, candidates);
         return (lag, raw.Take(d * width).ToArray(), standardized.Take(d * width).ToArray());
     }
 
-    private static (double[] Residuals, double Criterion) Autoregression(double[] data, int n, int d, int lag)
+    /// <summary>For every variable the ones before it in the order; none for variables that are not in the order.</summary>
+    public static IReadOnlyList<int>[] Predecessors(IReadOnlyList<int> order, int count, PathKnowledge? paths = null)
+    {
+        var result = new IReadOnlyList<int>[count];
+        for (int j = 0; j < count; j++) result[j] = Array.Empty<int>();
+        for (int position = 0; position < order.Count; position++)
+        {
+            int target = order[position];
+            result[target] = order.Take(position).Where(s => paths is null || !paths.Forbids(s, target)).ToArray();
+        }
+
+        return result;
+    }
+
+    /// <summary>B0 from the residuals, and (I - B0) M for the autoregression coefficients M of every lag.</summary>
+    private static (int Lag, double[] Raw, double[] Standardized) Unpruned(double[] series, int d, int lag, int rows,
+        int[] order, double[] coefficients, double[] residuals)
+    {
+        int width = d * (lag + 1);
+        var (sameTime, _) = DirectEffects(residuals, rows, d, Predecessors(order, d));
+        var raw = new double[d * width];
+        var standardized = new double[d * width];
+        var spread = ScaledCentredColumns(series, series.Length / d, d, out var scale).Select(Spread).ToArray();
+        for (int target = 0; target < d; target++)
+        {
+            for (int source = 0; source < d; source++) raw[(target * width) + source] = sameTime[(target * d) + source];
+            for (int k = 0; k < d * lag; k++)
+            {
+                double effect = coefficients[(target * d * lag) + k];
+                for (int via = 0; via < d; via++)
+                    effect -= sameTime[(target * d) + via] * coefficients[(via * d * lag) + k];
+                raw[(target * width) + d + k] = effect;
+            }
+
+            for (int column = 0; column < width && spread[target] > 0; column++)
+            {
+                int source = column % d;
+                standardized[(target * width) + column] = raw[(target * width) + column]
+                    * (spread[source] / spread[target]) * (scale[source] / scale[target]);
+            }
+        }
+
+        return (lag, raw, standardized);
+    }
+
+    private static double[] Centred(double[] data, int n, int d)
+    {
+        var centred = new double[data.Length];
+        foreach (int j in VaryingColumns(data, n, d))
+        {
+            double mean = 0;
+            for (int t = 0; t < n; t++) mean += data[(t * d) + j] / n;
+            for (int t = 0; t < n; t++) centred[(t * d) + j] = data[(t * d) + j] - mean;
+        }
+
+        return centred;
+    }
+
+    /// <summary>Least squares without intercept, [target, (lag - 1) d + source] coefficients, as <c>statsmodels</c> fits it.</summary>
+    private static (double[] Residuals, double[] Coefficients, double Score) Autoregression(double[] data, int n, int d,
+        int lag, LagSelectionCriterion criterion)
     {
         int rows = n - lag, p = d * lag;
         var scale = new double[d];
@@ -642,6 +862,7 @@ internal static class LingamSolver
             for (int b = a; b < p; b++) gram[a, b] = gram[b, a] = Dot(predictors[a], predictors[b]);
 
         var errors = new double[d][];
+        var coefficients = new double[d * p];
         for (int target = 0; target < d; target++)
         {
             var error = new double[rows];
@@ -650,25 +871,35 @@ internal static class LingamSolver
             // The second pass removes the rounding error of the first, which the normal equations amplify.
             for (int pass = 0; pass < 2; pass++)
             {
-                var cross = predictors.Select(x => Dot(x, error)).ToArray();
-                var coefficients = SolveSymmetric(gram, cross);
-                for (int k = 0; k < p; k++) AddScaled(error, -coefficients[k], predictors[k]);
+                var step = SolveSymmetric(gram, predictors.Select(x => Dot(x, error)).ToArray());
+                for (int k = 0; k < p; k++)
+                {
+                    AddScaled(error, -step[k], predictors[k]);
+                    coefficients[(target * p) + k] += step[k] * scale[target] / scale[k % d];
+                }
             }
 
             errors[target] = error;
         }
 
-        // The scales add the same constant to the criterion of every lag, so they can stay out of it.
+        // The scales add the same constant to the score of every lag, so they can stay out of it.
         var covariance = new double[d, d];
         for (int a = 0; a < d; a++)
             for (int b = a; b < d; b++) covariance[a, b] = covariance[b, a] = Dot(errors[a], errors[b]) / rows;
-        double criterion = Math.Log(rows) / rows * lag * d * d;
-        foreach (double value in Eigen(covariance).Values) criterion += Math.Log(Math.Max(value, 1e-300));
+        double score = Eigen(covariance).Values.Sum(v => Math.Log(Math.Max(v, 1e-300)));
+        double parameters = (double)p * d / rows;
+        score += criterion switch
+        {
+            LagSelectionCriterion.Aic => 2 * parameters,
+            LagSelectionCriterion.HannanQuinn => 2 * Math.Log(Math.Log(rows)) * parameters,
+            LagSelectionCriterion.FinalPredictionError => d * Math.Log((rows + p) / (double)(rows - p)),
+            _ => Math.Log(rows) * parameters,
+        };
 
         var residuals = new double[rows * d];
         for (int t = 0; t < rows; t++)
             for (int j = 0; j < d; j++) residuals[(t * d) + j] = errors[j][t] * scale[j];
-        return (residuals, criterion);
+        return (residuals, coefficients, score);
     }
 
     // ---------------------------------------------------------------- Linear algebra
@@ -749,6 +980,33 @@ internal static class LingamSolver
         return product;
     }
 
+    /// <summary>What least squares with an intercept leaves over of the target.</summary>
+    public static double[] LeastSquaresResidual(double[] target, IReadOnlyList<double[]> predictors)
+    {
+        int n = target.Length, p = predictors.Count;
+        if (p == 0) return target;
+        var centred = predictors.Select(Standardized).ToArray();
+        var gram = new double[p, p];
+        for (int a = 0; a < p; a++)
+            for (int b = a; b < p; b++) gram[a, b] = gram[b, a] = Dot(centred[a], centred[b]);
+
+        double mean = target.Average();
+        var residual = target.Select(v => v - mean).ToArray();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var step = SolveSymmetric(gram, centred.Select(x => Dot(x, residual)).ToArray());
+            for (int k = 0; k < p; k++) AddScaled(residual, -step[k], centred[k]);
+        }
+
+        return residual;
+
+        double[] Standardized(double[] values)
+        {
+            double centre = values.Average(), spread = Spread(values);
+            return values.Select(v => spread > 0 ? (v - centre) / spread : 0).ToArray();
+        }
+    }
+
     /// <summary>Solves A x = b for a positive semi-definite A; the shortest solution when A is singular.</summary>
     private static double[] SolveSymmetric(double[,] matrix, double[] rhs)
     {
@@ -809,7 +1067,7 @@ internal static class LingamSolver
     }
 
     /// <summary>Eigenvalues and eigenvectors (in columns) of a symmetric matrix, by cyclic Jacobi rotations.</summary>
-    private static (double[] Values, double[,] Vectors) Eigen(double[,] symmetric)
+    public static (double[] Values, double[,] Vectors) Eigen(double[,] symmetric)
     {
         int p = symmetric.GetLength(0);
         var a = (double[,])symmetric.Clone();
