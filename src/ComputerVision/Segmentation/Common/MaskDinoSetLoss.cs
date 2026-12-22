@@ -84,12 +84,15 @@ internal static class MaskDinoSetLoss
     /// network has a denoising budget) and the sampled mask points are drawn from
     /// <see cref="MaskDinoNetwork{T}.TrainingRandom"/>, and the decoder runs with the encoder output and the denoising
     /// queries. UNINEXT's network retrieves by <paramref name="prompts"/> <c>[B, L, Dl]</c> (one per class, or the tokens of
-    /// the class-name caption laid out by <paramref name="layout"/>), fused with the image first.
+    /// the class-name caption laid out by <paramref name="layout"/>), fused with the image first. With
+    /// <paramref name="training"/>, the encoder and decoder layers apply the configuration's dropout, its masks drawn from
+    /// the same generator.
     /// </summary>
     internal static Tensor<T> Loss<T>(MaskDinoNetwork<T> network, Tensor<T> image, Tensor<T> target, int classes, int? ignoreIndex,
-        MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null)
+        MaskDinoLossWeights weights, Tensor<T>? prompts = null, PromptTokens<T>? layout = null, bool training = false)
     {
         var random = network.TrainingRandom;
+        using var dropout = training ? network.EnterTrainingDropout(random) : null;
         // Training reads the token logits (the class map scores classes in inference only): loss_labelsVL's
         // token_sigmoid_binary_focal_loss against the positive map (uninext/models/deformable_detr/deformable_detr.py
         // loss_labelsVL, segmentation.py token_sigmoid_binary_focal_loss).

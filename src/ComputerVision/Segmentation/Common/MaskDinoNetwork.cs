@@ -103,6 +103,13 @@ internal sealed record MaskDinoNetworkConfiguration(
     /// </summary>
     internal int TextDim { get; init; }
 
+    /// <summary>
+    /// The deformable transformer's dropout in training (the reference's <c>dropout</c> argument of every encoder and
+    /// decoder layer: Mask DINO's <c>MODEL.MaskDINO.DROPOUT</c>, UNINEXT's <c>MODEL.DDETRS.DROPOUT</c>, 0.0 in their R50
+    /// configs); 0 applies none.
+    /// </summary>
+    internal double Dropout { get; init; }
+
     /// <summary>The class head's parameter count: the linear head, or the text-space projection and logit scale.</summary>
     internal long ClassHeadParameterCount()
         => TextDim > 0 ? TextEmbeddingClassifier.TextSpaceHeadParameterCount(Dim, TextDim) : (long)Dim * Classes + Classes;
@@ -337,6 +344,34 @@ internal sealed class MaskDinoNetwork<T>
 
     /// <summary>The decoder's deformable layers (parameter modules).</summary>
     public List<DeformableDecoderLayer<T>> DecoderLayers { get; } = new();
+
+    /// <summary>
+    /// Applies <see cref="MaskDinoNetworkConfiguration.Dropout"/> in the pixel decoder's encoder layers and the decoder
+    /// layers, the masks drawn from <paramref name="random"/>, until the returned scope is disposed: a training forward
+    /// runs inside it, inference outside. With a rate of 0 nothing is drawn.
+    /// </summary>
+    internal TrainingDropoutScope EnterTrainingDropout(Random random)
+        => new(this, Configuration.Dropout > 0 ? new DetrDropout(random ?? throw new ArgumentNullException(nameof(random)), Configuration.Dropout) : null);
+
+    /// <summary>The scope <see cref="EnterTrainingDropout"/> returns; disposing it turns the dropout off again.</summary>
+    internal sealed class TrainingDropoutScope : IDisposable
+    {
+        private readonly MaskDinoNetwork<T> _network;
+
+        internal TrainingDropoutScope(MaskDinoNetwork<T> network, DetrDropout? dropout)
+        {
+            _network = network;
+            Set(dropout);
+        }
+
+        public void Dispose() => Set(null);
+
+        private void Set(DetrDropout? dropout)
+        {
+            foreach (var layer in _network.PixelDecoder.EncoderLayers) layer.Dropout = dropout;
+            foreach (var layer in _network.DecoderLayers) layer.Dropout = dropout;
+        }
+    }
 
     /// <summary>The mask logits' grid for mask features <paramref name="maskFeatures"/>: theirs, or (UNINEXT, whose mask
     /// features are the stride-8 encoder level) twice theirs.</summary>

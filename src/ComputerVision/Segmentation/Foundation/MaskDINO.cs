@@ -121,7 +121,6 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
     /// <param name="numClasses">Number of output classes (default: 80 for COCO).</param>
     /// <param name="numQueries">Number of object queries (default: 300, as in the paper).</param>
     /// <param name="modelSize">Backbone size (default: R50).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -249,7 +248,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
             : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
         var configuration = options.ArchitectureOverride
             ?? Common.MaskDinoNetworkConfiguration.MaskDino(backbone, options.NumClasses, options.NumQueries);
-        return configuration with { Classes = options.NumClasses };
+        return configuration with { Classes = options.NumClasses, Dropout = options.DropRate };
     }
 
     /// <inheritdoc />
@@ -326,7 +325,7 @@ public partial class MaskDINO<T> : Common.PanopticSegmentationBase<T>, AiDotNet.
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
         return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.MaskDino);
+            Common.MaskDinoLossWeights.MaskDino, training: IsTrainingMode);
     }
 
     /// <inheritdoc/>

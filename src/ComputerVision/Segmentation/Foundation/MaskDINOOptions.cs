@@ -19,7 +19,7 @@ public class MaskDINOOptions : CustomBackboneSegmentationOptions
     {
         NumClasses = 80;   // COCO
         NumQueries = 300;
-        DropRate = 0.1;
+        DropRate = 0.0;   // configs/coco/instance-segmentation/maskdino_R50_bs16_50ep_3s.yaml MODEL.MaskDINO.DROPOUT
         ModelSize = MaskDINOModelSize.R50;
     }
 

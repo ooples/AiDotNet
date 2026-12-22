@@ -159,7 +159,6 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <param name="numClasses">Number of output classes (default: 80 for COCO).</param>
     /// <param name="numQueries">Number of object queries (default: 300).</param>
     /// <param name="modelSize">Backbone size (default: R50).</param>
-    /// <param name="dropRate">Dropout rate (default: 0.1).</param>
     /// <param name="options">Optional model options.</param>
     /// <remarks>
     /// <para>
@@ -400,7 +399,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             throw new ArgumentException("UNINEXT's configuration needs its prompt-retrieval heads (UninextHeadConfiguration).", nameof(options));
         if (textDim is int promptWidth && configuration.Uninext.TextDim != promptWidth)
             throw new ArgumentException($"The configuration's prompt width is {configuration.Uninext.TextDim} but the text encoder's is {textDim}.", nameof(options));
-        return configuration with { Classes = options.NumClasses };
+        return configuration with { Classes = options.NumClasses, Dropout = options.DropRate };
     }
 
     /// <summary>BERT-base's hidden width (<c>LANG_DIM</c>), the prompt width without a text encoder.</summary>
@@ -586,7 +585,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         var batched = hasBatch ? input : AddBatchDimension(input);
         var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
         return Common.MaskDinoSetLoss.Loss(network, batched, target, _options.NumClasses, _options.IgnoreIndex,
-            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]), ClassTokens(batched.Shape[0]));
+            Common.MaskDinoLossWeights.Uninext, ClassPrompts(batched.Shape[0]), ClassTokens(batched.Shape[0]), training: IsTrainingMode);
     }
 
     /// <inheritdoc/>
