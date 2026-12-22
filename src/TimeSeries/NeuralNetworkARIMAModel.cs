@@ -509,6 +509,40 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
         return new Tensor<T>(new[] { rows.Count, width }, ArimaEstimation.ToVector<T>(flat));
     }
 
+    // Rows per optimizer step, the usual minibatch size.
+    private const int NetworkBatchSize = 32;
+
+    // Passes over the rows in shuffled minibatches. A pass was a single full-batch step, so the default few hundred
+    // passes barely moved the weights from their random start, and whether the network learnt anything (and passed the
+    // held-out check) was decided by that start. The rows left over from an uneven split sit out one pass; the next
+    // shuffle brings them back.
+    private void TrainNetwork(List<double[]> rows, List<double[]> targets, int width, int epochs, Random shuffle)
+    {
+        int batchSize = Math.Min(NetworkBatchSize, rows.Count);
+        int[] order = Enumerable.Range(0, rows.Count).ToArray();
+        for (int epoch = 0; epoch < epochs; epoch++)
+        {
+            for (int i = order.Length - 1; i > 0; i--)
+            {
+                int j = shuffle.Next(i + 1);
+                (order[i], order[j]) = (order[j], order[i]);
+            }
+
+            for (int start = 0; start + batchSize <= order.Length; start += batchSize)
+            {
+                var batchRows = new List<double[]>(batchSize);
+                var batchTargets = new List<double[]>(batchSize);
+                for (int i = start; i < start + batchSize; i++)
+                {
+                    batchRows.Add(rows[order[i]]);
+                    batchTargets.Add(targets[order[i]]);
+                }
+
+                _neuralNetwork.Train(ToTensor(batchRows, width), ToTensor(batchTargets, 1));
+            }
+        }
+    }
+
     // The network's output for each row of features, in units of the residual scale.
     private double[] NetworkOutputs(List<double[]> rows)
     {
@@ -763,9 +797,8 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
 
             int fitted = Math.Max(1, count * 4 / 5);
             int width = rows[0].Length;
-            Tensor<T> earlyInputs = ToTensor(rows.GetRange(0, fitted), width);
-            Tensor<T> earlyTargets = ToTensor(targets.GetRange(0, fitted), 1);
-            for (int epoch = 0; epoch < epochs; epoch++) _neuralNetwork.Train(earlyInputs, earlyTargets);
+            var shuffle = RandomHelper.CreateSeededRandom(SeedOr(42));
+            TrainNetwork(rows.GetRange(0, fitted), targets.GetRange(0, fitted), width, epochs, shuffle);
 
             double[] held = NetworkOutputs(rows.GetRange(fitted, count - fitted));
             double withNetwork = 0.0, without = 0.0;
@@ -779,9 +812,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
             if (held.Length > 0 && withNetwork < without)
             {
                 _useNetwork = true;
-                Tensor<T> allInputs = ToTensor(rows, width);
-                Tensor<T> allTargets = ToTensor(targets, 1);
-                for (int epoch = 0; epoch < epochs; epoch++) _neuralNetwork.Train(allInputs, allTargets);
+                TrainNetwork(rows, targets, width, epochs, shuffle);
             }
         }
 
