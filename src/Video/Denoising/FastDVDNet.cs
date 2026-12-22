@@ -356,7 +356,7 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
     // EstimateNoiseLevel as a one-element tensor: the MAD of the 4-neighbour Laplacian over the interior of the first
     // [H, W] plane, divided by 0.6745 * sqrt(20). The median is the upper one, as TensorKthvalue(count / 2 + 1)
     // gives in LaplacianNoiseSigma.
-    private Tensor<T> NoiseSigmaTensor(Tensor<T> sequence, int h, int w)
+    internal Tensor<T> NoiseSigmaTensor(Tensor<T> sequence, int h, int w)
     {
         if (h < 3 || w < 3) return new Tensor<T>(new[] { 1 });
 
@@ -372,7 +372,8 @@ public partial class FastDVDNet<T> : VideoDenoisingBase<T>
         // The 0.5 quantile's higher neighbour is element count / 2 of the ascending order: the upper median, which
         // TensorQuantile records in a compiled graph (TensorSort, with its index output, cannot be captured).
         var median = Engine.TensorQuantile(magnitude, 0.5, 0, true, AiDotNet.Tensors.Engines.QuantileInterpolation.Higher);
-        return Engine.TensorMultiplyScalar(median, NumOps.FromDouble(1.0 / (0.6745 * Math.Sqrt(20.0))));
+        // Divided, not multiplied by the reciprocal, so it rounds exactly as LaplacianNoiseSigma does.
+        return Engine.TensorDivideScalar(median, NumOps.FromDouble(0.6745 * Math.Sqrt(20.0)));
     }
 
     // FastDVDnet.forward (models.py): the first block denoises the triplets (0,1,2), (1,2,3) and (2,3,4) with shared
