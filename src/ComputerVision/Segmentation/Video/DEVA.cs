@@ -397,16 +397,28 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
         if (_lazyShapesResolved) return;
         if (_image is null || _propagation is null) { base.ResolveLazyLayerShapes(); return; }
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        using (InferenceMode.Enter())
+        // Every layer probes in evaluation mode: inference mode alone leaves the BatchNorms in training mode, and the blank
+        // probe then moved their running statistics (part of the parameter vector) whenever a mode switch triggered it.
+        var training = Layers.OfType<LayerBase<T>>().Where(layer => layer.InTrainingMode).ToList();
+        foreach (var layer in training) layer.SetTrainingMode(false);
+        try
         {
-            var image = new Tensor<T>(new[] { 1, _channels, _height, _width });
-            _image.Forward(image);
-            var frame = _propagation.EncodeKey(image);
-            var c = _propagation.Configuration;
-            var hidden = new Tensor<T>(new[] { 1, c.HiddenDim, frame.Height, frame.Width });
-            var (values, reinforced) = _propagation.EncodeValue(frame, new Tensor<T>(new[] { 1, _height, _width }), hidden);
-            _propagation.Decode(frame, values, reinforced);
+            using (InferenceMode.Enter())
+            {
+                var image = new Tensor<T>(new[] { 1, _channels, _height, _width });
+                _image.Forward(image);
+                var frame = _propagation.EncodeKey(image);
+                var c = _propagation.Configuration;
+                var hidden = new Tensor<T>(new[] { 1, c.HiddenDim, frame.Height, frame.Width });
+                var (values, reinforced) = _propagation.EncodeValue(frame, new Tensor<T>(new[] { 1, _height, _width }), hidden);
+                _propagation.Decode(frame, values, reinforced);
+            }
         }
+        finally
+        {
+            foreach (var layer in training) layer.SetTrainingMode(true);
+        }
+
         _lazyShapesResolved = true;
     }
 
