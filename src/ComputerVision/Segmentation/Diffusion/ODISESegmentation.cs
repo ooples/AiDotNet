@@ -84,8 +84,8 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
     // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
-    private readonly ILossFunction<T>? _lossFunction;
-    private readonly bool _usesSetPredictionLoss;
+    private ILossFunction<T>? _lossFunction;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     // The frozen CLIP text tower that embeds the class names (ODISE's CategoryEmbed); null uses the fixed table.
     private readonly ITextEncoder<T>? _textEncoder;
     private ODISENetwork<T>? _network;
@@ -141,7 +141,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 #pragma warning restore RS0027
@@ -168,7 +167,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -193,7 +191,6 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
         options.Validate();
         _options = options; Options = _options;
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -290,6 +287,10 @@ public partial class ODISESegmentation<T> : Common.PanopticSegmentationBase<T>, 
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
