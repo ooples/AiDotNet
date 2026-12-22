@@ -22639,6 +22639,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // struct could implement is always false for boxed copies (CodeQL cs/reference-equality-on-valuetypes).
     private static bool IsSameInstance(object? left, object? right) => ReferenceEquals(left, right);
 
+    /// <summary>The optimizer <see cref="SetBaseTrainOptimizer"/> installed, or null when none was, so a training stage
+    /// with its own optimizer can put it back.</summary>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? InstalledTrainOptimizer
+        => _baseTrainOptimizerExplicitlyConfigured ? _baseTrainOptimizer : null;
+
     internal virtual void SetBaseTrainOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
     {
         // A different optimizer is a different trajectory: the eager path starts it from its own (fresh) state, so
