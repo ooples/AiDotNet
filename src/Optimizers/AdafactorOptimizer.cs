@@ -32,6 +32,10 @@ namespace AiDotNet.Optimizers;
 /// sparse-embedding fast path. It is correct and readable rather than tuned, and the factored
 /// reduction it needs is not one of the engine's existing tensor operations.
 /// </para>
+/// <para><b>Distributed training:</b> under ZeRO-1, ZeRO-2 and FSDP each parameter is stepped whole by the one rank
+/// that owns it, and only that rank keeps its state, so the optimizer state stays sharded. The update needs the whole
+/// gradient of the parameter, so under ZeRO-2 and FSDP every rank gathers the full reduced gradient: with this
+/// optimizer those strategies do not save gradient memory, as they do with element-wise optimizers such as Adam.</para>
 /// </remarks>
 public class AdafactorOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>
 {
