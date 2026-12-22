@@ -4,7 +4,12 @@ Writes tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_det
 AnomalyDetectorLibraryReferenceTests compares the detectors with:
 
     LocalOutlierFactor   scikit-learn LocalOutlierFactor (training factors, offset_, labels, novelty scores)
-    KNNDetector          PyOD KNN(method='mean')
+    KNNDetector          PyOD KNN (method largest, mean, median; several metrics)
+    HBOSDetector         PyOD HBOS (10, 4 and automatic bins)
+    GMMDetector          PyOD GMM (all covariance types, 1 and 3 components)
+    MADDetector          PyOD MAD (its own 3.5 cut-off)
+    ZScoreDetector, ChiSquareDetector, GrubbsTestDetector   numpy and scipy.stats
+    EllipticEnvelopeDetector   scikit-learn EllipticEnvelope (the most frequent of 30 seeds)
     COPODDetector        PyOD COPOD
     ECODDetector         PyOD ECOD
     IsolationForest      scikit-learn IsolationForest: per row, the mean and standard deviation over 50 seeds
@@ -29,7 +34,12 @@ os.environ.setdefault("OMP_NUM_THREADS", "4")
 import numpy as np  # noqa: E402
 from pyod.models.copod import COPOD  # noqa: E402
 from pyod.models.ecod import ECOD  # noqa: E402
+from pyod.models.gmm import GMM  # noqa: E402
+from pyod.models.hbos import HBOS  # noqa: E402
 from pyod.models.knn import KNN  # noqa: E402
+from pyod.models.mad import MAD  # noqa: E402
+from scipy.stats import chi2, t as student  # noqa: E402
+from sklearn.covariance import EllipticEnvelope  # noqa: E402
 from sklearn.ensemble import IsolationForest  # noqa: E402
 from sklearn.neighbors import LocalOutlierFactor  # noqa: E402
 
@@ -59,7 +69,12 @@ def datasets():
     missing[rng.random(missing.shape) < 0.08] = np.nan
     missing_query = query.copy()
     missing_query[::3, 1] = np.nan
-    return {"plain": (plain, query), "constant": (constant, constant_query),
+    centres = np.array([[0, 0, 0], [12, 0, 4], [0, 15, -5]])
+    blobs = np.round(np.r_[[c + rng.normal(size=3) * [1, 2, .5] for c in centres for _ in range(40)]], 6)
+    blobs_query = np.round(np.r_[blobs[::12] + .3, rng.uniform(-9, 20, size=(8, 3))], 6)
+    counts = rng.integers(0, 3, size=(60, 7)).astype(float)
+    counts_query = rng.integers(0, 3, size=(10, 7)).astype(float)
+    return {"blobs": (blobs, blobs_query), "counts": (counts, counts_query), "plain": (plain, query), "constant": (constant, constant_query),
             "duplicates": (duplicates, duplicates_query), "wide": (wide, wide_query),
             "missing": (missing, missing_query)}
 
@@ -99,6 +114,80 @@ def build():
             cases.append({"detector": detector, "data": name, "k": 0, "threshold": threshold, "trainFlagged": flagged,
                           "queryScores": numbers(s), "queryLabels": labels(s > threshold)})
 
+    # "option" and "metric" name what differs from the AiDotNet detector's defaults
+    def add(detector, name, m, k=0, option="", metric="Euclidean", threshold=None):
+        x, q = data[name]
+        m.fit(x)
+        cut = float(m.threshold_ if threshold is None else threshold)
+        s = m.decision_function(q)
+        cases.append({"detector": detector, "data": name, "k": k, "option": option, "metric": metric,
+                      "threshold": cut, "trainFlagged": int((m.decision_scores_ > cut).sum()),
+                      "queryScores": numbers(s), "queryLabels": labels(s > cut)})
+
+    for name in ("plain", "constant", "duplicates", "wide"):
+        for method in ("largest", "median"):
+            for k in (4, 5):
+                add("KNNDetector", name, KNN(n_neighbors=k, method=method), k, method)
+        for bins in (10, 4, "auto"):
+            add("HBOSDetector", name, HBOS(n_bins=bins), 0, str(bins))
+    # reg_covar keeps the constant and wide data positive definite, as in scikit-learn
+    for name in ("plain", "constant", "duplicates", "wide"):
+        for kind in ("full", "tied", "diag", "spherical"):
+            add("GMMDetector", name, GMM(covariance_type=kind), 1, kind)
+    # Three separated groups and a tight tolerance: every start converges to the same mixture
+    for kind in ("full", "tied", "diag", "spherical"):
+        add("GMMDetector", "blobs", GMM(n_components=3, covariance_type=kind, tol=1e-12, max_iter=1000,
+                                        random_state=0), 3, kind)
+
+    for name, metric, label in (("plain", "manhattan", "Manhattan"), ("plain", "cosine", "Cosine"),
+                                ("wide", "manhattan", "Manhattan"), ("wide", "cosine", "Cosine"),
+                                ("counts", "hamming", "Hamming"), ("counts", "jaccard", "Jaccard"),
+                                ("plain", "mahalanobis", "Mahalanobis")):
+        x, q = data[name]
+        params = {"VI": np.linalg.inv(np.cov(x.T))} if metric == "mahalanobis" else None
+        add("KNNDetector", name, KNN(n_neighbors=5, metric=metric, metric_params=params, algorithm="brute"), 5,
+            "largest", label)
+        if name != "counts":  # ties make LOF's neighbours ambiguous there
+            m = LocalOutlierFactor(20, metric=metric, metric_params=params, algorithm="brute")
+            y = m.fit_predict(x)
+            nov = LocalOutlierFactor(20, metric=metric, metric_params=params, algorithm="brute", novelty=True).fit(x)
+            cases.append({"detector": "LocalOutlierFactor", "data": name, "k": 20, "option": "auto", "metric": label,
+                          "threshold": 1.5, "trainFlagged": int((y == -1).sum()),
+                          "queryScores": numbers(-nov.score_samples(q)), "queryLabels": [int(v) for v in nov.predict(q)]})
+
+    # The statistical detectors score a row by its worst feature
+    for name in ("plain", "duplicates"):
+        x, q = data[name]
+        n, d = x.shape
+        mean, sd0, sd1 = x.mean(0), x.std(0), x.std(0, ddof=1)
+        mads = [MAD().fit(x[:, [j]]) for j in range(d)]
+        inverse = np.linalg.inv(np.cov(x.T))
+        t = student.isf(0.05 / (2 * n), n - 2)
+        for detector, score, cut in (
+                ("ZScoreDetector", lambda a: np.max(np.abs(a - mean) / sd0, 1), 3.0),
+                ("GrubbsTestDetector", lambda a: np.max(np.abs(a - mean) / sd1, 1),
+                 (n - 1) / np.sqrt(n) * np.sqrt(t * t / (n - 2 + t * t))),
+                ("ChiSquareDetector", lambda a: np.einsum("ij,jk,ik->i", a - mean, inverse, a - mean),
+                 chi2.isf(0.05, d)),
+                ("MADDetector", lambda a: np.max([m.decision_function(a[:, [j]]) for j, m in enumerate(mads)], 0), 3.5)):
+            s = score(q)
+            cases.append({"detector": detector, "data": name, "k": 0, "option": "own", "metric": "Euclidean",
+                          "threshold": float(cut), "trainFlagged": int((score(x) > cut).sum()),
+                          "queryScores": numbers(s), "queryLabels": labels(s > cut)})
+    # FastMCD's random starts can end in more than one local optimum: the reference is the most frequent of 30 seeds
+    x, q = data["plain"]
+    for option, arguments in (("default", {}), ("centered", {"assume_centered": True}),
+                              ("support", {"support_fraction": 0.75})):
+        fits = [EllipticEnvelope(random_state=s, **arguments).fit(x) for s in range(30)]
+        offsets = [round(m.offset_, 8) for m in fits]
+        m = fits[offsets.index(max(set(offsets), key=offsets.count))]
+        cases.append({"detector": "EllipticEnvelopeDetector", "data": "plain", "k": 0, "option": option,
+                      "threshold": float(np.sqrt(-m.offset_)), "trainFlagged": int((m.predict(x) == -1).sum()),
+                      "queryScores": numbers(np.sqrt(m.mahalanobis(q))), "queryLabels": [int(v) for v in m.predict(q)]})
+    for case in cases:
+        case.setdefault("option", "mean" if case["detector"] == "KNNDetector" else "")
+        case.setdefault("metric", "Euclidean")
+
     forests = []
     for name in ("plain", "constant", "duplicates", "wide", "missing"):
         x, q = data[name]
@@ -107,8 +196,17 @@ def build():
             scores = np.array([-IsolationForest(n_estimators=100, max_samples=min(max_samples, len(x)),
                                                 random_state=s).fit(x).score_samples(both)
                                for s in range(FOREST_SEEDS)])
-            forests.append({"data": name, "maxSamples": max_samples, "seeds": FOREST_SEEDS,
+            forests.append({"data": name, "maxSamples": max_samples, "maxFeatures": 1.0, "bootstrap": False,
+                            "fraction": None, "seeds": FOREST_SEEDS,
                             "mean": numbers(scores.mean(0)), "sd": numbers(scores.std(0, ddof=1))})
+    x, q = data["plain"]
+    for features, bootstrap, fraction in ((0.67, False, None), (1.0, True, None), (1.0, False, 0.25)):
+        scores = np.array([-IsolationForest(n_estimators=100, max_samples=fraction or 64, max_features=features,
+                                            bootstrap=bootstrap, random_state=s).fit(x).score_samples(np.r_[x, q])
+                           for s in range(FOREST_SEEDS)])
+        forests.append({"data": "plain", "maxSamples": 64, "maxFeatures": features, "bootstrap": bootstrap,
+                        "fraction": fraction, "seeds": FOREST_SEEDS, "mean": numbers(scores.mean(0)),
+                        "sd": numbers(scores.std(0, ddof=1))})
     return {"versions": PINNED, "contamination": CONTAMINATION,
             "datasets": {n: {"columns": x.shape[1], "train": numbers(x), "query": numbers(q)}
                          for n, (x, q) in data.items()},

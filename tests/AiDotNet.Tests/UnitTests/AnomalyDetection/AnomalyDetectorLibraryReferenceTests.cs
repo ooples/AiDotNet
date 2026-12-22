@@ -1,0 +1,470 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.Linear;
+using AiDotNet.AnomalyDetection.Probabilistic;
+using AiDotNet.AnomalyDetection.Statistical;
+using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Clustering.Options;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Models.Results;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
+
+/// <summary>
+/// The tabular anomaly detectors against scikit-learn 1.10.0, PyOD 3.6.10, SciPy and numpy
+/// (scripts/reference-fixtures/anomaly_detectors.py). Every case fits the detector and compares the threshold, the
+/// number of training rows flagged, and the scores and labels of new rows.
+/// </summary>
+public class AnomalyDetectorLibraryReferenceTests
+{
+    private const double Contamination = 0.1;
+
+    private static readonly Lazy<JsonElement> Fixture = new(Load);
+
+    public static IEnumerable<object[]> Cases()
+        => Fixture.Value.GetProperty("cases").EnumerateArray().Select((c, i) => new object[]
+        {
+            i, $"{Text(c, "detector")} {Text(c, "data")} k={c.GetProperty("k").GetInt32()} {Text(c, "option")} {Text(c, "metric")}",
+        });
+
+    /// <summary>
+    /// The cases whose answer survives rounding the input to single precision. Two kinds do not: a 40 x 40 covariance
+    /// from 30 rows, and a histogram of a constant column, whose value sits exactly on a bin edge.
+    /// </summary>
+    public static IEnumerable<object[]> FloatCases() => Cases().Where(row =>
+    {
+        var c = Fixture.Value.GetProperty("cases")[(int)row[0]];
+        string detector = Text(c, "detector");
+        string data = Text(c, "data");
+        return !(detector == "GMMDetector" && data == "wide") && !(detector == "HBOSDetector" && data == "constant");
+    });
+
+    public static IEnumerable<object[]> Forests()
+        => Enumerable.Range(0, Fixture.Value.GetProperty("forests").GetArrayLength()).Select(i => new object[] { i });
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(Cases))]
+    public async Task Double_MatchesTheLibrary(int index, string name)
+    {
+        await Task.Yield();
+        var c = Fixture.Value.GetProperty("cases")[index];
+        var detector = Fit<double>(c, name);
+
+        // One full 40 x 40 covariance is estimated from 30 rows, so only regCovar = 1e-6 holds it up: its condition
+        // number is about 1e8 and the scores carry that many units of rounding. The three-component mixtures stop
+        // when the likelihood gains less than 1e-12, which leaves about its square root in the parameters.
+        bool nearSingular = Text(c, "detector") == "GMMDetector" && Text(c, "data") == "wide"
+            && Text(c, "option") is "full" or "tied";
+        bool iterative = Text(c, "detector") == "GMMDetector" && c.GetProperty("k").GetInt32() > 1;
+        double tolerance = nearSingular ? 1e-7 : iterative ? 1e-5 : 1e-9;
+
+        var (_, query) = Data<double>(Text(c, "data"));
+        AssertClose(c.GetProperty("threshold").GetDouble(), detector.Threshold, tolerance, $"{name} threshold");
+        var training = detector.TrainingLabels ?? throw new InvalidOperationException("No training labels.");
+        Assert.Equal(c.GetProperty("trainFlagged").GetInt32(), training.ToArray().Count(v => v == -1.0));
+
+        var expected = Numbers(c.GetProperty("queryScores"));
+        var scores = detector.ScoreAnomalies(query);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            AssertClose(expected[i], scores[i], tolerance, $"{name} score {i}");
+        }
+
+        Assert.Equal(c.GetProperty("queryLabels").EnumerateArray().Select(v => v.GetDouble()), detector.Predict(query).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(FloatCases))]
+    public async Task Float_MatchesTheLibraryToSinglePrecision(int index, string name)
+    {
+        await Task.Yield();
+        var c = Fixture.Value.GetProperty("cases")[index];
+        var detector = Fit<float>(c, name);
+        var (_, query) = Data<float>(Text(c, "data"));
+        var expected = Numbers(c.GetProperty("queryScores"));
+        var scores = detector.ScoreAnomalies(query);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (expected[i] > float.MaxValue)
+            {
+                Assert.Equal(float.MaxValue, scores[i]);
+                continue;
+            }
+
+            AssertClose(expected[i], scores[i], 2e-4, $"{name} score {i}");
+        }
+    }
+
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(Forests))]
+    public async Task IsolationForest_ScoresHaveScikitLearnsSeedDistribution(int index)
+    {
+        await Task.Yield();
+        const int seeds = 20;
+        var f = Fixture.Value.GetProperty("forests")[index];
+        var (train, query) = Data<double>(Text(f, "data"));
+        double[] mean = Numbers(f.GetProperty("mean"));
+        double[] sd = Numbers(f.GetProperty("sd"));
+        int referenceSeeds = f.GetProperty("seeds").GetInt32();
+        var fraction = f.GetProperty("fraction");
+
+        var runs = Enumerable.Range(0, seeds).Select(seed =>
+        {
+            var forest = new IsolationForest<double>(maxSamples: f.GetProperty("maxSamples").GetInt32(), randomSeed: seed,
+                maxFeatures: f.GetProperty("maxFeatures").GetDouble(), bootstrap: f.GetProperty("bootstrap").GetBoolean(),
+                maxSamplesFraction: fraction.ValueKind == JsonValueKind.Null ? null : fraction.GetDouble());
+            forest.Fit(train);
+            return forest.ScoreAnomalies(train).ToArray().Concat(forest.ScoreAnomalies(query).ToArray()).ToArray();
+        }).ToArray();
+
+        // Two-sample z statistic of every row's mean score. Five standard errors is exceeded by chance about once
+        // in 1.7 million comparisons, and the thirteen forests make about 1,800.
+        double ours = 0.0;
+        double reference = 0.0;
+        for (int row = 0; row < mean.Length; row++)
+        {
+            double average = runs.Average(r => r[row]);
+            double variance = runs.Sum(r => (r[row] - average) * (r[row] - average)) / (seeds - 1);
+            ours += variance;
+            reference += sd[row] * sd[row];
+            double error = Math.Sqrt(variance / seeds + sd[row] * sd[row] / referenceSeeds);
+            Assert.True(Math.Abs(average - mean[row]) <= 5.0 * error + 1e-12,
+                $"row {row}: mean score {average:R}, scikit-learn {mean[row]:R}, standard error {error:R}");
+        }
+
+        Assert.InRange(Math.Sqrt(ours / reference), 0.7, 1.4);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task IsolationForest_RefitGivesTheSameForest_AndRefusesUnusableInput()
+    {
+        await Task.Yield();
+        var (train, query) = Data<double>("plain");
+        var forest = new IsolationForest<double>(numTrees: 25);
+        forest.Fit(train);
+        var first = forest.ScoreAnomalies(query).ToArray();
+        forest.Fit(train);
+        Assert.Equal(first, forest.ScoreAnomalies(query).ToArray());
+        Assert.Equal(0.5, forest.Threshold);
+
+        Assert.Throws<ArgumentException>(() => forest.Fit(new Matrix<double>(new double[1, 3])));
+        Assert.Throws<ArgumentException>(() => forest.Fit(Rows(new double[] { 1, 2 }, new[] { double.PositiveInfinity, 3 })));
+
+        // Identical rows cannot be isolated: every score is exactly 0.5 and nothing is flagged
+        var same = new Matrix<double>(new double[40, 3]);
+        var constant = new IsolationForest<double>();
+        constant.Fit(same);
+        Assert.All(constant.ScoreAnomalies(same).ToArray(), s => Assert.Equal(0.5, s));
+        Assert.All(constant.Predict(same).ToArray(), label => Assert.Equal(1.0, label));
+    }
+
+    /// <summary>
+    /// Rounding the coordinates makes many equal distances, where the tree and a scan could disagree on the k-th
+    /// neighbour. The expected neighbours are the k smallest (distance, row) pairs.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    [InlineData(20, false)]
+    public async Task NeighborSearch_ReturnsTheExactNeighboursIncludingTies(int d, bool manhattan)
+    {
+        await Task.Yield();
+        const int n = 700;
+        const int k = 9;
+        var rng = new Random(5);
+        var x = Enumerable.Range(0, n * d).Select(_ => (double)rng.Next(0, 6)).ToArray();
+        var distances = NeighborSearch.Find(x, n, x, n, d, k, true, out var rows,
+            manhattan ? DistanceMetricType.Manhattan : DistanceMetricType.Euclidean);
+        for (int i = 0; i < n; i++)
+        {
+            var expected = Enumerable.Range(0, n).Where(j => j != i)
+                .Select(j => (Distance: Enumerable.Range(0, d).Sum(c =>
+                {
+                    double difference = Math.Abs(x[i * d + c] - x[j * d + c]);
+                    return manhattan ? difference : difference * difference;
+                }), Row: j))
+                .OrderBy(p => p.Distance).ThenBy(p => p.Row).Take(k).ToArray();
+            for (int j = 0; j < k; j++)
+            {
+                Assert.Equal(expected[j].Row, rows[i * k + j]);
+                Assert.Equal(expected[j].Distance, distances[i * k + j]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Published two-sided critical values of r10 (Rorabacher 1991) at 90, 95 and 99% confidence.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(3, 0.941, 0.970, 0.994)]
+    [InlineData(5, 0.642, 0.710, 0.821)]
+    [InlineData(10, 0.412, 0.466, 0.568)]
+    [InlineData(20, 0.300, 0.342, 0.425)]
+    [InlineData(30, 0.260, 0.298, 0.372)]
+    public async Task Dixon_CriticalValuesMatchPublishedTables(int n, double at90, double at95, double at99)
+    {
+        await Task.Yield();
+        // The tables come from interpolation or simulation and are good to about 0.003
+        Assert.Equal(at90, new DixonQTestDetector<double>(alpha: 0.10).GetQCritical(n), 0.003);
+        Assert.Equal(at95, new DixonQTestDetector<double>(alpha: 0.05).GetQCritical(n), 0.003);
+        Assert.Equal(at99, new DixonQTestDetector<double>(alpha: 0.01).GetQCritical(n), 0.003);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task StatisticalDetectors_LabelByTheirOwnThreshold()
+    {
+        await Task.Yield();
+        // 0 to 19 holds no outlier; replacing the last value by 60 makes exactly one
+        var clean = Rows(Enumerable.Range(0, 20).Select(i => (double)i).ToArray());
+        var spiked = Rows(Enumerable.Range(0, 20).Select(i => i == 19 ? 60.0 : i).ToArray());
+        AnomalyDetectorBase<double>[] detectors =
+        {
+            new ZScoreDetector<double>(), new MADDetector<double>(), new IQRDetector<double>(),
+            new GrubbsTestDetector<double>(), new DixonQTestDetector<double>(), new ChiSquareDetector<double>(),
+            new GESDDetector<double>(maxOutliers: 5),
+        };
+        foreach (var detector in detectors)
+        {
+            detector.Fit(clean);
+            Assert.All(detector.Predict(clean).ToArray(), label => Assert.Equal(1.0, label));
+            detector.Fit(spiked);
+            var labels = detector.Predict(spiked).ToArray();
+            Assert.Equal(-1.0, labels[19]);
+            Assert.All(labels.Take(19), label => Assert.Equal(1.0, label));
+        }
+
+        // The option moves the label, and an explicit contamination still flags that share of the rows
+        var strict = new ZScoreDetector<double>(zThreshold: 4.3);
+        strict.Fit(spiked);
+        Assert.All(strict.Predict(spiked).ToArray(), label => Assert.Equal(1.0, label));
+        var strictGrubbs = new GrubbsTestDetector<double>(alpha: 1e-9);
+        strictGrubbs.Fit(spiked);
+        Assert.All(strictGrubbs.Predict(spiked).ToArray(), label => Assert.Equal(1.0, label));
+        var share = new ZScoreDetector<double>(contamination: 0.2);
+        share.Fit(clean);
+        Assert.Equal(4, share.Predict(clean).ToArray().Count(label => label == -1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HampelDetector<double>(windowSize: 8));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConstantTrainingColumn_FlagsAQueryOffTheConstant()
+    {
+        await Task.Yield();
+        var train = Rows(Enumerable.Range(0, 30).Select(i => (double)(i % 7)).ToArray(), Enumerable.Repeat(0.1, 30).ToArray());
+        var query = Rows(new[] { 3.0, 3.0 }, new[] { 0.1, 5.0 });
+        foreach (AnomalyDetectorBase<double> detector in new AnomalyDetectorBase<double>[]
+        {
+            new ZScoreDetector<double>(), new MADDetector<double>(), new GrubbsTestDetector<double>(),
+            new GESDDetector<double>(), new IQRDetector<double>(), new PercentileDetector<double>(),
+        })
+        {
+            detector.Fit(train);
+            Assert.Equal(new[] { 1.0, -1.0 }, detector.Predict(query).ToArray());
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MissingValues_AreRefusedByDetectorsThatCannotUseThem()
+    {
+        await Task.Yield();
+        var (missing, _) = Data<double>("missing");
+        Assert.Throws<ArgumentException>(() => new LocalOutlierFactor<double>().Fit(missing));
+        Assert.Throws<ArgumentException>(() => new KNNDetector<double>().Fit(missing));
+        Assert.Throws<ArgumentException>(() => new GMMDetector<double>().Fit(missing));
+        Assert.Throws<ArgumentException>(() => new HBOSDetector<double>().Fit(missing));
+        Assert.Throws<ArgumentException>(() => new GESDDetector<double>().Fit(missing));
+    }
+
+    public static IEnumerable<object[]> ConfiguredDetectors() => Configured().Keys.Select(name => new object[] { name });
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(ConfiguredDetectors))]
+    public async Task SaveLoadAndClone_ScoreAndLabelIdentically(string name)
+    {
+        await Task.Yield();
+        var (train, query) = Data<double>("plain");
+        var create = Configured()[name];
+        var detector = create();
+        detector.Fit(train);
+        var scores = detector.ScoreAnomalies(query).ToArray();
+        var labels = detector.Predict(query).ToArray();
+        var trainingScores = (detector.TrainingScores ?? throw new InvalidOperationException()).ToArray();
+
+        var restored = create();
+        restored.Deserialize(detector.Serialize());
+        foreach (var copy in new[] { restored, (AnomalyDetectorBase<double>)detector.DeepCopy() })
+        {
+            Assert.Equal(scores, copy.ScoreAnomalies(query).ToArray());
+            Assert.Equal(labels, copy.Predict(query).ToArray());
+            Assert.Equal(trainingScores, (copy.TrainingScores ?? throw new InvalidOperationException()).ToArray());
+        }
+    }
+
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(ConfiguredDetectors))]
+    public async Task Facade_BuildPredictSaveLoad_IsIdentical(string name)
+    {
+        var (train, query) = Data<double>("plain");
+        var create = Configured()[name];
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(create())
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(train, new Vector<double>(train.Rows)))
+            .BuildAsync();
+        var labels = result.Predict(query).ToArray();
+        Assert.All(labels, label => Assert.True(label == 1.0 || label == -1.0));
+
+        string path = Path.Combine(Path.GetTempPath(), "aidotnet-anomaly-" + Guid.NewGuid().ToString("N") + ".model");
+        try
+        {
+            using (ModelPersistenceGuard.InternalOperation())
+            {
+                result.SaveModel(path);
+                var loaded = AiModelResult<double, Matrix<double>, Vector<double>>.LoadModel(path, _ => create());
+                Assert.Equal(labels, loaded.Predict(query).ToArray());
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static Dictionary<string, Func<AnomalyDetectorBase<double>>> Configured() => new()
+    {
+        ["IsolationForest"] = () => new IsolationForest<double>(numTrees: 30, maxFeatures: 0.7, bootstrap: true, maxSamplesFraction: 0.5),
+        ["LocalOutlierFactor"] = () => new LocalOutlierFactor<double>(7, metric: DistanceMetricType.Manhattan),
+        ["KNNDetector"] = () => new KNNDetector<double>(4, method: KNNScoreMethod.Median, metric: DistanceMetricType.Mahalanobis),
+        ["EllipticEnvelopeDetector"] = () => new EllipticEnvelopeDetector<double>(assumeCentered: true),
+        ["GMMDetector"] = () => new GMMDetector<double>(2, covarianceType: CovarianceType.Tied, nInit: 2),
+        ["HBOSDetector"] = () => new HBOSDetector<double>(nBins: null, alpha: 0.2, tolerance: 0.3),
+        ["COPODDetector"] = () => new COPODDetector<double>(),
+        ["ECODDetector"] = () => new ECODDetector<double>(),
+        ["ZScoreDetector"] = () => new ZScoreDetector<double>(2.5),
+        ["MADDetector"] = () => new MADDetector<double>(3.0),
+        ["IQRDetector"] = () => new IQRDetector<double>(2.0),
+        ["GrubbsTestDetector"] = () => new GrubbsTestDetector<double>(0.1),
+        ["DixonQTestDetector"] = () => new DixonQTestDetector<double>(0.1),
+        ["GESDDetector"] = () => new GESDDetector<double>(5, 0.1),
+        ["ChiSquareDetector"] = () => new ChiSquareDetector<double>(0.01),
+        ["PercentileDetector"] = () => new PercentileDetector<double>(2, 97),
+        ["HampelDetector"] = () => new HampelDetector<double>(9, 2.5),
+    };
+
+    private static AnomalyDetectorBase<T> Fit<T>(JsonElement c, string name)
+    {
+        int k = c.GetProperty("k").GetInt32();
+        string option = Text(c, "option");
+        var metric = (DistanceMetricType)Enum.Parse(typeof(DistanceMetricType), Text(c, "metric"));
+        var (train, _) = Data<T>(Text(c, "data"));
+        string kind = Text(c, "detector");
+        if (kind == "EllipticEnvelopeDetector")
+        {
+            // FastMCD's random starts can end in more than one optimum, in scikit-learn too. The reference is its most
+            // frequent one, so most of our seeds must reach it; one that does is then compared exactly.
+            var fits = Enumerable.Range(0, 9).Select(seed =>
+            {
+                var envelope = new EllipticEnvelopeDetector<T>(option == "support" ? 0.75 : null, Contamination, seed,
+                    option == "centered");
+                envelope.Fit(train);
+                return envelope;
+            }).ToArray();
+            double reference = c.GetProperty("threshold").GetDouble();
+            int agreeing = fits.Count(e => Math.Abs(Convert.ToDouble(e.Threshold) - reference) <= 1e-3 * reference);
+            Assert.True(agreeing >= 5, $"{name}: {agreeing} of 9 seeds reach scikit-learn's estimate.");
+            return fits.First(e => Math.Abs(Convert.ToDouble(e.Threshold) - reference) <= 1e-3 * reference);
+        }
+
+        AnomalyDetectorBase<T> detector = kind switch
+        {
+            "LocalOutlierFactor" => new LocalOutlierFactor<T>(k, option == "auto" ? null : Contamination, metric: metric),
+            "KNNDetector" => new KNNDetector<T>(k, Contamination,
+                method: (KNNScoreMethod)Enum.Parse(typeof(KNNScoreMethod), option, ignoreCase: true), metric: metric),
+            "COPODDetector" => new COPODDetector<T>(),
+            "ECODDetector" => new ECODDetector<T>(),
+            "HBOSDetector" => new HBOSDetector<T>(option == "auto" ? null : int.Parse(option)),
+            "GMMDetector" => new GMMDetector<T>(k, k > 1 ? 1000 : 100, tolerance: k > 1 ? 1e-12 : 1e-3, nInit: k > 1 ? 10 : 1,
+                covarianceType: option switch
+                {
+                    "full" => CovarianceType.Full,
+                    "tied" => CovarianceType.Tied,
+                    "diag" => CovarianceType.Diagonal,
+                    _ => CovarianceType.Spherical,
+                }),
+            // PyOD's 0.6745 instead of the 1.4826 it approximates
+            "MADDetector" => new MADDetector<T>(scaleFactor: 1.0 / 0.6745),
+            "ZScoreDetector" => new ZScoreDetector<T>(),
+            "ChiSquareDetector" => new ChiSquareDetector<T>(),
+            "GrubbsTestDetector" => new GrubbsTestDetector<T>(),
+            _ => throw new InvalidOperationException($"No detector for case {name}."),
+        };
+        detector.Fit(train);
+        return detector;
+    }
+
+    private static (Matrix<T> Train, Matrix<T> Query) Data<T>(string name)
+    {
+        var d = Fixture.Value.GetProperty("datasets").GetProperty(name);
+        int columns = d.GetProperty("columns").GetInt32();
+        return (ToMatrix<T>(Numbers(d.GetProperty("train")), columns), ToMatrix<T>(Numbers(d.GetProperty("query")), columns));
+    }
+
+    private static Matrix<T> ToMatrix<T>(double[] values, int columns)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var m = new Matrix<T>(values.Length / columns, columns);
+        for (int i = 0; i < values.Length; i++)
+        {
+            m[i / columns, i % columns] = numOps.FromDouble(values[i]);
+        }
+
+        return m;
+    }
+
+    private static Matrix<double> Rows(params double[][] columns)
+    {
+        var m = new Matrix<double>(columns[0].Length, columns.Length);
+        for (int i = 0; i < m.Rows; i++)
+        {
+            for (int j = 0; j < m.Columns; j++) m[i, j] = columns[j][i];
+        }
+
+        return m;
+    }
+
+    private static void AssertClose(double expected, double actual, double tolerance, string what)
+        => Assert.True(Math.Abs(expected - actual) <= tolerance * Math.Max(1.0, Math.Abs(expected)),
+            $"{what}: expected {expected:R}, got {actual:R}");
+
+    private static string Text(JsonElement e, string property)
+        => e.GetProperty(property).GetString() ?? throw new InvalidDataException($"{property} is null.");
+
+    private static double[] Numbers(JsonElement e)
+        => e.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.Null ? double.NaN : v.GetDouble()).ToArray();
+
+    private static JsonElement Load()
+    {
+        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", "anomaly_detector_reference.json");
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            foreach (string path in new[] { Path.Combine(dir.FullName, relative), Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative) })
+            {
+                if (File.Exists(path)) return JsonDocument.Parse(File.ReadAllText(path)).RootElement.Clone();
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new FileNotFoundException(relative);
+    }
+}
