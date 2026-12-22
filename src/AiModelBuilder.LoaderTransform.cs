@@ -3,15 +3,15 @@ using AiDotNet.Data.Transforms;
 
 namespace AiDotNet;
 
-// The transform of a TransformedDataLoader. When it still has to learn its statistics, the build reads the rows
-// untransformed and fits it on the training rows, right after the split. Otherwise the loader's own transformed rows are
-// used. Either way each row is transformed once.
+// What the data loader does to its features: a fixed scaling of pixel values, and a transform the user gave it. When the
+// transform still has to learn its statistics, the build reads the rows untransformed and fits it on the training rows,
+// right after the split. Otherwise the loader's own transformed rows are used. Either way each row is transformed once.
 public partial class AiModelBuilder<T, TInput, TOutput>
 {
     // What this build learned; null unless the build fits the transform itself.
     private LoaderTransform<T>? _learnedLoaderTransform;
 
-    private TransformedDataLoader<T>? UnfittedLoader => _dataLoader is TransformedDataLoader<T> { NeedsFit: true } loader
+    private IPreparedInputs<T>? UnfittedLoader => _dataLoader is IPreparedInputs<T> { UnfittedTransform: not null } loader
         ? loader
         : null;
 
@@ -19,7 +19,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private TInput BuildFeatures(IInputOutputDataLoader<T, TInput, TOutput> loader)
     {
         _learnedLoaderTransform = null;
-        return UnfittedLoader is { } unfitted && unfitted.SourceFeatures is TInput features ? features : loader.Features;
+        return UnfittedLoader?.SourceFeatures is TInput features ? features : loader.Features;
     }
 
     /// <summary>
@@ -28,8 +28,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     private TInput FitLoaderTransform(TInput trainingRows)
     {
-        if (UnfittedLoader is not { } loader || trainingRows is not Tensor<T> rows) return trainingRows;
-        _learnedLoaderTransform = LoaderTransform<T>.Fit(loader.Transform, rows);
+        if (UnfittedLoader?.UnfittedTransform is not { } transform || trainingRows is not Tensor<T> rows) return trainingRows;
+        _learnedLoaderTransform = LoaderTransform<T>.Fit(transform, rows);
         return ApplyLearnedLoaderTransform(trainingRows);
     }
 
@@ -39,12 +39,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? (TInput)(object)LoaderTransform<T>.ApplyToRows(transform.Transform, samples)
             : rows;
 
-    /// <summary>Gives a result the transform its training rows went through.</summary>
+    /// <summary>Tells a result what the loader did to its training rows.</summary>
     private void RememberLoaderTransform(AiModelResult<T, TInput, TOutput> result)
     {
-        if (_dataLoader is TransformedDataLoader<T> loader)
-        {
-            result.RememberLoaderTransform(_learnedLoaderTransform ?? loader.Fitted, loader.TransformNewInputs);
-        }
+        if (_dataLoader is not IPreparedInputs<T> loader) return;
+        var transform = _learnedLoaderTransform ?? loader.AppliedTransform;
+        result.RememberLoaderInputs(
+            transform is null ? loader.EarlierTransform : transform.After(loader.EarlierTransform), loader.Scaling,
+            loader.NewInputs);
     }
 }

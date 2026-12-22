@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 
 namespace AiDotNet.Data.Video.Benchmarks;
 
@@ -13,6 +14,8 @@ public class SomethingSomethingV2DataLoader<T> : InputOutputDataLoaderBase<T, Te
     private readonly string _dataPath;
     private int _sampleCount;
     private int _featureSize;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc />
     public override string Name => "SomethingSomethingV2";
@@ -189,10 +192,10 @@ public class SomethingSomethingV2DataLoader<T> : InputOutputDataLoaderBase<T, Te
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
         var f = LoadedFeatures ?? throw new InvalidOperationException("Not loaded.");
         var l = LoadedLabels ?? throw new InvalidOperationException("Not loaded.");
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(VideoLoaderHelper.ExtractTensorBatch(f, shuffled.Take(trainSize).ToArray()), VideoLoaderHelper.ExtractTensorBatch(l, shuffled.Take(trainSize).ToArray())),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(VideoLoaderHelper.ExtractTensorBatch(f, shuffled.Skip(trainSize).Take(valSize).ToArray()), VideoLoaderHelper.ExtractTensorBatch(l, shuffled.Skip(trainSize).Take(valSize).ToArray())),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(VideoLoaderHelper.ExtractTensorBatch(f, shuffled.Skip(trainSize + valSize).ToArray()), VideoLoaderHelper.ExtractTensorBatch(l, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 }

@@ -151,7 +151,7 @@ public class LoaderTransformTests
         var scaled = new Tensor<double>(
             new[] { (7.0 - first.Mean) / first.Deviation, (900.0 - second.Mean) / second.Deviation }, new[] { 1, 2 });
         double predicted = result.Predict(raw).ToArray()[0];
-        result.TransformNewInputs = false;
+        result.TransformNewInputs = NewInputTransformation.Off;
         Assert.Equal(result.Predict(scaled).ToArray()[0], predicted, 9);
         Assert.NotEqual(result.Predict(raw).ToArray()[0], predicted, 3);
     }
@@ -192,18 +192,18 @@ public class LoaderTransformTests
         var expected = result.Predict(x).ToArray();
 
         var clone = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone());
-        clone.TransformNewInputs = false;
-        Assert.True(result.TransformNewInputs);
+        clone.TransformNewInputs = NewInputTransformation.Off;
+        Assert.Equal(NewInputTransformation.Automatic, result.TransformNewInputs);
         Assert.NotEqual(expected, clone.Predict(x).ToArray());
 
         var loaded = SaveAndLoad(result);
-        Assert.True(loaded.TransformNewInputs);
+        Assert.Equal(NewInputTransformation.Automatic, loaded.TransformNewInputs);
         Assert.Equal(expected, loaded.Predict(x).ToArray());
 
         var switchedOff = SaveAndLoad(clone);
-        Assert.False(switchedOff.TransformNewInputs);
+        Assert.Equal(NewInputTransformation.Off, switchedOff.TransformNewInputs);
         Assert.Equal(clone.Predict(x).ToArray(), switchedOff.Predict(x).ToArray());
-        switchedOff.TransformNewInputs = true;
+        switchedOff.TransformNewInputs = NewInputTransformation.On;
         Assert.Equal(expected, switchedOff.Predict(x).ToArray());
     }
 
@@ -216,13 +216,13 @@ public class LoaderTransformTests
         var error = Assert.Throws<NotSupportedException>(() => SaveAndLoad(result));
         Assert.Contains("LambdaTransform", error.Message);
 
-        loader.TransformNewInputs = false;
+        loader.TransformNewInputs = NewInputTransformation.Off;
         var plain = await Build(loader, new FeedForwardNeuralNetwork<double>(Architecture()));
-        Assert.False(plain.TransformNewInputs);
+        Assert.Equal(NewInputTransformation.Off, plain.TransformNewInputs);
         var loaded = SaveAndLoad(plain);
         var (x, _) = Data();
         Assert.Equal(plain.Predict(x).ToArray(), loaded.Predict(x).ToArray());
-        Assert.Throws<InvalidOperationException>(() => loaded.TransformNewInputs = true);
+        Assert.Throws<InvalidOperationException>(() => loaded.TransformNewInputs = NewInputTransformation.On);
     }
 
     /// <summary>A transform a user might write, with one setting.</summary>

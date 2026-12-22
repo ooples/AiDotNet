@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 using MatFileHandler;
 
@@ -38,6 +39,8 @@ public class SvhnDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
     private readonly SvhnDataLoaderOptions _options;
     private readonly string _dataPath;
     private int _sampleCount;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc />
     public override string Name => "SVHN";
@@ -246,11 +249,11 @@ public class SvhnDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
         var features = LoadedFeatures ?? throw new InvalidOperationException("Not loaded.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Not loaded.");
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, shuffled.Take(trainSize).ToArray()), ExtractTensorBatchLocal(labels, shuffled.Take(trainSize).ToArray())),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, shuffled.Skip(trainSize).Take(valSize).ToArray()), ExtractTensorBatchLocal(labels, shuffled.Skip(trainSize).Take(valSize).ToArray())),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, shuffled.Skip(trainSize + valSize).ToArray()), ExtractTensorBatchLocal(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static Tensor<T> ExtractTensorBatchLocal(Tensor<T> source, int[] indices)

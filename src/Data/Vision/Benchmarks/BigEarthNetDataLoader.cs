@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using System.Text.Json;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -36,6 +37,8 @@ public class BigEarthNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
     private readonly string _dataPath;
     private int _sampleCount;
     private int _numClasses;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "BigEarthNet";
@@ -199,7 +202,7 @@ public class BigEarthNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded.");
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Take(trainSize).ToArray())),
@@ -209,7 +212,7 @@ public class BigEarthNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     /// <summary>

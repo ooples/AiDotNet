@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using AiDotNet.Data.Geometry;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -26,6 +27,8 @@ public class CelebADataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
     private readonly CelebADataLoaderOptions _options;
     private readonly string _dataPath;
     private int _sampleCount;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc />
     public override string Name => "CelebA";
@@ -179,11 +182,11 @@ public class CelebADataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         var (trainSize, valSize, _) = ComputeSplitSizes(_sampleCount, trainRatio, validationRatio);
         var random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
-        return (
+        return Describe((
             CreateSplit(shuffled.Take(trainSize).ToArray()),
             CreateSplit(shuffled.Skip(trainSize).Take(valSize).ToArray()),
             CreateSplit(shuffled.Skip(trainSize + valSize).ToArray())
-        );
+        ));
     }
 
     private InMemoryDataLoader<T, Tensor<T>, Tensor<T>> CreateSplit(int[] indices)

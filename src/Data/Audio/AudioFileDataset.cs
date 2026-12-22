@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
 
@@ -24,6 +25,8 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
     private int _samplesPerFile;
     private int _numClasses;
     private List<string> _classNames = new List<string>();
+
+    internal override InputScaling? InputScaling => InputScaling.Audio(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "AudioFile";
@@ -216,11 +219,11 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             : RandomHelper.CreateSecureRandom();
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
 
-        return (
+        return Describe((
             CreateSubset(shuffled.Take(trainSize).ToArray()),
             CreateSubset(shuffled.Skip(trainSize).Take(valSize).ToArray()),
             CreateSubset(shuffled.Skip(trainSize + valSize).ToArray())
-        );
+        ));
     }
 
     private InMemoryDataLoader<T, Tensor<T>, Tensor<T>> CreateSubset(int[] indices)

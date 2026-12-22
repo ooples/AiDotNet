@@ -33,6 +33,10 @@ internal sealed class LoaderTransform<T>
         return new LoaderTransform<T>(transform, trainingRows.Shape.ToArray().Skip(1).ToArray());
     }
 
+    /// <summary>This transform, applied after another one.</summary>
+    public LoaderTransform<T> After(LoaderTransform<T>? earlier)
+        => earlier is null ? this : new LoaderTransform<T>(new Compose<T[]>(earlier.Transform, Transform), _sampleShape);
+
     /// <summary>Transforms each sample. A tensor with exactly the shape of one sample is taken as that sample.</summary>
     public Tensor<T> Apply(Tensor<T> input)
     {
@@ -209,5 +213,5 @@ internal sealed class MissingTransform<T> : ITransform<T[], T[]>
 
     public T[] Apply(T[] input) => throw new InvalidOperationException(
         $"This model transforms its inputs with {ClassName}, which a file cannot contain. Create one and pass it to " +
-        "RestoreTransform, or set TransformNewInputs to false when the inputs are transformed already.");
+        "RestoreTransform, or set TransformNewInputs to Off when the inputs are transformed already.");
 }

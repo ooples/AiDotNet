@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using AiDotNet.Data.Geometry;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -36,6 +37,8 @@ public class MnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
     private readonly MnistDataLoaderOptions _options;
     private readonly string _dataPath;
     private int _sampleCount;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "MNIST";
@@ -261,7 +264,7 @@ public class MnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
             : RandomHelper.CreateSecureRandom();
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch((LoadedFeatures ?? throw new InvalidOperationException("LoadedFeatures is null where it is required.")), shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch((LoadedLabels ?? throw new InvalidOperationException("LoadedLabels is null where it is required.")), shuffled.Take(trainSize).ToArray())),
@@ -271,7 +274,7 @@ public class MnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(LoadedFeatures, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(LoadedLabels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static int ReadBigEndianInt32(byte[] data, int offset)

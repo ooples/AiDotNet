@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Data.Transforms;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Validation;
@@ -41,7 +42,8 @@ namespace AiDotNet.Data.Loaders;
 /// </remarks>
 public class TransformedDataLoader<T> :
     DataLoaderBase<T>,
-    IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>
+    IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>,
+    IPreparedInputs<T>
 {
     private readonly InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T>> _inner;
     private readonly ITransform<T[], T[]> _transform;
@@ -242,13 +244,27 @@ public class TransformedDataLoader<T> :
     }
 
     /// <summary>
-    /// Whether a model built from this loader also transforms the inputs it is given later. Default <c>true</c>.
+    /// Whether a model built from this loader also transforms the inputs it is given later. Default <c>Automatic</c>.
     /// </summary>
     /// <remarks>
-    /// Set it to <c>false</c> when new inputs arrive transformed already. It can be changed on the result, also after
-    /// loading. It does not affect <c>ConfigurePreprocessing</c>.
+    /// <c>Automatic</c> and <c>On</c> both apply the transform; set it to <c>Off</c> when new inputs arrive transformed
+    /// already. When the source loader scales pixel values, that scaling follows this setting too, before the transform.
+    /// It can be changed on the result, also after loading. It does not affect <c>ConfigurePreprocessing</c>.
     /// </remarks>
-    public bool TransformNewInputs { get; set; } = true;
+    /// <exception cref="InvalidOperationException">
+    /// Set to <c>On</c> over a source loader whose scaling cannot be repeated on new inputs.
+    /// </exception>
+    public NewInputTransformation TransformNewInputs
+    {
+        get => _transformNewInputs;
+        set
+        {
+            _inner.InputScaling?.Require(value);
+            _transformNewInputs = value;
+        }
+    }
+
+    private NewInputTransformation _transformNewInputs;
 
     /// <summary>
     /// Whether a build has to learn the statistics on its training rows. Reading this loader's features, which learns
@@ -256,14 +272,19 @@ public class TransformedDataLoader<T> :
     /// </summary>
     internal bool NeedsFit => LoaderTransform<T>.NeedsFit(_transform);
 
-    /// <summary>The transform as given, possibly unfitted.</summary>
-    internal ITransform<T[], T[]> Transform => _transform;
+    NewInputTransformation IPreparedInputs<T>.NewInputs => TransformNewInputs;
 
-    /// <summary>The source's features, before the transform.</summary>
-    internal Tensor<T> SourceFeatures => _inner.Features;
+    InputScaling? IPreparedInputs<T>.Scaling => _inner.InputScaling?.With(_inner.PixelValueLimits);
 
-    /// <summary>The source's row data, before the transform.</summary>
-    internal TrainingRowData<T, Tensor<T>, Tensor<T>>? SourceRowData => _inner.RowData;
+    LoaderTransform<T>? IPreparedInputs<T>.EarlierTransform => _inner.AppliedTransform;
+
+    ITransform<T[], T[]>? IPreparedInputs<T>.UnfittedTransform => NeedsFit ? _transform : null;
+
+    Tensor<T>? IPreparedInputs<T>.SourceFeatures => _inner.Features;
+
+    TrainingRowData<T, Tensor<T>, Tensor<T>>? IPreparedInputs<T>.SourceRowData => _inner.RowData;
+
+    LoaderTransform<T>? IPreparedInputs<T>.AppliedTransform => Fitted;
 
     /// <summary>The transform with its statistics, learned from all rows of this loader when nothing gave them.</summary>
     internal LoaderTransform<T> Fitted => _fitted ??= LoaderTransform<T>.Fit(_transform, _inner.Features);

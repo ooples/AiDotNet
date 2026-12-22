@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using System.Xml.Linq;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -54,6 +55,8 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
     private int _sampleCount;
     private int _imageSize;
     private int _maxDetections;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => $"Pascal-VOC-{_options.Year}";
@@ -234,7 +237,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
         var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded.");
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Take(trainSize).ToArray())),
@@ -244,7 +247,7 @@ public class PascalVocDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Te
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static string FindVocDirectory(string rootPath, string year)

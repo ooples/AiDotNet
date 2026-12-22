@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using AiDotNet.Data.Geometry;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -28,6 +29,8 @@ public class Cifar10DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
     private readonly Cifar10DataLoaderOptions _options;
     private readonly string _dataPath;
     private int _sampleCount;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "CIFAR-10";
@@ -166,7 +169,7 @@ public class Cifar10DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
         var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded. Call LoadAsync() first.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded. Call LoadAsync() first.");
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Take(trainSize).ToArray())),
@@ -176,7 +179,7 @@ public class Cifar10DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static void LoadBatchFile(string dataDir, string fileName, List<byte[]> samples)

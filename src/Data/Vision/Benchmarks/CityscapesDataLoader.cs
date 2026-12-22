@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Data.Vision.Benchmarks;
@@ -74,6 +75,8 @@ public class CityscapesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
     private int _sampleCount;
     private int _h;
     private int _w;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc />
     public override string Name => "Cityscapes";
@@ -245,11 +248,11 @@ public class CityscapesDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, T
         var trainIndices = shuffled.Take(trainSize).ToArray();
         var valIndices = shuffled.Skip(trainSize).Take(valSize).ToArray();
         var testIndices = shuffled.Skip(trainSize + valSize).ToArray();
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, trainIndices), ExtractTensorBatchLocal(labels, trainIndices)),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, valIndices), ExtractTensorBatchLocal(labels, valIndices)),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, testIndices), ExtractTensorBatchLocal(labels, testIndices))
-        );
+        ));
     }
 
     private static Tensor<T> ExtractTensorBatchLocal(Tensor<T> source, int[] indices)

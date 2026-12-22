@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Data.Vision.Benchmarks;
@@ -49,6 +50,8 @@ public class ChestXray14DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
     private readonly string _dataPath;
     private int _sampleCount;
     private int _imageSize;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "ChestX-ray14";
@@ -206,7 +209,7 @@ public class ChestXray14DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded.");
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Take(trainSize).ToArray())),
@@ -216,7 +219,7 @@ public class ChestXray14DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static Tensor<T> ExtractTensorBatch(Tensor<T> source, int[] indices)

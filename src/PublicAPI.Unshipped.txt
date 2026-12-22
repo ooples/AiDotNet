@@ -30522,7 +30522,7 @@ AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.SmoothingStartFraction.set -> 
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions() -> void
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.Validate() -> void
 AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>.UniVSTOptions(AiDotNet.Diffusion.StyleTransfer.UniVSTOptions<T>! other) -> void
-AiDotNet.Data.Loaders.TransformedDataLoader<T>.TransformNewInputs.get -> bool
+AiDotNet.Data.Loaders.TransformedDataLoader<T>.TransformNewInputs.get -> AiDotNet.Enums.NewInputTransformation
 AiDotNet.Data.Loaders.TransformedDataLoader<T>.TransformNewInputs.set -> void
 AiDotNet.Data.Transforms.Compose<T>.Fit(System.Collections.Generic.IReadOnlyList<T>! samples) -> AiDotNet.Data.Transforms.ITransform<T, T>!
 AiDotNet.Data.Transforms.Compose<T>.IsFitted.get -> bool
@@ -30536,7 +30536,7 @@ AiDotNet.Data.Transforms.Numeric.MinMaxScaleTransform<T>.MinMaxScaleTransform(do
 AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.Fit(System.Collections.Generic.IReadOnlyList<T[]!>! samples) -> AiDotNet.Data.Transforms.ITransform<T[]!, T[]!>!
 AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.IsFitted.get -> bool
 AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.StandardScaleTransform() -> void
-AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.get -> bool
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.get -> AiDotNet.Enums.NewInputTransformation
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.set -> void
 AiDotNet.Data.Transforms.ISavableTransform
 AiDotNet.Data.Transforms.ISavableTransform.LoadSettings(string! settings) -> void
@@ -30820,3 +30820,18 @@ AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.get -> double
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.EditLossWeight.set -> void
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.get -> AiDotNet.Enums.LanguageModelTrainableScope
 AiDotNet.VisionLanguage.Editing.MGIEOptions<T>.TrainableLanguageModelScope.set -> void
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.PixelValueLimits.set -> void
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.TransformNewInputs.get -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.TransformNewInputs.set -> void
+AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.Automatic = 0 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.Off = 2 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Enums.NewInputTransformation.On = 1 -> AiDotNet.Enums.NewInputTransformation
+AiDotNet.Models.Options.PixelValueLimits
+AiDotNet.Models.Options.PixelValueLimits.MinimumValue.get -> double
+AiDotNet.Models.Options.PixelValueLimits.PixelMaximum.get -> double
+AiDotNet.Models.Options.PixelValueLimits.PixelValueLimits(double scaledMaximum = 2, double pixelMaximum = 435, double minimumValue = -0.71) -> void
+AiDotNet.Models.Options.PixelValueLimits.ScaledMaximum.get -> double
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.set -> void

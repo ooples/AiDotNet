@@ -47,8 +47,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private PreparedFold<T, TInput, TOutput> PrepareFold(TInput x, TOutput y, int privilegedColumns, bool forAutoML = false)
     {
-        var loaderTransform = UnfittedLoader is { } loader && x is Tensor<T> samples
-            ? LoaderTransform<T>.Fit(loader.Transform, samples)
+        var loaderTransform = UnfittedLoader?.UnfittedTransform is { } unfitted && x is Tensor<T> samples
+            ? LoaderTransform<T>.Fit(unfitted, samples)
             : null;
 
         TInput BeforeThePipeline(TInput rows)

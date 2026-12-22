@@ -14,6 +14,11 @@ namespace AiDotNet.Data.Vision;
 /// Use this when you already have image data as tensors and want to attach a transform pipeline.
 /// For loading from disk, use <see cref="ImageFolderDataset{T}"/> instead.
 /// </para>
+/// <para>
+/// A model built from this dataset applies the transform to the inputs of <c>Predict</c> too; set
+/// <c>TransformNewInputs</c> to <c>Off</c> when you do that yourself. A transform that still has to learn its statistics
+/// learns them from the training images of the build, or of <see cref="Split"/>, only.
+/// </para>
 /// <para><b>For Beginners:</b> If you have images already loaded as arrays/tensors and want
 /// to apply normalization or other transforms:
 /// <code>
@@ -34,6 +39,16 @@ public class ImageClassificationDataset<T> : InputOutputDataLoaderBase<T, Tensor
     private readonly int _channels;
     private readonly ITransform<T[], T[]>? _transform;
     private int _numClasses;
+
+    // The transform with its statistics, once the images are loaded.
+    private LoaderTransform<T>? _fitted;
+
+    internal override LoaderTransform<T>? AppliedTransform => _fitted;
+
+    internal override ITransform<T[], T[]>? UnfittedTransform
+        => _transform is not null && LoaderTransform<T>.NeedsFit(_transform) ? _transform : null;
+
+    internal override Tensor<T>? SourceFeatures => RawFeatures();
 
     /// <inheritdoc/>
     public override string Name => "ImageClassification";
@@ -236,21 +251,11 @@ public class ImageClassificationDataset<T> : InputOutputDataLoaderBase<T, Tensor
     protected override Task LoadDataCoreAsync(CancellationToken cancellationToken)
     {
         int n = _rawImages.Length;
-        int pixelsPerImage = _imageHeight * _imageWidth * _channels;
-        var featuresData = new T[n * pixelsPerImage];
         var labelsData = new T[n * _numClasses];
 
         for (int i = 0; i < n; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            // Apply transform if set
-            T[] pixels = _transform is not null
-                ? _transform.Apply(_rawImages[i])
-                : _rawImages[i];
-
-            int featureOffset = i * pixelsPerImage;
-            Array.Copy(pixels, 0, featuresData, featureOffset, pixelsPerImage);
 
             // One-hot encode label
             int labelOffset = i * _numClasses;
@@ -260,16 +265,27 @@ public class ImageClassificationDataset<T> : InputOutputDataLoaderBase<T, Tensor
             }
         }
 
-        LoadedFeatures = new Tensor<T>(featuresData, new[] { n, _imageHeight, _imageWidth, _channels });
+        var images = RawFeatures();
+        _fitted = _transform is null ? null : LoaderTransform<T>.Fit(_transform, images);
+        LoadedFeatures = _fitted is null ? images : LoaderTransform<T>.ApplyToRows(_fitted.Transform, images);
         LoadedLabels = new Tensor<T>(labelsData, new[] { n, _numClasses });
         InitializeIndices(n);
 
         return Task.CompletedTask;
     }
 
+    private Tensor<T> RawFeatures()
+    {
+        int pixelsPerImage = _imageHeight * _imageWidth * _channels;
+        var pixels = new T[_rawImages.Length * pixelsPerImage];
+        for (int i = 0; i < _rawImages.Length; i++) _rawImages[i].CopyTo(pixels, i * pixelsPerImage);
+        return new Tensor<T>(pixels, new[] { _rawImages.Length, _imageHeight, _imageWidth, _channels });
+    }
+
     /// <inheritdoc/>
     protected override void UnloadDataCore()
     {
+        _fitted = null;
         LoadedFeatures = default;
         LoadedLabels = default;
         Indices = null;
@@ -302,17 +318,25 @@ public class ImageClassificationDataset<T> : InputOutputDataLoaderBase<T, Tensor
             : RandomHelper.CreateSecureRandom();
         var shuffled = Enumerable.Range(0, n).OrderBy(_ => random.Next()).ToArray();
 
-        return (
-            new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
-                ExtractTensorBatch((LoadedFeatures ?? throw new InvalidOperationException("LoadedFeatures is null where it is required.")), shuffled.Take(trainSize).ToArray()),
-                ExtractTensorBatch((LoadedLabels ?? throw new InvalidOperationException("LoadedLabels is null where it is required.")), shuffled.Take(trainSize).ToArray())),
-            new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
-                ExtractTensorBatch(LoadedFeatures, shuffled.Skip(trainSize).Take(valSize).ToArray()),
-                ExtractTensorBatch(LoadedLabels, shuffled.Skip(trainSize).Take(valSize).ToArray())),
-            new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
-                ExtractTensorBatch(LoadedFeatures, shuffled.Skip(trainSize + valSize).ToArray()),
-                ExtractTensorBatch(LoadedLabels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded.");
+        var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded.");
+        var trainRows = shuffled.Take(trainSize).ToArray();
+
+        // Statistics that are still to be learned come from the training part, for all three parts.
+        LoaderTransform<T>? learned = null;
+        if (UnfittedTransform is { } unfitted)
+        {
+            var images = RawFeatures();
+            learned = LoaderTransform<T>.Fit(unfitted, ExtractTensorBatch(images, trainRows));
+            features = LoaderTransform<T>.ApplyToRows(learned.Transform, images);
+        }
+
+        InMemoryDataLoader<T, Tensor<T>, Tensor<T>> Part(int[] rows)
+            => new(ExtractTensorBatch(features, rows), ExtractTensorBatch(labels, rows));
+        return Describe((
+            Part(trainRows),
+            Part(shuffled.Skip(trainSize).Take(valSize).ToArray()),
+            Part(shuffled.Skip(trainSize + valSize).ToArray())), learned);
     }
 
     private static Tensor<T> ExtractTensorBatch(Tensor<T> source, int[] indices)
