@@ -37,7 +37,7 @@ namespace AiDotNet.NeuralNetworks;
 /// This class provides the foundation for building different types of neural networks.
 /// </para>
 /// </remarks>
-public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
     ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
@@ -63,6 +63,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed =>
+        {
+            _restoredUsedSeed = seed;
+            _usedSeedIsRestored = true;
+        });
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -1124,12 +1129,14 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // init derives from architecture.RandomSeed instead of the process-shared
         // RandomHelper.ThreadSafeRandom (whose cumulative state made initial
         // weights depend on prior, unrelated work — the cross-test / cross-process
-        // training-determinism bug). Inert when no seed was requested (production
-        // default), preserving the existing non-reproducible init behaviour.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(architecture.RandomSeed);
-        _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(architecture.RandomSeed);
+        // training-determinism bug).
+        // With no seed from anywhere the model draws one of its own, which UsedSeed reports.
+        _drawnSeed = DrawSeedWhenNoneIsGiven(architecture.RandomSeed);
+        int? constructionSeed = architecture.RandomSeed ?? _drawnSeed;
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(constructionSeed);
+        _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(constructionSeed);
         SeedCallerBuiltLayers();
-        RecordConstructionScope(architecture.RandomSeed);
+        RecordConstructionScope(constructionSeed);
         // Most models keep their options in a field of their own and expose them only through GetOptions(), which
         // the derived constructor fills after this one returns, so their Options.Seed reached nothing. The first
         // layer to ask for a seed once those options exist applies their seed (see TryApplyConstructionOptionsSeed).
@@ -11069,7 +11076,74 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private int? EffectiveRandomSeed =>
         Architecture is { HasExplicitRandomSeed: true }
             ? Architecture.RandomSeed
-            : _optionsSeed ?? OwnOptionsSeed ?? Architecture?.RandomSeed;
+            : _optionsSeed ?? OwnOptionsSeed ?? _runSeed ?? Architecture?.RandomSeed ?? _drawnSeed;
+
+    // The random seed this model drew when it was built, because nothing gave it one.
+    private int? _drawnSeed;
+
+    // The seed a builder gave this model for its run, because the model had none of its own.
+    private int? _runSeed;
+
+    // The seed a loaded model was originally built with; this instance drew another when it was constructed.
+    // Null with the flag set: the file did not record one.
+    private int? _restoredUsedSeed;
+    private bool _usedSeedIsRestored;
+
+    private static int? DrawSeedWhenNoneIsGiven(int? given)
+        => given is null && AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed is null
+            ? AiDotNet.Helpers.FitSeed.Choose(null)
+            : null;
+
+    /// <summary>
+    /// Gets the seed this network's initial weights, dropout masks and other random draws come from.
+    /// </summary>
+    /// <remarks>
+    /// With no seed configured, every network draws a random one when it is built, so two of them start from different
+    /// weights. Setting the architecture's <see cref="NeuralNetworkArchitecture{T}.RandomSeed"/> to this value builds the
+    /// same network again. It is saved and loaded with the model.
+    /// </remarks>
+    public int? UsedSeed => _usedSeedIsRestored ? _restoredUsedSeed : EffectiveRandomSeed ?? _componentSeedBase;
+
+    /// <summary>
+    /// Whether nobody chose this model's seed: neither its options nor its architecture carry one.
+    /// </summary>
+    internal bool SeedIsUnchosen
+        => Architecture is not { HasExplicitRandomSeed: true } && _optionsSeed is null && OwnOptionsSeed is null;
+
+    /// <summary>
+    /// Whether the seed of <paramref name="layer"/> was chosen by nobody, so a run may replace it.
+    /// </summary>
+    internal bool LayerSeedIsUnchosen(ILayer<T> layer)
+        => SeedIsUnchosen && CallerChosenLayerSeeds()?.Contains(layer) != true;
+
+    /// <summary>
+    /// Gives an untrained model whose seed nobody chose the seed of a run. Layers that have not drawn their weights yet
+    /// draw them from it, and layers that drew them in their constructor draw again while the weights are untouched.
+    /// </summary>
+    /// <returns>Whether the model took the seed; false for a model with a seed of its own, or a trained or loaded one.</returns>
+    internal bool TryAdoptRunSeed(int seed)
+    {
+        if (!SeedIsUnchosen || _layerRandomSeedsWired || _usedSeedIsRestored) return false;
+
+        _runSeed = seed;
+        _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(seed);
+        var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(seed);
+            _constructionSequence = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CurrentSequence;
+        }
+        finally
+        {
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+
+        _componentSeedBase = seed;
+        WireLayerRandomSeeds();
+        // From here on the layers keep these seeds; only layers built later take new ones.
+        _constructionSeed = seed;
+        return true;
+    }
 
     /// <summary>
     /// The seed of the options a derived model keeps in a field of its own and returns from <see cref="GetOptions"/>
@@ -11228,10 +11302,12 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             if (_optionsSeed is null)
                 return;
             _optionsSeed = null;
-            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Architecture?.RandomSeed);
-            _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(Architecture?.RandomSeed);
+            _drawnSeed = DrawSeedWhenNoneIsGiven(Architecture?.RandomSeed);
+            int? constructionSeed = Architecture?.RandomSeed ?? _drawnSeed;
+            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(constructionSeed);
+            _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(constructionSeed);
             SeedCallerBuiltLayers();
-            RecordConstructionScope(Architecture?.RandomSeed);
+            RecordConstructionScope(constructionSeed);
             return;
         }
 
@@ -26314,6 +26390,13 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // wired the latch stays false on both sides, so each wires identically (or not at all) from
         // its shared Architecture.RandomSeed — preserving clone/source equivalence either way.
         destination._layerRandomSeedsWired = _layerRandomSeedsWired;
+        // The copy has this model's weights, so it reports the seed they came from rather than one it drew itself.
+        destination._drawnSeed = _drawnSeed;
+        destination._runSeed = _runSeed;
+        destination._constructionSeed = _constructionSeed;
+        destination._componentSeedBase = _componentSeedBase;
+        destination._restoredUsedSeed = _restoredUsedSeed;
+        destination._usedSeedIsRestored = _usedSeedIsRestored;
     }
 
     /// <summary>

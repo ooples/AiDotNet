@@ -36,8 +36,16 @@ namespace AiDotNet.Optimizers;
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
 /// <typeparam name="TInput">The type of input data for the model.</typeparam>
 /// <typeparam name="TOutput">The type of output data for the model.</typeparam>
-public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, TOutput>, IModelShape
+public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOptimizer<T, TInput, TOutput>, IModelShape
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Optimizers are not model parameters, but their algorithmic history is state: moment vectors,
     // per-parameter step sizes, and iteration counters must survive a checkpoint exactly.
@@ -52,6 +60,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// <param name="state">The state registry to populate.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>Generated declarations for optimizer state across the inheritance hierarchy.</summary>
@@ -325,9 +334,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     private void ApplyOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
     {
         Options = options;
-        Random = options.Seed.HasValue
-            ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+        Random = StartRunSeed();
         PredictionOptions = options.PredictionOptions;
         ModelStatsOptions = options.ModelStatsOptions;
         FitDetector = options.FitDetector;
@@ -2862,6 +2869,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     {
         if (trainingData == null) throw new ArgumentNullException(nameof(trainingData));
 
+        // A run without a configured seed gets one of its own, which all its batches are shuffled from.
+        if (!Options.Seed.HasValue) Random = StartRunSeed();
+
         var model = RequireModel();
         OnWorkingSolutionInitializing(model);
         var parameterizable = InterfaceGuard.Parameterizable(model);
@@ -3335,8 +3345,18 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// cannot be debugged, and a benchmark from a single unrepeatable run says more about its seed
     /// than about the method.
     /// </remarks>
-    protected Random CreateSearchRandom()
-        => Options.Seed.HasValue ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(Options.Seed.Value) : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+    protected Random CreateSearchRandom() => StartRunSeed();
+
+    /// <summary>
+    /// Chooses the seed of a new run, the configured one or else a random one, records it in <see cref="UsedSeed"/> and
+    /// returns a stream started from it.
+    /// </summary>
+    private protected Random StartRunSeed()
+    {
+        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+        return random;
+    }
 
     /// <summary>
     /// A standard normal sample, by the Box-Muller transform.

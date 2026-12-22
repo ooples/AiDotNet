@@ -30263,3 +30263,32 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+AiDotNet.Interfaces.IRecordsUsedSeed
+AiDotNet.Interfaces.IRecordsUsedSeed.UsedSeed.get -> int?
+AiDotNet.Models.ModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Regression.RegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.NonLinearRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.ClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.TimeSeries.TimeSeriesModelBase<T>.UsedSeed.get -> int?
+AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.DiffusionModelBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.UsedSeed.get -> int?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalInference.CausalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalDiscovery.CausalDiscoveryBase<T>.UsedSeed.get -> int?
+AiDotNet.OnlineLearning.OnlineLearningModelBase<T>.UsedSeed.get -> int?
+AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.UsedSeed.get -> int?
+AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.TransformerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.UsedSeed.get -> int?
+AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Genetics.GeneticBase<T, TInput, TOutput>.UsedSeed.get -> int?
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int? randomSeed = null) -> void

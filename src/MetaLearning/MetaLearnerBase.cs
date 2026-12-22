@@ -299,9 +299,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         InnerOptimizer = innerOptimizer;
 
         // Initialize random generator
-        RandomGenerator = options.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(options.RandomSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = AiDotNet.Helpers.FitSeed.Start(options.RandomSeed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
 
@@ -650,9 +649,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     public virtual void Reset()
     {
         _currentIteration = 0;
-        RandomGenerator = _options.RandomSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.RandomSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = AiDotNet.Helpers.FitSeed.Start(_options.RandomSeed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         // A reset learner starts clean: momentum or moment estimates carried over from earlier training would
         // otherwise shape its first updates.

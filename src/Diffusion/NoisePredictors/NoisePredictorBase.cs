@@ -29,12 +29,20 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// extend this base class.
 /// </para>
 /// </remarks>
-public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModelShape,
+public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePredictor<T>, IModelShape,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, IDisposable
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -51,6 +59,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -1240,11 +1249,12 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         // Noise predictors are model roots but do not derive from NeuralNetworkBase, which normally
         // establishes the per-layer seed sequence. Reset here before any derived constructor builds
         // layers so an explicit predictor seed cannot fall through to the process-shared RNG.
-        LayerInitializationSeedScope.ResetForModelConstruction(seed);
+        // With no seed from anywhere, the predictor draws one and records it.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(seed ?? LayerInitializationSeedScope.AmbientFallbackSeed);
+        UsedSeed = usedSeed;
+        LayerInitializationSeedScope.ResetForModelConstruction(usedSeed);
         LossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        RandomGenerator = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = RandomHelper.CreateSeededRandom(usedSeed);
         _compileHost = new AiDotNet.NeuralNetworks.CompiledModelHost<T>(
             shapeMode: AiDotNet.NeuralNetworks.SymbolicShapeMode.BatchDynamic,
             modelIdentity: GetType().FullName ?? GetType().Name);
