@@ -33,7 +33,7 @@ namespace AiDotNet.Audio.Effects;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 1, outputSize: 1);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 1, outputSize: 0);
 /// var model = new DemucsNoise&lt;float&gt;(arch, "demucs_noise.onnx");
 /// var clean = model.Enhance(noisyAudio);
 /// </code>
@@ -61,7 +61,11 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     /// feature axis is 1. <c>_options.HiddenChannels</c> / <c>LSTMHiddenSize</c> size interior blocks
     /// only.
     /// </remarks>
-    protected override int OutputFeatureWidth => 1;
+    protected override int OutputFeatureWidth => 0;
+
+    /// <inheritdoc />
+    /// <remarks>The options set the number of channels.</remarks>
+    protected override bool SizesLayersFromOptions => true;
 
     #region Fields
 
@@ -81,7 +85,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <inheritdoc />
-    public int LatencySamples => (int)Math.Pow(_options.Stride, _options.Depth);
+    public int LatencySamples => DemucsNoiseNetworkLayer<T>.ValidLength(1, _options.Depth, _options.KernelSize, _options.Stride, _options.Resample);
 
     #endregion
 
@@ -89,7 +93,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
 
     /// <summary>Creates a Demucs Noise model in ONNX inference mode.</summary>
     public DemucsNoise(NeuralNetworkArchitecture<T> architecture, string modelPath, DemucsNoiseOptions? options = null)
-        : base(architecture)
+        : base(architecture, new DemucsNoiseLoss<T>())
     {
         _options = options ?? new DemucsNoiseOptions();
         Options = _options;
@@ -103,7 +107,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     /// <summary>Creates a Demucs Noise model in native training mode.</summary>
     public DemucsNoise(NeuralNetworkArchitecture<T> architecture, DemucsNoiseOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new DemucsNoiseLoss<T>())
     {
         _options = options ?? new DemucsNoiseOptions();
         Options = _options;
@@ -112,7 +116,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
@@ -130,7 +134,7 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
             mp = await dl.DownloadAsync("demucs_noise", $"demucs_noise_{options.Variant}.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: 1);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: 0);
         return new DemucsNoise<T>(arch, mp, options);
     }
 
@@ -142,7 +146,11 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     public Tensor<T> Enhance(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(audio) : Predict(audio);
+        var clean = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(audio) : Predict(audio);
+        return EnhancementStrength < 1.0
+            ? Engine.TensorAdd(Engine.TensorMultiplyScalar(clean, NumOps.FromDouble(EnhancementStrength)),
+                Engine.TensorMultiplyScalar(audio, NumOps.FromDouble(1.0 - EnhancementStrength)))
+            : clean;
     }
 
     /// <inheritdoc />
@@ -171,10 +179,9 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultDemucsNoiseLayers(
-            hiddenChannels: _options.HiddenChannels, depth: _options.Depth,
-            lstmHiddenSize: _options.LSTMHiddenSize, numLSTMLayers: _options.NumLSTMLayers,
-            channelGrowth: _options.ChannelGrowth, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateDemucsNoiseLayers(
+            _options.NumChannels, _options.HiddenChannels, _options.Depth, _options.KernelSize, _options.Stride,
+            _options.ChannelGrowth, _options.NumLSTMLayers, _options.Resample));
     }
 
     /// <inheritdoc />
@@ -182,7 +189,24 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        return Batched(input, x =>
+        {
+            foreach (var layer in Layers) x = layer.Forward(x);
+            return x;
+        });
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Batched(input, base.ForwardForTraining);
+
+    /// <summary>Runs the network on samples in the last axis as <c>[batch, channels, samples]</c>, and returns them as they came.</summary>
+    private Tensor<T> Batched(Tensor<T> input, Func<Tensor<T>, Tensor<T>> run)
+    {
+        if (input.Length == 0 || Layers.Count == 0 || Layers[0] is not DemucsNoiseNetworkLayer<T>) return run(input);
+        int samples = input.Shape[input.Rank - 1], rows = input.Length / samples, channels = _options.NumChannels;
+        if (rows % channels != 0 || (input.Rank > 2 && input.Shape[input.Rank - 2] != channels))
+            throw new ArgumentException($"Expected recordings [batch, {channels}, samples], got [{string.Join(",", input.Shape.ToArray())}].", nameof(input));
+        return Engine.Reshape(run(Engine.Reshape(input, new[] { rows / channels, channels, samples })), input.Shape.ToArray());
     }
 
     /// <inheritdoc />

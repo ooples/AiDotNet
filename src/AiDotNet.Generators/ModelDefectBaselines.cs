@@ -46,7 +46,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultETSformerLayers",
             "CreateDefaultFastConformerLayers",
             "CreateDefaultGenreClassifierLayers",
-            "CreateDefaultHTDemucsLayers",
             "CreateDefaultLLaVAMLPProjectorLayers",
             "CreateDefaultMERTLayers",
             "CreateDefaultMusicFlamingoLayers",

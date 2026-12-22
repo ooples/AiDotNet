@@ -6607,18 +6607,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "HTDemucs" && model.TypeParameterCount == 1)
             {
-                // Exercise both hybrid waveform/spectrogram branches and their transformer at a
-                // bounded public configuration. The ICASSP paper defaults remain in HTDemucsOptions.
-                pinInitSeed = true;
+                // The published network with two narrow levels, whose second still sees more frequencies than its kernel.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.SourceSeparation.HTDemucsOptions { FftSize = 64, HopLength = 16, " +
-                    "NumFreqBins = 33, NumChannels = 1, EncoderChannels = new[] { 8, 16 }, " +
-                    "NumTransformerLayers = 1, TransformerDim = 16, NumAttentionHeads = 2, " +
-                    "NumStems = 1, Sources = new[] { \"source\" }, DropoutRate = 0.0 }, " +
-                    $"{conservativeSmokeAdamWOptimizer})";
+                    "inputHeight: 1, inputWidth: 256, outputSize: 256), " +
+                    "new AiDotNet.Audio.SourceSeparation.HTDemucsOptions { FftSize = 128, NumChannels = 1, EncoderChannels = new[] { 4, 8 }, " +
+                    "ResidualCompression = 2, NumTransformerLayers = 2, TransformerDim = 8, NumAttentionHeads = 2, " +
+                    "NumStems = 2, Sources = new[] { \"drums\", \"vocals\" } })";
             }
             else if (model.ClassName == "HTSAT" && model.TypeParameterCount == 1)
             {
@@ -8553,6 +8549,25 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
                     "new AiDotNet.Audio.Enhancement.MPSENetOptions { FFTSize = 64, HopLength = 16, HiddenDim = 8, NumLayers = 1 })";
+            }
+            else if (model.ClassName == "DemucsNoise" && model.TypeParameterCount == 1)
+            {
+                // The published network with three narrow levels.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 1, inputWidth: 256, outputSize: 256), " +
+                    "new AiDotNet.Audio.Effects.DemucsNoiseOptions { HiddenChannels = 6, Depth = 3 })";
+            }
+            else if (model.ClassName == "TFGridNet" && model.TypeParameterCount == 1)
+            {
+                // The published network with two blocks over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 8, inputDepth: 2, outputSize: 8), " +
+                    "new AiDotNet.Audio.Enhancement.TFGridNetOptions { FftSize = 64, HopLength = 32, EmbeddingDim = 8, NumBlocks = 2, " +
+                    "IntraFrameHiddenSize = 8, InterFrameHiddenSize = 8, NumAttentionHeads = 2, AttentionDim = 66 })";
             }
             else if (model.ClassName == "FRCRN" && model.TypeParameterCount == 1)
             {
@@ -17748,6 +17763,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 4, 33, 8 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 33, 8 };");
+            }
+            else if (model.ClassName == "HTDemucs")
+            {
+                // A recording to those of two sources.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1, 256 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 256 };");
+            }
+            else if (model.ClassName == "DemucsNoise")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1, 256 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 256 };");
+            }
+            else if (model.ClassName == "TFGridNet")
+            {
+                // The real and imaginary parts of 33 bins over 8 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 8 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 8 };");
             }
             else if (model.ClassName == "FRCRN")
             {

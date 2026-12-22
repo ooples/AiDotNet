@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
@@ -31,8 +32,15 @@ namespace AiDotNet.Audio.Enhancement;
 /// </list>
 /// </para>
 /// </remarks>
-public class TFGridNetOptions : ModelOptions
+public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        // Follows FftSize until it is set.
+        if (source is TFGridNetOptions other) _numFreqBins = other._numFreqBins;
+    }
+
     #region Audio Preprocessing
 
     /// <summary>
@@ -48,29 +56,34 @@ public class TFGridNetOptions : ModelOptions
     /// <summary>
     /// Gets or sets the hop length between frames.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. TFGridNetPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public int HopLength { get; set; } = 128;
 
     /// <summary>
     /// Gets or sets the number of frequency bins.
     /// </summary>
-    public int NumFreqBins { get; set; } = 257;
+    /// <remarks>It follows <see cref="FftSize"/> until it is set.</remarks>
+    public int NumFreqBins
+    {
+        get => _numFreqBins ?? ((FftSize / 2) + 1);
+        set => _numFreqBins = value;
+    }
+
+    private int? _numFreqBins;
 
     #endregion
 
     #region Grid Architecture
 
     /// <summary>
-    /// Gets or sets the number of grid blocks (each contains time + frequency attention).
+    /// Gets or sets the number of grid blocks. Each runs over the frequencies, over the frames, and compares whole frames.
     /// </summary>
-    /// <remarks>
-    /// <para>Each block applies attention along time, then along frequency. More blocks
-    /// mean deeper processing but slower inference.</para>
-    /// </remarks>
     public int NumBlocks { get; set; } = 6;
 
     /// <summary>
     /// Gets or sets the hidden dimension for the grid network.
     /// </summary>
+    [Obsolete("The blocks have separate sizes: IntraFrameHiddenSize, InterFrameHiddenSize and AttentionDim. This value is ignored.")]
     public int HiddenDim { get; set; } = 192;
 
     /// <summary>
@@ -93,6 +106,21 @@ public class TFGridNetOptions : ModelOptions
     /// </summary>
     public int EmbeddingDim { get; set; } = 48;
 
+    /// <summary>
+    /// Gets or sets the approximate width of an attention head's queries and keys. Every frequency gets its share, rounded up.
+    /// </summary>
+    public int AttentionDim { get; set; } = 512;
+
+    /// <summary>
+    /// Gets or sets how many neighboring frequencies, or frames, an LSTM reads at once.
+    /// </summary>
+    public int WindowSize { get; set; } = 4;
+
+    /// <summary>
+    /// Gets or sets how far apart the LSTMs' windows are. Larger strides are faster and less accurate.
+    /// </summary>
+    public int WindowStride { get; set; } = 1;
+
     #endregion
 
     #region Enhancement
@@ -105,10 +133,11 @@ public class TFGridNetOptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
+    [Obsolete("TF-GridNet has no dropout. This value is ignored.")]
     public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
-    /// Gets or sets the number of sources (1 for enhancement, 2+ for separation).
+    /// Gets or sets the number of sources (1 for enhancement, 2 to 6 for separation). Predictions hold the real and imaginary parts of each in turn; enhancing a recording returns the first.
     /// </summary>
     public int NumSources { get; set; } = 1;
 
@@ -138,7 +167,7 @@ public class TFGridNetOptions : ModelOptions
     /// <summary>
     /// Gets or sets the weight decay for regularization.
     /// </summary>
-    public double WeightDecay { get; set; } = 1e-5;
+    public double WeightDecay { get; set; } = 0.0;
 
     #endregion
 }

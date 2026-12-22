@@ -22,6 +22,7 @@ internal sealed class SpectrogramSeparation<T>
     private readonly int _stride;
     private readonly bool _fade;
     private readonly bool _evenFrames;
+    private readonly bool _waveform;
 
     private static IEngine Engine => AiDotNetEngine.Current;
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
@@ -39,8 +40,10 @@ internal sealed class SpectrogramSeparation<T>
     /// <param name="scale">What the network's spectrograms are multiplied by.</param>
     /// <param name="fade">Whether a piece counts less toward its ends where pieces overlap, or the same throughout.</param>
     /// <param name="evenFrames">Whether pieces are padded at the end to an even number of frames.</param>
+    /// <param name="waveform">Whether the network takes and returns recordings, <c>[1, C, T]</c> and <c>[1, C x sources, T]</c>, instead of spectrograms.</param>
     internal SpectrogramSeparation(ShortTimeFourierTransform<T> stft, int hop, Func<Tensor<T>, Tensor<T>> run, string[] sources, int count,
-        int channels, int sampleRate, double segmentSeconds, double overlap, double scale, bool fade, bool evenFrames)
+        int channels, int sampleRate, double segmentSeconds, double overlap, double scale, bool fade, bool evenFrames,
+        bool waveform = false)
     {
         if (!(overlap >= 0 && overlap < 1)) throw new ArgumentOutOfRangeException(nameof(overlap), overlap, "The overlap must be at least 0 and below 1.");
         if (!(segmentSeconds > 0)) throw new ArgumentOutOfRangeException(nameof(segmentSeconds), segmentSeconds, "A piece must have a length.");
@@ -56,6 +59,7 @@ internal sealed class SpectrogramSeparation<T>
         _stride = Math.Max(1, (int)((1 - overlap) * _segment));
         _fade = fade;
         _evenFrames = evenFrames;
+        _waveform = waveform;
     }
 
     /// <summary>Every source of <c>[samples]</c> or <c>[channels, samples]</c>, in the same shape.</summary>
@@ -99,17 +103,27 @@ internal sealed class SpectrogramSeparation<T>
     {
         int index = Array.IndexOf(_sources, source);
         if (index < 0 || index >= _count) throw new ArgumentException($"Unknown source: {source}", nameof(source));
-        var spectrogram = Spectrogram(Mixture(audio), out _);
+        var mixture = Mixture(audio);
+        var spectrogram = Spectrogram(mixture, out _);
         int width = 2 * _channels, bins = spectrogram.Shape[2], frames = spectrogram.Shape[3];
         var shape = new[] { width, bins, frames };
         Tensor<T> Power(Tensor<T> x) => Engine.ReduceSum(Engine.TensorSquare(Engine.Reshape(x, shape)), new[] { 0 }, keepDims: false);
-        var estimate = Engine.TensorSlice(_run(spectrogram), new[] { 0, index * width, 0, 0 }, new[] { 1, width, bins, frames });
+        var estimate = _waveform
+            ? Spectrogram(Engine.TensorSlice(SeparatePieces(mixture), new[] { index * _channels, 0 }, new[] { _channels, mixture.Shape[1] }).Contiguous(), out _)
+            : Engine.TensorSlice(_run(spectrogram), new[] { 0, index * width, 0, 0 }, new[] { 1, width, bins, frames });
         var ratio = Engine.TensorDivide(Power(estimate), Engine.TensorAddScalar(Power(spectrogram), NumOps.FromDouble(1e-10)));
         return Engine.TensorTranspose(Engine.TensorClamp(Engine.TensorSqrt(ratio), NumOps.Zero, NumOps.One));
     }
 
     /// <summary>The network's input for a recording.</summary>
     internal Tensor<T> Spectrogram(Tensor<T> audio) => Spectrogram(Mixture(audio), out _);
+
+    /// <summary>A recording as a batch of one: the input of a network that takes recordings.</summary>
+    internal Tensor<T> Batch(Tensor<T> audio)
+    {
+        var mixture = Mixture(audio);
+        return Engine.Reshape(mixture, new[] { 1, _channels, mixture.Shape[1] });
+    }
 
     /// <summary>The recording with a row for each audio channel: <c>[channels, samples]</c>.</summary>
     private Tensor<T> Mixture(Tensor<T> audio)
@@ -147,6 +161,14 @@ internal sealed class SpectrogramSeparation<T>
     private Tensor<T> SeparatePiece(Tensor<T> piece)
     {
         int samples = piece.Shape[1], width = 2 * _channels, rows = _count * _channels;
+        if (_waveform)
+        {
+            var separated = _run(Batch(piece));
+            if (separated.Length != rows * samples)
+                throw new InvalidOperationException($"The network returned {separated.Length} samples instead of {rows} x {samples}.");
+            return Engine.Reshape(separated, new[] { rows, samples });
+        }
+
         var spectra = _run(Spectrogram(piece, out int padded));
         int bins = spectra.Shape[2], frames = spectra.Shape[3];
         if (spectra.Shape[1] != _count * width)

@@ -7229,38 +7229,15 @@ public static partial class LayerHelper<T>
         int numBlocks = 6,
         int numAttentionHeads = 4,
         double dropoutRate = 0.0)
+        // TF-GridNet has no dropout, so dropoutRate has no effect.
+        => CreateTFGridNetLayers(numFreqBins, 1, embeddingDim, numBlocks, hiddenDim, hiddenDim, numAttentionHeads, 512, 4, 1);
+
+    /// <summary>TF-GridNet's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateTFGridNetLayers(int bins, int sources, int channels, int blocks, int bandUnits, int frameUnits,
+        int heads, int attentionDim, int windowSize, int windowStride)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Input embedding: map complex STFT to embedding space
-        yield return new DenseLayer<T>(embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Grid blocks: alternating intra-frame (frequency) and inter-frame (time) processing
-        for (int b = 0; b < numBlocks; b++)
-        {
-            int dim = embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4;
-
-            // Intra-frame (frequency-axis) processing
-            yield return new DenseLayer<T>(hiddenDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(dim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-
-            // Inter-frame (time-axis) processing
-            yield return new DenseLayer<T>(hiddenDim, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(dim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Output: reconstruct complex STFT (real + imaginary)
-        int outDim = embeddingDim * numFreqBins > 4096 ? 4096 : embeddingDim * 4;
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
+        yield return new AiDotNet.Audio.Enhancement.TFGridNetNetworkLayer<T>(
+            bins, sources, channels, blocks, bandUnits, frameUnits, heads, attentionDim, windowSize, windowStride);
     }
 
     /// <summary>
@@ -7320,28 +7297,16 @@ public static partial class LayerHelper<T>
         int numAttentionHeads = 8,
         int numStems = 4,
         double dropoutRate = 0.0)
+        // The number of frequencies is half the transform's length plus one.
+        => CreateHTDemucsLayers(2, numStems, 2 * (numFreqBins - 1), new[] { 48, 96, 192, 384 }, 8, 4, 8, 2, false, numTransformerLayers, transformerDim,
+            numAttentionHeads, dropoutRate);
+
+    /// <summary>Hybrid Transformer Demucs' network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateHTDemucsLayers(int audioChannels, int sources, int fft, int[] widths, int kernelSize, int stride,
+        int compression, int branches, bool decoderBranches, int transformerLayers, int transformerChannels, int heads, double dropoutRate)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        int feedForwardDim = transformerDim * 4;
-
-        // Spectral encoder
-        yield return new DenseLayer<T>(transformerDim, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Cross-domain Transformer
-        for (int i = 0; i < numTransformerLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(numAttentionHeads, (transformerDim) / (numAttentionHeads));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(feedForwardDim, reluActivation);
-            yield return new DenseLayer<T>(transformerDim, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Decoder: multi-stem mask prediction
-        yield return new DenseLayer<T>(numFreqBins * numStems, identityActivation);
+        yield return new AiDotNet.Audio.SourceSeparation.HTDemucsNetworkLayer<T>(audioChannels, sources, fft, widths, kernelSize, stride, compression,
+            branches, decoderBranches, transformerLayers, transformerChannels, heads, dropoutRate);
     }
 
     /// <summary>
@@ -21816,39 +21781,14 @@ public static partial class LayerHelper<T>
         int hiddenChannels = 48, int depth = 5,
         int lstmHiddenSize = 512, int numLSTMLayers = 2,
         int channelGrowth = 2, double dropoutRate = 0.0)
+        // The LSTM is as wide as the last encoder layer and Demucs has no dropout, so lstmHiddenSize and dropoutRate have no effect.
+        => CreateDemucsNoiseLayers(1, hiddenChannels, depth, 8, 4, channelGrowth, numLSTMLayers, 4);
+
+    /// <summary>The Demucs denoiser's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDemucsNoiseLayers(int audioChannels, int hidden, int depth, int kernelSize, int stride,
+        int growth, int lstmLayers, int resample)
     {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-
-        // Encoder: progressive downsampling with growing channels
-        int currentChannels = hiddenChannels;
-        for (int d = 0; d < depth; d++)
-        {
-            int outChannels = currentChannels * channelGrowth;
-            yield return new FullyConnectedLayer<T>(outChannels, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentChannels = outChannels;
-        }
-
-        // LSTM bottleneck
-        for (int i = 0; i < numLSTMLayers; i++)
-        {
-            yield return new FullyConnectedLayer<T>(lstmHiddenSize, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-        }
-
-        // Decoder: progressive upsampling with decreasing channels
-        for (int d = depth - 1; d >= 0; d--)
-        {
-            int outChannels = d > 0 ? hiddenChannels * (int)Math.Pow(channelGrowth, d) : hiddenChannels;
-            yield return new FullyConnectedLayer<T>(outChannels, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            currentChannels = outChannels;
-        }
-
-        // Output projection back to 1 channel (mono clean audio)
-        yield return new FullyConnectedLayer<T>(1, (IActivationFunction<T>?)null);
+        yield return new AiDotNet.Audio.Effects.DemucsNoiseNetworkLayer<T>(audioChannels, hidden, depth, kernelSize, stride, growth, lstmLayers, resample);
     }
 
     /// <summary>

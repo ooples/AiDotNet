@@ -589,9 +589,9 @@ public class SumOfSquaresDoubleCallSiteTests
         double expected = Math.Sqrt(values.Sum(v => (double)v * (double)v) / n);
         var model = UninitializedHalfNetwork<TFGridNet<Half>>();
 
-        double rms = Assert.IsType<double>(InvokePrivate(model, "ComputeRms", new Tensor<Half>(values, new[] { n })));
+        var rms = Assert.IsType<Tensor<Half>>(InvokePrivate(model, "RootMeanSquares", new Tensor<Half>(values, new[] { n }), 1));
 
-        AssertClose(expected, rms, HalfTolerance);
+        AssertClose(expected, (double)Assert.Single(rms.ToArray()), HalfTolerance);
     }
 
     [Fact]
