@@ -100,7 +100,7 @@ public class GraphLoaderTrainingTests
     public async Task WholeGraph_TrainsOnTheMaskedNodesOnly()
     {
         var graph = Masked(12, 1, i => i < 8, _ => false, i => i >= 8);
-        var result = await Build(new InMemoryGraphDataLoader<double>(graph));
+        var result = await Build(new InMemoryGraphDataLoader<double>(graph), new GraphTrainingOptions { HideHeldOutNodes = false });
         var direct = TrainDirectly(graph, Enumerable.Range(0, 12).Select(i => i < 8).ToArray());
         Assert.InRange(Difference(direct.Predict(graph.NodeFeatures), result.Predict(graph.NodeFeatures)), 0.0, 1e-9);
         Assert.True(Difference(Create().Predict(graph.NodeFeatures), result.Predict(graph.NodeFeatures)) > 1e-6, "nothing was trained");
@@ -133,6 +133,55 @@ public class GraphLoaderTrainingTests
         Assert.Equal(first.ReturnedEpoch, second.ReturnedEpoch);
         Assert.Equal([3, Classes], first.OptimizationResult.TestResult.Y.Shape.ToArray());
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, 3)]
+    [InlineData(true, null)]
+    [InlineData(true, 3)]
+    public async Task HiddenNodes_CannotInfluenceTraining(bool? hide, int? nodeBatchSize)
+    {
+        var options = new GraphTrainingOptions { HideHeldOutNodes = hide, NodeBatchSize = nodeBatchSize, Seed = 2 };
+        var first = await Build(new InMemoryGraphDataLoader<double>(WithHeldOutNodes(0.0)), options);
+        var second = await Build(new InMemoryGraphDataLoader<double>(WithHeldOutNodes(7.0)), options);
+        Assert.Equal(Weights(first), Weights(second));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async Task VisibleNodes_InfluenceTrainingThroughTheirFeatures(int? nodeBatchSize)
+    {
+        var options = new GraphTrainingOptions { HideHeldOutNodes = false, NodeBatchSize = nodeBatchSize, Seed = 2 };
+        var first = await Build(new InMemoryGraphDataLoader<double>(WithHeldOutNodes(0.0)), options);
+        var second = await Build(new InMemoryGraphDataLoader<double>(WithHeldOutNodes(7.0)), options);
+        Assert.NotEqual(Weights(first), Weights(second));
+    }
+
+    // Changes everything about the four held-out nodes: features, labels and connections. Without validation nodes the
+    // last epoch is returned, so only training decides the weights.
+    private static GraphData<double> WithHeldOutNodes(double change)
+    {
+        var graph = Masked(12, 1, i => i < 8, _ => false, i => i >= 8);
+        if (change == 0.0) return graph;
+        var adjacency = graph.AdjacencyMatrix ?? throw new InvalidOperationException("no graph");
+        var labels = graph.NodeLabels ?? throw new InvalidOperationException("no labels");
+        for (int node = 8; node < 12; node++)
+        {
+            for (int j = 0; j < FeatureCount; j++) graph.NodeFeatures[node, j] += change;
+            for (int c = 0; c < Classes; c++) labels[node, c] = 1.0 - labels[node, c];
+            for (int other = 0; other < 8; other++)
+            {
+                adjacency[node, other] = 1.0;
+                adjacency[other, node] = 1.0;
+            }
+        }
+
+        return graph;
+    }
+
+    private static double[] Weights(AiModelResult<double, Tensor<double>, Tensor<double>> result)
+        => (result.OptimizationResult.BestSolution ?? throw new InvalidOperationException("no model")).GetParameters().ToArray();
 
     [Fact]
     public async Task WithoutMasks_TheNodesAreSplitSeventyFifteenFifteen()
@@ -169,6 +218,7 @@ public class GraphLoaderTrainingTests
     [InlineData("NeighborSampleSizes")]
     [InlineData("Shuffle")]
     [InlineData("Seed")]
+    [InlineData("HideHeldOutNodes")]
     public async Task EachOption_ChangesTheTraining(string option)
     {
         var changed = new GraphTrainingOptions { NodeBatchSize = 3, NeighborSampleSizes = [-1], Shuffle = true, Seed = 2 };
@@ -179,6 +229,7 @@ public class GraphLoaderTrainingTests
             case "NeighborSampleSizes": changed.NeighborSampleSizes = [1]; break;
             case "Shuffle": changed.Shuffle = false; break;
             case "Seed": changed.Seed = 3; break;
+            case "HideHeldOutNodes": changed.HideHeldOutNodes = false; break;
         }
 
         var graph = Masked(12, 1, i => i < 8, _ => false, i => i >= 8);
