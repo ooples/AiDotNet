@@ -11,6 +11,9 @@ public class GARCHModelTests : TimeSeriesModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new GARCHModel<double>();
 
+    // The default mean is a constant, as in Python's arch_model: only the variance moves. A trend needs a MeanModel with one.
+    protected override bool CanCaptureTrend => false;
+
     public override string? Reference => "GARCH(1,1) Gaussian maximum likelihood, constant mean (scipy.optimize)";
 
     // GARCH(1,1) on the residuals of a constant mean: the mean model is ARIMA(0,0,0) with an intercept and no

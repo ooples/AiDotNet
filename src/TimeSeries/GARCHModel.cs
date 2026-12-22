@@ -1125,7 +1125,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         EnsureFitted();
 
         // Get the mean prediction from the mean model
-        T meanPrediction = _meanModel.PredictSingle(input);
+        // A constant mean, the default, uses no past values.
+        T meanPrediction = _meanModel.PredictSingle(_meanModel is ARIMAModel<T> { IsConstant: true } ? new Vector<T>(0) : input);
 
         // The point prediction is the conditional mean, as in Predict. The conditional variance says how far an
         // observation may fall from it; adding a random draw of that size here, as this did, made every call

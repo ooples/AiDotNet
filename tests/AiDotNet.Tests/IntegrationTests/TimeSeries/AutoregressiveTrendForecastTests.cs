@@ -351,7 +351,7 @@ public class AutoregressiveTrendForecastTests
         var (x, y) = Indexed(Ramp(60, 10.0));
         var model = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 1, D = 1, Q = 0, SeasonalD = 0, LagOrder = 1,
+            P = 1, D = 1, Q = 0, SeasonalD = 0, LagOrder = 1, Trend = AutoRegressiveTrend.ConstantAndLinear,
             AutoDetectSeasonality = false, EnableAnomalyDetection = true,
         });
         model.Train(x, y);
