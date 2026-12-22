@@ -10,14 +10,14 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 public class ARIMAModelTests : TimeSeriesModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new ARIMAModel<double>();
+        => new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, D = 1, Q = 1 });
 
     public override string? Reference => "statsmodels.tsa.arima.model.ARIMA(order=(1,1,1))";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
         => new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 1, D = 1, Q = 1, AutoDetectSeasonality = false, FitIntercept = false,
+            P = 1, D = 1, Q = 1,
         });
 
     protected override IReadOnlyDictionary<string, double> FittedParameters(IFullModel<double, Matrix<double>, Vector<double>> model)
@@ -39,7 +39,7 @@ public class ARIMAModelTests : TimeSeriesModelTestBase
         for (int t = 0; t < series.Length; t++) x[t, 0] = t;
         var model = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 1, D = 1, Q = 1, AutoDetectSeasonality = false, FitIntercept = false,
+            P = 1, D = 1, Q = 1,
         });
         model.Train(x, y);
         var before = model.Forecast(y, 5);

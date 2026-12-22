@@ -44,8 +44,7 @@ public class ArimaExactFitReviewTests
 
     private static SARIMAModel<double> Sarima(int period, int seasonalP = 1, int p = 1) => new(new SARIMAOptions<double>
     {
-        P = p, D = 0, Q = 0, SeasonalP = seasonalP, SeasonalD = 0, SeasonalQ = 0, SeasonalPeriod = period,
-        AutoDetectSeasonality = false,
+        P = p, D = 0, Q = 0, SeasonalP = seasonalP, SeasonalD = 0, SeasonalQ = 0, SeasonalPeriod = period, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant,
     });
 
     [Fact]
@@ -105,7 +104,7 @@ public class ArimaExactFitReviewTests
         var model = new ARIMAModel<double>(new ARIMAOptions<double>
         {
             P = 0, D = 0, Q = 1, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0, AutoDetectSeasonality = false,
-            FitIntercept = false,
+            Trend = AiDotNet.Enums.AutoRegressiveTrend.None,
         });
         model.Train(TimeIndex(y.Length), new Vector<double>(y));
 
@@ -135,24 +134,14 @@ public class ArimaExactFitReviewTests
     }
 
     [Fact]
-    public void When_exact_fitting_is_rejected_the_additive_fallback_forecasts_with_its_own_equation()
+    public void A_series_with_no_more_values_than_unknowns_is_refused()
     {
         double[] y = { 1, 1, 2, 2, 2 };
-        var model = new ARIMAModel<double>(new ARIMAOptions<double>
-        {
-            P = 1, D = 0, Q = 2, SeasonalP = 1, SeasonalD = 0, SeasonalQ = 0, SeasonalPeriod = 2,
-            AutoDetectSeasonality = false,
-        });
-        model.Train(TimeIndex(y.Length), new Vector<double>(y));
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, Q = 2, SeasonalP = 1, SeasonalPeriod = 2 });
 
-        // Too few values for the exact fit: the Hannan-Rissanen regression on lags 1 and 2 (AR) and 1, 2 (MA) is kept.
-        ArmaFit additive = ArimaEstimation.FitArma(
-            y, ArimaEstimation.Lags(1, 1, 2), ArimaEstimation.Lags(2, 0, 2), true, 1000, 1e-5);
-        Assert.True(additive.Ar.All(a => a != 0.0), "both AR coefficients are nonzero, so the composition matters");
-        double[] expected = ArimaEstimation.ForecastSeries(additive, new[] { 1.0 }, y, 3, exact: true);
-
-        var forecast = model.Forecast(new Vector<double>(y), 3);
-        for (int h = 0; h < 3; h++) Assert.Equal(expected[h], forecast[h], 10);
+        // Four ARMA coefficients, the mean and the variance from five values: any answer would be an artefact of the search.
+        var error = Assert.Throws<ArgumentException>(() => model.Train(TimeIndex(y.Length), new Vector<double>(y)));
+        Assert.Contains("too short", error.Message);
     }
 
     [Fact]

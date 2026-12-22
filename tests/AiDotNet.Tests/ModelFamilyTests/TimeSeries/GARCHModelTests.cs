@@ -22,8 +22,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
             GARCHOrder = 1,
             MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
             {
-                P = 0, D = 0, Q = 0, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0,
-                AutoDetectSeasonality = false, FitIntercept = true,
+                P = 0, D = 0, Q = 0,
             }),
         });
 
@@ -58,8 +57,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         MaxIterations = maxIterations,
         MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 0, D = 0, Q = 0, SeasonalP = 0, SeasonalD = 0, SeasonalQ = 0,
-            AutoDetectSeasonality = false, FitIntercept = true,
+            P = 0, D = 0, Q = 0,
         }),
     };
 

@@ -41,9 +41,18 @@ public class AutoregressiveTrendForecastTests
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name) => name switch
     {
         "AR" => new ARModel<double>(),
-        "ARIMA" => new ARIMAModel<double>(),
-        _ => new SARIMAModel<double>(),
+        "ARIMA" => DataChosenArima(),
+        _ => new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 1, D = 1, Q = 1, SeasonalP = 1, SeasonalD = 1, SeasonalQ = 1, SeasonalPeriod = 12,
+        }),
     };
+
+    // One of everything, with the differencing and the season read off the data.
+    private static ARIMAModel<double> DataChosenArima() => new(new ARIMAOptions<double>
+    {
+        P = 1, D = -1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, AutoDetectSeasonality = true,
+    });
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Trained(string name)
     {
@@ -69,7 +78,7 @@ public class AutoregressiveTrendForecastTests
 
     [Theory]
     [MemberData(nameof(Models))]
-    public void DefaultModel_PredictingHeldOutMonthsOneRowAtATime_FollowsTheTrend(string name, double maxMape)
+    public void Model_PredictingHeldOutMonthsOneRowAtATime_FollowsTheTrend(string name, double maxMape)
     {
         var model = Trained(name);
 
@@ -177,7 +186,7 @@ public class AutoregressiveTrendForecastTests
             y[i] = Airline[i];
         }
 
-        var model = new ARIMAModel<double>();
+        var model = DataChosenArima();
         model.Train(x, y);
         var info = model.GetModelMetadata().AdditionalInfo;
 
@@ -201,7 +210,7 @@ public class AutoregressiveTrendForecastTests
             y[i] = Airline[i];
         }
 
-        var model = new ARIMAModel<double>(new ARIMAOptions<double> { D = 0, SeasonalD = 0, AutoDetectSeasonality = false });
+        var model = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1, D = 0, Q = 1 });
         model.Train(x, y);
         var info = model.GetModelMetadata().AdditionalInfo;
 
@@ -290,7 +299,7 @@ public class AutoregressiveTrendForecastTests
     public void Arima_ChosenDifferencing_DoesNotDependOnTheUnits(double scale)
     {
         var (x, y) = Indexed(Ramp(100, scale));
-        var model = new ARIMAModel<double>();
+        var model = DataChosenArima();
         model.Train(x, y);
 
         // A ramp is not level-stationary in any unit of measurement.
@@ -302,7 +311,7 @@ public class AutoregressiveTrendForecastTests
     {
         var (x, y) = Indexed(Airline.Take(TrainLength).ToArray());
         x[2, 0] = double.NaN;
-        var model = new ARIMAModel<double>();
+        var model = DataChosenArima();
         model.Train(x, y);
 
         // The column is not a usable time index, so the rows are taken in order and the training matrix itself
@@ -316,7 +325,7 @@ public class AutoregressiveTrendForecastTests
     public void Predict_TimeHalfAStepBeforeTraining_ThrowsRatherThanRoundingToTheStart()
     {
         var (x, y) = Indexed(Airline.Take(TrainLength).ToArray(), start: 10.0, step: 2.0);
-        var model = new ARIMAModel<double>();
+        var model = DataChosenArima();
         model.Train(x, y);
         var row = new Matrix<double>(1, 1);
         row[0, 0] = 9.5;
@@ -360,7 +369,7 @@ public class AutoregressiveTrendForecastTests
         var (x, y) = Indexed(new double[] { 1, 100, 10000 });
         var model = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 1, D = 0, Q = 0, SeasonalD = 0, LagOrder = 1, FitIntercept = false, AutoDetectSeasonality = false,
+            P = 1, D = 0, Q = 0, SeasonalD = 0, LagOrder = 1, Trend = AutoRegressiveTrend.None,
         });
         model.Train(x, y);
 

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -45,8 +47,6 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>Initializes a new instance with the SARIMA defaults.</summary>
     public SARIMAOptions()
     {
-        // Monthly seasonality.
-        SeasonalPeriod = 12;
     }
 
     /// <summary>Initializes a new instance as a copy of <paramref name="other"/>, with every setting copied.</summary>
@@ -58,6 +58,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
         P = other.P;
         D = other.D;
         Q = other.Q;
+        ExogenousCount = other.ExogenousCount;
         SeasonalP = other.SeasonalP;
         SeasonalD = other.SeasonalD;
         AutoDetectSeasonality = other.AutoDetectSeasonality;
@@ -104,12 +105,13 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// effects where recent price movements influence current price changes.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
     public int P { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
+    /// <value>The order, 0 or more, or -1 to choose it from the data. Default is 0, as statsmodels.</value>
     /// <remarks>
     /// <para>
     /// With -1, the series is differenced while the KPSS test rejects level stationarity at 5%, at most twice (the rule of R's <c>forecast::ndiffs</c>), after any seasonal difference has been taken. Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
@@ -117,21 +119,22 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
     /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Leave this at -1 and the model works out whether
-    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the one before it, which removes a trend. Set -1 and the model works out whether
+    /// it is needed. Leave it at 0 for none, or set 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int D { get; set; } = -1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int D { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the moving average order (q) of the non-seasonal component.
     /// </summary>
-    /// <value>A non-negative integer, defaulting to 1.</value>
+    /// <value>The MA order, 0 by default, as statsmodels' SARIMAX.</value>
     /// <remarks>
     /// <para>
     /// The moving average order (q) determines how many lagged forecast errors are included in the model. It 
     /// represents the number of past random shocks (unexpected events or innovations) that influence the current 
     /// value. A higher q value allows the model to capture more complex patterns in the residuals but increases 
-    /// the risk of overfitting and computational complexity. The default value of 1 means that the model includes 
+    /// the risk of overfitting and computational complexity. A value of 1 means that the model includes 
     /// the influence of the immediately preceding forecast error, which is sufficient for many time series with 
     /// simple error structures. For time series with more complex error patterns, a higher q value might be 
     /// appropriate. As with the autoregressive order, model selection techniques like AIC or BIC are often used 
@@ -143,7 +146,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// - How many past "surprises" or errors influence the current prediction
     /// - How the model accounts for unexpected events that caused previous predictions to be off
     /// 
-    /// The default value of 1 means:
+    /// A value of 1 means:
     /// - The model considers the most recent prediction error when making new predictions
     /// - This helps adjust for recent unexpected events
     /// 
@@ -160,12 +163,13 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// (like a promotion or supply shortage) affect sales for a couple of periods afterward.
     /// </para>
     /// </remarks>
-    public int Q { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int Q { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal autoregressive order (P) of the model.
     /// </summary>
-    /// <value>A non-negative integer, defaulting to 1.</value>
+    /// <value>The seasonal AR order, 0 by default, as statsmodels' SARIMAX.</value>
     /// <remarks>
     /// <para>
     /// The seasonal autoregressive order (P) determines how many seasonally lagged observations are included in 
@@ -173,7 +177,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// For example, with monthly data and a seasonal period of 12, a P value of 1 means that the value from the 
     /// same month in the previous year influences the current value. A higher P value allows the model to capture 
     /// more complex seasonal autocorrelation patterns but increases the risk of overfitting and computational 
-    /// complexity. The default value of 1 is sufficient for many seasonal time series with simple seasonal 
+    /// complexity. A value of 1 is sufficient for many seasonal time series with simple seasonal 
     /// autocorrelation structures. For time series with more complex seasonal dependencies, a higher P value 
     /// might be appropriate.
     /// </para>
@@ -183,7 +187,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// - How many previous seasonal periods directly influence the current value
     /// - How the model captures year-over-year (or season-over-season) patterns
     /// 
-    /// The default value of 1 means:
+    /// A value of 1 means:
     /// - The model considers the same time point from the previous season
     /// - For monthly data with 12-month seasonality, January 2023 is influenced by January 2022
     /// 
@@ -199,12 +203,13 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// is related to summer tourism last year.
     /// </para>
     /// </remarks>
-    public int SeasonalP { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalP { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal differencing order, or -1 to let the model choose it from the data.
     /// </summary>
-    /// <value>The order, 0 or more, or -1 (the default) for a data-driven choice.</value>
+    /// <value>The order, 0 or more, or -1 to choose it from the data. Default is 0, as statsmodels.</value>
     /// <remarks>
     /// <para>
     /// With -1, one seasonal difference is taken when the seasonal pattern is strong (seasonal strength above 0.64, the rule of R's <c>forecast::nsdiffs</c>). Any value of 0 or more is used exactly as given; 0 means no differencing of this kind.
@@ -212,15 +217,16 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// settled separately, so pin both to fix the differencing completely. The order the fit used is reported
     /// in the model metadata.
     /// </para>
-    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Leave this at -1 and the model works out whether
-    /// it is needed. Set 0 to switch it off, or 1 when you already know the series needs it.</para>
+    /// <para><b>For Beginners:</b> Differencing subtracts from each value the value one full season earlier (the same month last year), which removes a repeating yearly pattern. Set -1 and the model works out whether
+    /// it is needed. Leave it at 0 for none, or set 1 when you already know the series needs it.</para>
     /// </remarks>
-    public int SeasonalD { get; set; } = -1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalD { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the seasonal moving average order (Q) of the model.
     /// </summary>
-    /// <value>A non-negative integer, defaulting to 1.</value>
+    /// <value>The seasonal MA order, 0 by default, as statsmodels' SARIMAX.</value>
     /// <remarks>
     /// <para>
     /// The seasonal moving average order (Q) determines how many seasonally lagged forecast errors are included in 
@@ -228,7 +234,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// example, with monthly data and a seasonal period of 12, a Q value of 1 means that the forecast error from 
     /// the same month in the previous year influences the current value. A higher Q value allows the model to 
     /// capture more complex seasonal error patterns but increases the risk of overfitting and computational 
-    /// complexity. The default value of 1 is sufficient for many seasonal time series with simple seasonal error 
+    /// complexity. A value of 1 is sufficient for many seasonal time series with simple seasonal error 
     /// structures. For time series with more complex seasonal error patterns, a higher Q value might be appropriate.
     /// </para>
     /// <para><b>For Beginners:</b> This setting controls how unexpected seasonal events influence the current prediction.
@@ -237,7 +243,7 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// - How many past seasonal "surprises" or errors influence the current prediction
     /// - How the model accounts for unexpected events that happened in previous seasons
     /// 
-    /// The default value of 1 means:
+    /// A value of 1 means:
     /// - The model considers the prediction error from the same time in the previous season
     /// - For monthly data, an unexpected spike last December affects this December's prediction
     /// 
@@ -253,7 +259,8 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// unusually cold winter last year might inform predictions for this winter.
     /// </para>
     /// </remarks>
-    public int SeasonalQ { get; set; } = 1;
+    [PaperDefault(0, Source = "statsmodels 0.15.0, SARIMAX: order=(1, 0, 0), seasonal_order=(0, 0, 0, 0)")]
+    public int SeasonalQ { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the parameter estimation algorithm.
@@ -296,53 +303,35 @@ public class SARIMAOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the convergence tolerance for the parameter estimation algorithm.
     /// </summary>
-    /// <value>A positive double value, defaulting to 1e-5 (0.00001).</value>
+    /// <value>The search stops when no coefficient can change the log-likelihood per observation by more than this per unit. Default is 1e-8, as statsmodels.</value>
     /// <remarks>
-    /// <para>
-    /// This property specifies the convergence criterion for the numerical optimization algorithm used to estimate 
-    /// the SARIMA model parameters. The algorithm terminates when the relative change in the log-likelihood function 
-    /// or parameter estimates between consecutive iterations is less than this tolerance value. A smaller tolerance 
-    /// requires more precise convergence, potentially leading to more accurate parameter estimates but requiring more 
-    /// iterations. A larger tolerance allows for earlier termination, potentially saving computational resources at 
-    /// the cost of less precise parameter estimates. The default value of 1e-5 (0.00001) provides a good balance 
-    /// between precision and computational efficiency for most applications. For high-precision requirements, a 
-    /// smaller value might be appropriate, while for exploratory analysis or when computational resources are limited, 
-    /// a larger value might be used.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines how precise the final solution needs to be.
-    /// 
-    /// During the iterative process, the algorithm keeps refining its solution:
-    /// - It compares each new solution to the previous one
-    /// - When the improvement becomes smaller than the tolerance value, it stops
-    /// - This indicates the solution has stabilized and further iterations won't improve much
-    /// 
-    /// The Tolerance value (default 0.00001 or 1e-5) means:
-    /// - The algorithm will stop when improvements between iterations are very small
-    /// - A smaller value requires more precision (and usually more iterations)
-    /// - A larger value allows the algorithm to stop earlier with an approximate solution
-    /// 
-    /// When to adjust this value:
-    /// - Decrease it (e.g., to 1e-6 or 1e-7) when you need extremely precise parameter estimates
-    /// - Increase it (e.g., to 1e-4 or 1e-3) when you need faster results and can accept slight imprecision
-    /// 
-    /// For example, in a production forecasting system where small prediction improvements have
-    /// significant financial impact, you might use a smaller tolerance to ensure maximum precision.
-    /// </para>
+    /// <para><b>For Beginners:</b> A larger value (such as 1e-5) stops the search earlier with slightly less exact
+    /// coefficients. The default is precise enough that a smaller one rarely changes a forecast.</para>
     /// </remarks>
-    public double Tolerance { get; set; } = 1e-5;
+    public double Tolerance { get; set; } = 1e-8;
+
+    /// <summary>
+    /// Gets or sets how many input columns after the first are regressors of the series (statsmodels' <c>exog</c>).
+    /// </summary>
+    /// <value>0 by default: the input holds only the time.</value>
+    /// <remarks>
+    /// <para>The series is then a regression on those columns with errors that follow this model, all estimated together.
+    /// Every regressor value must be present, and a forecast needs the regressors of each step up to it.</para>
+    /// <para><b>For Beginners:</b> Use this when something you know in advance drives the series, such as price or
+    /// temperature. Column 0 stays the time; put the drivers in the columns after it.</para>
+    /// </remarks>
+    public int ExogenousCount { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets whether a seasonal period is looked for when <c>SeasonalPeriod</c> is 0.
     /// </summary>
-    /// <value><c>true</c> (the default) to detect the period from the data; <c>false</c> to treat a period of 0 as
-    /// no seasonality.</value>
+    /// <value><c>false</c> (the default) to treat a period of 0 as no seasonality; <c>true</c> to detect the period from the data.</value>
     /// <remarks>
     /// <para>The period is the lag at which the autocorrelation of the differenced series peaks, when that peak is
     /// strong and the series holds at least three full cycles.</para>
-    /// <para>SARIMA defaults to period 12. Set <c>SeasonalPeriod</c> to 0 to let the model detect a period.</para>
-    /// <para><b>For Beginners:</b> Monthly data with a yearly cycle has period 12, which is what SARIMA assumes
-    /// unless told otherwise. If your data is not monthly, set <c>SeasonalPeriod</c> to your cycle length, or to 0
-    /// and leave this on so the model finds it.</para>
+    /// <para>A <c>SeasonalPeriod</c> of 2 or more is used as given.</para>
+    /// <para><b>For Beginners:</b> If you know the length of the cycle, set <c>SeasonalPeriod</c> to it (12 for monthly data
+    /// with a yearly pattern). If you do not, turn this on and the model looks for one.</para>
     /// </remarks>
-    public bool AutoDetectSeasonality { get; set; } = true;
+    public bool AutoDetectSeasonality { get; set; } = false;
 }

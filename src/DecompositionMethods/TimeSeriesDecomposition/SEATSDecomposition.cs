@@ -47,7 +47,12 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
         : base(timeSeries)
     {
         _ = forecastHorizon; // kept for API compatibility
-        _sarimaOptions = NormalizeSeasonality(sarimaOptions ?? new());
+        _sarimaOptions = NormalizeSeasonality(sarimaOptions ?? new()
+        {
+            // Monthly data, with the differencing read off the series.
+            P = 1, D = -1, Q = 1, SeasonalP = 1, SeasonalD = -1, SeasonalQ = 1, SeasonalPeriod = 12,
+            Trend = AutoRegressiveTrend.Constant,
+        });
         _algorithm = algorithm;
         Decompose();
     }
@@ -657,7 +662,9 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             SeasonalP = 0,
             SeasonalD = 0,
             SeasonalQ = 0,
-            AutoDetectSeasonality = false
+            AutoDetectSeasonality = false,
+            // The series has a level (a drift once differenced); past one difference a constant would be a quadratic trend.
+            Trend = _sarimaOptions.D <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
         };
 
         var _trendModel = new SARIMAModel<T>(_trendOptions);
@@ -699,7 +706,8 @@ public class SEATSDecomposition<T> : TimeSeriesDecompositionBase<T>
             SeasonalP = _sarimaOptions.SeasonalP,
             SeasonalD = _sarimaOptions.SeasonalD,
             SeasonalQ = _sarimaOptions.SeasonalQ,
-            SeasonalPeriod = _sarimaOptions.SeasonalPeriod
+            SeasonalPeriod = _sarimaOptions.SeasonalPeriod,
+            Trend = _sarimaOptions.SeasonalD <= 1 ? AutoRegressiveTrend.Constant : AutoRegressiveTrend.Auto
         };
 
         var _seasonalModel = new SARIMAModel<T>(_seasonalOptions);
