@@ -30257,3 +30257,15 @@ override AiDotNet.TimeSeries.SARIMAModel<T>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 *REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.OnParametersRestored() -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.LowPassBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.SeasonalBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.SeasonalBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendBandwidth.get -> double
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.TrendBandwidth.set -> void
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+*REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod
+AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod?
