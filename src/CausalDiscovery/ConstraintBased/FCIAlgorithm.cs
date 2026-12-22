@@ -21,9 +21,10 @@ namespace AiDotNet.CausalDiscovery.ConstraintBased;
 /// that the data cannot tell. The defaults are those of <c>causallearn.search.ConstraintBased.FCI.fci</c>.
 /// </para>
 /// <para>
-/// causal-learn 0.1.4.8 gives a different graph in rare cases, where it departs from Zhang's rules: it skips the
-/// first candidate set of every size in the Possible-D-SEP search, applies R4 only after R1 to R3 changed something,
-/// and accepts paths in R5 and R10 that are not uncovered.
+/// causal-learn 0.1.4.8 can give a different graph. It skips the first candidate set of every size in the
+/// Possible-D-SEP search, applies R4 only after R1 to R3 changed something, and accepts paths in R5 and R10 that are not
+/// uncovered. The graphs can also differ when the independence tests of a small sample contradict each other, because
+/// the marks then depend on the order in which the rules are applied.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Sometimes two variables appear related not because one causes the other,
@@ -54,16 +55,26 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
+    private readonly int _maxPathLength = int.MaxValue;
+
+    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.MaxPathLength;
+
     /// <summary>Initializes the FCI algorithm with optional configuration.</summary>
     /// <param name="options">
-    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05) and
-    /// <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit; applies to both searches) are
-    /// used.
+    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05),
+    /// <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit; applies to both searches) and
+    /// <see cref="CausalDiscoveryOptions.MaxPathLength"/> (default: no limit; the longest discriminating path, in edges,
+    /// that rule R4 uses) are used.
     /// </param>
     public FCIAlgorithm(CausalDiscoveryOptions? options = null)
     {
         MaxConditioningSetSize = int.MaxValue;
         ApplyConstraintOptions(options);
+        if (options?.MaxPathLength is int length)
+        {
+            if (length < 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxPathLength must not be negative.");
+            _maxPathLength = length;
+        }
     }
 
     /// <inheritdoc/>
@@ -78,7 +89,8 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
             for (int j = 0; j < d; j++)
                 if (adjacent[i, j]) marks[i, j] = EdgeEndpoint.Circle;
 
-        var pag = new Pag(marks, separators, statistics, Alpha, MaxConditioningSetSize);
+        var pag = new Pag(marks, separators, statistics, Alpha, MaxConditioningSetSize,
+            _maxPathLength);
         pag.OrientColliders();
         pag.RemoveEdgesByPossibleDSep();
         pag.OrientColliders();
@@ -99,16 +111,18 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         private readonly GaussianStatistics _statistics;
         private readonly double _alpha;
         private readonly int _maxConditioningSetSize;
+        private readonly int _maxPathLength;
         private readonly int _count;
 
         public Pag(EdgeEndpoint[,] marks, Dictionary<(int, int), HashSet<int>> separators, GaussianStatistics statistics,
-            double alpha, int maxConditioningSetSize)
+            double alpha, int maxConditioningSetSize, int maxPathLength)
         {
             _marks = marks;
             _separators = separators;
             _statistics = statistics;
             _alpha = alpha;
             _maxConditioningSetSize = maxConditioningSetSize;
+            _maxPathLength = maxPathLength;
             _count = marks.GetLength(0);
         }
 
@@ -364,11 +378,15 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
         {
             var next = new Dictionary<int, int> { [a] = b };
             var visited = new HashSet<int> { a, b };
+            var stepsToA = new Dictionary<int, int> { [a] = 0 };
             var queue = new Queue<int>();
             queue.Enqueue(a);
             while (queue.Count > 0)
             {
                 int t = queue.Dequeue();
+
+                // A path over x and t has the edges x - t, t ... a, a - b and b - c. Paths come in order of length.
+                if (stepsToA[t] + 3 > _maxPathLength) return false;
                 if (!Arrow(next[t], t)) continue;
                 for (int x = 0; x < _count; x++)
                 {
@@ -398,6 +416,7 @@ public class FCIAlgorithm<T> : ConstraintBasedBase<T>
 
                     if (!Parent(x, c)) continue;
                     visited.Add(x);
+                    stepsToA[x] = stepsToA[t] + 1;
                     queue.Enqueue(x);
                 }
             }

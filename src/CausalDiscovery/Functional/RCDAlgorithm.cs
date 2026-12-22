@@ -98,6 +98,7 @@ public class RCDAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     public RCDAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         _threshold = options?.EdgeThreshold ?? 0.1;
         // Scale-free confounding ratio in [0, 1] (see _confoundingScoreCutoff doc): the fraction of
         // the best candidate's squared direction-evidence that points the wrong way. Default 0.05 =

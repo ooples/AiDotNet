@@ -46,6 +46,7 @@ public abstract class ScoreBasedBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyScoreOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.SparsityPenalty.HasValue) PenaltyDiscount = Math.Max(0, options.SparsityPenalty.Value);
         if (options.MaxParents.HasValue) MaxParents = Math.Max(1, options.MaxParents.Value);

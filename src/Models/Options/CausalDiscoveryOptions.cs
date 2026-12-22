@@ -70,6 +70,11 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
+        ConditionSelectionAlpha = other.ConditionSelectionAlpha;
+        MinLag = other.MinLag;
+        FalseDiscoveryRateMethod = other.FalseDiscoveryRateMethod;
+        MaxPathLength = other.MaxPathLength;
+        WeightDecay = other.WeightDecay;
     }
 
     /// <summary>
@@ -406,4 +411,48 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <see cref="MaxKlWeight"/> over the first 25% of epochs. When false, uses a fixed weight.</para>
     /// </remarks>
     public bool? UseKlWarmUp { get; set; }
+
+    /// <summary>
+    /// Significance level of the condition-selection step of PCMCI. Default: null (0.2).
+    /// </summary>
+    /// <remarks>
+    /// <para>A lagged variable stays in the conditioning sets while its p-value is at most this level. Larger values keep
+    /// more conditions. <see cref="SignificanceLevel"/> is the level of the final tests. Any other method throws when
+    /// this is set.</para>
+    /// </remarks>
+    public double? ConditionSelectionAlpha { get; set; }
+
+    /// <summary>
+    /// Shortest lag that PCMCI tests, from 0 to <see cref="MaxLag"/>. Default: null (0).
+    /// </summary>
+    /// <remarks>
+    /// <para>Set 1 to leave out links between values of the same time. Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? MinLag { get; set; }
+
+    /// <summary>
+    /// How PCMCI corrects the p-values of its lagged links for the number of tests. Default: null (no correction).
+    /// </summary>
+    /// <remarks>
+    /// <para>Links at lag 0 are not corrected, as in tigramite. Any other method throws when this is set.</para>
+    /// </remarks>
+    public FalseDiscoveryRateMethod? FalseDiscoveryRateMethod { get; set; }
+
+    /// <summary>
+    /// Longest discriminating path, in edges, that orientation rule R4 of FCI uses. Default: null (no limit).
+    /// </summary>
+    /// <remarks>
+    /// <para>This limits rule R4 only: the search for separating sets on possibly d-connecting paths (Possible-D-SEP)
+    /// has no limit. The shortest discriminating path has 3 edges, so smaller values switch the rule off. Any other
+    /// method throws when this is set.</para>
+    /// </remarks>
+    public int? MaxPathLength { get; set; }
+
+    /// <summary>
+    /// Weight of the L2 penalty on all network parameters in DAGMA Nonlinear. Default: null (0.005).
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public double? WeightDecay { get; set; }
 }

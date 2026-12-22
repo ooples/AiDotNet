@@ -61,6 +61,7 @@ public class IGCIAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     public IGCIAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         _threshold = options?.EdgeThreshold ?? 0.0;
     }
 

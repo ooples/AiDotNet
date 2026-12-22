@@ -80,6 +80,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyTimeSeriesOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.MaxLag.HasValue)
         {

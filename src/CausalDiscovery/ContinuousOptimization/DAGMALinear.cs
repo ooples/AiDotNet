@@ -173,7 +173,7 @@ public class DAGMALinear<T> : ContinuousOptimizationBase<T>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
         int d = data.Columns;
-        data = CenterColumns(data);
+        data = CenterColumns(Tensor<T>.FromMatrix(data)).ToMatrix();
 
         // Initialize W = 0
         var W = new Matrix<T>(d, d);

@@ -55,6 +55,7 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
 
     public VARLiNGAMAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true) _threshold = options.EdgeThreshold.Value;
         if (options?.MaxLag.HasValue == true) _maxLag = Math.Max(1, options.MaxLag.Value);
     }

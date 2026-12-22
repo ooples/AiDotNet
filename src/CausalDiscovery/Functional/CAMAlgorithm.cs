@@ -54,6 +54,7 @@ public class CAMAlgorithm<T> : FunctionalBase<T>
 
     public CAMAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true)
             _threshold = Math.Max(0, options.EdgeThreshold.Value);
         if (options?.MaxIterations.HasValue == true)

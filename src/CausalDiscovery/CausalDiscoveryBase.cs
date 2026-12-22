@@ -54,6 +54,13 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     /// <inheritdoc/>
     public virtual bool SupportsMixedData => false;
 
+    /// <summary>The options that only some methods have and this one honours. Read by the constructors.</summary>
+    private protected virtual MethodSpecificOptions HonouredOptions => MethodSpecificOptions.None;
+
+    /// <summary>Throws when <paramref name="options"/> sets an option that this method does not have.</summary>
+    private protected void RejectForeignOptions(Models.Options.CausalDiscoveryOptions? options)
+        => HonouredOptions.RejectOthers(options, Name);
+
     /// <inheritdoc/>
     public CausalGraph<T> DiscoverStructure(Matrix<T> data, string[]? featureNames = null)
     {

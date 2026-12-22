@@ -74,6 +74,7 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
     /// </exception>
     protected void ApplyOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
 
         if (options.SparsityPenalty.HasValue)
@@ -120,14 +121,6 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
                     nameof(options.LossType));
             LossType = normalized;
         }
-    }
-
-    /// <summary>Subtracts every column's mean: the linear models have no intercept.</summary>
-    private protected Matrix<T> CenterColumns(Matrix<T> data)
-    {
-        var x = Tensor<T>.FromMatrix(data);
-        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(x, new[] { 0 }, true), NumOps.FromDouble(data.Rows));
-        return Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, new[] { data.Rows, data.Columns })).ToMatrix();
     }
 
     /// <summary>
@@ -267,75 +260,6 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
     }
 
     /// <summary>
-    /// Thresholds the weight matrix, with covariance-based fallback when no edges survive.
-    /// Use this instead of ThresholdAndClean when the original data is available.
-    /// </summary>
-    protected Matrix<T> ThresholdWithFallback(Matrix<T> W, double threshold, Matrix<T> data)
-    {
-        var result = ThresholdAndClean(W, threshold);
-
-        // Check if any edges survived
-        int d = W.Rows;
-        var offDiagonal = OffDiagonalMask(d);
-        bool hasEdges = Engine.TensorCountNonzero(
-            Engine.TensorMultiply(Tensor<T>.FromMatrix(result), offDiagonal)) > 0;
-
-        if (!hasEdges)
-        {
-            // No edges survived — use PARTIAL correlations to identify direct edges.
-            // Partial correlation removes indirect effects (e.g., X0↔X2 through X1)
-            // by conditioning on all other variables. Only direct relationships survive.
-            // This is computed from the precision matrix (inverse covariance):
-            // pcor(i,j) = -P[i,j] / sqrt(P[i,i] * P[j,j])
-            var cov = ComputeCovarianceMatrix(data);
-
-            // Compute precision matrix via regularized inverse
-            var precision = Tensor<T>.FromMatrix(InvertWithRidge(cov, d, NumOps.FromDouble(1e-4)));
-            var covariance = Tensor<T>.FromMatrix(cov);
-            var shape = new[] { d, d };
-            var ones = Engine.TensorOnesLike(precision);
-
-            // Pairs need a positive precision diagonal on both ends (an entry with P[i,i] <= 0 is skipped).
-            var precisionDiagonal = Engine.TensorDiagonal(precision);
-            var positive = Engine.TensorSubtract(Engine.TensorOnesLike(precisionDiagonal),
-                Engine.TensorLessEqual(precisionDiagonal, Engine.TensorZerosLike(precisionDiagonal)));
-            var include = Engine.TensorMultiply(Engine.TensorOuter(positive, positive), offDiagonal);
-
-            // Partial correlation from precision matrix:
-            // pcor(i,j) = -P[i,j] / sqrt(P[i,i] * P[j,j])
-            var precisionScale = Engine.TensorSqrt(Engine.TensorOuter(precisionDiagonal, precisionDiagonal));
-            var partialCorr = Engine.TensorDivide(Engine.TensorNegate(precision),
-                Engine.TensorWhere(include, precisionScale, ones));
-            include = Engine.TensorMultiply(include, Engine.TensorSubtract(ones,
-                Engine.TensorLessThan(Engine.TensorAbs(partialCorr), Engine.TensorFullLike(partialCorr, NumOps.FromDouble(threshold)))));
-
-            // Direction: use variance ratio from raw covariance (varI = cov[i,i] per row, varJ = cov[j,j] per column)
-            var variance = Engine.TensorDiagonal(covariance);
-            var varI = Engine.TensorBroadcastTo(variance.Reshape(new[] { d, 1 }), shape);
-            var varJ = Engine.TensorBroadcastTo(variance.Reshape(new[] { 1, d }), shape);
-            var tiny = Engine.TensorFullLike(precision, NumOps.FromDouble(1e-10));
-            include = Engine.TensorMultiply(include, Engine.TensorSubtract(ones, Engine.TensorLessThan(varI, tiny)));
-
-            var weight = Engine.TensorDivide(covariance, Engine.TensorWhere(include, varI, ones));
-            var reverseValid = Engine.TensorGreaterThan(varJ, tiny);
-            var reverseWeight = Engine.TensorWhere(reverseValid,
-                Engine.TensorAbs(Engine.TensorDivide(covariance, Engine.TensorWhere(reverseValid, varJ, ones))),
-                Engine.TensorZerosLike(precision));
-
-            var absWeight = Engine.TensorAbs(weight);
-            var stronger = Engine.TensorGreaterThan(absWeight, reverseWeight);
-            var tiedUpper = Engine.TensorMultiply(
-                Engine.TensorLessThan(Engine.TensorAbs(Engine.TensorSubtract(absWeight, reverseWeight)), tiny),
-                Engine.TensorTriu(ones, 1));
-            var assign = Engine.TensorMultiply(include, Engine.TensorMax(stronger, tiedUpper));
-
-            result = Engine.TensorWhere(assign, weight, Tensor<T>.FromMatrix(result)).ToMatrix();
-        }
-
-        return result;
-    }
-
-    /// <summary>
     /// Standardizes data to zero mean and unit variance per column, with a small
     /// column-specific perturbation to break exact collinearity.
     /// </summary>
@@ -381,35 +305,5 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
 
         var standardized = Engine.TensorDivide(centered, Engine.TensorBroadcastTo(std, shape));
         return Engine.TensorMultiply(standardized, Engine.TensorBroadcastTo(perturbScale, shape)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Fallback: uses pairwise correlation to detect edges when continuous optimization
-    /// fails to find structure (e.g., due to near-degenerate data).
-    /// </summary>
-    protected Matrix<T> FallbackCorrelationGraph(Matrix<T> data)
-    {
-        // |corr(a, b)| for a < b, kept when it reaches WThreshold.
-        var correlation = Tensor<T>.FromMatrix(ComputeAbsoluteCorrelationMatrix(data));
-        var keep = Engine.TensorMultiply(
-            Engine.TensorGreaterEqual(correlation, Engine.TensorFullLike(correlation, NumOps.FromDouble(WThreshold))),
-            Engine.TensorTriu(Engine.TensorOnesLike(correlation), 1));
-        return Engine.TensorWhere(keep, correlation, Engine.TensorZerosLike(correlation)).ToMatrix();
-    }
-
-    /// <summary>
-    /// Computes the precision matrix (inverse covariance) with ridge regularization
-    /// using the library's Matrix type and numeric operations.
-    /// </summary>
-    /// <param name="S">Covariance matrix to invert.</param>
-    /// <param name="d">Dimension.</param>
-    /// <param name="ridge">Ridge regularization to ensure invertibility.</param>
-    /// <returns>The precision matrix (S + ridge*I)^{-1}.</returns>
-    private Matrix<T> InvertWithRidge(Matrix<T> S, int d, T ridge)
-    {
-        // (S + ridge * I)^{-1} through the library's LU-based inverse.
-        var regularized = Engine.TensorAdd(Tensor<T>.FromMatrix(S),
-            Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), ridge));
-        return LinalgDispatch<T>.Inv(regularized).ToMatrix();
     }
 }

@@ -107,7 +107,7 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
     {
         int n = data.Rows;
         int d = data.Columns;
-        data = CenterColumns(data);
+        data = CenterColumns(Tensor<T>.FromMatrix(data)).ToMatrix();
 
         // Initialize W = 0
         var weights = new Tensor<T>(new[] { d, d });

@@ -39,6 +39,7 @@ public abstract class HybridBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyHybridOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.SignificanceLevel.HasValue) Alpha = options.SignificanceLevel.Value;
         if (options.MaxParents.HasValue) MaxParents = options.MaxParents.Value;

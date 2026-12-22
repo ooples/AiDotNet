@@ -76,6 +76,7 @@ public class ICALiNGAMAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     public ICALiNGAMAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true)
         {
             double threshold = options.EdgeThreshold.Value;

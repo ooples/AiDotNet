@@ -46,6 +46,7 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     protected void ApplyConstraintOptions(Models.Options.CausalDiscoveryOptions? options)
     {
+        RejectForeignOptions(options);
         if (options == null) return;
         if (options.SignificanceLevel is { } alpha)
         {

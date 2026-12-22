@@ -79,6 +79,7 @@ public class DirectLiNGAMAlgorithm<T> : FunctionalBase<T>
     /// </summary>
     public DirectLiNGAMAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        RejectForeignOptions(options);
         if (options?.EdgeThreshold.HasValue == true) _threshold = options.EdgeThreshold.Value;
     }
 
