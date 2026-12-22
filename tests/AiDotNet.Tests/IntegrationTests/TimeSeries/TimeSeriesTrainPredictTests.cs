@@ -485,8 +485,7 @@ public class TimeSeriesTrainPredictTests
         {
             InitialAlpha = 0.3,
             InitialBeta = 0.3,
-            UseTrend = true,
-            UseSeasonal = false
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
         });
 
         model.Train(x, y);
@@ -504,8 +503,7 @@ public class TimeSeriesTrainPredictTests
         {
             InitialAlpha = 0.3,
             InitialBeta = 0.3,
-            UseTrend = true,
-            UseSeasonal = false
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
         });
 
         model.Train(x, y);
@@ -661,7 +659,7 @@ public class TimeSeriesTrainPredictTests
         // ExponentialSmoothing with trend
         var esModel = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>
         {
-            InitialAlpha = 0.3, InitialBeta = 0.3, UseTrend = true, UseSeasonal = false
+            InitialAlpha = 0.3, InitialBeta = 0.3, TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
         });
         esModel.Train(x, y);
         var esForecast = esModel.Forecast(history, 3);

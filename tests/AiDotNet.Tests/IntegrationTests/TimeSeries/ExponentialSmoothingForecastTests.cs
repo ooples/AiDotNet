@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -35,7 +36,7 @@ public class ExponentialSmoothingForecastTests
     {
         // statsmodels Holt: alpha 1, beta 0, trend 1.89 a month; forecasts 338.9, 359.7 and 382.4 at steps 1, 12
         // and 24; MAPE 0.184.
-        var model = Fit(new ExponentialSmoothingOptions<double>(), TrainLength);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive }, TrainLength);
 
         var forecast = model.Forecast(Series(TrainLength), 24).ToArray();
 
@@ -49,7 +50,7 @@ public class ExponentialSmoothingForecastTests
     [Fact]
     public void Predict_past_the_training_series_is_the_same_forecast()
     {
-        var model = Fit(new ExponentialSmoothingOptions<double>(), TrainLength);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive }, TrainLength);
 
         var forecast = model.Forecast(Series(TrainLength), 24).ToArray();
         var predicted = model.Predict(new Matrix<double>(24, 1)).ToArray();
@@ -61,7 +62,7 @@ public class ExponentialSmoothingForecastTests
     public void Seasonal_forecast_matches_holt_winters()
     {
         // statsmodels additive trend, multiplicative season of 12: MAPE 0.064.
-        var model = Fit(new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true }, TrainLength);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 12 }, TrainLength);
 
         var forecast = model.Forecast(Series(TrainLength), 24).ToArray();
 
@@ -73,7 +74,7 @@ public class ExponentialSmoothingForecastTests
     {
         // 126 months: the series stops half way through a year, so the first forecast is a July.
         const int length = 126;
-        var model = Fit(new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true }, length);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 12 }, length);
 
         var forecast = model.Forecast(Series(length), 18).ToArray();
         var predicted = model.Predict(new Matrix<double>(18, 1)).ToArray();
@@ -86,7 +87,7 @@ public class ExponentialSmoothingForecastTests
     public void Level_only_forecast_is_flat_at_the_last_level()
     {
         // statsmodels simple exponential smoothing: 337.0 at every step.
-        var model = Fit(new ExponentialSmoothingOptions<double> { UseTrend = false }, TrainLength);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.None }, TrainLength);
 
         var forecast = model.Forecast(Series(TrainLength), 24).ToArray();
 
@@ -99,7 +100,7 @@ public class ExponentialSmoothingForecastTests
     {
         var y = new Vector<double>(60);
         for (int t = 0; t < 60; t++) y[t] = 50.0 + 2.5 * t;
-        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
+        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive });
         model.Train(new Matrix<double>(60, 1), y);
 
         var forecast = model.Forecast(y, 12).ToArray();
@@ -112,7 +113,7 @@ public class ExponentialSmoothingForecastTests
     {
         // The same model asked about a history a thousand higher forecasts a thousand higher: the state is the
         // history's, the smoothing factors the fit's.
-        var model = Fit(new ExponentialSmoothingOptions<double>(), TrainLength);
+        var model = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive }, TrainLength);
         var history = Series(TrainLength);
         var raised = new Vector<double>(TrainLength);
         for (int t = 0; t < TrainLength; t++) raised[t] = history[t] + 1000.0;
@@ -126,11 +127,11 @@ public class ExponentialSmoothingForecastTests
     [Fact]
     public void A_saved_model_forecasts_the_same()
     {
-        var options = new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true };
+        var options = new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 12 };
         var model = Fit(options, TrainLength);
         var expected = model.Forecast(Series(TrainLength), 12).ToArray();
 
-        var restored = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true });
+        var restored = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 12 });
         restored.Deserialize(model.Serialize());
 
         var actual = restored.Forecast(Series(TrainLength), 12).ToArray();
@@ -140,10 +141,10 @@ public class ExponentialSmoothingForecastTests
     }
 
     [Fact]
-    public void Fit_horizon_of_one_is_the_one_step_fit_and_the_default_looks_a_season_ahead()
+    public void Fit_horizon_chooses_between_the_one_step_fit_and_the_season_fit()
     {
-        var oneStep = Fit(new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true, FitHorizon = 1 }, TrainLength);
-        var season = Fit(new ExponentialSmoothingOptions<double> { SeasonalPeriod = 12, UseSeasonal = true }, TrainLength);
+        var oneStep = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 1 }, TrainLength);
+        var season = Fit(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, SeasonalPeriod = 12, Seasonality = SeasonalComponent.Auto, FitHorizon = 12 }, TrainLength);
 
         double InSample(ExponentialSmoothingModel<double> model)
         {
@@ -161,7 +162,7 @@ public class ExponentialSmoothingForecastTests
     [Fact]
     public void A_fit_horizon_below_one_is_refused()
     {
-        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { FitHorizon = 0 });
+        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, FitHorizon = 0 });
 
         Assert.ThrowsAny<ArgumentException>(() => model.Train(new Matrix<double>(TrainLength, 1), Series(TrainLength)));
     }
@@ -172,7 +173,7 @@ public class ExponentialSmoothingForecastTests
     [InlineData(1.5)]
     public void A_grid_step_outside_its_range_is_refused(double step)
     {
-        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { GridSearchStep = step });
+        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double> { TrendComponent = TrendComponent.Additive, GridSearchStep = step });
 
         Assert.ThrowsAny<ArgumentException>(() => model.Train(new Matrix<double>(TrainLength, 1), Series(TrainLength)));
     }

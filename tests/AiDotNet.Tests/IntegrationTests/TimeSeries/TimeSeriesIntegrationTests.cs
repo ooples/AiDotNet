@@ -295,69 +295,28 @@ public class TimeSeriesIntegrationTests
 
     #region SetParameters Tests (Fix for optimizer parameter initialization)
 
-    [Theory]
-    [InlineData(new double[] { 0.5, 0.3 })]
-    [InlineData(new double[] { 0.5, 0.3, 0.2 })]
-    public async Task ExponentialSmoothingModel_SetParameters_WithUntrainedModel_InitializesParameters(double[] paramValues)
+    [Fact(Timeout = 120000)]
+    public async Task ExponentialSmoothingModel_SetParameters_WithUntrainedModel_KeepsEveryValue()
     {
         await Task.Yield();
-        // Arrange: Create an untrained model (ModelParameters.Length = 0)
-        var options = new ExponentialSmoothingOptions<double>();
-        var model = new ExponentialSmoothingModel<double>(options);
+        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
 
-        // Verify model starts untrained with empty parameters
-        Assert.Equal(0, (int)model.ParameterCount);
+        // Untrained: the three smoothing factors and the damping. The starting state (level, trend) comes with the vector.
+        Assert.Equal(4, (int)model.ParameterCount);
+        var values = new double[] { 0.5, 0.3, 0.2, 10.0, 1.0, 0.9 };
+        model.SetParameters(new Tensors.LinearAlgebra.Vector<double>(values));
 
-        // Act: Set parameters on untrained model (simulates optimizer initialization)
-        var parameters = new Tensors.LinearAlgebra.Vector<double>(paramValues);
-        model.SetParameters(parameters);
-
-        // Assert: Model should now have parameters with correct count and values
-        Assert.Equal(paramValues.Length, (int)model.ParameterCount);
-        var retrieved = model.GetParameters();
-        for (int i = 0; i < paramValues.Length; i++)
-        {
-            Assert.Equal(paramValues[i], retrieved[i], precision: 10);
-        }
+        Assert.Equal(values.Length, (int)model.ParameterCount);
+        Assert.Equal(values, model.GetParameters().ToArray());
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ExponentialSmoothingModel_SetParameters_WithTrainedModel_UpdatesParameterValues()
+    public async Task ExponentialSmoothingModel_SetParameters_WithFewerValuesThanFactors_Throws()
     {
         await Task.Yield();
-        // Arrange: Create a model and set initial parameters
-        var options = new ExponentialSmoothingOptions<double>();
-        var model = new ExponentialSmoothingModel<double>(options);
+        var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
 
-        var initialParams = new Tensors.LinearAlgebra.Vector<double>(new double[] { 0.5, 0.3 });
-        model.SetParameters(initialParams);
-        Assert.Equal(2, (int)model.ParameterCount);
-
-        // Act: Update parameters
-        var newParams = new Tensors.LinearAlgebra.Vector<double>(new double[] { 0.8, 0.1 });
-        model.SetParameters(newParams);
-
-        // Assert: Parameters should be updated with new values
-        Assert.Equal(2, (int)model.ParameterCount);
-        var retrieved = model.GetParameters();
-        Assert.Equal(0.8, retrieved[0], precision: 10);
-        Assert.Equal(0.1, retrieved[1], precision: 10);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task ExponentialSmoothingModel_SetParameters_WithMismatchedLength_ThrowsException()
-    {
-        await Task.Yield();
-        // Arrange: Create a model and set initial parameters
-        var options = new ExponentialSmoothingOptions<double>();
-        var model = new ExponentialSmoothingModel<double>(options);
-
-        var initialParams = new Tensors.LinearAlgebra.Vector<double>(new double[] { 0.5, 0.3 });
-        model.SetParameters(initialParams);
-
-        // Act & Assert: Trying to set different length should throw
-        var wrongLengthParams = new Tensors.LinearAlgebra.Vector<double>(new double[] { 0.5 });
-        Assert.Throws<ArgumentException>(() => model.SetParameters(wrongLengthParams));
+        Assert.Throws<ArgumentException>(() => model.SetParameters(new Tensors.LinearAlgebra.Vector<double>(new double[] { 0.5 })));
     }
 
     [Fact(Timeout = 120000)]
@@ -483,8 +442,7 @@ public class TimeSeriesIntegrationTests
         {
             InitialAlpha = 0.3,
             InitialBeta = 0.3,
-            UseTrend = true,
-            UseSeasonal = false
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
         };
         var model = new ExponentialSmoothingModel<double>(options);
 

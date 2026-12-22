@@ -27591,7 +27591,7 @@ AiDotNet.Models.Options.SARIMAOptions<T>.AutoDetectSeasonality.set -> void
 AiDotNet.Models.Options.ARIMAOptions<T>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ModelSaveOptions.ModelSaveOptions(AiDotNet.Models.Options.ModelSaveOptions! other) -> void
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int?
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.FitHorizon.get -> int
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.get -> bool
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.AutoDetectSeasonality.set -> void
@@ -27601,7 +27601,7 @@ AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
-AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.get -> AiDotNet.Enums.SeasonalComponent?
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
@@ -30280,3 +30280,27 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.None = 0 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Additive = 1 -> AiDotNet.Enums.TrendComponent
+AiDotNet.Enums.TrendComponent.Multiplicative = 2 -> AiDotNet.Enums.TrendComponent
+AiDotNet.TimeSeries.TimeSeriesFitStatistics
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.LogLikelihood.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Aicc.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Bic.get -> double
+AiDotNet.TimeSeries.TimeSeriesFitStatistics.Hqic.get -> double
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.get -> AiDotNet.Enums.TrendComponent
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.TrendComponent.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.DampedTrend.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.get -> bool
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseBoxCox.set -> void
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.get -> double?
+AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.BoxCoxLambda.set -> void
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.GetFitStatistics() -> AiDotNet.TimeSeries.TimeSeriesFitStatistics!
+AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseTrend.set -> void
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.get -> bool
+*REMOVED*AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.UseSeasonal.set -> void

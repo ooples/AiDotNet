@@ -1,8 +1,62 @@
 namespace AiDotNet.TimeSeries;
 
+/// <summary>Which components an exponential smoothing model has and how they combine.</summary>
+internal readonly struct HoltWintersForm
+{
+    internal HoltWintersForm(AiDotNet.Enums.TrendComponent trend, bool damped, int period, bool additiveSeason)
+    {
+        HasTrend = trend != AiDotNet.Enums.TrendComponent.None;
+        MultiplicativeTrend = trend == AiDotNet.Enums.TrendComponent.Multiplicative;
+        DampedTrend = HasTrend && damped;
+        Period = Math.Max(period, 0);
+        AdditiveSeason = additiveSeason;
+    }
+
+    internal bool HasTrend { get; }
+
+    internal bool MultiplicativeTrend { get; }
+
+    internal bool DampedTrend { get; }
+
+    /// <summary>The length of the season; 0 without one.</summary>
+    internal int Period { get; }
+
+    internal bool AdditiveSeason { get; }
+
+    /// <summary>Whether the forecast is linear in the state, which gives its error variance in closed form.</summary>
+    internal bool IsLinear => !MultiplicativeTrend && (Period == 0 || AdditiveSeason);
+}
+
+/// <summary>The position of each quantity in a search's parameter vector; -1 for a quantity that is held fixed.</summary>
+internal sealed class HoltWintersLayout
+{
+    internal int Alpha { get; set; } = -1;
+    internal int Beta { get; set; } = -1;
+    internal int Gamma { get; set; } = -1;
+    internal int Phi { get; set; } = -1;
+    internal int Level { get; set; } = -1;
+    internal int Trend { get; set; } = -1;
+    internal int Seasonal { get; set; } = -1;
+}
+
+/// <summary>Smoothing factors and a state (level, trend and one factor per seasonal position).</summary>
+internal sealed class HoltWintersPoint
+{
+    internal double Alpha { get; set; }
+    internal double Beta { get; set; }
+    internal double Gamma { get; set; }
+
+    /// <summary>The damping of the trend; 1 without damping.</summary>
+    internal double Phi { get; set; } = 1.0;
+
+    internal double Level { get; set; }
+    internal double Trend { get; set; }
+    internal double[] Seasonal { get; set; } = Array.Empty<double>();
+}
+
 /// <summary>
 /// The fit behind exponential smoothing: the level, trend and seasonal recursion, the starting state, and the
-/// search for the smoothing factors and the starting state that minimise the one-step-ahead squared error.
+/// search for the smoothing factors and the starting state that minimise the squared forecast error.
 /// </summary>
 /// <remarks>
 /// Everything works on <c>double[]</c>. The recursion is a scalar walk over the series in which each step
@@ -11,121 +65,116 @@ namespace AiDotNet.TimeSeries;
 /// </remarks>
 internal static class HoltWintersEstimation
 {
-    /// <summary>What a fit learned, and the state it left the series in.</summary>
-    internal sealed class Fit
-    {
-        internal double Alpha { get; set; }
-        internal double Beta { get; set; }
-        internal double Gamma { get; set; }
+    /// <summary>The range statsmodels searches the damping factor in.</summary>
+    internal const double MinimumPhi = 0.8, MaximumPhi = 0.995;
 
-        /// <summary>The level before the first observation.</summary>
-        internal double InitialLevel { get; set; }
-
-        /// <summary>The trend before the first observation.</summary>
-        internal double InitialTrend { get; set; }
-
-        /// <summary>The seasonal factors before the first observation, by position in the season.</summary>
-        internal double[] InitialSeasonal { get; set; } = Array.Empty<double>();
-
-        /// <summary>The level after the last observation.</summary>
-        internal double Level { get; set; }
-
-        /// <summary>The trend after the last observation.</summary>
-        internal double Trend { get; set; }
-
-        /// <summary>The seasonal factors after the last observation, by position in the season.</summary>
-        internal double[] Seasonal { get; set; } = Array.Empty<double>();
-
-        /// <summary>The one-step-ahead prediction of every observation.</summary>
-        internal double[] Fitted { get; set; } = Array.Empty<double>();
-
-        /// <summary>Whether the seasonal effect is added to the level (true) or multiplies it (false).</summary>
-        internal bool Additive { get; set; }
-
-        /// <summary>The mean squared forecast error the fit reached.</summary>
-        internal double Score { get; set; } = double.PositiveInfinity;
-    }
-
-    /// <summary>
-    /// Walks the series once. Each observation is predicted from the state before it,
-    /// <c>(level + trend) * season</c> (or <c>level + trend + season</c> for an additive season), and then updates
-    /// the level, the trend and its season's effect.
-    /// </summary>
-    /// <param name="seasonal">The seasonal factors by position in the season; updated in place. Empty for none.</param>
-    /// <param name="horizon">
-    /// How far ahead the returned error looks. At 1 it is the one-step-ahead error. Above 1, the forecasts 1 to
-    /// <paramref name="horizon"/> steps ahead made from the state before an observation are all scored, which
-    /// tells a level that chases every observation from one that carries the series forward.
-    /// </param>
-    /// <returns>The mean squared forecast error, or infinity when the walk leaves the finite numbers.</returns>
-    internal static double Run(
-        double[] y, double alpha, double beta, double gamma, ref double level, ref double trend, double[] seasonal,
-        bool useTrend, double[]? fitted, int horizon = 1, bool additive = false)
-    {
-        int n = y.Length;
-        int period = seasonal.Length;
-        // Scoring every horizon from every observation costs n * horizon; on a long series the longer forecasts
-        // are scored from evenly spaced observations instead, which keeps a fit linear in the series length.
-        int stride = horizon > 1 ? Math.Max(1, (int)((long)n * horizon / MaxScoredForecasts)) : 1;
-        double total = 0.0;
-        long scored = 0;
-        for (int t = 0; t < n; t++)
-        {
-            double basis = level + trend;
-            double season = period > 0 ? seasonal[t % period] : (additive ? 0.0 : 1.0);
-            double prediction = additive ? basis + season : basis * season;
-            if (fitted is not null) fitted[t] = prediction;
-            double error = y[t] - prediction;
-            total += error * error;
-            scored++;
-
-            if (horizon > 1 && t % stride == 0)
-            {
-                for (int h = 2; h <= horizon && t + h - 1 < n; h++)
-                {
-                    int target = t + h - 1;
-                    double aheadBasis = level + h * trend;
-                    double ahead = period <= 0 ? aheadBasis
-                        : additive ? aheadBasis + seasonal[target % period] : aheadBasis * seasonal[target % period];
-                    total += (y[target] - ahead) * (y[target] - ahead);
-                    scored++;
-                }
-            }
-
-            double deseasoned = period <= 0 ? y[t] : additive ? y[t] - season : Ratio(y[t], season);
-            double newLevel = alpha * deseasoned + (1.0 - alpha) * basis;
-            if (useTrend) trend = beta * (newLevel - level) + (1.0 - beta) * trend;
-            if (period > 0)
-            {
-                seasonal[t % period] = gamma * (additive ? y[t] - basis : Ratio(y[t], basis)) + (1.0 - gamma) * season;
-            }
-            level = newLevel;
-        }
-
-        double mean = scored > 0 ? total / scored : 0.0;
-        return double.IsNaN(mean) || double.IsInfinity(mean) ? double.PositiveInfinity : mean;
-    }
-
-    // The most multi-step forecasts one walk scores.
+    /// <summary>The most multi-step forecasts one walk scores.</summary>
     internal const int MaxScoredForecasts = 16384;
 
-    // value / divisor, with a vanishing divisor treated as "no seasonal effect" rather than a division by zero.
-    private static double Ratio(double value, double divisor) => Math.Abs(divisor) < 1e-300 ? 1.0 : value / divisor;
+    /// <summary>A divisor smaller than this has no meaningful quotient.</summary>
+    internal const double VanishingDivisor = 1e-300;
+
+    /// <summary>What a fit learned: the starting point it chose and the state it left the series in.</summary>
+    internal sealed class Fit
+    {
+        internal HoltWintersForm Form { get; set; }
+
+        /// <summary>The smoothing factors and the state before the first observation.</summary>
+        internal HoltWintersPoint Start { get; set; } = new();
+
+        /// <summary>The state after the last observation.</summary>
+        internal HoltWintersPoint End { get; set; } = new();
+
+        /// <summary>The one-step prediction made for each observation before seeing it.</summary>
+        internal double[] Fitted { get; set; } = Array.Empty<double>();
+
+        /// <summary>The mean squared error over the fitted horizon.</summary>
+        internal double Score { get; set; } = double.PositiveInfinity;
+
+        /// <summary>The sum of squared one-step errors.</summary>
+        internal double SumOfSquares { get; set; }
+    }
+
+    // The trend's contribution after `exponent` damped steps: exponent · b, or b ^ exponent (not a number for a damped
+    // negative growth rate, which makes the error of such a fit infinite).
+    internal static double Damped(HoltWintersForm form, double trend, double exponent)
+        => !form.HasTrend ? 0.0
+            : !form.MultiplicativeTrend ? exponent * trend
+            : exponent == 1.0 ? trend
+            : Math.Pow(trend, exponent);
+
+    // The level moved by the trend's contribution.
+    internal static double Combine(HoltWintersForm form, double level, double damped)
+        => !form.HasTrend ? level : form.MultiplicativeTrend ? level * damped : level + damped;
+
+    // value / divisor, with a vanishing divisor treated as "no effect" rather than a division by zero.
+    internal static double Ratio(double value, double divisor)
+        => Math.Abs(divisor) < VanishingDivisor ? 1.0 : value / divisor;
 
     /// <summary>
-    /// A starting state read off the beginning of the series: for a seasonal series the first season's mean, the
-    /// change between the first two seasons and each position's share of the mean; otherwise the straight line
-    /// through the first observations. The state is the one before the first observation.
+    /// Walks the series from the start in <paramref name="point"/> and returns the state after it, writing the
+    /// one-step predictions into <paramref name="fitted"/> when given.
     /// </summary>
-    internal static (double Level, double Trend, double[] Seasonal) InitialState(
-        double[] y, bool useTrend, int period, bool additive = false)
+    internal static HoltWintersPoint Walk(HoltWintersForm form, HoltWintersPoint point, double[] y, double[]? fitted)
     {
-        int n = y.Length;
-        if (n == 0)
+        double level = point.Level, trend = point.Trend;
+        var seasonal = (double[])point.Seasonal.Clone();
+        for (int t = 0; t < y.Length; t++)
         {
-            return (0.0, 0.0, period > 0 ? (additive ? new double[period] : Ones(period)) : Array.Empty<double>());
+            if (fitted is not null) fitted[t] = Predict(form, level, trend, point.Phi, seasonal, t);
+            Step(form, point, y[t], t, ref level, ref trend, seasonal);
         }
 
+        return new HoltWintersPoint
+        {
+            Alpha = point.Alpha, Beta = point.Beta, Gamma = point.Gamma, Phi = point.Phi,
+            Level = level, Trend = trend, Seasonal = seasonal,
+        };
+    }
+
+    private static double Predict(HoltWintersForm form, double level, double trend, double exponent, double[] seasonal, int t)
+    {
+        double basis = Combine(form, level, Damped(form, trend, exponent));
+        return form.Period <= 0 ? basis
+            : form.AdditiveSeason ? basis + seasonal[t % form.Period] : basis * seasonal[t % form.Period];
+    }
+
+    private static void Step(HoltWintersForm form, HoltWintersPoint factors, double value, int t, ref double level, ref double trend, double[] seasonal)
+    {
+        double damped = Damped(form, trend, factors.Phi);
+        double basis = Combine(form, level, damped);
+        double deseasoned = value;
+        if (form.Period > 0)
+        {
+            int position = t % form.Period;
+            double season = seasonal[position];
+            deseasoned = form.AdditiveSeason ? value - season : Ratio(value, season);
+            double share = form.AdditiveSeason ? value - basis : Ratio(value, basis);
+            seasonal[position] = factors.Gamma * share + (1.0 - factors.Gamma) * season;
+        }
+
+        double newLevel = factors.Alpha * deseasoned + (1.0 - factors.Alpha) * basis;
+        if (form.HasTrend)
+        {
+            double growth = form.MultiplicativeTrend ? Ratio(newLevel, level) : newLevel - level;
+            trend = factors.Beta * growth + (1.0 - factors.Beta) * damped;
+        }
+
+        level = newLevel;
+    }
+
+    /// <summary>The starting state read off the first seasons (or the first observations) of the series.</summary>
+    internal static HoltWintersPoint InitialState(double[] y, HoltWintersForm form)
+    {
+        int n = y.Length, period = form.Period;
+        double neutralTrend = form.MultiplicativeTrend ? 1.0 : 0.0;
+        if (n == 0)
+        {
+            return new HoltWintersPoint { Trend = neutralTrend, Seasonal = form.AdditiveSeason ? new double[period] : Ones(period) };
+        }
+
+        double level, slope = 0.0;
+        double[] seasonal = Array.Empty<double>();
         if (period > 0)
         {
             int seasons = n / period;
@@ -136,7 +185,7 @@ internal static class HoltWintersEstimation
                     $"seasonal period ({period}).");
             }
 
-            var seasonal = new double[period];
+            seasonal = new double[period];
             double total = 0.0;
             for (int t = 0; t < seasons * period; t++)
             {
@@ -148,53 +197,62 @@ internal static class HoltWintersEstimation
             for (int k = 0; k < period; k++)
             {
                 // An additive effect is the position's distance from the mean; a multiplicative one its share of it.
-                seasonal[k] = additive ? seasonal[k] / seasons - mean
-                    : Math.Abs(mean) < 1e-300 ? 1.0 : seasonal[k] / seasons / mean;
-            }
-
-            if (additive && useTrend && seasons >= 2)
-            {
-                // The positions' means carry the trend across the season; take it out so the effects sum to zero
-                // around the trend line rather than rising through the season.
-                double rise = (Mean(y, period, period) - Mean(y, 0, period)) / period;
-                for (int k = 0; k < period; k++) seasonal[k] -= rise * (k - (period - 1) / 2.0);
+                seasonal[k] = form.AdditiveSeason ? seasonal[k] / seasons - mean
+                    : Math.Abs(mean) < VanishingDivisor ? 1.0 : seasonal[k] / seasons / mean;
             }
 
             double first = Mean(y, 0, period);
-            double slope = useTrend && seasons >= 2 ? (Mean(y, period, period) - first) / period : 0.0;
+            if (form.HasTrend && seasons >= 2) slope = (Mean(y, period, period) - first) / period;
+            if (form.AdditiveSeason)
+            {
+                // The positions' means carry the trend across the season; take it out so the effects sum to zero
+                // around the trend line rather than rising through the season.
+                for (int k = 0; k < period; k++) seasonal[k] -= slope * (k - (period - 1) / 2.0);
+            }
+
             // The first season's mean sits at its centre; step back to the point before the first observation.
-            return (first - slope * ((period - 1) / 2.0 + 1.0), slope, seasonal);
+            level = first - slope * ((period - 1) / 2.0 + 1.0);
         }
-
-        if (!useTrend || n < 2)
+        else if (!form.HasTrend || n < 2)
         {
-            return (y[0], 0.0, Array.Empty<double>());
+            level = y[0];
         }
-
-        int window = Math.Min(n, 10);
-        double meanTime = (window - 1) / 2.0;
-        double meanValue = Mean(y, 0, window);
-        double covariance = 0.0, variance = 0.0;
-        for (int t = 0; t < window; t++)
+        else
         {
-            covariance += (t - meanTime) * (y[t] - meanValue);
-            variance += (t - meanTime) * (t - meanTime);
+            int window = Math.Min(n, 10);
+            double meanTime = (window - 1) / 2.0;
+            double meanValue = Mean(y, 0, window);
+            double covariance = 0.0, variance = 0.0;
+            for (int t = 0; t < window; t++)
+            {
+                covariance += (t - meanTime) * (y[t] - meanValue);
+                variance += (t - meanTime) * (t - meanTime);
+            }
+
+            slope = variance > 0.0 ? covariance / variance : 0.0;
+            level = meanValue - slope * meanTime - slope;
         }
 
-        double trend = variance > 0.0 ? covariance / variance : 0.0;
-        double intercept = meanValue - trend * meanTime;
-        return (intercept - trend, trend, Array.Empty<double>());
+        if (!form.MultiplicativeTrend) return new HoltWintersPoint { Level = level, Trend = slope, Seasonal = seasonal };
+
+        // The same line as a growth rate. A line that reaches zero before the series has no such rate.
+        if (!(level > 0.0) || !(level + slope > 0.0)) return new HoltWintersPoint { Level = Mean(y, 0, Math.Max(1, Math.Min(n, Math.Max(period, 1)))), Trend = 1.0, Seasonal = seasonal };
+        return new HoltWintersPoint { Level = level, Trend = (level + slope) / level, Seasonal = seasonal };
     }
 
     /// <summary>
-    /// Fits the smoothing factors and the starting level, trend and seasonal factors by minimising the squared
-    /// forecast error: a grid over the factors from the read-off starting state, then a box-constrained L-BFGS
-    /// search on the exact gradient over the factors and the starting state together, from the best grid points.
+    /// Chooses the smoothing factors, the damping and the starting state that minimise the mean squared forecast
+    /// error over the series.
     /// </summary>
-    /// <param name="horizon">How many steps ahead the fitted error looks; see <see cref="Run"/>.</param>
+    /// <param name="y">The series.</param>
+    /// <param name="form">The components of the model.</param>
+    /// <param name="gridStep">The spacing of the smoothing factors tried before the gradient search.</param>
+    /// <param name="startAlpha">A level factor to try besides the grid.</param>
+    /// <param name="startBeta">A trend factor to try besides the grid.</param>
+    /// <param name="startGamma">A seasonal factor to try besides the grid.</param>
+    /// <param name="horizon">How many steps ahead the error is measured over.</param>
     internal static Fit Estimate(
-        double[] y, bool useTrend, int period, double gridStep, double startAlpha, double startBeta, double startGamma,
-        int horizon, bool additive = false)
+        double[] y, HoltWintersForm form, double gridStep, double startAlpha, double startBeta, double startGamma, int horizon)
     {
         if (horizon < 1)
         {
@@ -207,264 +265,277 @@ internal static class HoltWintersEstimation
                 nameof(gridStep), gridStep, "The grid search step must be greater than 0 and at most 1.");
         }
 
-        var (level0, trend0, seasonal0) = InitialState(y, useTrend, period, additive);
-        bool seasonalActive = period > 0;
+        HoltWintersPoint read = InitialState(y, form);
+        int period = form.Period;
+        int next = 0;
+        var layout = new HoltWintersLayout { Alpha = next++ };
+        if (form.HasTrend) layout.Beta = next++;
+        if (period > 0) layout.Gamma = next++;
+        int factors = next;
+        if (form.DampedTrend) layout.Phi = next++;
+        layout.Level = next++;
+        if (form.HasTrend) layout.Trend = next++;
+        if (period > 0) layout.Seasonal = next;
+        int dimensions = next + period;
+        var objective = new HoltWintersObjective(y, form, horizon, layout, read);
 
-        // Every quantity is a position in one parameter vector [alpha, beta?, gamma?, level, trend?, seasonal...]:
-        // the grid scores it, and the gradient search moves all of it at once.
-        int smoothing = 1 + (useTrend ? 1 : 0) + (seasonalActive ? 1 : 0);
-        int dimensions = smoothing + 1 + (useTrend ? 1 : 0) + period;
-        int betaIndex = useTrend ? 1 : -1;
-        int gammaIndex = seasonalActive ? smoothing - 1 : -1;
-        int levelIndex = smoothing;
-        int trendIndex = useTrend ? smoothing + 1 : -1;
-        int seasonalStart = smoothing + 1 + (useTrend ? 1 : 0);
-        var objective = new HoltWintersObjective(
-            y, useTrend, period, horizon, additive, 0, betaIndex, gammaIndex, levelIndex, trendIndex,
-            seasonalActive ? seasonalStart : -1, 0.0, 0.0, 0.0, 0.0, 0.0, seasonal0);
-
-        var point = new double[dimensions];
-        void Place(double alpha, double beta, double gamma)
+        double[] Place(double alpha, double betaShare, double gammaShare, double phi)
         {
-            point[0] = alpha;
-            if (useTrend) point[betaIndex] = beta;
-            if (seasonalActive) point[gammaIndex] = gamma;
-            point[levelIndex] = level0;
-            if (useTrend) point[trendIndex] = trend0;
-            if (seasonalActive) Array.Copy(seasonal0, 0, point, seasonalStart, period);
-        }
-
-        double Score(double alpha, double beta, double gamma)
-        {
-            Place(alpha, beta, gamma);
-            return objective.Value(point);
+            var point = new double[dimensions];
+            point[layout.Alpha] = alpha;
+            if (layout.Beta >= 0) point[layout.Beta] = betaShare;
+            if (layout.Gamma >= 0) point[layout.Gamma] = gammaShare;
+            if (layout.Phi >= 0) point[layout.Phi] = phi;
+            point[layout.Level] = read.Level;
+            if (layout.Trend >= 0) point[layout.Trend] = read.Trend;
+            if (layout.Seasonal >= 0) Array.Copy(read.Seasonal, 0, point, layout.Seasonal, period);
+            return point;
         }
 
         var grid = new List<double>();
         for (int k = 1; k * gridStep <= 1.0 + 1e-12; k++) grid.Add(Math.Min(1.0, k * gridStep));
         if (grid.Count == 0 || grid[grid.Count - 1] < 1.0) grid.Add(1.0);
-        double[] betas = useTrend ? grid.ToArray() : new[] { 0.0 };
-        double[] gammas = seasonalActive ? grid.ToArray() : new[] { 0.0 };
+        double[] betas = form.HasTrend ? grid.ToArray() : new[] { 0.0 };
+        double[] gammas = period > 0 ? grid.ToArray() : new[] { 0.0 };
 
         // The best trend and seasonal factor for each level factor on the grid, from the read-off starting state.
         // The squared error has more than one valley (a level that chases every observation fits one step ahead
         // nearly as well as a smooth one and forecasts far worse), so the search starts from several of them.
+        const double startPhi = 0.98;
         double firstAlpha = Clamp01(startAlpha);
-        double firstBeta = useTrend ? Clamp01(startBeta) : 0.0;
-        double firstGamma = seasonalActive ? Clamp01(startGamma) : 0.0;
-        var starts = new List<(double Score, double Alpha, double Beta, double Gamma)>
-        {
-            (Score(firstAlpha, firstBeta, firstGamma), firstAlpha, firstBeta, firstGamma),
-        };
+        double[] first = Place(
+            firstAlpha,
+            firstAlpha > 0.0 ? Clamp01(startBeta / firstAlpha) : 0.0,
+            firstAlpha < 1.0 ? Clamp01(startGamma / (1.0 - firstAlpha)) : 0.0,
+            startPhi);
+        var starts = new List<(double Score, double[] Point)> { (objective.Value(first), first) };
+        var probe = Place(0.0, 0.0, 0.0, startPhi);
         foreach (double alpha in grid)
         {
-            var best = (Score: double.PositiveInfinity, Alpha: alpha, Beta: 0.0, Gamma: 0.0);
+            double bestScore = double.PositiveInfinity, bestBeta = 0.0, bestGamma = 0.0;
             foreach (double beta in betas)
             {
                 foreach (double gamma in gammas)
                 {
-                    double score = Score(alpha, beta, gamma);
-                    if (score < best.Score) best = (score, alpha, beta, gamma);
+                    probe[layout.Alpha] = alpha;
+                    if (layout.Beta >= 0) probe[layout.Beta] = beta;
+                    if (layout.Gamma >= 0) probe[layout.Gamma] = gamma;
+                    double score = objective.Value(probe);
+                    if (score < bestScore) (bestScore, bestBeta, bestGamma) = (score, beta, gamma);
                 }
             }
 
-            starts.Add(best);
+            starts.Add((bestScore, Place(alpha, bestBeta, bestGamma, startPhi)));
         }
 
         starts.Sort((a, b) => a.Score.CompareTo(b.Score));
 
         // From each of the best starts, a box-constrained L-BFGS over the factors and the starting state together,
-        // on the exact gradient of the error (HoltWintersObjective). The factors stay in [0, 1]; a multiplicative
-        // seasonal factor multiplies a level, so it stays above zero. The scales are the moves a first step makes.
+        // on the exact gradient of the error. The scales are the moves a first step makes.
         double spread = Spread(y);
         var scales = new double[dimensions];
         var lower = new double[dimensions];
         var upper = new double[dimensions];
         for (int k = 0; k < dimensions; k++)
         {
-            lower[k] = double.NegativeInfinity;
-            upper[k] = double.PositiveInfinity;
-        }
-
-        for (int k = 0; k < smoothing; k++)
-        {
+            lower[k] = k < factors ? 0.0 : double.NegativeInfinity;
+            upper[k] = k < factors ? 1.0 : double.PositiveInfinity;
             scales[k] = 0.05;
-            lower[k] = 0.0;
-            upper[k] = 1.0;
         }
 
-        scales[levelIndex] = Math.Max(spread * 0.1, 1e-6);
-        if (useTrend) scales[trendIndex] = Math.Max(Math.Abs(trend0) * 0.5, Math.Max(spread * 0.01, 1e-6));
-        for (int k = 0; k < period; k++)
-        {
-            scales[seasonalStart + k] = additive ? Math.Max(spread * 0.05, 1e-6) : 0.05;
-            if (!additive) lower[seasonalStart + k] = MinimumSeasonalFactor;
-        }
+        if (layout.Phi >= 0) (lower[layout.Phi], upper[layout.Phi], scales[layout.Phi]) = (MinimumPhi, MaximumPhi, 0.02);
+        SetStateScales(form, layout, read, spread, lower, scales);
 
         var minimizer = new BoundedLbfgsMinimizer(dimensions);
-        BoundedLbfgsMinimizer.Objective withGradient = objective.Evaluate;
         double[] solution = Array.Empty<double>();
         double solutionScore = double.PositiveInfinity;
-        int tried = 0;
-        foreach (var candidate in starts)
+        for (int k = 0; k < starts.Count && k < MaxStarts && !double.IsInfinity(starts[k].Score); k++)
         {
-            if (double.IsInfinity(candidate.Score) || tried >= MaxStarts) break;
-            tried++;
-            var start = new double[dimensions];
-            Place(candidate.Alpha, candidate.Beta, candidate.Gamma);
-            Array.Copy(point, start, dimensions);
-
+            double[] candidate = starts[k].Point;
             if (y.Length > dimensions)
             {
                 minimizer.Minimize(
-                    withGradient, start, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
+                    objective.Evaluate, candidate, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
                     ErrorScale(spread));
             }
 
-            double score = objective.Value(start);
-            if (score < solutionScore)
-            {
-                solution = start;
-                solutionScore = score;
-            }
+            double score = objective.Value(candidate);
+            if (score < solutionScore) (solution, solutionScore) = (candidate, score);
         }
 
-        var fit = new Fit
+        if (solution.Length != dimensions)
         {
-            InitialLevel = level0, InitialTrend = useTrend ? trend0 : 0.0, InitialSeasonal = seasonal0,
-            Additive = additive, Score = solutionScore,
-        };
-        if (solution.Length == dimensions)
-        {
-            int position = 0;
-            fit.Alpha = solution[position++];
-            fit.Beta = useTrend ? solution[position++] : 0.0;
-            fit.Gamma = seasonalActive ? solution[position++] : 0.0;
-            fit.InitialLevel = solution[position++];
-            fit.InitialTrend = useTrend ? solution[position++] : 0.0;
-            var seasonal = new double[period];
-            Array.Copy(solution, position, seasonal, 0, period);
-            fit.InitialSeasonal = seasonal;
-        }
-        else
-        {
-            // No finite start (the series itself is not finite): keep the configured factors.
-            fit.Alpha = Clamp01(startAlpha);
-            fit.Beta = useTrend ? Clamp01(startBeta) : 0.0;
-            fit.Gamma = seasonalActive ? Clamp01(startGamma) : 0.0;
+            throw new InvalidOperationException(
+                "Exponential smoothing could not be fitted: no combination of smoothing factors gives a finite error on this series.");
         }
 
-        Replay(fit, y, useTrend);
+        Fit fit = StateFrom(y, form, objective.Read(solution));
+        fit.Score = solutionScore;
         return fit;
     }
 
     // How many valleys of the squared error the fit explores.
-    private const int MaxStarts = 4;
+    private const int MaxStarts = 6;
 
     // The gradient search's budget and stopping rules: a step that lowers the error by no more than this fraction
     // of it, or a projected gradient below this fraction of it, ends the search.
-    private const int FitIterations = 500;
-    private const double FitRelativeTolerance = 1e-13;
+    private const int FitIterations = 1000;
+    private const double FitRelativeTolerance = 1e-14;
     private const double FitGradientTolerance = 1e-10;
 
-    // A multiplicative seasonal factor multiplies the level, so it is kept above zero.
-    private const double MinimumSeasonalFactor = 1e-8;
+    // A multiplicative component is multiplied and divided by, so it is kept above zero.
+    private const double MinimumMultiplier = 1e-8;
 
-    /// <summary>
-    /// The state a history leaves the model in, with the fitted smoothing factors and starting seasonal factors
-    /// kept and the starting level and trend chosen to fit that history. For the series the model was fitted on
-    /// this is the fitted state.
-    /// </summary>
-    /// <param name="fittedSeasonal">
-    /// The starting seasonal factors of the fit, by position in the season; the history is taken to start at the
-    /// same position the fitted series did. When they are missing the factors are read off the history.
-    /// </param>
-    internal static Fit StateAfter(
-        double[] history, double alpha, double beta, double gamma, bool useTrend, int period, double[] fittedSeasonal,
-        int horizon, bool additive = false)
+    private static void SetStateScales(
+        HoltWintersForm form, HoltWintersLayout layout, HoltWintersPoint start, double spread, double[] lower, double[] scales)
     {
-        var (level0, trend0, seasonal0) = InitialState(history, useTrend, period, additive);
-        if (period > 0 && fittedSeasonal.Length == period)
+        if (layout.Level >= 0)
         {
-            seasonal0 = (double[])fittedSeasonal.Clone();
+            scales[layout.Level] = Math.Max(spread * 0.1, 1e-6);
+            if (form.MultiplicativeTrend || (form.Period > 0 && !form.AdditiveSeason))
+            {
+                lower[layout.Level] = MinimumMultiplier * Math.Abs(start.Level);
+            }
         }
 
-        var fit = new Fit
+        if (layout.Trend >= 0)
         {
-            Alpha = alpha, Beta = beta, Gamma = gamma, InitialLevel = level0, InitialTrend = trend0,
-            InitialSeasonal = seasonal0, Additive = additive,
-        };
-        int free = useTrend ? 2 : 1;
-        if (history.Length > free)
-        {
-            // The starting level and trend that fit the history best with everything else held: the same
-            // gradient search as the fit, over those two alone.
-            var objective = new HoltWintersObjective(
-                history, useTrend, period, Math.Max(horizon, 1), additive, -1, -1, -1, 0, useTrend ? 1 : -1, -1,
-                alpha, beta, gamma, level0, trend0, seasonal0);
-            double spread = Spread(history);
-            double[] solution = useTrend ? new[] { level0, trend0 } : new[] { level0 };
-            double[] scales = useTrend
-                ? new[] { Math.Max(spread * 0.1, 1e-6), Math.Max(Math.Abs(trend0) * 0.5, Math.Max(spread * 0.01, 1e-6)) }
-                : new[] { Math.Max(spread * 0.1, 1e-6) };
-            double[] lower = useTrend ? new[] { double.NegativeInfinity, double.NegativeInfinity } : new[] { double.NegativeInfinity };
-            double[] upper = useTrend ? new[] { double.PositiveInfinity, double.PositiveInfinity } : new[] { double.PositiveInfinity };
-            new BoundedLbfgsMinimizer(free).Minimize(
-                objective.Evaluate, solution, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
-                ErrorScale(spread));
-            fit.InitialLevel = solution[0];
-            fit.InitialTrend = useTrend ? solution[1] : 0.0;
+            scales[layout.Trend] = form.MultiplicativeTrend ? 0.01
+                : Math.Max(Math.Abs(start.Trend) * 0.5, Math.Max(spread * 0.01, 1e-6));
+            if (form.MultiplicativeTrend) lower[layout.Trend] = MinimumMultiplier;
         }
 
-        Replay(fit, history, useTrend);
-        return fit;
+        for (int k = 0; layout.Seasonal >= 0 && k < form.Period; k++)
+        {
+            scales[layout.Seasonal + k] = form.AdditiveSeason ? Math.Max(spread * 0.05, 1e-6) : 0.05;
+            if (!form.AdditiveSeason) lower[layout.Seasonal + k] = MinimumMultiplier;
+        }
     }
 
     /// <summary>
-    /// The forecast <paramref name="steps"/> ahead of a state reached after <paramref name="observed"/>
-    /// observations: <c>(level + h * trend) * season</c>, the season being the one each step falls in.
+    /// The state a history other than the training series leaves, with the fitted smoothing factors, damping and
+    /// starting seasonal factors kept: only the starting level and trend are estimated, on that history.
     /// </summary>
-    internal static double[] Forecast(
-        double level, double trend, double[] seasonal, int observed, int steps, bool additive = false)
+    internal static Fit StateAfter(double[] history, HoltWintersForm form, HoltWintersPoint factors, int horizon)
+    {
+        HoltWintersPoint start = InitialState(history, form);
+        start.Alpha = factors.Alpha;
+        start.Beta = factors.Beta;
+        start.Gamma = factors.Gamma;
+        start.Phi = factors.Phi;
+        if (factors.Seasonal.Length == form.Period) start.Seasonal = (double[])factors.Seasonal.Clone();
+
+        int free = form.HasTrend ? 2 : 1;
+        if (history.Length > free)
+        {
+            var layout = new HoltWintersLayout { Level = 0, Trend = form.HasTrend ? 1 : -1 };
+            var objective = new HoltWintersObjective(history, form, Math.Max(horizon, 1), layout, start);
+            double spread = Spread(history);
+            double[] solution = form.HasTrend ? new[] { start.Level, start.Trend } : new[] { start.Level };
+            var lower = new double[free];
+            var upper = new double[free];
+            var scales = new double[free];
+            for (int k = 0; k < free; k++) (lower[k], upper[k]) = (double.NegativeInfinity, double.PositiveInfinity);
+            SetStateScales(form, layout, start, spread, lower, scales);
+            new BoundedLbfgsMinimizer(free).Minimize(
+                objective.Evaluate, solution, lower, upper, scales, FitIterations, FitRelativeTolerance, FitGradientTolerance,
+                ErrorScale(spread));
+            start.Level = solution[0];
+            if (form.HasTrend) start.Trend = solution[1];
+        }
+
+        return StateFrom(history, form, start);
+    }
+
+    /// <summary>The state a history leaves when the walk starts from <paramref name="start"/>.</summary>
+    internal static Fit StateFrom(double[] history, HoltWintersForm form, HoltWintersPoint start)
+    {
+        var fit = new Fit { Form = form, Start = start, Fitted = new double[history.Length] };
+        fit.End = Walk(form, start, history, fit.Fitted);
+        for (int t = 0; t < history.Length; t++)
+        {
+            double error = history[t] - fit.Fitted[t];
+            fit.SumOfSquares += error * error;
+        }
+
+        return fit;
+    }
+
+    /// <summary>The forecasts 1 to <paramref name="steps"/> steps after <paramref name="observed"/> observations.</summary>
+    internal static double[] Forecast(HoltWintersForm form, HoltWintersPoint state, int observed, int steps)
     {
         var forecast = new double[Math.Max(steps, 0)];
-        int period = seasonal.Length;
-        for (int h = 1; h <= steps; h++)
+        double exponent = 0.0, power = 1.0;
+        for (int h = 1; h <= forecast.Length; h++)
         {
-            double basis = level + h * trend;
-            forecast[h - 1] = period <= 0 ? basis
-                : additive ? basis + seasonal[(observed + h - 1) % period] : basis * seasonal[(observed + h - 1) % period];
+            power *= state.Phi;
+            exponent += power;
+            // Without a season the position is never read, so any index will do.
+            int position = form.Period > 0 ? (observed % form.Period + (h - 1) % form.Period) % form.Period : 0;
+            forecast[h - 1] = Predict(form, state.Level, state.Trend, exponent, state.Seasonal, position);
         }
 
         return forecast;
     }
 
     /// <summary>
-    /// The state the given starting state reaches after <paramref name="history"/>, with no re-estimation.
+    /// The variance of each forecast's error, 1 to <paramref name="steps"/> steps ahead, relative to that of a
+    /// one-step error, for a model that is linear in its state: 1 + Σ c_j², where c_j = α + αβ (φ + … + φ^j), plus γ
+    /// at whole seasons, is what an error adds to the forecast j steps after it (Hyndman et al. 2008, table 6.1).
     /// </summary>
-    internal static Fit StateFrom(
-        double[] history, double alpha, double beta, double gamma, bool useTrend, double initialLevel,
-        double initialTrend, double[] initialSeasonal, bool additive = false)
+    internal static double[] RelativeForecastVariance(HoltWintersForm form, HoltWintersPoint factors, int steps)
     {
-        var fit = new Fit
+        var variance = new double[Math.Max(steps, 0)];
+        double sum = 1.0, damping = 0.0, power = 1.0;
+        for (int h = 1; h <= variance.Length; h++)
         {
-            Alpha = alpha, Beta = beta, Gamma = gamma, InitialLevel = initialLevel, InitialTrend = initialTrend,
-            InitialSeasonal = (double[])initialSeasonal.Clone(), Additive = additive,
-        };
-        Replay(fit, history, useTrend);
-        return fit;
+            variance[h - 1] = sum;
+            power *= factors.Phi;
+            damping += power;
+            double carried = factors.Alpha;
+            if (form.HasTrend) carried += factors.Alpha * factors.Beta * damping;
+            if (form.Period > 0 && h % form.Period == 0) carried += factors.Gamma;
+            sum += carried * carried;
+        }
+
+        return variance;
     }
 
-    private static void Replay(Fit fit, double[] y, bool useTrend)
+    /// <summary>
+    /// The lower and upper quantiles of simulated futures, for a model that is not linear in its state: each path adds
+    /// normal errors of standard deviation <paramref name="sigma"/> and feeds them back through the recursion.
+    /// </summary>
+    internal static (double[] Lower, double[] Upper) SimulateIntervals(
+        HoltWintersForm form, HoltWintersPoint state, int observed, int steps, double sigma, double confidence, int seed)
     {
-        double level = fit.InitialLevel, trend = fit.InitialTrend;
-        var seasonal = (double[])fit.InitialSeasonal.Clone();
-        var fitted = new double[y.Length];
-        Run(y, fit.Alpha, fit.Beta, fit.Gamma, ref level, ref trend, seasonal, useTrend, fitted, 1, fit.Additive);
-        fit.Level = level;
-        fit.Trend = trend;
-        fit.Seasonal = seasonal;
-        fit.Fitted = fitted;
+        const int paths = 5000;
+        var values = new double[steps][];
+        for (int h = 0; h < steps; h++) values[h] = new double[paths];
+        var random = new Random(seed);
+        int offset = form.Period > 0 ? observed % form.Period : 0;
+        for (int path = 0; path < paths; path++)
+        {
+            double level = state.Level, trend = state.Trend;
+            var seasonal = (double[])state.Seasonal.Clone();
+            for (int h = 0; h < steps; h++)
+            {
+                double value = Predict(form, level, trend, state.Phi, seasonal, offset + h) + sigma * NormalDistribution.Sample(random);
+                values[h][path] = value;
+                Step(form, state, value, offset + h, ref level, ref trend, seasonal);
+            }
+        }
+
+        var lower = new double[steps];
+        var upper = new double[steps];
+        double tail = (1.0 - confidence) / 2.0;
+        for (int h = 0; h < steps; h++)
+        {
+            Array.Sort(values[h]);
+            lower[h] = NormalDistribution.SortedQuantile(values[h], tail);
+            upper[h] = NormalDistribution.SortedQuantile(values[h], 1.0 - tail);
+        }
+
+        return (lower, upper);
     }
 
     // Nelder-Mead from `start` with the given first steps, restarted until a restart no longer improves.
