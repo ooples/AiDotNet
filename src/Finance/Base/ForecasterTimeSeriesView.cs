@@ -17,7 +17,7 @@ namespace AiDotNet.Finance.Base;
 /// training series, and cut into every window of the network's input length plus its horizon. The network trains on them
 /// with its own optimizer, schedule, epochs and batch size, and forecasts are mapped back.
 /// </remarks>
-internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>
+internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<T>, IQuantileTimeSeriesModel<T>, IDirectFitModel
 {
     private const int WindowsPerBatch = 256;
 
@@ -69,6 +69,30 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         set => _sampling = value ?? throw new ArgumentNullException(nameof(value));
     }
 
+    /// <summary>
+    /// Always: <c>Train</c> runs all of the network's epochs with its own optimizer, so an outer one must not replace it.
+    /// </summary>
+    [JsonIgnore]
+    public bool FitsInTrain => true;
+
+    /// <summary>The notice that training uses a general default length, or null when a length is set or recorded.</summary>
+    [JsonIgnore]
+    internal string? DefaultLengthNotice
+    {
+        get
+        {
+            if (PaperOptimizerFactory.Find(Network) is { Epochs: > 0 } or { TrainingSteps: > 0 }) return null;
+            var options = ((IOwnTrainingSetup<T>)Network).ResolveTrainingOptimizer().GetOptions();
+            return options.ConfiguredMaxIterations is null
+                ? AiModelBuilder<T, Matrix<T>, Vector<T>>.DefaultLengthNotice(Network, options.MaxIterations)
+                : null;
+        }
+    }
+
+    /// <summary>Whether <c>Train</c> gives that notice itself; the builder turns it off after giving it.</summary>
+    [JsonIgnore]
+    internal bool ReportsDefaultLength { get; set; } = true;
+
     protected override void ValidateTrainingInputs(Matrix<T> x, Vector<T> y)
     {
         base.ValidateTrainingInputs(x, y);
@@ -93,6 +117,8 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         if (_deviation < 1e-12) _deviation = 1.0;
         var windows = Engine.TensorUnfold(Scale(Tensor<T>.FromVector(detrended)), 0, lookback + horizon, 1);
 
+        if (ReportsDefaultLength && DefaultLengthNotice is { } notice)
+            System.Diagnostics.Trace.TraceWarning("[AiDotNet] " + notice);
         IOwnTrainingSetup<T> network = Network;
         var optimizer = network.ResolveTrainingOptimizer().GetOptions();
         var recipe = PaperOptimizerFactory.Find(Network);
@@ -165,12 +191,14 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     /// <summary>
     /// The forecasts after several histories, <c>[histories, horizon, outputs]</c> in the units of the series. History b is
-    /// <c>values[firsts[b] .. ends[b])</c>; one shorter than the input length is filled on the left with its first value.
+    /// <c>values[firsts[b] .. ends[b])</c>; one shorter than the input length is filled on the left with its first value,
+    /// or with NaN for a network that reads missing values.
     /// <c>times[b]</c> is the time of its first forecast step, counted from the start of training.
     /// </summary>
     private double[][][] ForecastAfter(Vector<T> values, int[] firsts, int[] ends, int[] times, double[]? levels)
     {
         int lookback = Lookback, horizon = Horizon;
+        bool marksMissing = Network.ReadsMissingValues;
         var source = Tensor<T>.FromVector(values);
         var result = new double[ends.Length][][];
         for (int start = 0; start < ends.Length; start += WindowsPerBatch)
@@ -186,7 +214,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 {
                     int index = Math.Max(first, end - lookback + t);
                     positions[b * lookback + t] = index;
-                    removed[b * lookback + t] = TrendOffsetAt(times[start + b] - (end - index));
+                    removed[b * lookback + t] = marksMissing && end - lookback + t < first
+                        ? double.NaN
+                        : TrendOffsetAt(times[start + b] - (end - index));
                 }
             }
 
@@ -227,7 +257,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
     private void RequireTrained()
     {
-        if (_series.Length == 0) throw new InvalidOperationException("The model must be trained before forecasting.");
+        // Without training the trend is zero and the scale one, so the network gets the raw history.
+        if (_series.Length == 0 && !Network.ForecastsWithoutTraining)
+            throw new InvalidOperationException("The model must be trained before forecasting.");
     }
 
     private Vector<T> Guarded(double[] values) => GuardPredictions(Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(values)));
@@ -318,6 +350,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         RequireTrained();
         int rows = input.Rows, trained = _series.Length;
         if (rows == 0) return Array.Empty<double[]>();
+        if (trained == 0 && input.Columns == 1)
+            throw new InvalidOperationException(
+                "One column asks about times of the training series, and the model was not trained. Use Forecast(history, steps).");
         if (input.Columns != 1 && rows != trained)
         {
             int columns = input.Columns;
@@ -414,6 +449,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         {
             // Shares custom tails, which a saved copy holds by name only.
             _sampling = new ForecastSamplingOptions(_sampling),
+            ReportsDefaultLength = ReportsDefaultLength,
         };
 
     private byte[] SaveNetwork()

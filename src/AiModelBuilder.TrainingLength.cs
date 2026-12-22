@@ -39,6 +39,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private long? ApplyTrainingLength(
         OptimizationAlgorithmOptions<T, TInput, TOutput>? options, long stepsPerEpoch, bool lengthSetElsewhere)
     {
+        if (!lengthSetElsewhere && _model is Finance.Base.ForecasterTimeSeriesView<T> view)
+        {
+            // The view trains by its network's own epochs, inside its Train.
+            if (view.DefaultLengthNotice is not { } viewNotice) return null;
+            ReportDefaultLength(viewNotice);
+            view.ReportsDefaultLength = false;
+            _restoreTrainingLength = () => view.ReportsDefaultLength = true;
+            return null;
+        }
+
         if (options is null || lengthSetElsewhere || options.ConfiguredMaxIterations is not null
             || _model is not IOwnTrainingSetup<T>)
         {
@@ -59,13 +69,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return recipe.Epochs > 0 ? null : recipe.TrainingSteps;
         }
 
-        string notice =
-            $"{ModelName(_model)} records no training length from its paper, so it trains for up to " +
-            $"{options.MaxIterations} epochs, a general default and not the paper's value. Set " +
-            $"{nameof(options.MaxIterations)} on the options of the optimizer that trains it to choose another.";
+        ReportDefaultLength(DefaultLengthNotice(_model, options.MaxIterations));
+        return null;
+    }
+
+    /// <summary>What to tell the user when neither they, the model nor its paper says how long to train.</summary>
+    internal static string DefaultLengthNotice(object model, int epochs)
+        => $"{ModelName(model)} records no training length from its paper, so it trains for up to {epochs} epochs, a " +
+           "general default and not the paper's value. Set MaxIterations on the options of the optimizer that trains it " +
+           "to choose another.";
+
+    private void ReportDefaultLength(string notice)
+    {
         _trainingNotices.Add(notice);
         Trace.TraceWarning("[AiDotNet] " + notice);
-        return null;
     }
 
     private void ReleaseTrainingLength()

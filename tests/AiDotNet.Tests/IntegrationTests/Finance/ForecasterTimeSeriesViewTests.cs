@@ -100,6 +100,70 @@ public class ForecasterTimeSeriesViewTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task AnUnsetLength_IsReportedOnce_AndASetOneIsNot()
+    {
+        var (times, series) = Data();
+        using var trace = new System.IO.StringWriter();
+        using var listener = new System.Diagnostics.TextWriterTraceListener(trace);
+        var unset = new TCN<double>(Architecture(), Settings(), new Adam(null, new AdamOptions { BatchSize = 32 }));
+        var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(unset.AsTimeSeriesModel());
+        view.TrainingEpochCallback = _ => false; // one epoch is enough here
+        System.Diagnostics.Trace.Listeners.Add(listener);
+        try
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(view).BuildAsync(times, series);
+            string notice = Assert.Single(result.TrainingNotices);
+            Assert.Contains("TCN", notice);
+            Assert.Equal(2, trace.ToString().Split(new[] { notice }, StringSplitOptions.None).Length);
+        }
+        finally
+        {
+            System.Diagnostics.Trace.Listeners.Remove(listener);
+        }
+
+        var set = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Network(epochs: 1).AsTimeSeriesModel()).BuildAsync(times, series);
+        Assert.Empty(set.TrainingNotices);
+    }
+
+    /// <summary>A pretrained forecaster: it repeats the last value and records the window it was given.</summary>
+    private sealed class PretrainedNetwork : TCN<double>
+    {
+        public PretrainedNetwork()
+            : base(Architecture(), Settings(), Optimizer(1))
+        {
+        }
+
+        public double[] Window { get; private set; } = Array.Empty<double>();
+
+        internal override bool ForecastsWithoutTraining => true;
+
+        internal override bool ReadsMissingValues => true;
+
+        protected override Tensor<double> ForecastCore(Tensor<double> historicalData, double[]? quantiles)
+        {
+            Window = historicalData.ToArray();
+            double last = Window[Window.Length - 1];
+            return new Tensor<double>(new[] { 1, Horizon, 1 }, new Vector<double>(Enumerable.Repeat(last, Horizon).ToArray()));
+        }
+    }
+
+    [Fact]
+    public void APretrainedModel_ForecastsRawHistoriesUntrained_WithMissingValuesMarked()
+    {
+        var network = new PretrainedNetwork();
+        var model = network.AsTimeSeriesModel();
+        var history = new Vector<double>(new double[] { 40, 41, 43 });
+
+        Assert.Equal(new[] { 43.0, 43, 43 }, model.Forecast(history, 3).ToArray());
+        Assert.All(network.Window.Take(Lookback - 3), value => Assert.True(double.IsNaN(value)));
+        Assert.Equal(new[] { 40.0, 41, 43 }, network.Window.Skip(Lookback - 3).ToArray());
+        Assert.Equal(5, model.Forecast(history, 5).Length);
+        Assert.Throws<InvalidOperationException>(() => model.Predict(Times(0, 4)));
+        Assert.Throws<InvalidOperationException>(() => Network().AsTimeSeriesModel().Forecast(history, 3));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ItLearnsTheSeries_AndForecastsAnyNumberOfSteps()
     {
         await Task.Yield();

@@ -206,6 +206,18 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     internal virtual IReadOnlyList<double> ForecastQuantileLevels => Array.Empty<double>();
 
     /// <summary>
+    /// Whether this model forecasts a series it was not trained on, as one with loaded pretrained weights does. The table
+    /// view then hands it raw histories until it is trained.
+    /// </summary>
+    internal virtual bool ForecastsWithoutTraining => false;
+
+    /// <summary>
+    /// Whether this model reads NaN as a missing value. The table view then fills a short history with NaN on the left,
+    /// rather than with its first value.
+    /// </summary>
+    internal virtual bool ReadsMissingValues => false;
+
+    /// <summary>
     /// This model as a time-series model that trains on and forecasts one series in a table, for use with
     /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
     /// </summary>
