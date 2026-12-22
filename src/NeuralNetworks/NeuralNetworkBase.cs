@@ -9456,6 +9456,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         Tensor<T> mbTarget,
         LossFunctions.LossFunctionBase<T> loss)
     {
+        if (DeclaredMicroBatchObjective(mbInput, mbTarget) is { } declared) return (declared(), mbTarget);
         if (FusedReadoutForTraining() is { } fusedReadout)
         {
             var readoutIn = ForwardForTrainingToReadout(mbInput);
@@ -10760,7 +10761,11 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
                 using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
                 Tensor<T> lossTensor;
-                if (FusedReadoutForTraining() is { } fusedChunkReadout)
+                if (DeclaredMicroBatchObjective(xChunk, yChunk) is { } declared)
+                {
+                    lossTensor = declared();
+                }
+                else if (FusedReadoutForTraining() is { } fusedChunkReadout)
                 {
                     var readoutIn = ForwardForTrainingToReadout(xChunk);
                     lossTensor = FusedReadoutObjective(fusedChunkReadout, readoutIn, yChunk, loss, xChunk);
@@ -10872,13 +10877,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // parameter state it maintains) covers them.
             var fullParams = paramsList.ToList();
             var contextInput = input;
+            Func<Tensor<T>>? wholeBatchObjective = null;
             var context = new TapeStepContext<T>(
                 fullParams, avgGrads, avgLoss,
                 input, target,
                 // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
                 // on its own output.
-                (inp, tgt) => GuardedTrainingForward(contextInput = inp),
-                (pred, tgt) => ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
+                // An accumulated declared objective is whole after the first of the two.
+                (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
+                    ? whole()
+                    : GuardedTrainingForward(contextInput = inp),
+                (pred, tgt) => AccumulatesDeclaredObjective
+                    ? pred
+                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
                 parameterBuffer: null);
             // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
             MarkTrainMutationStarted();
@@ -15942,6 +15953,33 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// </remarks>
     protected virtual IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
         => null;
+
+    /// <summary>
+    /// Whether gradient accumulation trains the one objective <see cref="DefineTrainingObjectives"/> declares, on each
+    /// micro-batch, instead of the prediction against the target. Only for an objective that is a mean over its examples
+    /// and takes the inputs accumulation hands it.
+    /// </summary>
+    private protected virtual bool AccumulatesDeclaredObjective => false;
+
+    // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
+    // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
+    // however often the objective is evaluated.
+    private Func<Tensor<T>>? DeclaredMicroBatchObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!AccumulatesDeclaredObjective) return null;
+        Training.TrainingObjective<T> objective;
+        IReadOnlyList<Tensor<T>> data;
+        using (GradientTape<T>.RecordOn(null))
+        {
+            var objectives = DefineTrainingObjectives(input, target);
+            if (objectives is not { Count: 1 })
+                throw new InvalidOperationException($"{GetType().Name} accumulates its declared objective but declares {objectives?.Count ?? 0}.");
+            objective = objectives[0];
+            data = objective.Data;
+        }
+
+        return () => Engine.Reshape(objective.Loss(data), new[] { 1 });
+    }
 
     private bool _applyingLearningRule;
 
@@ -28306,6 +28344,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
             _compileHost.Dispose();
+            _stagedObjectivePlans?.Clear();
+            _stagedObjectivePlans = null;
 
             // Auxiliary training heads (retained after distillation) live outside Layers; release them too.
             DetachAuxiliaryTrainingHeads();

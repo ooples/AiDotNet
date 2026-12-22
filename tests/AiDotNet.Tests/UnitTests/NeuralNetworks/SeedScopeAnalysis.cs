@@ -236,7 +236,13 @@ internal sealed class SeedScopeAnalysis
                 bool loadsFunction = opCode == OpCodes.Ldftn || opCode == OpCodes.Ldvirtftn;
                 if (!loadsFunction && opCode != OpCodes.Call && opCode != OpCodes.Callvirt && opCode != OpCodes.Newobj) continue;
                 var callee = Resolve(method, instruction.Token);
-                if (callee?.DeclaringType is null || callee.Module != _module) continue;
+                if (callee?.DeclaringType is null || callee.Module != _module)
+                {
+                    // Any other method may invoke the delegates loaded before it (Action.Invoke does); only creating the
+                    // delegate object leaves them pending for the wrapper they are handed to.
+                    if (!loadsFunction && opCode != OpCodes.Newobj) pendingDelegates.Clear();
+                    continue;
+                }
                 if (!_callers.TryGetValue(Key(callee), out var list)) _callers[Key(callee)] = list = new List<MethodBase>();
                 list.Add(method);
                 if (loadsFunction)

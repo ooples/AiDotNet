@@ -279,6 +279,27 @@ public sealed class FinanceRoundTwoRegressionTests
         Assert.True(maxChange > 1e-6, $"reversing the history changed the forecast by only {maxChange}.");
     }
 
+    [Fact]
+    [Trait("category", "unit")]
+    public void MQCNN_runs_the_layers_it_is_given()
+    {
+        var layers = new System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<double>>
+        {
+            new DenseLayer<double>(8), new DenseLayer<double>(8), new DenseLayer<double>(8), new DenseLayer<double>(6),
+        };
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 6, layers: layers);
+        var model = new MQCNN<double>(architecture, new MQCNNOptions<double>
+        {
+            LookbackWindow = 8, ForecastHorizon = 2, NumEncoderLayers = 1, NumDecoderLayers = 1, DropoutRate = 0.0,
+        });
+        var history = new Tensor<double>(Enumerable.Range(0, 8).Select(i => (double)i).ToArray(), new[] { 1, 8, 1 });
+
+        // Without the layers the prediction was the history itself, one value wide.
+        var shape = model.Predict(history).Shape.ToArray();
+        Assert.Equal(6, shape[shape.Length - 1]);
+    }
+
     private static Tensor<double> Variables(int batch, double scaleVariable3, double shiftVariable3 = 0.0)
     {
         var x = new Tensor<double>(new[] { batch, 96, 7 });
