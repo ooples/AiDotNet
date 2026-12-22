@@ -41,7 +41,11 @@ internal sealed class PreparedFold<T, TInput, TOutput>
     /// <summary>Row data whose own validation set went through the same transforms.</summary>
     public TrainingRowData<T, TInput, TOutput>? RowData(TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        if (rowData?.ValidationFeatures is not { } features || rowData.ValidationLabels is not { } labels) return rowData;
+        if (rowData is null || rowData.ValidationFeatures is not { } features || rowData.ValidationLabels is not { } labels)
+        {
+            return rowData;
+        }
+
         var prepared = TrainingRows.Copy(rowData);
         (prepared.ValidationFeatures, prepared.ValidationLabels) = (Features(features), Targets(labels));
         return prepared;
