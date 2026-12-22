@@ -27824,7 +27824,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// Keeping the numerical oracle here prevents the test assembly from reimplementing target
     /// alignment, composite losses, or model-specific training-forward semantics. Evaluation keeps
     /// the caller's current training mode so the numerical objective has exactly the same forward
-    /// semantics as the objective differentiated by <see cref="BuildTrainingObjective"/>.
+    /// semantics as the objective differentiated by <see cref="BuildTrainingObjective"/>. It is not a step, so per-step
+    /// state does not advance: a training-mode BatchNorm normalizes with the batch's statistics but leaves its running
+    /// statistics alone, and the next Train finds the model exactly as it was.
     /// </remarks>
     internal T EvaluateTrainingObjective(
         Tensor<T> input,
@@ -27832,6 +27834,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         ILossFunction<T>? lossFunction = null)
     {
         using var _ = new NoGradScope<T>();
+        using var notAStep = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
         var pair = PrepareTrainingPair(input, target, _trainingPairDraws);
         var pairedTarget = pair.Target ?? target;
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
