@@ -46,7 +46,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0 });
         var gradient = new Vector<double>(new double[] { 0.1, -0.2 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Hand-calculate expected:
         // m1 = 0.1*0.1 = 0.01, m2 = 0.1*(-0.2) = -0.02
@@ -78,7 +78,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var zeroGrad = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGrad);
+        var result = optimizer.StepJoined(parameters, zeroGrad);
 
         // With zero gradient, moments stay zero, so update is zero
         for (int i = 0; i < parameters.Length; i++)
@@ -110,7 +110,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         for (int step = 0; step < 100; step++)
         {
             var before = new Vector<double>(new double[] { parameters[0] });
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             double update = Math.Abs(before[0] - parameters[0]);
 
             // After several steps, updates should stabilize
@@ -150,7 +150,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         for (int step = 0; step < 500; step++)
         {
             double before = parameters[0];
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             lastStepSize = Math.Abs(before - parameters[0]);
         }
 
@@ -186,11 +186,11 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         for (int i = 0; i < 500; i++)
         {
             double before1 = p1[0];
-            p1 = opt1.UpdateParameters(p1, g1);
+            p1 = opt1.StepJoined(p1, g1);
             step1 = Math.Abs(before1 - p1[0]);
 
             double before2 = p2[0];
-            p2 = opt2.UpdateParameters(p2, g2);
+            p2 = opt2.StepJoined(p2, g2);
             step2 = Math.Abs(before2 - p2[0]);
         }
 
@@ -216,11 +216,11 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
 
         // Step 1: g=0.5
         var g1 = new Vector<double>(new double[] { 0.5 });
-        var p1 = optimizer.UpdateParameters(p, g1);
+        var p1 = optimizer.StepJoined(p, g1);
 
         // Step 2: g=-0.3
         var g2 = new Vector<double>(new double[] { -0.3 });
-        var p2 = optimizer.UpdateParameters(p1, g2);
+        var p2 = optimizer.StepJoined(p1, g2);
 
         // Hand-calculate:
         // After step 1: m=0.05, v=0.00025
@@ -273,8 +273,8 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var paramVec = new Vector<double>(new double[] { 1.0, 2.0, 3.0, 4.0 });
         var gradVec = new Vector<double>(new double[] { 0.1, -0.2, 0.3, -0.4 });
 
-        var resultMat = optMat.UpdateParameters(paramMat, gradMat);
-        var resultVec = optVec.UpdateParameters(paramVec, gradVec);
+        var resultMat = optMat.StepJoined(paramMat, gradMat);
+        var resultVec = optVec.StepJoined(paramVec, gradVec);
 
         // Compare flattened results
         Assert.Equal(resultVec[0], resultMat[0, 0], StrictTol);
@@ -340,7 +340,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0 });
         var gradient = new Vector<double>(new double[] { 0.1, -0.2 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Adam part:
         double m0 = 0.1 * 0.1; // 0.01
@@ -398,8 +398,8 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var p = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var g = new Vector<double>(new double[] { 0.1, -0.2, 0.3 });
 
-        var resultAdam = adam.UpdateParameters(p, g);
-        var resultAdamW = adamW.UpdateParameters(p, g);
+        var resultAdam = adam.StepJoined(p, g);
+        var resultAdamW = adamW.StepJoined(p, g);
 
         for (int i = 0; i < p.Length; i++)
         {
@@ -425,7 +425,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 10.0, -10.0 });
         var zeroGrad = new Vector<double>(new double[] { 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGrad);
+        var result = optimizer.StepJoined(parameters, zeroGrad);
 
         // With zero gradient, only weight decay acts: params shrink toward zero
         Assert.True(Math.Abs(result[0]) < Math.Abs(parameters[0]),
@@ -453,7 +453,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 10.0, 1.0 });
         var zeroGrad = new Vector<double>(new double[] { 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGrad);
+        var result = optimizer.StepJoined(parameters, zeroGrad);
 
         double change0 = parameters[0] - result[0]; // Should be larger
         double change1 = parameters[1] - result[1]; // Should be smaller
@@ -487,7 +487,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0 });
         var gradient = new Vector<double>(new double[] { 0.1, -0.2 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Step 1 with the default BiasCorrection = Paper: Reddi, Kale and Kumar (2018), "On the Convergence of
         // Adam and Beyond", Algorithm 2, which applies no bias correction to either moment:
@@ -527,7 +527,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         for (int t = 1; t <= 2; t++)
         {
             var g = grads[t - 1];
-            actual = optimizer.UpdateParameters(actual, new Vector<double>(g));
+            actual = optimizer.StepJoined(actual, new Vector<double>(g));
             for (int i = 0; i < 2; i++)
             {
                 m[i] = b1 * m[i] + (1 - b1) * g[i];
@@ -557,7 +557,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         for (int t = 1; t <= 2; t++)
         {
             var g = grads[t - 1];
-            actual = optimizer.UpdateParameters(actual, new Vector<double>(g));
+            actual = optimizer.StepJoined(actual, new Vector<double>(g));
             for (int i = 0; i < 2; i++)
             {
                 m[i] = b1 * m[i] + (1 - b1) * g[i];
@@ -599,7 +599,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
             for (int i = 0; i < gradientMagnitudes.Length; i++)
             {
                 var grad = new Vector<double>(new double[] { gradientMagnitudes[i] });
-                var result = optimizer.UpdateParameters(prevParams, grad);
+                var result = optimizer.StepJoined(prevParams, grad);
 
                 // With AMSGrad's non-decreasing v, the effective learning rate
                 // should decrease or stay similar after a large gradient spike
@@ -639,7 +639,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 3.0, 4.0 }); // ||w|| = 5
         var gradient = new Vector<double>(new double[] { 0.1, -0.2 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // ||w|| = sqrt(9+16) = 5
         // After step 1:
@@ -676,7 +676,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var gradient = new Vector<double>(new double[] { 1.0, 1.0 });
 
         // Should not crash and should produce a finite result
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         Assert.True((!double.IsNaN(result[0]) && !double.IsInfinity(result[0])), $"Result should be finite: {result[0]}");
         Assert.True((!double.IsNaN(result[1]) && !double.IsInfinity(result[1])), $"Result should be finite: {result[1]}");
@@ -711,8 +711,8 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var p = new Vector<double>(new double[] { 1.0, 2.0 });
         var g = new Vector<double>(new double[] { 0.5, -0.3 });
 
-        var r1 = corrected.UpdateParameters(p, g);
-        var r2 = uncorrected.UpdateParameters(p, g);
+        var r1 = corrected.StepJoined(p, g);
+        var r2 = uncorrected.StepJoined(p, g);
 
         // Results should differ at step 1
         bool differ = false;
@@ -747,7 +747,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 10.0, -5.0 });
         var gradient = new Vector<double>(new double[] { 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Both parameters should shrink toward zero due to weight decay
         // (even though gradient is zero, weight decay still acts)
@@ -777,7 +777,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
         var gradient = new Vector<double>(new double[] { 1.0, -2.0, 0.5 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Step should move opposite to gradient direction
         Assert.True(result[0] < parameters[0], "Positive gradient → param should decrease");
@@ -802,7 +802,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
         var gradient = new Vector<double>(new double[] { 1.0, -2.0, 0.5 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         Assert.True(result[0] < parameters[0], "Positive gradient → param should decrease");
         Assert.True(result[1] > parameters[1], "Negative gradient → param should increase");
@@ -827,7 +827,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var p = new Vector<double>(new double[] { 1.0, 1.0 });
         var g = new Vector<double>(new double[] { 0.5, 0.5 });
 
-        var result = adam.UpdateParameters(p, g);
+        var result = adam.StepJoined(p, g);
 
         // Both parameters should be updated identically
         Assert.Equal(result[0], result[1], StrictTol);
@@ -851,7 +851,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var p = new Vector<double>(new double[] { 5.0, 5.0 });
         var g = new Vector<double>(new double[] { 1.0, -1.0 });
 
-        var result = optimizer.UpdateParameters(p, g);
+        var result = optimizer.StepJoined(p, g);
 
         double delta0 = result[0] - p[0]; // Should be negative
         double delta1 = result[1] - p[1]; // Should be positive
@@ -883,7 +883,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<float>(new float[] { 1.0f, 2.0f, 3.0f });
         var gradient = new Vector<float>(new float[] { 0.1f, -0.2f, 0.3f });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result.Length; i++)
         {
@@ -908,7 +908,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<float>(new float[] { 1.0f, 2.0f, 3.0f });
         var gradient = new Vector<float>(new float[] { 0.1f, -0.2f, 0.3f });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result.Length; i++)
         {
@@ -936,7 +936,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0 });
         var largeGrad = new Vector<double>(new double[] { 1e10 });
 
-        var result = optimizer.UpdateParameters(parameters, largeGrad);
+        var result = optimizer.StepJoined(parameters, largeGrad);
 
         Assert.True((!double.IsNaN(result[0]) && !double.IsInfinity(result[0])), $"Result should be finite with large gradient: {result[0]}");
     }
@@ -957,7 +957,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0 });
         var tinyGrad = new Vector<double>(new double[] { 1e-20 });
 
-        var result = optimizer.UpdateParameters(parameters, tinyGrad);
+        var result = optimizer.StepJoined(parameters, tinyGrad);
 
         Assert.True((!double.IsNaN(result[0]) && !double.IsInfinity(result[0])), $"Result should be finite with tiny gradient: {result[0]}");
         // With tiny gradient, parameter should barely change
@@ -987,7 +987,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
             double sign = (i % 2 == 0) ? 1.0 : -1.0;
             var gradient = new Vector<double>(new double[] { sign * 0.1, -sign * 0.2 });
 
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
 
             Assert.True((!double.IsNaN(parameters[0]) && !double.IsInfinity(parameters[0])),
                 $"Step {i}: param[0] is {parameters[0]}");
@@ -1016,7 +1016,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
         var p = new Vector<double>(new double[] { 5.0 });
         var g = new Vector<double>(new double[] { 1.0 });
 
-        var result = optimizer.UpdateParameters(p, g);
+        var result = optimizer.StepJoined(p, g);
 
         Assert.True(result[0] < p[0], "Should move opposite to gradient");
         Assert.True((!double.IsNaN(result[0]) && !double.IsInfinity(result[0])), "Should be finite");
@@ -1044,7 +1044,7 @@ public class OptimizerUpdateRulesDeepMathIntegrationTests
             g[i] = (i % 2 == 0) ? 0.1 : -0.1;
         }
 
-        var result = optimizer.UpdateParameters(p, g);
+        var result = optimizer.StepJoined(p, g);
 
         Assert.Equal(size, result.Length);
         for (int i = 0; i < size; i++)

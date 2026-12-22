@@ -28,12 +28,12 @@ public class MomentumOptimizerResetTests
         var parameter = new Vector<double>(new[] { 1.0 });
         var gradient = new Vector<double>(new[] { 1.0 });
 
-        Assert.Equal(0.9, optimizer.UpdateParameters(parameter, gradient)[0], 12);
-        Assert.Equal(0.81, optimizer.UpdateParameters(parameter, gradient)[0], 12);
+        Assert.Equal(0.9, optimizer.StepJoined(parameter, gradient)[0], 12);
+        Assert.Equal(0.81, optimizer.StepJoined(parameter, gradient)[0], 12);
 
         optimizer.Reset();
 
-        Assert.Equal(0.9, optimizer.UpdateParameters(parameter, gradient)[0], 12);
+        Assert.Equal(0.9, optimizer.StepJoined(parameter, gradient)[0], 12);
     }
 
     /// <summary>
