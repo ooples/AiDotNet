@@ -33,7 +33,11 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         {
             foreach (var property in properties)
             {
-                if (property.ValueProvider is { } provider)
+                if (property.PropertyType is { } held && typeof(IModelSerializer).IsAssignableFrom(held))
+                {
+                    property.Converter = new NestedModelJsonConverter();
+                }
+                else if (property.ValueProvider is { } provider)
                 {
                     property.ValueProvider = new RestorableValueProvider(provider, type, property.PropertyName);
                 }
