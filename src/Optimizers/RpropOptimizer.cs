@@ -405,46 +405,6 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     }
 
     /// <summary>
-    /// Reverses an Rprop update to recover the parameters from before the step.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after the Rprop update.</param>
-    /// <param name="appliedGradients">The gradients that were applied. Validated but not read -- see remarks.</param>
-    /// <returns>The parameters as they were before the update.</returns>
-    /// <remarks>
-    /// <para>
-    /// The move was <c>-sign(g_effective) * Delta</c>, and after the update the optimizer holds exactly those two
-    /// quantities: <c>_prevGradient</c> IS g_effective (already zeroed on the weights that reversed) and
-    /// <c>_stepSize</c> IS the Delta that was applied. So the inverse is exact and needs no gradient argument --
-    /// the parameter is accepted for signature compatibility and validated, but the stored state is more
-    /// authoritative than a caller-supplied gradient would be, because it already encodes the reversal masking.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_prevGradient == null || _stepSize == null || _prevGradient.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Rprop optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        var move = (Vector<T>)Engine.Multiply((Vector<T>)Engine.Sign(_prevGradient), _stepSize);
-
-        return (Vector<T>)Engine.Add(updatedParameters, move);
-    }
-
-    /// <summary>
     /// Gets the current per-weight step sizes, or null before the first update.
     /// </summary>
     /// <returns>The step-size vector Delta.</returns>

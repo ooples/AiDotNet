@@ -457,61 +457,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         => _tapeAx.TryGetValue(parameter, out var average) ? average : null;
 
     /// <summary>
-    /// Reverses an ASGD gradient update to recover the parameters from before the step.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after the ASGD update.</param>
-    /// <param name="appliedGradients">The gradients that were applied.</param>
-    /// <returns>The parameters as they were before the update.</returns>
-    /// <remarks>
-    /// <para>
-    /// The ASGD step is theta_t = theta_{t-1}*(1 - eta*lambda) - eta*(g + wd*theta_{t-1}), which is affine in
-    /// theta_{t-1} and therefore exactly invertible:
-    /// theta_{t-1} = (theta_t + eta*g) / (1 - eta*lambda - eta*wd).
-    /// Unlike the moment-based optimizers this needs no stored state beyond the step count, so it is exact
-    /// rather than a reconstruction.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_t <= 0)
-        {
-            throw new InvalidOperationException(
-                "ASGD optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        double gamma0 = NumOps.ToDouble(CurrentLearningRate);
-        ComputeSchedule(_t, gamma0, out double eta, out _);
-
-        double scale = 1.0 - eta * _options.Lambda - eta * _options.WeightDecay;
-        if (Math.Abs(scale) < 1e-15)
-        {
-            throw new InvalidOperationException(
-                $"ASGD step at t={_t} is not invertible: the combined decay factor (1 - eta*Lambda - eta*WeightDecay) " +
-                $"is {scale}, which collapses the parameters onto a single point. Reduce Lambda, WeightDecay or the " +
-                "learning rate.");
-        }
-
-        // original = (updated + eta * g) / (1 - eta*lambda - eta*wd)
-        var restored = (Vector<T>)Engine.Add(
-            updatedParameters,
-            Engine.Multiply(appliedGradients, NumOps.FromDouble(eta)));
-
-        return (Vector<T>)Engine.Divide(restored, NumOps.FromDouble(scale));
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters of the optimizer based on the current and previous optimization steps.
     /// </summary>
     /// <param name="currentStepData">Data from the current optimization step.</param>

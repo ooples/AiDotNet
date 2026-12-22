@@ -300,7 +300,7 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             _t = 0;
         }
 
-        // Save previous state BEFORE updating for ReverseUpdate. Buffers are allocated once and
+        // Save previous state before updating. Buffers are allocated once and
         // copied into IN PLACE: Clone() allocated two FULL-LENGTH vectors every step (measured as
         // 32 MB/step of AdamW's cost at 2,000,000 parameters before the same fix there).
         if (_previousM == null || _previousM.Length != _m.Length)
@@ -455,93 +455,6 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             var update = Engine.TensorMultiplyScalar(Engine.TensorDivide(mHatNesterov, denom), CurrentLearningRate);
             Engine.TensorSubtractInPlace(param, update);
         }
-    }
-
-    /// <summary>
-    /// Reverses a Nadam gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after Nadam update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// Nadam's reverse update requires the optimizer's internal state (_m, _v, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It recalculates the Nesterov-accelerated adaptive update that was applied.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a Nadam update.
-    /// Nadam combines lookahead (Nesterov) with adaptive learning (Adam), so reversing requires
-    /// both the momentum history (_m) and variance history (_v) to reconstruct the lookahead step.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _v == null || _m.Length != updatedParameters.Length || _v.Length != updatedParameters.Length || _t == 0)
-        {
-            throw new InvalidOperationException(
-                "Nadam optimizer state is not initialized or timestep is zero. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        if (_previousM == null || _previousV == null || _previousM.Length != updatedParameters.Length || _previousV.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Nadam optimizer previous state is not available. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse Nadam Update (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t));
-        T biasCorrection1Next = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t + 1));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _t));
-
-        // CRITICAL: Use UPDATED moments (current _m and _v), not previous moments
-        // Bias-corrected moments
-        var biasCorr1NextVec = Vector<T>.CreateDefault(_m.Length, biasCorrection1Next);
-        var biasCorr2Vec = Vector<T>.CreateDefault(_v.Length, biasCorrection2);
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorr1NextVec);
-        var vHat = (Vector<T>)Engine.Divide(_v, biasCorr2Vec);
-
-        // Recalculate the Nesterov momentum term
-        var beta1Vec = Vector<T>.CreateDefault(_m.Length, beta1);
-        var beta1_mHat = (Vector<T>)Engine.Multiply(beta1Vec, mHat);
-        var gradCoeff = NumOps.Divide(oneMinusBeta1, biasCorrection1);
-        var gradCoeffVec = Vector<T>.CreateDefault(appliedGradients.Length, gradCoeff);
-        var gradTerm = (Vector<T>)Engine.Multiply(gradCoeffVec, appliedGradients);
-        var mHatNesterov = (Vector<T>)Engine.Add(beta1_mHat, gradTerm);
-
-        // Recalculate the update that was applied
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var currentLrVec = Vector<T>.CreateDefault(mHatNesterov.Length, CurrentLearningRate);
-        var numerator = (Vector<T>)Engine.Multiply(currentLrVec, mHatNesterov);
-        var update = (Vector<T>)Engine.Divide(numerator, denominator);
-
-        // Reverse: original = updated + update
-        var original = (Vector<T>)Engine.Add(updatedParameters, update);
-
-        // Restore state so the rollback fully reverts the step
-        _m = new Vector<T>(_previousM);
-        _v = new Vector<T>(_previousV);
-
-        // Restore time step to complete the rollback
-        _t = _previousT;
-
-        return original;
     }
 
     /// <summary>

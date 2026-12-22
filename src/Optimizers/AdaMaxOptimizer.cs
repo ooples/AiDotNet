@@ -487,59 +487,6 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     }
 
     /// <summary>
-    /// Reverses an AdaMax gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after AdaMax update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// AdaMax's reverse update requires the optimizer's internal state (_m, _u, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It recalculates the bias-corrected learning rate and the infinity-norm-scaled update.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before an AdaMax update.
-    /// AdaMax uses the maximum gradient magnitude to scale updates, so we need to remember those
-    /// maximum values (_u) and the momentum (_m) to reverse the step accurately.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _u == null || _m.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "AdaMax optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse AdaMax Update using IEngine (Phase B: US-GPU-015) ===
-        // Recalculate the bias-corrected learning rate (same for all elements)
-        T alpha = NumOps.Divide(CurrentLearningRate, NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t)));
-        var alphaVec = Vector<T>.CreateDefault(updatedParameters.Length, alpha);
-
-        // Recalculate the update that was applied: update = (alpha * m) / (u + epsilon)
-        T epsilon = NumOps.FromDouble(1e-8);
-        var epsilonVec = Vector<T>.CreateDefault(_u.Length, epsilon);
-        var uSafe = (Vector<T>)Engine.Add(_u, epsilonVec);
-        var alphaTimes_m = (Vector<T>)Engine.Multiply(alphaVec, _m);
-        var update = (Vector<T>)Engine.Divide(alphaTimes_m, uSafe);
-
-        // Reverse: original = updated + update
-        return (Vector<T>)Engine.Add(updatedParameters, update);
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters of the optimizer based on the current and previous optimization steps.
     /// </summary>
     /// <param name="currentStepData">Data from the current optimization step.</param>

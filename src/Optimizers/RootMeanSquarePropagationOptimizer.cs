@@ -649,67 +649,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         return _options;
     }
 
-    /// <summary>
-    /// Reverses an RMSprop gradient update to recover original parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For RMSprop, the forward update is:
-    /// 1. _squaredGradient[i] = decay * _squaredGradient[i] + (1 - decay) * gradient[i]^2
-    /// 2. update = learning_rate * gradient[i] / (sqrt(_squaredGradient[i]) + epsilon)
-    /// 3. params_new = params_old - update
-    ///
-    /// To reverse: params_old = params_new + update
-    ///
-    /// This requires access to the current squared gradient state and the applied gradients
-    /// to recalculate the adaptive update that was applied.
-    /// </para>
-    /// <para><b>For Beginners:</b>
-    /// This is like retracing the hiker's steps. Given where the hiker ended up (updated parameters)
-    /// and the terrain steepness history (squared gradients), we can calculate the exact step size
-    /// that was used and determine where the hiker started from.
-    /// </para>
-    /// </remarks>
-    /// <param name="updatedParameters">Parameters after gradient application</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the gradient update</returns>
-    /// <exception cref="ArgumentNullException">If parameters or gradients are null</exception>
-    /// <exception cref="ArgumentException">If parameter and gradient sizes do not match</exception>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_options.Centered)
-        {
-            // The velocity stores the exact centered update subtracted by the latest call.
-            return _velocity.Length == updatedParameters.Length
-                ? (Vector<T>)Engine.Add(updatedParameters, _velocity)
-                : base.ReverseUpdate(updatedParameters, appliedGradients);
-        }
-
-        if (_squaredGradient.Length != updatedParameters.Length)
-            return base.ReverseUpdate(updatedParameters, appliedGradients);
-
-        var numerator = (Vector<T>)Engine.Multiply(
-            Vector<T>.CreateDefault(appliedGradients.Length, CurrentLearningRate),
-            appliedGradients);
-        var denominator = (Vector<T>)Engine.Add(
-            Engine.Sqrt(_squaredGradient),
-            Vector<T>.CreateDefault(appliedGradients.Length, NumOps.FromDouble(_options.Epsilon)));
-        var update = (Vector<T>)Engine.Divide(numerator, denominator);
-        return (Vector<T>)Engine.Add(updatedParameters, update);
-    }
-
     // A fresh running mean of squared gradients, at InitialMeanSquare.
     private Vector<T> NewMeanSquare(int length)
     {

@@ -187,7 +187,7 @@ public class AdamWWeightDecayMaskTests
     }
 
     [Fact]
-    public void ReverseUpdate_DoesNotRestoreDecayForExemptParameters()
+    public void JoinedStep_DoesNotDecayExemptParameters()
     {
         var options = new AdamWOptimizerOptions<double, Matrix<double>, Vector<double>>
         {
@@ -200,13 +200,11 @@ public class AdamWWeightDecayMaskTests
         var original = new Vector<double>(new[] { 2.0, 2.0 });
         var gradient = new Vector<double>(new[] { 0.0, 0.0 });
 
-        var updated = optimizer.UpdateParameters(original, gradient);
-        var recovered = optimizer.ReverseUpdate(updated, gradient);
+        var updated = optimizer.StepJoined(original, gradient);
 
+        // The gradient is zero, so only the decoupled decay (1 - 0.1 * 0.5) moves the second parameter.
         Assert.Equal(2.0, updated[0], 12);
-        Assert.Equal(2.0, recovered[0], 12);
-        Assert.True(recovered[1] < 2.0,
-            "AdamW reverse decay is approximate for decayed parameters and should use the updated value.");
+        Assert.Equal(1.9, updated[1], 12);
     }
 
     [Fact]

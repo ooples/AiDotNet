@@ -472,27 +472,6 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
     }
 
     /// <inheritdoc />
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters is null) throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients is null) throw new ArgumentNullException(nameof(appliedGradients));
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters length ({updatedParameters.Length}) must match applied gradients length ({appliedGradients.Length}).",
-                nameof(appliedGradients));
-        }
-
-        if (_lastFlatAppliedDelta is null || _lastFlatAppliedDelta.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "Muon optimizer flat-vector state is not initialized. ReverseUpdate must be called immediately after UpdateParameters(Vector, Vector).");
-        }
-
-        return (Vector<T>)Engine.Add(updatedParameters, _lastFlatAppliedDelta);
-    }
-
-    /// <inheritdoc />
     public override void Reset()
     {
         base.Reset();
