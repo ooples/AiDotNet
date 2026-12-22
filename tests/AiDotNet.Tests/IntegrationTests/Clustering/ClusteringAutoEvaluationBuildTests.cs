@@ -25,7 +25,7 @@ public class ClusteringAutoEvaluationBuildTests
         BuildKMeansSetup()
     {
         var dataset = ClusteringTestData.CreateTwoClusterBlobs(pointsPerCluster: 6);
-        var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 42 });
+        var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 42, NumInitializations = 10 });
         var loader = new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(dataset.Data, dataset.Labels);
         return (model, loader, dataset);
     }

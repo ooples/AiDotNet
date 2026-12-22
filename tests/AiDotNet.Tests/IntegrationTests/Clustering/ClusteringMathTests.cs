@@ -29,7 +29,7 @@ public class ClusteringMathTests
             spread: 1.0,
             seed: 42);
 
-        var kmeans = new KMeans<double>(new KMeansOptions<double> { NumClusters = 3 });
+        var kmeans = new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, NumInitializations = 10, Seed = 42 });
         kmeans.Train(data, new Vector<double>(data.Rows)); // y is unused but required
 
         var assignments = kmeans.Predict(data);
@@ -71,10 +71,10 @@ public class ClusteringMathTests
             spread: 1.0,
             seed: 42);
 
-        var kmeans1 = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 123 });
+        var kmeans1 = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 123, NumInitializations = 10 });
         kmeans1.Train(data1, new Vector<double>(data1.Rows));
 
-        var kmeans2 = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 123 });
+        var kmeans2 = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, Seed = 123, NumInitializations = 10 });
         kmeans2.Train(data2, new Vector<double>(data2.Rows));
 
         var pred1 = kmeans1.Predict(data1);
@@ -96,13 +96,13 @@ public class ClusteringMathTests
             spread: 1.0,
             seed: 42);
 
-        var kmeans = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 });
+        var kmeans = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 });
         kmeans.Train(data, new Vector<double>(data.Rows));
 
         var original = kmeans.Predict(data);
 
         var bytes = kmeans.Serialize();
-        var restored = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 });
+        var restored = new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 });
         restored.Deserialize(bytes);
         var restoredPreds = restored.Predict(data);
 

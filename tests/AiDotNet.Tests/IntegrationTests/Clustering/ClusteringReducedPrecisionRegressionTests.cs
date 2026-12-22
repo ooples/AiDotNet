@@ -165,7 +165,7 @@ public class ClusteringReducedPrecisionRegressionTests
             values[i, 1] = center + rng.NextDouble();
         }
 
-        var model = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 3 });
+        var model = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 3, NumInitializations = 10 });
         model.Train(HalfMatrix(values), new Vector<Half>(2 * perCluster));
         var labels = model.Labels ?? throw new InvalidOperationException("KMeans produced no labels.");
 
@@ -218,11 +218,11 @@ public class ClusteringReducedPrecisionRegressionTests
     public void KMeans_Half_SerializeRoundTrip_KeepsCenters()
     {
         var x = HalfMatrix(new double[,] { { 0, 0 }, { 0.5, 0 }, { 10, 10 }, { 10.5, 10 } });
-        var model = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 1 });
+        var model = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 1, NumInitializations = 10 });
         model.Train(x, new Vector<Half>(4));
         var centers = model.ClusterCenters ?? throw new InvalidOperationException("KMeans produced no centers.");
 
-        var restored = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 1 });
+        var restored = new KMeans<Half>(new KMeansOptions<Half> { NumClusters = 2, Seed = 1, NumInitializations = 10 });
         restored.Deserialize(model.Serialize());
         var restoredCenters = restored.ClusterCenters ?? throw new InvalidOperationException("Centers were not restored.");
 

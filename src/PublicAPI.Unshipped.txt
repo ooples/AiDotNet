@@ -30067,6 +30067,16 @@ override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDom
 *REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Tolerance.set -> void
 *REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Verbose.get -> int
 *REMOVED*AiDotNet.Clustering.Options.ClusteringOptions<T>.Verbose.set -> void
+*REMOVED*AiDotNet.Clustering.Options.DBSCANOptions<T>.P.get -> double
+*REMOVED*AiDotNet.Clustering.Options.DBSCANOptions<T>.P.set -> void
+*REMOVED*AiDotNet.Clustering.Options.KMeansOptions<T>.CopyX.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.KMeansOptions<T>.CopyX.set -> void
+*REMOVED*AiDotNet.Clustering.Options.KMeansOptions<T>.PrecomputeDistances.get -> AiDotNet.Clustering.Options.PrecomputeOption
+*REMOVED*AiDotNet.Clustering.Options.KMeansOptions<T>.PrecomputeDistances.set -> void
+*REMOVED*AiDotNet.Clustering.Options.PrecomputeOption
+*REMOVED*AiDotNet.Clustering.Options.PrecomputeOption.Auto = 0 -> AiDotNet.Clustering.Options.PrecomputeOption
+*REMOVED*AiDotNet.Clustering.Options.PrecomputeOption.False = 2 -> AiDotNet.Clustering.Options.PrecomputeOption
+*REMOVED*AiDotNet.Clustering.Options.PrecomputeOption.True = 1 -> AiDotNet.Clustering.Options.PrecomputeOption
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.IterativeClusteringOptions() -> void
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.MaxIterations.get -> int
@@ -30075,5 +30085,5 @@ AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.get
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.set -> void
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.get -> double
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.set -> void
-*REMOVED*AiDotNet.Clustering.Options.DBSCANOptions<T>.P.get -> double
-*REMOVED*AiDotNet.Clustering.Options.DBSCANOptions<T>.P.set -> void
+AiDotNet.Clustering.Partitioning.KMeans<T>.UsedSeed.get -> int?
+AiDotNet.Clustering.Partitioning.KMeans<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> T

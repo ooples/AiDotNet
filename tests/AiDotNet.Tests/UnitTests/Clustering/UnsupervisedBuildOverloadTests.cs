@@ -55,11 +55,11 @@ public class UnsupervisedBuildOverloadTests
         var data = Data();
 
         var viaOverload = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 }))
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 }))
             .Build(data);
 
         var viaPlaceholder = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 }))
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 }))
             .Build(data, new Vector<double>(data.Rows));
 
         var a = viaOverload.GetClusterLabels();
@@ -84,7 +84,7 @@ public class UnsupervisedBuildOverloadTests
         var data = Data();
 
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 }))
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 }))
             .Build(data);
 
         var labels = result.GetClusterLabels();
@@ -106,7 +106,7 @@ public class UnsupervisedBuildOverloadTests
         var data = Data();
 
         var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 }))
+            .ConfigureModel(new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 }))
             .Build(data);
 
         var newRows = new Matrix<double>(1, 2);
@@ -150,7 +150,7 @@ public class UnsupervisedBuildOverloadTests
     {
         ClusteringBase<double> Build() => model switch
         {
-            "KMeans" => new KMeans<double>(new KMeansOptions<double> { NumClusters = 2 }),
+            "KMeans" => new KMeans<double>(new KMeansOptions<double> { NumClusters = 2, NumInitializations = 10, Seed = 42 }),
             "BIRCH" => new BIRCH<double>(new BIRCHOptions<double> { NumClusters = 2 }),
             "CURE" => new CURE<double>(new CUREOptions<double> { NumClusters = 2 }),
             "CLARANS" => new CLARANS<double>(new CLARANSOptions<double> { NumClusters = 2 }),

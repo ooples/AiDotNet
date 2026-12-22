@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -21,6 +23,8 @@ namespace AiDotNet.Clustering.Options;
 /// - Number of runs: How many times to try different starting points
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 300, Source = "scikit-learn 1.10.0, KMeans: max_iter=300")]
+[PaperDefault(nameof(Tolerance), 1e-4, Source = "scikit-learn 1.10.0, KMeans: tol=1e-4")]
 public class KMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
@@ -33,12 +37,14 @@ public class KMeansOptions<T> : IterativeClusteringOptions<T>
     /// and compare results using the elbow method or silhouette score.
     /// </para>
     /// </remarks>
+    [PaperDefault(8, Source = "scikit-learn 1.10.0, KMeans: n_clusters=8")]
     public int NumClusters { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the initialization method for cluster centers.
     /// </summary>
     /// <value>The initialization method. Default is KMeansPlusPlus.</value>
+    [PaperDefault(KMeansInitMethod.KMeansPlusPlus, Source = "scikit-learn 1.10.0, KMeans: init='k-means++'")]
     public KMeansInitMethod InitMethod { get; set; } = KMeansInitMethod.KMeansPlusPlus;
 
     /// <summary>
@@ -64,8 +70,9 @@ public class KMeansOptions<T> : IterativeClusteringOptions<T>
     /// <value>Matrix where each row is a cluster center, or null to use InitMethod.</value>
     /// <remarks>
     /// <para>
-    /// When set, this overrides the InitMethod setting. The matrix must have
-    /// NumClusters rows and the same number of columns as the input data.
+    /// When set, this overrides the InitMethod setting and the fit runs once, whatever NumInitializations says. The
+    /// matrix must have NumClusters rows and the same number of columns as the input data. With InitMethod set to
+    /// Custom it is required.
     /// </para>
     /// </remarks>
     public Matrix<T>? InitialCenters { get; set; }
@@ -74,23 +81,12 @@ public class KMeansOptions<T> : IterativeClusteringOptions<T>
     /// Gets or sets the algorithm variant to use.
     /// </summary>
     /// <value>The algorithm variant. Default is Lloyd.</value>
+    /// <remarks>
+    /// Both variants take the same steps and give the same clusters. Elkan skips distances it can prove unnecessary, at
+    /// the cost of memory for one bound per row and cluster, and needs Euclidean distance.
+    /// </remarks>
+    [PaperDefault(KMeansAlgorithm.Lloyd, Source = "scikit-learn 1.10.0, KMeans: algorithm='lloyd'")]
     public KMeansAlgorithm Algorithm { get; set; } = KMeansAlgorithm.Lloyd;
-
-    /// <summary>
-    /// Gets or sets whether to precompute distances.
-    /// </summary>
-    /// <value>
-    /// When true, computes full distance matrix (faster but uses O(n*k) memory).
-    /// When false, computes distances on-the-fly (slower but memory efficient).
-    /// Default is Auto.
-    /// </value>
-    public PrecomputeOption PrecomputeDistances { get; set; } = PrecomputeOption.Auto;
-
-    /// <summary>
-    /// Gets or sets whether to copy input data for safety.
-    /// </summary>
-    /// <value>When true, creates a copy of input data. Default is true.</value>
-    public bool CopyX { get; set; } = true;
 }
 
 /// <summary>
@@ -134,25 +130,4 @@ public enum KMeansAlgorithm
     /// Uses more memory for distance bounds.
     /// </summary>
     Elkan
-}
-
-/// <summary>
-/// Options for precomputing distances.
-/// </summary>
-public enum PrecomputeOption
-{
-    /// <summary>
-    /// Automatically decide based on data size.
-    /// </summary>
-    Auto,
-
-    /// <summary>
-    /// Always precompute (faster, more memory).
-    /// </summary>
-    True,
-
-    /// <summary>
-    /// Never precompute (slower, less memory).
-    /// </summary>
-    False
 }
