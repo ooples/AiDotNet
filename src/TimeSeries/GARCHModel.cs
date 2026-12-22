@@ -213,6 +213,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     [Buffer]
     private Vector<T> _conditionalVariances;
 
+    // The training series and the times its rows were labelled with, which the uncertainty of a forecast continues from.
+    [Buffer]
+    private Vector<T> _trainingSeries = new Vector<T>(0);
+
+    private bool _timeIndexKnown;
+    private double _timeIndexStart;
+    private double _timeIndexStep;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GARCHModel{T}"/> class with the specified options.
     /// </summary>
@@ -304,7 +312,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// back through a fitted target scaling.
     /// </para>
     /// </remarks>
-    internal Vector<T> ForecastVariance(int steps)
+    public Vector<T> ForecastVariance(int steps)
     {
         if (!IsTrained || _conditionalVariances.Length == 0)
         {
@@ -390,34 +398,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         Engine.Fill(_beta.Length, NumOps.FromDouble(0.85)).CopyTo(_beta.AsWritableSpan());
     }
 
-    /// <summary>
-    /// Estimates the optimal GARCH parameters using a gradient-based optimization approach.
-    /// </summary>
-    /// <param name="y">The residuals from the mean model.</param>
-    /// <remarks>
-    /// <para>
-    /// This method optimizes the GARCH parameters (omega, alpha, beta) to maximize the log-likelihood
-    /// of the observed data. It uses a gradient-based approach with momentum and adaptive learning rate,
-    /// and ensures that parameters remain within valid ranges throughout the optimization.
-    /// </para>
-    /// <para><b>For Beginners:</b> This finds the best settings to model your data's volatility patterns.
-    /// 
-    /// The optimization process:
-    /// - Starts with initial parameter values
-    /// - Repeatedly adjusts these values to better fit the data
-    /// - Uses "gradient descent," which finds the direction of improvement
-    /// - Includes "momentum" to avoid getting stuck in suboptimal solutions
-    /// - Adapts the learning rate (step size) based on progress
-    /// - Constrains parameters to maintain valid model properties
-    /// 
-    /// It's like climbing down a mountain in fog - you feel which way is downhill (the gradient),
-    /// keep some momentum so you don't get stuck in small depressions, and take smaller steps
-    /// when the terrain gets tricky.
-    /// </para>
-    /// </remarks>
-    private T VarianceFloor => NumOps.FromDouble(typeof(T) == typeof(Half) ? 1e-5 : 1e-8);
-
-    private double VarianceFloorDouble => NumOps.ToDouble(VarianceFloor);
+    // The smallest variance the model allows: a hundred-millionth of the variance of the residuals (a hundred-thousandth in
+    // half precision), so it means the same whatever unit the series is in. A series without any variance gets the
+    // fraction itself.
+    private static double VarianceFloor(double sampleVariance)
+    {
+        double fraction = typeof(T) == typeof(Half) ? 1e-5 : 1e-8;
+        return sampleVariance > 0.0 ? fraction * sampleVariance : fraction;
+    }
 
     private void EstimateParameters(Vector<T> y)
     {
@@ -430,19 +418,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             }
         }
 
-        double minOmega = VarianceFloorDouble;
-        double unconditionalVariance = yDouble.Length > 1
-            ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(yDouble))
-            : minOmega;
-        if (double.IsNaN(unconditionalVariance) || double.IsInfinity(unconditionalVariance))
+        double sampleVariance = yDouble.Length > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(yDouble)) : 0.0;
+        if (double.IsNaN(sampleVariance) || double.IsInfinity(sampleVariance))
         {
             throw new InvalidOperationException("GARCH unconditional variance is non-finite.");
         }
 
-        if (!(unconditionalVariance > minOmega))
-        {
-            unconditionalVariance = minOmega;
-        }
+        double minOmega = VarianceFloor(sampleVariance);
+        double unconditionalVariance = Math.Max(sampleVariance, minOmega);
 
         // Gaussian maximum likelihood (Bollerslev 1986), conditional on the first max(p, q) residuals with the
         // pre-sample variances at the residuals' sample variance. The search runs over unconstrained coordinates
@@ -525,7 +508,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _omega[0] = NumOps.FromDouble(omega);
         _alpha = ArimaEstimation.ToVector<T>(alpha);
         _beta = ArimaEstimation.ToVector<T>(beta);
-        ConstrainParameters();
+        ConstrainParameters(minOmega);
     }
 
     private static double[] Pack(double omega, double alpha, double beta, int p, int q, double minOmega)
@@ -647,14 +630,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// from wandering into invalid or unstable territory.
     /// </para>
     /// </remarks>
-    private void ConstrainParameters()
+    private void ConstrainParameters(double minOmega)
     {
         EnsureFiniteVector(_omega, nameof(_omega));
         EnsureFiniteVector(_alpha, nameof(_alpha));
         EnsureFiniteVector(_beta, nameof(_beta));
 
         // Bollerslev (1986) eq. (2): omega > 0 (strictly positive variance floor), alpha >= 0, beta >= 0
-        _omega = ClampMinimum(_omega, VarianceFloor);
+        _omega = ClampMinimum(_omega, NumOps.FromDouble(minOmega));
         _alpha = PositivePart(_alpha);
         _beta = PositivePart(_beta);
 
@@ -739,12 +722,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     {
         double[] e = ArimaEstimation.ToDoubles(residuals);
         int n = e.Length;
-        double minVariance = VarianceFloorDouble;
-        double unconditionalVariance = n > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(e)) : minVariance;
-        if (!(unconditionalVariance > minVariance))
-        {
-            unconditionalVariance = minVariance;
-        }
+        double sampleVariance = n > 1 ? StatisticsHelper<double>.CalculateVariance(new Vector<double>(e)) : 0.0;
+        double minVariance = VarianceFloor(sampleVariance);
+        double unconditionalVariance = Math.Max(sampleVariance, minVariance);
 
         double omega = NumOps.ToDouble(_omega[0]);
         double[] alpha = ArimaEstimation.ToDoubles(_alpha);
@@ -925,6 +905,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         _beta = new Vector<T>(_garchOptions.GARCHOrder);
         _residuals = new Vector<T>(0);
         _conditionalVariances = new Vector<T>(0);
+        _trainingSeries = new Vector<T>(0);
+        _timeIndexKnown = false;
 
         // Initialize with reasonable default values
         InitializeParameters();
@@ -969,7 +951,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new GARCHModel<T>(_garchOptions);
+        // The copy gets a mean model of its own: sharing it, training one of the two would change the other's predictions.
+        return new GARCHModel<T>(_garchOptions) { _meanModel = (ITimeSeriesModel<T>)_meanModel.DeepCopy() };
     }
 
     /// <summary>
@@ -1053,6 +1036,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // Step 2: Calculate residuals from the mean model
         Vector<T> meanPredictions = _meanModel.Predict(x);
         _residuals = (Vector<T>)Engine.Subtract(y, meanPredictions);
+        _trainingSeries = y.Clone();
+        _timeIndexKnown = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out _timeIndexStart, out _timeIndexStep);
 
         // Step 3: Initialize GARCH parameters
         InitializeParameters();
@@ -1087,6 +1072,167 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         throw new NotSupportedException(
             $"The mean model ({_meanModel.GetType().Name}) cannot forecast from a history; " +
             "use Predict with the times to forecast, or a mean model derived from TimeSeriesModelBase.");
+    }
+
+    /// <summary>
+    /// Gets the variance the model gives each value of the training series, from the values before it.
+    /// </summary>
+    /// <returns>One variance per training value, in order.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A variance is the square of a typical deviation. Large values mark the turbulent stretches of
+    /// your data; the square root is what is usually called volatility.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The model is not trained.</exception>
+    public Vector<T> GetConditionalVariance()
+    {
+        EnsureFitted();
+        return _conditionalVariances.Clone();
+    }
+
+    /// <summary>
+    /// Forecasts the values after a history as quantiles: the levels each value stays below with the given probabilities.
+    /// </summary>
+    /// <param name="history">The observed values, oldest first.</param>
+    /// <param name="quantiles">The probabilities, each between 0 and 1; 0.5 gives the forecast itself.</param>
+    /// <param name="steps">How many values to forecast.</param>
+    /// <returns>For each probability, the levels 1 to <paramref name="steps"/> steps after the history.</returns>
+    /// <remarks>
+    /// <para>
+    /// The next value is normal with the model's variance. Later values depend on shocks still to come, so their quantiles are
+    /// averaged over simulated variance paths with a fixed seed: the same call always returns the same numbers.
+    /// </para>
+    /// <para><b>For Beginners:</b> With the quantiles 0.05 and 0.95, about 90 of 100 future values should fall between the two.
+    /// After a turbulent stretch the two lie further apart than after a calm one.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">There are no quantiles, or one is not between 0 and 1.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="steps"/> is not positive.</exception>
+    public Dictionary<double, Vector<T>> ForecastWithQuantiles(Vector<T> history, double[] quantiles, int steps)
+    {
+        EnsureFitted();
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (quantiles is null) throw new ArgumentNullException(nameof(quantiles));
+        if (steps <= 0) throw new ArgumentOutOfRangeException(nameof(steps), steps, "The number of steps must be positive.");
+        if (quantiles.Length == 0 || quantiles.Any(probability => !(probability > 0.0 && probability < 1.0)))
+        {
+            throw new ArgumentException("Give at least one quantile, each between 0 and 1.", nameof(quantiles));
+        }
+
+        double[] mean = ArimaEstimation.ToDoubles(Forecast(history, steps));
+        GarchForecastDistribution distribution = DistributionAfter(history, steps);
+        var forecasts = new Dictionary<double, Vector<T>>();
+        foreach (double probability in quantiles)
+        {
+            forecasts[probability] = ArimaEstimation.ToVector<T>(
+                mean.Select((value, step) => value + distribution.Quantile(step, probability)).ToArray());
+        }
+
+        return forecasts;
+    }
+
+    /// <summary>
+    /// Predicts the times the rows of the input ask for, with the range each value should fall in.
+    /// </summary>
+    /// <param name="input">One row per time, as for <see cref="Predict"/>.</param>
+    /// <param name="confidence">The share of values the range should contain, between 0 and 1. Default is 0.95.</param>
+    /// <returns>The predictions and the lower and upper end of each range.</returns>
+    /// <remarks>
+    /// <para>
+    /// A training time gets the variance the model gave it from the values before it; a later time gets the quantiles of
+    /// <see cref="ForecastWithQuantiles"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> With 0.95, about 95 of 100 values should fall inside the range. It widens after a turbulent
+    /// stretch and narrows after a calm one.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The confidence is not between 0 and 1.</exception>
+    public (Vector<T> Predictions, Vector<T> LowerBound, Vector<T> UpperBound) PredictWithIntervals(Matrix<T> input, double confidence = 0.95)
+    {
+        double normal = NormalDistribution.TwoSidedQuantile(confidence);
+        Vector<T> predictions = Predict(input);
+        int trained = _conditionalVariances.Length;
+        int[] positions = ArimaEstimation.ResolvePositions(
+            ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, trained);
+        int steps = positions.Length == 0 ? 0 : positions.Max() - trained + 1;
+        GarchForecastDistribution? ahead = steps > 0 ? DistributionAfter(_trainingSeries, steps) : null;
+
+        var half = new Dictionary<int, double>();
+        var lower = new Vector<T>(positions.Length);
+        var upper = new Vector<T>(positions.Length);
+        for (int i = 0; i < positions.Length; i++)
+        {
+            int position = positions[i];
+            if (!half.TryGetValue(position, out double width))
+            {
+                width = ahead is not null && position >= trained
+                    ? ahead.Quantile(position - trained, 0.5 + (confidence / 2.0))
+                    : normal * Math.Sqrt(NumOps.ToDouble(_conditionalVariances[position]));
+                half[position] = width;
+            }
+
+            double prediction = NumOps.ToDouble(predictions[i]);
+            lower[i] = NumOps.FromDouble(prediction - width);
+            upper[i] = NumOps.FromDouble(prediction + width);
+        }
+
+        return (predictions, lower, upper);
+    }
+
+    // The distribution of the values after a history, around their forecasts.
+    private GarchForecastDistribution DistributionAfter(Vector<T> history, int steps)
+    {
+        ArimaEstimation.EnsureHorizon(steps);
+        double[] alpha = ArimaEstimation.ToDoubles(_alpha), beta = ArimaEstimation.ToDoubles(_beta);
+        (double[] shocks, double[] variances) = ShocksOf(history, alpha, beta);
+
+        // What a shock adds to the later values, from the forecasts with and without one in the last observation.
+        var response = new double[steps];
+        response[0] = 1.0;
+        if (steps > 1 && _meanModel is not ARIMAModel<T> { IsConstant: true })
+        {
+            double size = Math.Sqrt(variances.Length > 0 ? variances[variances.Length - 1] : NumOps.ToDouble(_omega[0]));
+            var shifted = history.Clone();
+            shifted[shifted.Length - 1] = NumOps.Add(shifted[shifted.Length - 1], NumOps.FromDouble(size));
+            double applied = NumOps.ToDouble(shifted[shifted.Length - 1]) - NumOps.ToDouble(history[history.Length - 1]);
+            double[] plain = ArimaEstimation.ToDoubles(Forecast(history, steps - 1)), moved = ArimaEstimation.ToDoubles(Forecast(shifted, steps - 1));
+            for (int step = 1; step < steps; step++) response[step] = (moved[step - 1] - plain[step - 1]) / applied;
+        }
+
+        return new GarchForecastDistribution(NumOps.ToDouble(_omega[0]), alpha, beta, shocks, variances, response, _garchOptions.Seed ?? 0);
+    }
+
+    // The one-step errors of the mean model over a history and their variances. Those of the training series are known; of
+    // the values after it, or of another series, as many are computed as still weigh in the variance equation.
+    private (double[] Shocks, double[] Variances) ShocksOf(Vector<T> history, double[] alpha, double[] beta)
+    {
+        const int Longest = 500;
+        double omega = NumOps.ToDouble(_omega[0]);
+        int trained = _trainingSeries.Length;
+        bool continues = history.Length >= trained
+            && Enumerable.Range(0, trained).All(t => NumOps.Equals(history[t], _trainingSeries[t]));
+        var shocks = continues ? ArimaEstimation.ToDoubles(_residuals).ToList() : new List<double>();
+        var variances = continues ? ArimaEstimation.ToDoubles(_conditionalVariances).ToList() : new List<double>();
+
+        int first = continues ? trained : Math.Max(1, history.Length - Longest);
+        double unconditional = omega / Math.Max(1e-6, 1.0 - alpha.Sum() - beta.Sum());
+        for (int t = first; t < history.Length; t++)
+        {
+            double expected = NumOps.ToDouble(Forecast(history.Slice(0, t), 1)[0]);
+            double variance = omega;
+            for (int i = 0; i < alpha.Length; i++)
+            {
+                double past = shocks.Count - 1 - i >= 0 ? shocks[shocks.Count - 1 - i] : Math.Sqrt(unconditional);
+                variance += alpha[i] * past * past;
+            }
+
+            for (int j = 0; j < beta.Length; j++)
+            {
+                variance += beta[j] * (variances.Count - 1 - j >= 0 ? variances[variances.Count - 1 - j] : unconditional);
+            }
+
+            shocks.Add(NumOps.ToDouble(history[t]) - expected);
+            variances.Add(variance);
+        }
+
+        return (shocks.ToArray(), variances.ToArray());
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes the mean model's input),
@@ -1125,7 +1271,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         EnsureFitted();
 
         // Get the mean prediction from the mean model
-        T meanPrediction = _meanModel.PredictSingle(input);
+        // A constant mean, the default, uses no past values.
+        T meanPrediction = _meanModel.PredictSingle(_meanModel is ARIMAModel<T> { IsConstant: true } ? new Vector<T>(0) : input);
 
         // The point prediction is the conditional mean, as in Predict. The conditional variance says how far an
         // observation may fall from it; adding a random draw of that size here, as this did, made every call

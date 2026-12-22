@@ -61,6 +61,34 @@ internal static class NormalDistribution
         return sorted[below] + (position - below) * (sorted[above] - sorted[below]);
     }
 
+    /// <summary>
+    /// The probability that a standard normal value is at most <paramref name="x"/> (Hart 1968, algorithm 5666, as given by
+    /// West 2005; accurate to double precision).
+    /// </summary>
+    /// <param name="x">The value.</param>
+    /// <returns>The probability.</returns>
+    internal static double Cumulative(double x)
+    {
+        double z = Math.Abs(x);
+        if (z > 37.0) return x > 0.0 ? 1.0 : 0.0;
+
+        double tail;
+        if (z < 7.07106781186547)
+        {
+            double above = (((((3.52624965998911e-2 * z + 0.700383064443688) * z + 6.37396220353165) * z + 33.912866078383) * z
+                + 112.079291497871) * z + 221.213596169931) * z + 220.206867912376;
+            double below = ((((((8.83883476483184e-2 * z + 1.75566716318264) * z + 16.064177579207) * z + 86.7807322029461) * z
+                + 296.564248779674) * z + 637.333633378831) * z + 793.826512519948) * z + 440.413735824752;
+            tail = Math.Exp(-0.5 * z * z) * above / below;
+        }
+        else
+        {
+            tail = Math.Exp(-0.5 * z * z) / (z + 1.0 / (z + 2.0 / (z + 3.0 / (z + 4.0 / (z + 0.65))))) / 2.506628274631;
+        }
+
+        return x > 0.0 ? 1.0 - tail : tail;
+    }
+
     // (a0 + a1 r + … + a7 r⁷) / (1 + b1 r + … + b7 r⁷)
     private static double Rational(
         double r, double a0, double a1, double a2, double a3, double a4, double a5, double a6, double a7,
