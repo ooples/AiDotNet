@@ -265,6 +265,26 @@ public class HistGradientBoostingReferenceTests
             () => model.Train(x, new Vector<double>(Find("multiclass").Y))).Message);
     }
 
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(1.1)]
+    [InlineData(double.NaN)]
+    public void Decision_threshold_outside_0_to_1_is_refused(double threshold)
+    {
+        var model = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double> { DecisionThreshold = threshold });
+        Assert.Contains("DecisionThreshold", Assert.Throws<InvalidOperationException>(
+            () => model.Train(ToMatrix<double>(Reference.Value.Matrices["plain"]), new Vector<double>(Find("binary").Y))).Message);
+    }
+
+    [Fact]
+    public void Decision_threshold_of_zero_always_predicts_the_second_class()
+    {
+        var x = ToMatrix<double>(Reference.Value.Matrices["plain"]);
+        var model = new HistGradientBoostingClassifier<double>(new HistGradientBoostingClassifierOptions<double> { NumberOfIterations = 2, DecisionThreshold = 0 });
+        model.Train(x, new Vector<double>(Find("binary").Y));
+        Assert.All(model.Predict(x).ToArray(), label => Assert.Equal(1.0, label));
+    }
+
     public static IEnumerable<object[]> BadOptions() => new[]
     {
         new object[] { "MaxBins", 1 }, new object[] { "MaxBins", 70_000 }, new object[] { "NumberOfIterations", 0 },

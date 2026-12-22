@@ -77,9 +77,9 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         if (x is null) throw new ArgumentNullException(nameof(x));
         if (y is null) throw new ArgumentNullException(nameof(y));
         if (x.Rows != y.Length) throw new ArgumentException($"There are {x.Rows} rows and {y.Length} labels.");
-        if (!(_options.DecisionThreshold > 0 && _options.DecisionThreshold < 1))
+        if (!(_options.DecisionThreshold >= 0 && _options.DecisionThreshold <= 1))
         {
-            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1; got {_options.DecisionThreshold}.");
+            throw new InvalidOperationException($"DecisionThreshold must be from 0 to 1; got {_options.DecisionThreshold}.");
         }
 
         double[] labels = y.Select(NumOps.ToDouble).ToArray();
