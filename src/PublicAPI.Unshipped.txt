@@ -30500,6 +30500,7 @@ AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOption
 AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
 AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
 AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, double nu = 0.5) -> void
+override AiDotNet.Classification.SVM.SVMBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.SVM.SVMBase<T>.IterationCount.get -> int?
 AiDotNet.Classification.SVM.SVMBase<T>.Converged.get -> bool?
 AiDotNet.Classification.SVM.SVMBase<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
