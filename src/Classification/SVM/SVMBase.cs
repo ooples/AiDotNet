@@ -550,8 +550,9 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         if (classes < 2 || machines != expected)
         {
             throw new InvalidDataException(
-                $"This file holds {machines} machine(s) for {classes} classes, and predicting them takes {Math.Max(1, expected)}. The " +
-                "version that saved it only told the last class from the rest. Train the model again.");
+                $"This file holds {machines} trained machine(s), but {classes} classes need {Math.Max(1, expected)}. Up to 0.237.0 a fit on " +
+                "three or more classes trained only one, which tells the last class from the rest, so the predictions of that " +
+                "model were wrong as well. Train it again with this version.");
         }
 
         if (target.Length != rows.Rows || alpha.Length != rows.Rows * machines || rows.Columns != NumFeatures)
